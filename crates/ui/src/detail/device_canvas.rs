@@ -201,6 +201,43 @@ fn remember_keyboard_owner(response: &egui::Response) {
     }
 }
 
+fn keyboard_owner_id() -> egui::Id {
+    egui::Id::unique("device-editor-keyboard-controls")
+}
+
+/// Register only controls drawn in the expanded canvas, including the next Tab destination.
+pub(super) fn collect_editor_keyboard(ctx: &egui::Context, collecting: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(keyboard_owner_id().with("collecting"), collecting);
+        if collecting {
+            data.get_temp_mut_or_default::<Vec<egui::Id>>(keyboard_owner_id()).clear();
+        }
+    });
+}
+
+/// Focused native editor controls retain keys across frames, instead of launching the grid
+/// behind them. Closing the editor or focusing another part of the app restores its shortcuts.
+pub(crate) fn owns_keyboard(ctx: &egui::Context) -> bool {
+    crate::detail::detail_view::expanded(ctx).is_some()
+        && ctx.memory(|memory| memory.focused()).is_some_and(|focused| {
+            ctx.data(|data| data.get_temp::<Vec<egui::Id>>(keyboard_owner_id()))
+                .is_some_and(|ids| ids.contains(&focused))
+        })
+}
+
+fn remember_keyboard_owner(response: &egui::Response) {
+    let in_editor = response.ctx.data_mut(|data| {
+        let collecting = data.get_temp::<bool>(keyboard_owner_id().with("collecting")).unwrap_or(false);
+        if collecting {
+            data.get_temp_mut_or_default::<Vec<egui::Id>>(keyboard_owner_id()).push(response.id);
+        }
+        collecting
+    });
+    if in_editor && response.has_focus() {
+        response.scroll_to_me(None);
+    }
+}
+
 pub(crate) fn finish_sample_audition(
     ctx: &egui::Context,
     project: Option<suhina_session::ProjectId>,
@@ -606,11 +643,11 @@ fn sample_waveform(
         }
         // Shared waveform clients expose only commands their parameter contract supports.
         if parameters.iter().any(|p| p.id == "grid_division") {
-            menu::submenu(ui, "Grid", false, |ui| {
+            ui.menu_button("Grid", |ui| {
                 for (index, label) in
                     ["Off", "1/4", "1/8", "1/16", "1/32", "1/8 triplet", "1/16 triplet"].iter().enumerate()
                 {
-                    if menu::item(ui, label, value("grid_division") as usize == index).clicked() {
+                    if ui.selectable_label(value("grid_division") as usize == index, *label).clicked() {
                         actions.push(Action::new(
                             "device.setParam",
                             json!({"track":track.0,"device":address,"param":"grid_division","value":index}),
@@ -621,27 +658,18 @@ fn sample_waveform(
             });
         }
         if ["source_numerator", "source_denominator"].iter().all(|id| parameters.iter().any(|p| p.id == *id)) {
-            // Its count and its note value are set inside, then applied: a click in it keeps it open.
-            menu::Entry::new("Source time signature").keep_open().submenu(ui, |ui| {
+            ui.menu_button("Source time signature", |ui| {
                 let meter_id = source_id.with("meter-edit");
                 let mut meter = ui
                     .ctx()
                     .data(|d| d.get_temp::<(f64, usize)>(meter_id))
                     .unwrap_or((f64::from(value("source_numerator")).max(1.), value("source_denominator") as usize));
-                ui.horizontal(|ui| {
-                    crate::kit::controls::text(ui, "Beats");
-                    let number = egui::DragValue::new(&mut meter.0).range(1. ..=16.).speed(1.);
-                    crate::kit::widgets::number_input(ui, None, number);
-                });
-                menu::heading(ui, "Note value");
+                ui.add(egui::DragValue::new(&mut meter.0).range(1. ..=16.).speed(1.));
                 for (index, label) in ["2", "4", "8", "16"].iter().enumerate() {
-                    if menu::item(ui, label, meter.1 == index).clicked() {
-                        meter.1 = index;
-                    }
+                    ui.radio_value(&mut meter.1, index, *label);
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(meter_id, meter));
-                menu::separator(ui);
-                if menu::entry(ui, "Apply time signature", None, true).clicked() {
+                if ui.button("Apply time signature").clicked() {
                     // One undo step: both values in one gesture.
                     for (param, value) in
                         [("source_numerator", meter.0.round()), ("source_denominator", meter.1 as f64)]
@@ -654,6 +682,15 @@ fn sample_waveform(
                     ui.close();
                 }
             });
+        }
+        if parameters.iter().any(|p| p.id == "grid_snap") {
+            let mut snapping = value("grid_snap") > 0.;
+            if ui.checkbox(&mut snapping, "Snap to grid (Alt bypasses)").changed() {
+                actions.push(Action::new(
+                    "device.setParam",
+                    json!({"track":track.0,"device":address,"param":"grid_snap","value":u8::from(snapping)}),
+                ));
+            }
         }
         if parameters.iter().any(|p| p.id == "grid_snap") {
             let snapping = value("grid_snap") > 0.;
@@ -3468,23 +3505,7 @@ pub(crate) fn show(
         }
         let focused = response.has_focus();
         remember_keyboard_owner(&response);
-        // In a docked panel the window takes egui's focus from every control but a text field at
-        // each frame's start, so the shortcuts keep the keys: a value control takes the arrows
-        // (Shift with them too) and a typed number the way every value control does, once clicked,
-        // until a click elsewhere (`widgets::value_keys`), docked or in a device's own window. It
-        // takes the arrow events, so the focus's own reading below sees none of them twice.
-        let takes_values = !matches!(
-            control.gesture,
-            UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
-        );
-        // A number typed shows on the control's value text, not over the whole knob.
-        let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
-        let (held_steps, held_shift, typed) =
-            if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
-        let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
-        // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
-        let shown = shown_format(control, drawings);
-        let (mut dx, mut dy, button, fine) = ui.input(|i| {
+        let (dx, dy, button, fine) = ui.input(|i| {
             (
                 i32::from(focused && i.key_pressed(egui::Key::ArrowRight))
                     - i32::from(focused && i.key_pressed(egui::Key::ArrowLeft)),

@@ -200,9 +200,47 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                     }
                 }
-                let mut name_right = header.right() - 32.0;
-                if !device.map_candidates.is_empty() {
-                    let button = crate::detail::device_mapping::map_button(
+            }
+            widgets::text_in(
+                &painter,
+                header.shrink2(Vec2::new(PAD * 2.0, 0.0)),
+                Align2::LEFT_CENTER,
+                &device.name,
+                theme::ui_font(theme::TEXT),
+                ink,
+            );
+            let close =
+                Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
+            let response = widgets::button_area(ui, close, Id::unique("device-expanded-close"), "Close expanded panel")
+                .on_hover_text("Close the expanded panel (Esc)");
+            let fill = motion::mix(
+                crate::detail::fill_of("control"),
+                crate::detail::fill_of("hover"),
+                widgets::hover(ui, &response),
+            );
+            // `button[kind="close"]`: only a rule for that kind reaches it, not one for every `button`.
+            let plain = crate::kit::element::BUTTON.response(&response).probe();
+            let own = crate::kit::element::BUTTON.attribute("kind", "close").response(&response).look();
+            painter.rect_filled(close, 0.0, own.unlike(&plain, crate::kit::element::Paint::Background, fill));
+            let cross = own.unlike(&plain, crate::kit::element::Paint::Color, ink);
+            for (from, to) in
+                [(Vec2::new(-4.0, -4.0), Vec2::new(4.0, 4.0)), (Vec2::new(-4.0, 4.0), Vec2::new(4.0, -4.0))]
+            {
+                painter.line_segment([close.center() + from, close.center() + to], egui::Stroke::new(1.3, cross));
+            }
+            let escape = (!ui.ctx().egui_wants_keyboard_input()
+                || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
+                && !ui.ctx().text_edit_focused()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if response.clicked() || escape {
+                close_expanded(ui.ctx());
+            }
+            let body =
+                Rect::from_min_max(Pos2::new(rect.left() + PAD, header.bottom() + PAD), rect.max - Vec2::splat(PAD));
+            crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), true);
+            if !canvas.strip {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    egui::ScrollArea::both().auto_shrink([false, false]).id_salt("device-expanded-scroll").show(
                         ui,
                         &painter,
                         name_right,
@@ -210,103 +248,14 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         track,
                         device,
                     );
-                    name_right = button.left() - PAD;
-                    if crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at) {
-                        name_right = crate::detail::device_mapping::header_editor(
-                            ui, &painter, header, name_right, "expanded", track, device, actions,
-                        );
-                    }
-                }
-                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(name_right.max(header.left() + PAD));
-                if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
-                    let font = theme::ui_font(theme::TEXT);
-                    widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, font, ink);
-                }
-                crate::app::note_device_name(
-                    &painter,
-                    track,
-                    &device.at,
-                    &device.name,
-                    (name, header_fill, ink, theme::TEXT),
-                    true,
-                );
-                let close =
-                    Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
-                let response =
-                    widgets::button_area(ui, close, Id::unique("device-expanded-close"), "Close expanded panel")
-                        .on_hover_text("Close the expanded panel (Esc)");
-                // `button[kind="close"]`, drawn as every button is; its `color` is the ×'s.
-                let cross = {
-                    let el = crate::kit::element::BUTTON.attribute("kind", "close").response(&response).enter();
-                    widgets::hover_face(ui, &painter, close, &el, &response, false, 0.0)
-                };
-                for (from, to) in
-                    [(Vec2::new(-4.0, -4.0), Vec2::new(4.0, 4.0)), (Vec2::new(-4.0, 4.0), Vec2::new(4.0, -4.0))]
-                {
-                    painter.line_segment([close.center() + from, close.center() + to], egui::Stroke::new(1.3, cross));
-                }
-                // Escape closes a menu open in the strip or anywhere else (a band's menu in another
-                // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
-                // what is typed into one of its values, before it closes the strip.
-                let escape = (!ui.ctx().egui_wants_keyboard_input()
-                    || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
-                    && !ui.ctx().text_edit_focused()
-                    && !popup_open(ui.ctx())
-                    && !widgets::value_active(ui.ctx())
-                    && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if response.clicked() || escape {
-                    crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
-                    close_expanded(ui.ctx());
-                }
-                let body = Rect::from_min_max(
-                    Pos2::new(rect.left() + PAD, header.bottom() + PAD),
-                    rect.max - Vec2::splat(PAD),
-                );
-                crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), true);
-                if !canvas.strip {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                        egui::ScrollArea::both().auto_shrink([false, false]).id_salt("device-expanded-scroll").show(
-                            ui,
-                            |ui| {
-                                // Centered while it fits, from the top left when it scrolls.
-                                let room = ui.available_size();
-                                let offset =
-                                    Vec2::new(((room.x - size.x) / 2.0).max(0.0), ((room.y - size.y) / 2.0).max(0.0));
-                                let (space, _) = ui.allocate_exact_size(size + offset, Sense::hover());
-                                let canvas_rect = Rect::from_min_size(space.min + offset, size);
-                                crate::detail::device_canvas::show(
-                                    ui,
-                                    canvas_rect,
-                                    canvas,
-                                    &state,
-                                    &graph.parameters,
-                                    track,
-                                    &device.at,
-                                    actions,
-                                );
-                            },
-                        );
-                    });
-                    crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
-                    return;
-                }
-                // The canvas stretched to the strip on each axis.
-                crate::detail::device_canvas::show(
-                    ui,
-                    body,
-                    canvas,
-                    &state,
-                    &graph.parameters,
-                    track,
-                    &device.at,
-                    actions,
-                );
+                });
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
-            });
-    // A press on the panel, where nothing drawn over it (a menu) took it.
-    let layer = shown.response.layer_id;
-    ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
-        .is_some_and(|at| ui.ctx().layer_id_at(at) == Some(layer))
+                return;
+            }
+            // The canvas stretched to the strip on each axis.
+            crate::detail::device_canvas::show(ui, body, canvas, &state, &graph.parameters, track, &device.at, actions);
+            crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+        });
 }
 
 /// A graph's node list, then its canvas and parameter list side by side in `body`: a `.sd`
