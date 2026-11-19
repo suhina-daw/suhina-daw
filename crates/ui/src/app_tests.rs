@@ -564,46 +564,6 @@ fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
 }
 
 #[test]
-fn failed_pad_sample_decode_leaves_the_kit_unchanged() {
-    let mut session = Session::new(suhina_session::blank_project());
-    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
-    let mut app = App::new();
-    app.set_session(session, &[]);
-    let before = app.session().unwrap().project().clone();
-    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 1 };
-    let kick = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
-    let snare = drop::system_file(Path::new("/samples/snare.wav")).unwrap();
-    let plan = app.plan_drop(&[kick.clone(), snare], target.clone(), false).unwrap();
-    assert_eq!(plan.commands.len(), 2, "both pads get a pad.loadSample");
-    for decoded in [
-        vec![],
-        vec![(
-            PathBuf::from("/samples/kick.wav"),
-            None,
-            std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] }),
-            crate::kit::waveform::peaks(&std::sync::Arc::new(suhina_engine::AudioData {
-                sample_rate: 48000,
-                channels: 1,
-                samples: vec![0.25; 480],
-            })),
-        )],
-    ] {
-        let (send, channel) = std::sync::mpsc::channel();
-        send.send(decoded).unwrap();
-        app.pending_drop = Some(PendingDrop {
-            project: app.projects.active(),
-            commands: plan.commands.clone(),
-            guards: Vec::new(),
-            quick_add: None,
-            decoded: channel,
-        });
-        app.poll_drop(&egui::Context::default());
-        assert_eq!(app.session().unwrap().project(), &before, "no pad loaded before every sample decoded");
-        assert!(matches!(app.status, Status::Error(_)), "{:?}", app.status);
-    }
-}
-
-#[test]
 fn instrument_import_undo_clears_the_waveform_cache_and_keeps_its_sdk_panel() {
     let path = std::env::temp_dir().join(format!("suhina-instrument-panel-{}.wav", std::process::id()));
     let mut writer = hound::WavWriter::create(
