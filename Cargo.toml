@@ -32,6 +32,7 @@ suhina-mp3 = { path = "crates/mp3" }
 suhina-mac-open = { path = "crates/mac-open" }
 suhina-library = { path = "crates/library" }
 suhina-dsp = { path = "crates/dsp" }
+suhina-instrument-analysis = { path = "crates/instrument-analysis" }
 suhina-test-support = { path = "crates/test-support" }
 suhina-device-api = { path = "crates/device-api" }
 suhina-device-sdk = { path = "crates/device-sdk" }

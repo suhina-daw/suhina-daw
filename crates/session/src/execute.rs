@@ -43,9 +43,8 @@ impl Session {
         } else {
             self.selection.prune(&self.project);
         }
-        // A copied sender lets go of a destination as soon as it is gone, before a track added
-        // later can take its id.
-        self.clipboards.whole_tracks.prune(&self.project);
+        let result = self.run(id, params);
+        self.refresh_instrument_analysis();
         result
     }
 

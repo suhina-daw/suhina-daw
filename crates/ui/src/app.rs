@@ -4119,6 +4119,11 @@ impl App {
         self.arrangement.grid_in_clips = self.settings.view.grid_in_clips;
         self.arrangement.header_buttons = self.settings.view.track_buttons;
         let take_crossfade = f64::from(self.settings.view.take_crossfade_ms());
+        crate::detail::instrument_analysis::publish(
+            ui.ctx(),
+            self.projects.active(),
+            self.projects.session_mut(None).ok(),
+        );
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_take_crossfade_ms(take_crossfade);
         }

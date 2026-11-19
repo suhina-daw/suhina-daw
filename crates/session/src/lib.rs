@@ -62,6 +62,7 @@ mod freeze_lock;
 mod freeze_render;
 mod group_presets;
 mod history;
+mod instrument_analysis;
 mod lane_layout;
 mod launch;
 mod library;
@@ -126,9 +127,7 @@ pub use export::{
 };
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
-pub use freeze::FreezeState;
-pub use freeze_render::FrozenFiles;
-pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
+pub use instrument_analysis::{AnalysisPhase, AnalysisView};
 pub use library::{
     Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
     user_preset, user_presets,
@@ -158,6 +157,7 @@ pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
 pub use sample_audition::SampleReplacement;
 pub use soundmap::{scope_files, sound_map_commands};
+pub use suhina_instrument_analysis::Outcome as SampleAnalysisOutcome;
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
 pub use track_kind::takes_any_kind;
@@ -404,6 +404,7 @@ impl PreparedDawproject {
 }
 
 pub struct Session {
+    analysis: instrument_analysis::Jobs,
     project: Project,
     /// This open project's identity, counted from the process's first session: a reading that
     /// must be told apart from another tab's (`project.info`), never saved.
@@ -522,6 +523,7 @@ impl Session {
         // columns in track order, as the view and surface programs show them.
         project.order_launcher_columns();
         Self {
+            analysis: instrument_analysis::Jobs::default(),
             project,
             identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
