@@ -139,6 +139,8 @@ pub enum Widget {
     SampleWaveform,
     /// Host-backed sample input and recording controls, independent of the waveform.
     SampleRecording,
+    /// Host-owned local analysis/proposal commands; never an automatable sound parameter.
+    SampleAnalysis,
     /// Cumulative ADSR; omitting release makes a bipolar Attack/Decay envelope.
     Envelope {
         attack: String,
@@ -645,14 +647,9 @@ impl Widget {
             }
             Self::SampleWaveform
             | Self::SampleRecording
+            | Self::SampleAnalysis
             | Self::Envelope { .. }
-            | Self::OscillatorScope { .. }
-            | Self::OscillatorMixScope { .. }
-            | Self::ModulationScope { .. }
-            | Self::CyclingScope { .. }
-            | Self::FilterScope { .. }
-            | Self::EqCurve
-            | Self::CompressorDisplay => {}
+            | Self::EqCurve => {}
             // Host-rendered: the host draws them from its own state.
             Self::DeviceSwitch | Self::DeviceFiles { .. } | Self::DeviceNote => {}
             Self::Knob { label } => {
