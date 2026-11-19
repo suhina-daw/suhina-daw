@@ -51,28 +51,52 @@ fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) ->
     Ok(Some(bpm))
 }
 
-/// Decodes and validates a sample: at least two frames, 1 to 32 channels and a sample rate
-/// from 1000 to 384000 Hz. Shared by `device.loadSample` and `pad.loadSample`.
-pub(crate) fn decoded_sample(
-    session: &mut Session,
-    path: &std::path::Path,
-) -> Result<std::sync::Arc<suhina_engine::AudioData>, CommandError> {
-    let audio = session.decoded_audio(path)?;
+pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
+    let path = crate::files::absolute(std::path::Path::new(path));
+    let channel = device_channel(session, params)?;
+    let index = device_index(channel.devices.len(), params)?;
+    let sdk = channel.devices.get(index).is_some_and(|d| d.kind == DeviceKind::Sd && d.sample_file().is_some());
+    if !sdk
+        && !channel.devices.get(index).is_some_and(
+            |d| matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")),
+        )
+    {
+        return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
+    }
+    let audio = session.decoded_audio(&path)?;
     if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
         return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
     }
-    Ok(audio)
-}
-
-/// Loads `path` into a Sampler as a fresh source: the sample's file and timing parameters,
-/// with the slice map reset. The caller sets a new Sampler's root and one-shot playback.
-/// Returns the source BPM (0 when the file has no tempo).
-pub(crate) fn load_sampler_sample(
-    device: &mut Device,
-    path: &std::path::Path,
-    audio: &suhina_engine::AudioData,
-    fallback: f64,
-) -> f64 {
+    if let Some(device) = device_channel(session, params)?.devices.get_mut(index)
+        && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
+    {
+        device.set_sample_file(&path.display().to_string());
+        device.clear_sample_edits();
+        if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
+            source.value = 1.0;
+        } else {
+            device.params.push(DeviceParam::new("source", 1.0));
+        }
+        return Ok(json!({"device":index,"path":path.display().to_string(),"frames":audio.frames(),"source":"sample"}));
+    }
+    if sdk {
+        let asset =
+            suhina_device_sdk::sample_resource::SampleAsset::new(audio.clone(), audio.sample_rate, audio.channels)
+                .map_err(|e| e.to_string())?;
+        let graph = sd_graph(device_channel(session, params)?.devices.get(index).ok_or("device is missing")?)?;
+        if graph.role != suhina_device_sdk::DeviceRole::MidiEffect {
+            let mut samples = suhina_device_sdk::sample_resource::PreparedSamples::default();
+            samples.insert("sample", std::sync::Arc::new(asset)).map_err(|e| e.to_string())?;
+            suhina_device_registry::compile_graph_with_samples(&graph, 48000., &samples).map_err(|e| e.to_string())?;
+        }
+        device_channel(session, params)?
+            .devices
+            .get_mut(index)
+            .ok_or("device is missing")?
+            .set_sample_file(&path.display().to_string());
+        return Ok(json!({"device":index,"path":path.display().to_string(),"frames":audio.frames()}));
+    }
     let file = path.display().to_string();
     let bpm = source_tempo(path, audio, 0.);
     let beats = (audio.frames() as f64 / f64::from(audio.sample_rate) * if bpm > 0. { bpm } else { fallback } / 60.)
