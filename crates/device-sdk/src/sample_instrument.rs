@@ -572,13 +572,91 @@ impl Device for Sampler {
                 let _ = NoteInstanceDevice::event(self, id, event);
             }
             NoteEvent::On { key, velocity } if key <= 127 && velocity.is_finite() && velocity > 0. => {
-                self.start_note(key, velocity);
+                let p = self.values;
+                if f64::from(key) < p[31]
+                    || f64::from(key) > p[32]
+                    || f64::from(velocity) < p[33]
+                    || f64::from(velocity) > p[34]
+                {
+                    return;
+                }
+                let count = if (p[0] == 2. && p[90] != 1.) || (p[0] != 2. && p[40] > 0.) { 1 } else { p[7] as usize };
+                let slices = p[0] == 2. || p[0] == 0. && p[8] == 3.;
+                let map = self.analysis.points(&p, self.frames(), self.source_rate, self.tempo);
+                let index = usize::from(key).checked_sub(p[30] as usize);
+                let slice = if let Some(edits) = self.sample_edits.as_ref().filter(|_| p[0] == 2.) {
+                    index.and_then(|index| {
+                        let mut points = std::iter::once(p[1])
+                            .chain(self.analysis.edited_points(&p, self.frames(), self.source_rate, self.tempo, edits))
+                            .chain(std::iter::once(p[2]));
+                        let start = points.nth(index)?;
+                        Some((start, points.next()?))
+                    })
+                } else if p[60] == 3. && self.manual_slices.is_some() {
+                    index.and_then(|i| {
+                        self.manual_slices.as_ref().and_then(|points| manual_slice(points, p[1], p[2], i))
+                    })
+                } else {
+                    index.and_then(|i| map.get(i..=i + 1).map(|s| (s[0], s[1])))
+                };
+                if slices && slice.is_none_or(|s| s.1 <= s.0) {
+                    return;
+                }
+                let (slice_start, slice_end) = if slices { slice.unwrap_or((p[1], p[2])) } else { (p[1], p[2]) };
+                let (slice_start, slice_end) = if p[0] == 2. && p[90] == 2. {
+                    if p[10] > 0. { (p[1], slice_end) } else { (slice_start, p[2]) }
+                } else {
+                    (slice_start, slice_end)
+                };
+                let target_step = 2f64
+                    .powf(((if slices { 0. } else { f64::from(key) - p[30] }) + p[5] + p[6] / 100.) / 12.)
+                    * self.source_rate
+                    / self.rate;
+                let step = if p[29] > 0. {
+                    self.voices
+                        .get((self.next_voice + count - 1) % count)
+                        .filter(|v| v.active)
+                        .map_or(target_step, |v| v.step)
+                } else {
+                    target_step
+                };
+                let slot = self.voices.iter().take(count).position(|v| !v.active).unwrap_or(self.next_voice % count);
+                self.next_voice = (slot + 1) % count;
+                let frames = self.frames() as f64;
+                if let Some(v) = self.voices.get_mut(slot) {
+                    if v.active && p[47] == 0. && !slices {
+                        v.key = key;
+                        v.velocity = f64::from(velocity.clamp(0., 1.));
+                        v.deferred_release = false;
+                        return;
+                    }
+                    let fade_from = v.last;
+                    if let Some(warp) = self.warp.get_mut(slot) {
+                        warp.restart();
+                    }
+                    let fade = if v.active { 1. } else { 0. };
+                    let direction = if p[10] > 0. { -1. } else { 1. };
+                    *v = Voice {
+                        active: true,
+                        fade_from,
+                        fade,
+                        key,
+                        velocity: f64::from(velocity.clamp(0., 1.)),
+                        position: if direction > 0. { slice_start * frames } else { (slice_end * frames - 1.).max(0.) },
+                        slice_start,
+                        slice_end,
+                        direction,
+                        step,
+                        ..Voice::default()
+                    };
+                    v.envelope.start();
+                }
             }
             NoteEvent::Off { key, .. } | NoteEvent::On { key, velocity: 0. } => {
                 let slicing = self.values[0] == 2. || self.values[0] == 0. && self.values[8] == 3.;
                 if slicing && self.values[84] > 0. || !slicing && self.values[8] != 1. && self.values[8] != 3. {
                     for v in &mut self.voices {
-                        if v.key == key && v.active && v.instance.is_none() {
+                        if v.key == key && v.active {
                             if self.pedal {
                                 // A released tail keeps advancing; pedal-up must not recapture it.
                                 if !v.envelope.is_releasing() && !v.envelope.is_done() {
