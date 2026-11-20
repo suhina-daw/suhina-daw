@@ -326,10 +326,8 @@ pub(super) fn group_panel(
             ui,
             track,
             &device.at,
-            // A drum kit has its 128 pads; branch.add would only refuse. Ungroup is already
-            // disabled for more than one branch.
-            (!group.drum_kit).then_some(group.branches.len()),
-            device.is_builtin || group.drum_kit,
+            Some(group.branches.len()),
+            device.is_builtin,
             false,
             &device.name,
             None,

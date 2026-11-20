@@ -72,15 +72,17 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             PathKind::WriteFile | PathKind::WriteFolder => {}
         }
     }
-    // A drum kit preset carries the files its pads read; they are not command parameters, so
-    // the path loop above cannot see them. Check every one that exists against the same root.
     if matches!(id, "device.add" | "track.add")
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
-        for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
-            if file.exists() {
-                workspace.readable(&file.display().to_string())?;
+        match suhina_session::instrument_preset_reference(Path::new(preset))? {
+            Some(suhina_session::InstrumentPresetReference::Library) => {
+                return Err("an agent cannot load a library-referenced Instrument source through a preset; use a collected preset inside the read root".into());
             }
+            Some(suhina_session::InstrumentPresetReference::Collected(source)) => {
+                workspace.readable(source.to_str().ok_or("the collected source path is not Unicode")?)?;
+            }
+            None => {}
         }
     }
     Ok(params)
