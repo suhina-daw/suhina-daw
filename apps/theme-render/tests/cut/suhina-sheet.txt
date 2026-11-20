@@ -2,8 +2,8 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-sheet devices: clipped "-60"
-suhina-sheet devices: clipped "0.00 ms"
-suhina-sheet detail-beside: clipped "3.0 : 1   knee 6.0 dB"
+suhina-sheet devices: clipped "4"
+suhina-sheet expanded-instrument-sample: clipped "50%"
 suhina-sheet devices: clipped "Analog Clip"
 suhina-sheet devices: clipped "Delay"
 suhina-sheet expanded-subtractive: clipped "Filter Freq Mod 1"

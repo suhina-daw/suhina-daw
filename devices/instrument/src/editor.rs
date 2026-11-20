@@ -115,53 +115,10 @@ pub(super) fn canvas() -> DeviceUi {
         [646.0, 170.0, 150.0, 140.0],
         "Excitation position along the resonant body; affects the next strike",
     );
-    ui.only_revision(1);
-    ui.dial(
-        "strike",
-        "Strike colour",
-        [646.0, 170.0, 150.0, 140.0],
-        "Creative excitation weighting of accepted modes, not a measured impact position; next strike only",
-    );
-    ui.only_revision(2);
-    ui.dial(
-        "strike",
-        "Strike colour",
-        [646.0, 170.0, 150.0, 140.0],
-        "Creative excitation weighting of fitted modes, not a measured impact position; next strike only",
-    );
-    ui.only_revision(4);
-    // Fitted models: several recordings, the hammer and the pedals.
-    ui.group("FITTED MODEL", [24.0, 334.0, 832.0, 112.0]);
-    ui.only_revision(4);
-    for (i, (id, name, hint)) in [
-        ("morph", "Source morph", "Weight between the model's sources (instruments); 50 % weighs every source equally"),
-        (
-            "velocity_brightness",
-            "Velocity to brightness",
-            "How much a harder or softer strike than the recording brightens or darkens it and changes its knock",
-        ),
-        ("damper_noise", "Damper noise", "The short noise of a damper landing on note-off"),
-        ("pedal_resonance", "Pedal resonance", "Undamped strings ringing along while the sustain pedal is down"),
-        (
-            "model_tune",
-            "Model tune",
-            "Moves the model's pitch in semitones, for a model fitted at the wrong root or a few cents off",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        ui.dial(id, name, [54.0 + i as f32 * 160.0, 350.0, 110.0, 92.0], hint);
-        ui.only_revision(4);
-    }
-    ui.label("Modes per voice", [40.0, 456.0, 196.0, 20.0]);
-    ui.menu(
-        "quality",
-        "Modes per voice",
-        [240.0, 452.0, 132.0, 30.0],
-        "8 or 16 resonances per modal voice; fitted models: 64 or 128 sines",
-    );
-    ui.label("Modal and Hybrid sources · up to 16 modal voices", [400.0, 456.0, 440.0, 20.0]);
+    ui.label("Modes per voice", [40.0, 416.0, 196.0, 20.0]);
+    ui.caption_of("quality");
+    ui.menu("quality", "Modes per voice", [240.0, 412.0, 132.0, 30.0], "8 or 16 resonances per modal voice");
+    ui.label("Modal and Hybrid sources · up to 16 modal voices", [400.0, 416.0, 440.0, 20.0]);
     ui.label(
         "An experimental resonator or a model fitted from recordings, not a calibrated instrument. Changes shape the next strike.",
         [24.0, 490.0, 832.0, 24.0],
@@ -171,6 +128,7 @@ pub(super) fn canvas() -> DeviceUi {
     ui.waveform([24.0, 144.0, 832.0, 140.0]);
     ui.number("root", "Root key", 24.0, 304.0, 130.0);
     ui.label("Playback", [182.0, 304.0, 148.0, 18.0]);
+    ui.caption_of("playback");
     ui.menu(
         "playback",
         "Sample playback",

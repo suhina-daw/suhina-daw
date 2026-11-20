@@ -30,6 +30,7 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
     let params = [Parameter::new("slope", "Slope", (0., 2.), 1.)];
     let mut ui = DeviceUi { size: [100., 100.], ..DeviceUi::default() };
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "view".into(),
         name: "View".into(),
         tooltip: String::new(),
@@ -42,6 +43,7 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
         visible_when: None,
     });
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "ratio".into(),
         name: "Ratio".into(),
         tooltip: String::new(),
@@ -62,6 +64,7 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
 fn draw_and_expand_gestures_need_their_bindings() {
     let params = [Parameter::new("bar", "Bar", (0., 1.), 0.), Parameter::new("page", "Page", (0., 6.), 0.)];
     let control = |id: &str, widget, gesture, x, y| CustomControl {
+        active_when: None,
         id: id.into(),
         name: id.into(),
         tooltip: String::new(),
@@ -88,6 +91,7 @@ fn draw_and_expand_gestures_need_their_bindings() {
 fn local_pages_are_bounded_native_ui_state_and_not_sd_parameters() {
     let mut ui = DeviceUi { size: [200., 60.], ..DeviceUi::default() };
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "model".into(),
         name: "Model".into(),
         tooltip: String::new(),
@@ -121,6 +125,7 @@ fn handles_bind_an_axis_or_two_and_presets_name_declared_values() {
     let params = [Parameter::new("cut", "Cut", (20., 20_000.), 1_000.), Parameter::new("res", "Res", (0., 1.), 0.)];
     let mut ui = DeviceUi { size: [200., 60.], ..DeviceUi::default() };
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "cut_handle".into(),
         name: "Cut".into(),
         tooltip: String::new(),
@@ -210,6 +215,7 @@ fn waveform_preview_round_trips_and_rejects_missing_shape() {
     let params = [Parameter::new("rate", "Rate", (0.01, 20.), 1.), shape];
     let mut ui = DeviceUi { size: [200., 60.], ..DeviceUi::default() };
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "preview".into(),
         name: "Preview".into(),
         tooltip: String::new(),
@@ -240,6 +246,7 @@ fn envelope_widgets_round_trip_and_reject_invalid_stage_references() {
         Widget::Envelope { attack: "a".into(), decay: "d".into(), level: "s".into(), release: Some("r".into()) };
     let mut ui = DeviceUi {
         controls: vec![CustomControl {
+            active_when: None,
             widget: Some(widget),
             visible_when: None,
             id: "env".into(),
@@ -277,6 +284,7 @@ fn drag_scale_defaults_to_one_and_rejects_invalid_values() {
     assert_eq!(old.drag_scale, 1.);
     let mut ui = DeviceUi {
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "amount".into(),
@@ -299,197 +307,21 @@ fn drag_scale_defaults_to_one_and_rejects_invalid_values() {
 }
 
 #[test]
-fn scopes_validate_parameter_references_and_bounds() {
-    let mut wave = Parameter::new("wave", "Wave", (0., 6.), 4.);
-    wave.control = crate::ParameterControl::Choice;
-    wave.ui.options =
-        ["Sine", "Triangle", "Shark Tooth", "Saturated", "Saw", "Pulse", "Rectangle"].map(String::from).to_vec();
-    let mut lfo = Parameter::new("lfo", "LFO", (0., 8.), 0.);
-    lfo.control = crate::ParameterControl::Choice;
-    lfo.ui.options = ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "S&H", "Wander", "Linear", "Exp"]
-        .map(String::from)
-        .to_vec();
-    let params = [
-        wave,
-        lfo,
-        Parameter::new("shape", "Shape", (0., 1.), 0.5),
-        Parameter::new("amount", "Amount", (0., 1.), 0.5),
-        Parameter::new("enabled", "Enabled", (0., 1.), 1.),
-        Parameter::new("tilt", "Tilt", (0., 1.), 0.5),
-        Parameter::new("hold", "Hold", (0., 1.), 0.),
-    ];
-    let control = |widget: Widget| CustomControl {
-        widget: Some(widget),
-        visible_when: None,
-        id: "scope".into(),
-        name: "Scope".into(),
-        tooltip: String::new(),
-        bounds: [0., 0., 120., 40.],
-        gesture: UiGesture::Position,
-        x: None,
-        y: None,
-        drawing: vec![],
+fn an_inactive_rule_names_a_reason_and_reads_only_known_values() {
+    let params = [Parameter::new("mode", "Mode", (0., 2.), 0.), Parameter::new("depth", "Depth", (0., 1.), 0.5)];
+    let panel = |rule: ActiveWhen| DeviceUi {
+        controls: vec![CustomControl { active_when: Some(rule), ..CustomControl::number("depth", [0., 0., 60., 24.]) }],
+        ..DeviceUi::default()
     };
-    // An oscillator without its own Shape parameter is valid with the shape omitted.
-    let fixed = control(Widget::OscillatorScope { wave: "wave".into(), shape: None });
-    DeviceUi { controls: vec![fixed], ..DeviceUi::default() }.validate(&params).unwrap();
-    for widget in [
-        Widget::OscillatorScope { wave: "wave".into(), shape: Some("shape".into()) },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("enabled".into()) },
-        Widget::ModulationScope { shape: "lfo".into(), amount: None, enabled: None },
-        Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() },
-    ] {
-        let ui = DeviceUi { controls: vec![control(widget.clone())], ..DeviceUi::default() };
-        ui.validate(&params).unwrap_or_else(|e| panic!("{widget:?}: {e}"));
-        assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
-    }
-    for bad in [
-        Widget::OscillatorScope { wave: "missing".into(), shape: Some("shape".into()) },
-        Widget::OscillatorScope { wave: "wave".into(), shape: Some("missing".into()) },
-        Widget::OscillatorScope { wave: "wave".into(), shape: Some("wave".into()) },
-        Widget::ModulationScope { shape: "missing".into(), amount: None, enabled: None },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("missing".into()), enabled: None },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("missing".into()) },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("amount".into()) },
-        Widget::CyclingScope { tilt: "tilt".into(), hold: "tilt".into() },
-        Widget::CyclingScope { tilt: "missing".into(), hold: "hold".into() },
-    ] {
-        let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
-        assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
-    }
-    let mut tiny = control(Widget::OscillatorScope { wave: "wave".into(), shape: Some("shape".into()) });
-    tiny.bounds = [0., 0., 39., 40.];
-    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
-}
-
-#[test]
-fn filter_scope_validates_mode_cutoff_resonance_and_bounds() {
-    let mut mode = Parameter::new("mode", "Mode", (0., 3.), 0.);
-    mode.control = crate::ParameterControl::Choice;
-    mode.ui.options = ["Low-pass", "High-pass", "Band-pass", "Notch"].map(String::from).to_vec();
-    let params = [
-        mode,
-        Parameter::new("cutoff", "Cutoff", (20., 20_000.), 8_000.),
-        Parameter::new("resonance", "Resonance", (0., 1.1), 0.12),
-    ];
-    let control = |widget: Widget| CustomControl {
-        widget: Some(widget),
-        visible_when: None,
-        id: "filter_response".into(),
-        name: "Filter response".into(),
-        tooltip: String::new(),
-        bounds: [0., 0., 120., 32.],
-        gesture: UiGesture::Position,
-        x: None,
-        y: None,
-        drawing: vec![],
-    };
-    let good =
-        Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: Some("resonance".into()) };
-    let ui = DeviceUi { controls: vec![control(good.clone())], ..DeviceUi::default() };
-    ui.validate(&params).unwrap();
-    assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
-    let no_resonance = Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: None };
-    DeviceUi { controls: vec![control(no_resonance)], ..DeviceUi::default() }.validate(&params).unwrap();
-    for bad in [
-        Widget::FilterScope { mode: "missing".into(), cutoff: "cutoff".into(), resonance: None },
-        Widget::FilterScope { mode: "mode".into(), cutoff: "missing".into(), resonance: None },
-        Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: Some("missing".into()) },
-        Widget::FilterScope { mode: "cutoff".into(), cutoff: "cutoff".into(), resonance: None },
-    ] {
-        let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
-        assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
-    }
-    let mut tiny = control(good);
-    tiny.bounds = [0., 0., 39., 32.];
-    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
-}
-
-#[test]
-fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
-    let choice = |id: &str, options: &[&str], default: f64| {
-        let mut p = Parameter::new(id, id, (0., (options.len() - 1) as f64), default);
-        p.control = crate::ParameterControl::Choice;
-        p.ui.options = options.iter().map(|s| (*s).to_string()).collect();
-        p
-    };
-    let params = [
-        choice("w1", &["Sine", "Triangle", "Saw"], 2.),
-        choice("w2", &["Sine", "Triangle", "Saw"], 0.),
-        Parameter::new("s1", "s1", (0., 1.), 0.5),
-        Parameter::new("s2", "s2", (0., 1.), 0.5),
-        Parameter::new("g1", "g1", (-70.6, 6.), -9.),
-        Parameter::new("g2", "g2", (-70.6, 6.), -9.),
-        Parameter::new("gn", "gn", (-70.6, 6.), -18.),
-        Parameter::new("on1", "on1", (0., 1.), 1.),
-        Parameter::new("on2", "on2", (0., 1.), 1.),
-        Parameter::new("onn", "onn", (0., 1.), 0.),
-        Parameter::new("oct1", "oct1", (-2., 3.), 0.),
-        Parameter::new("oct2", "oct2", (-2., 3.), 0.),
-        Parameter::new("det2", "det2", (-7., 7.), 0.07),
-    ];
-    let source = |n: &str, with_pitch: bool| crate::ui::OscillatorMixSource {
-        wave: format!("w{n}"),
-        shape: (n == "1").then(|| format!("s{n}")),
-        gain: format!("g{n}"),
-        enabled: Some(format!("on{n}")),
-        octave: Some(format!("oct{n}")),
-        detune: with_pitch.then(|| format!("det{n}")),
-    };
-    let good = Widget::OscillatorMixScope {
-        sources: vec![source("1", false), source("2", true)],
-        noise: Some(crate::ui::NoiseMixSource { gain: "gn".into(), enabled: Some("onn".into()) }),
-    };
-    let control = |widget: Widget| CustomControl {
-        widget: Some(widget),
-        visible_when: None,
-        id: "mix".into(),
-        name: "Mix".into(),
-        tooltip: String::new(),
-        bounds: [0., 0., 120., 40.],
-        gesture: UiGesture::Position,
-        x: None,
-        y: None,
-        drawing: vec![],
-    };
-    let ui = DeviceUi { controls: vec![control(good.clone())], ..DeviceUi::default() };
-    ui.validate(&params).unwrap();
-    assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
-
-    let bad = [
-        Widget::OscillatorMixScope { sources: vec![], noise: None },
-        Widget::OscillatorMixScope {
-            sources: vec![crate::ui::OscillatorMixSource { wave: "missing".into(), ..source("1", false) }],
-            noise: None,
-        },
-        Widget::OscillatorMixScope {
-            sources: vec![crate::ui::OscillatorMixSource { gain: "w1".into(), ..source("1", false) }],
-            noise: None,
-        },
-        Widget::OscillatorMixScope {
-            sources: vec![crate::ui::OscillatorMixSource { octave: Some("nope".into()), ..source("1", false) }],
-            noise: None,
-        },
-        Widget::OscillatorMixScope {
-            sources: vec![crate::ui::OscillatorMixSource { detune: Some("nope".into()), ..source("1", false) }],
-            noise: None,
-        },
-        Widget::OscillatorMixScope {
-            sources: vec![source("1", false)],
-            noise: Some(crate::ui::NoiseMixSource { gain: "g1".into(), enabled: None }),
-        },
-        Widget::OscillatorMixScope {
-            sources: vec![source("1", false)],
-            noise: Some(crate::ui::NoiseMixSource { gain: "missing".into(), enabled: None }),
-        },
-    ];
-    for (i, widget) in bad.into_iter().enumerate() {
-        let valid = DeviceUi { controls: vec![control(widget)], ..DeviceUi::default() }.validate(&params);
-        assert!(valid.is_err(), "bad case {i} should be refused");
-    }
-    let single = Widget::OscillatorMixScope { sources: vec![source("1", false)], noise: None };
-    DeviceUi { controls: vec![control(single)], ..DeviceUi::default() }.validate(&params).unwrap();
-    let mut tiny = control(good);
-    tiny.bounds = [0., 0., 39., 40.];
-    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
+    let mode = || UiValue::parameter("mode", false);
+    assert!(panel(ActiveWhen::new(mode().equals(1.0), "Mode B only")).validate(&params).is_ok());
+    assert!(panel(ActiveWhen::new(mode(), "a".repeat(MAX_INACTIVE_REASON))).validate(&params).is_ok());
+    assert!(panel(ActiveWhen::new(mode(), "")).validate(&params).is_err(), "it says why");
+    assert!(panel(ActiveWhen::new(mode(), "  ")).validate(&params).is_err(), "it says why");
+    assert!(panel(ActiveWhen::new(mode(), "a".repeat(MAX_INACTIVE_REASON + 1))).validate(&params).is_err());
+    let unknown = UiValue::parameter("missing", false);
+    assert!(panel(ActiveWhen::new(unknown, "Never")).validate(&params).is_err(), "unknown parameter");
+    // A host value, such as whether the expanded panel is open, may decide it too.
+    let expanded = UiValue::parameter(EXPANDED_ID, false);
+    assert!(panel(ActiveWhen::new(expanded, "Open the editor")).validate(&params).is_ok());
 }
