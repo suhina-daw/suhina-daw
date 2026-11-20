@@ -197,10 +197,15 @@ fn onsets_swell_in_and_the_measured_release_falls_and_ends() {
     let peak = |range: std::ops::Range<usize>| output[range].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
     assert!(peak(0..4500) < 1e-3, "silent before the onset");
     // 90 % at onset + rise (0.3 s), within the control ramp.
-    let at_rise = peak(14200..14600);
-    assert!((at_rise / 0.5 - 0.9).abs() < 0.03, "{at_rise}");
-    assert!((peak(40000..48000) / 0.5 - 1.0).abs() < 0.02);
-    assert!(performer.release(1.0));
+    // The sine itself decays with its 60 s T60: 10^(-3 t / 60) of 0.5 at time t.
+    let level = |t: f64| 0.5 * 10.0_f64.powf(-3.0 * t / 60.0);
+    let at_rise = f64::from(peak(14200..14600));
+    assert!((at_rise / level(0.3) - 0.9).abs() < 0.05, "{at_rise}");
+    let late = f64::from(peak(40000..48000));
+    assert!((late / level(0.85) - 1.0).abs() < 0.05, "{late}");
+    // The measured release at the Release control's default, and twice it.
+    assert!((performer.release(0.25) - 0.5).abs() < 1e-9);
+    assert!(performer.sounding());
     let mut fallen = 0;
     while !performer.finished() && fallen < 48000 {
         performer.next(&mut bank);
