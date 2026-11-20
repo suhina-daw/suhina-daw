@@ -128,22 +128,24 @@ pub(super) fn canvas() -> DeviceUi {
     ui.menu("quality", "Modes per voice", [240.0, 412.0, 132.0, 30.0], "8 or 16 resonances per modal voice");
     ui.label("Modal and Hybrid sources · up to 16 modal voices", [400.0, 416.0, 440.0, 20.0]);
     ui.only_revision(2);
-    // Bar bodies and their mallet (revision 3); an accepted profile ignores them.
-    ui.label("Body", [400.0, 394.0, 150.0, 18.0]);
-    ui.except_revision(2, 1);
-    ui.menu("body", "Body", [400.0, 416.0, 150.0, 28.0], "Struck, or an experimental Marimba or Vibraphone bar");
-    ui.except_revision(2, 1);
-    ui.label("Mallet model", [566.0, 394.0, 120.0, 18.0]);
-    ui.except_revision(2, 1);
+    // Bar bodies and their mallet (revision 3, and 1 read as 3); a profile or fitted set ignores them.
+    ui.label("Body", [392.0, 394.0, 120.0, 18.0]);
+    ui.only_revisions(STRUCK_OR_BARS, 1);
+    ui.menu("body", "Body", [392.0, 416.0, 120.0, 28.0], "Struck, or an experimental Marimba or Vibraphone bar");
+    ui.only_revisions(STRUCK_OR_BARS, 1);
+    ui.label("Mallet", [520.0, 394.0, 104.0, 18.0]);
+    ui.only_revisions(STRUCK_OR_BARS, 1);
     ui.menu(
         "mallet_model",
         "Mallet model",
-        [566.0, 416.0, 120.0, 28.0],
+        [520.0, 416.0, 104.0, 28.0],
         "Bars: Contact simulates the mallet against the moving bar; Pulse adds a fixed force pulse",
     );
-    ui.except_revision(2, 1);
-    ui.number("mallet_hardness", "Mallet hardness", 702.0, 394.0, 140.0);
-    ui.except_revision(2, 2);
+    ui.only_revisions(STRUCK_OR_BARS, 1);
+    ui.number("mallet_hardness", "Hardness", 632.0, 394.0, 104.0);
+    ui.only_revisions(STRUCK_OR_BARS, 2);
+    ui.number("resonator", "Resonator", 744.0, 394.0, 104.0);
+    ui.only_revisions(STRUCK_OR_BARS, 2);
     ui.label(
         "An experimental resonator or a model fitted from recordings, not a calibrated instrument. Changes shape the next strike.",
         [24.0, 490.0, 832.0, 24.0],
