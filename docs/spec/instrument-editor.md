@@ -22,8 +22,8 @@ slice #1597 of #1579, designed from the maintainer's requested interactions and 
 The lower device area presents Source, a local sample waveform/drop target, Body decay,
 Brightness, Release, Hybrid sample blend and Gain. A visible Open editor button and the
 standard device-header expand button open the same expanded editor. The current model is
-identified as experimental struck modal revision 1 or modal profile revision 2, separately from
-its sound controls. The revision label names the stored request, not calibration acceptance.
+identified as experimental struck modal revision 1, modal profile revision 2 or struck and bar
+bodies revision 3, separately from its sound controls. The revision label names the stored request, not calibration acceptance.
 The panel fits the standard 168-point body height and uses less width than the initial
 900-point panel. Narrow device areas scroll instead of shrinking controls below readable sizes.
 
@@ -43,12 +43,11 @@ identifies Instrument and its experimental model, with Source always available. 
   describe the actual struck-modal model, and apply to the next strike. Revision 2 labels the
   excitation control Strike colour: a creative weighting of accepted modes, not a measured
   physical impact position. Profile adoption resets the four model controls and enables all
-  profile modes; the underlying stable parameter IDs remain the same. Revision 4 (fitted models)
-  adds a Fitted model group: Source morph, Velocity to brightness, Damper noise, Pedal
-  resonance and Model tune (semitones, for a model fitted at the wrong root or slightly off
-  pitch; the Sample layer is tuned with Root).
-- **Sample:** local waveform/drop target, Root (shown as a note name, 60 is C3), Playback, source Start/End, loop Start/End,
-  Attack, Decay and Sustain. A source imported here uses `device.loadSample`, including the same
+  profile modes; the underlying stable parameter IDs remain the same. Outside revision 2 the
+  page also shows Body, Mallet model and Mallet hardness, the [bar bodies'](instrument.md#bar-bodies-revision-3)
+  controls; revision 2 hides them, since an accepted profile ignores them.
+- **Sample:** local waveform/drop target, Root, Playback, source Start/End, loop Start/End,
+  Attack and Sustain. A source imported here uses `device.loadSample`, including the same
   Source automation override and one-step undo as the compact panel.
 
 In both presentations a control that cannot change the sound in the current Source is drawn

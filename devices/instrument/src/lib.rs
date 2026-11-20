@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Public native Instrument runtime, shared by stock and export adapters. The struck-modal
-//! model is experimental revision 1; accepted modal profiles use revision 2; fitted model sets
-//! (recordings fused in parameter space, with attacks) use revision 4. Sample playback uses the
-//! existing SDK runtime.
+//! model is experimental revision 1; accepted modal profiles use revision 2; revision 3 keeps
+//! revision 1's struck body and adds two struck-bar bodies. Sample playback uses the existing
+//! SDK runtime.
 
 use std::sync::Arc;
 use suhina_device_api::{
@@ -16,7 +16,7 @@ use suhina_device_sdk::sample_instrument::{self, Sampler};
 use suhina_dsp::continuation::Continuation;
 use suhina_dsp::{
     Smoother,
-    envelope::{LinearEnvelope, LinearEnvelopeSettings},
+    bar::{Excitation, StruckBar},
     modal::{
         ModalBank, Mode,
         glide::{Glide, MAX_GLIDE_CENTS},
@@ -29,11 +29,17 @@ use suhina_dsp::{
     },
 };
 
-pub mod active;
+pub mod bars;
 pub mod panel;
 
-/// Model revision retained in project parameter state. Unknown revisions never run revision 1.
-pub const MODEL_REVISION: u16 = 1;
+use bars::Profile;
+
+/// Model revision a new Instrument stores in project parameter state. Revision 1 is read as
+/// revision 3, whose Struck body is revision 1's renderer; revision 2 renders an accepted
+/// profile and ignores Body; unknown revisions stay silent.
+pub const MODEL_REVISION: u16 = 3;
+/// The original struck-modal revision, still accepted and read as [`MODEL_REVISION`].
+pub const ORIGINAL_MODEL_REVISION: u16 = 1;
 pub const MAX_VOICES: usize = 16;
 pub const MAX_MODES: usize = 16;
 
@@ -60,24 +66,10 @@ pub mod param {
     pub const SUSTAIN: usize = 19;
     pub const VELOCITY_LOW: usize = 20;
     pub const VELOCITY_HIGH: usize = 21;
-    /// Amplitude envelope decay, shared by the Sample layer and fitted models.
-    pub const ENVELOPE_DECAY: usize = 22;
-    pub const MORPH: usize = 23;
-    pub const VELOCITY_BRIGHTNESS: usize = 24;
-    pub const DAMPER_NOISE: usize = 25;
-    pub const PEDAL_RESONANCE: usize = 26;
-    pub const SOFT_PEDAL: usize = 27;
-    pub const MODEL_TUNE: usize = 28;
-    /// Legato notes glide from the held note's pitch, over Glide time.
-    pub const GLIDE: usize = 29;
-    pub const GLIDE_TIME: usize = 30;
-    /// Continue playback: the side's scale, the vibrato's depth (a factor) and rate (Hz, 0 for
-    /// the recorded), and the morph toward the second continuation.
-    pub const WIDTH: usize = 31;
-    pub const VIBRATO_DEPTH: usize = 32;
-    pub const VIBRATO_RATE: usize = 33;
-    pub const CONTINUATION_MORPH: usize = 34;
-    pub const COUNT: usize = 35;
+    pub const BODY: usize = 22;
+    pub const HARDNESS: usize = 23;
+    pub const MALLET_MODEL: usize = 24;
+    pub const COUNT: usize = 25;
 }
 
 const fn control(id: &'static str, name: &'static str, range: (f64, f64), default: f64, unit: Unit) -> ParamInfo {
@@ -107,46 +99,55 @@ pub static PARAMS: [ParamInfo; param::COUNT] = [
     control("sustain", "Sustain", (0.0, 1.0), 1.0, Unit::Percent),
     control("velocity_low", "Lowest velocity", (0.0, 1.0), 0.0, Unit::Percent),
     control("velocity_high", "Highest velocity", (0.0, 1.0), 1.0, Unit::Percent),
-    control("decay", "Decay", (0.0, 10.0), 0.2, Unit::Seconds),
-    control("morph", "Source morph", (0.0, 1.0), 0.5, Unit::Percent),
-    control("velocity_brightness", "Velocity to brightness", (0.0, 1.0), 0.35, Unit::Percent),
-    control("damper_noise", "Damper noise", (0.0, 1.0), 0.2, Unit::Percent),
-    control("pedal_resonance", "Pedal resonance", (0.0, 1.0), 0.3, Unit::Percent),
-    ParamInfo::toggle("soft_pedal", "Soft pedal", false),
-    control("model_tune", "Model tune", (-24.0, 24.0), 0.0, Unit::Semitones),
-    ParamInfo::toggle("glide", "Legato glide", false),
-    control("glide_time", "Glide time", (0.01, 2.0), 0.15, Unit::Seconds),
-    control("width", "Width", (0.0, 2.0), 1.0, Unit::Percent),
-    control("vibrato_depth", "Vibrato depth", (0.0, 4.0), 1.0, Unit::None),
-    control("vibrato_rate", "Vibrato rate", (0.0, 10.0), 0.0, Unit::Hertz),
-    control("continuation_morph", "Hold morph", (0.0, 1.0), 0.0, Unit::Percent),
+    ParamInfo::choice("body", "Body", &["Struck", "Marimba bar", "Vibraphone bar"], 0),
+    control("mallet_hardness", "Mallet hardness", (0.0, 1.0), 0.5, Unit::Percent),
+    ParamInfo::choice("mallet_model", "Mallet model", &["Contact", "Pulse"], 0),
 ];
 
 pub static INFO: DeviceInfo = DeviceInfo::new("instrument", "Instrument (experimental)", Role::Instrument, &PARAMS);
 
+/// What a voice sounds: revision 1's struck bank, or a struck bar.
+#[derive(Clone, Copy)]
+enum Body {
+    Struck(ModalBank<MAX_MODES>),
+    Bar(StruckBar<MAX_MODES>),
+}
+
+impl Body {
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Struck(bank) => bank.is_active(),
+            Self::Bar(bar) => bar.is_active(),
+        }
+    }
+
+    fn next_sample(&mut self) -> f32 {
+        match self {
+            Self::Struck(bank) => bank.next_sample(),
+            Self::Bar(bar) => bar.next_sample(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Struck(bank) => bank.reset(),
+            Self::Bar(bar) => bar.reset(),
+        }
+    }
+
+    fn transpose(&mut self, sample_rate: f64, semitones: f64) {
+        match self {
+            Self::Struck(bank) => bank.transpose(sample_rate, semitones),
+            Self::Bar(bar) => bar.transpose(semitones),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Voice {
-    bank: ModalBank<MAX_MODES>,
-    /// Revision 4: fused fitted sines with their phases.
-    fitted: ModalBank<MAX_VOICE_SINES>,
-    /// Revision 4: (recording, read position, step) of the attack still playing.
-    attack: Option<(usize, f64, f64)>,
-    attack_gain: f32,
-    /// Revision 4: the held layer (vibrato, per-partial onsets, noise) playing on `fitted`.
-    layer: Performer,
-    /// Revision 4: the recording's decaying noise tail, fitted channel and other channel.
-    tail: TailPlayer,
-    /// Revision 4: the recording's glide into the note, the samples since the note-on, and the
-    /// glide's current offset in semitones and as a frequency ratio (for the attack's reading).
-    glide: Glide,
-    glide_at: u32,
-    glide_semitones: f64,
-    glide_ratio: f64,
-    /// Revision 4: the amplitude envelope's attack, decay and sustain; its release is the damper.
-    envelope: LinearEnvelope,
-    fitted_voice: bool,
-    damped: bool,
-    damper: Option<Damper>,
+    body: Body,
+    /// The bar profile this voice sounds; `None` for Struck.
+    profile: Option<Profile>,
     key: u8,
     held: bool,
     serial: u64,
@@ -163,20 +164,8 @@ struct Voice {
 impl Default for Voice {
     fn default() -> Self {
         Self {
-            bank: ModalBank::default(),
-            fitted: ModalBank::default(),
-            attack: None,
-            attack_gain: 1.0,
-            layer: Performer::default(),
-            tail: TailPlayer::default(),
-            glide: Glide::NONE,
-            glide_at: 0,
-            glide_semitones: 0.0,
-            glide_ratio: 1.0,
-            envelope: LinearEnvelope::default(),
-            fitted_voice: false,
-            damped: false,
-            damper: None,
+            body: Body::Struck(ModalBank::default()),
+            profile: None,
             key: 0,
             held: false,
             serial: 0,
@@ -398,7 +387,7 @@ impl Instrument {
             return false;
         }
         match self.params.get(param::REVISION) as u16 {
-            MODEL_REVISION => self.profile.is_none() && self.set.is_none(),
+            ORIGINAL_MODEL_REVISION | MODEL_REVISION => self.profile.is_none(),
             PROFILE_MODEL_REVISION => self.profile.is_some(),
             SET_MODEL_REVISION => self.set.is_some(),
             _ => false,
@@ -418,32 +407,16 @@ impl Instrument {
         self.profile.as_ref()
     }
 
-    /// Adopt a fitted model set off the audio thread (revision 4); any profile is cleared.
-    pub fn set_model_set(&mut self, set: ModelSet) {
-        self.set = Some(Arc::new(set));
-        self.profile = None;
-        self.invalid_profile = false;
-        let _ = self.params.set(param::REVISION, f64::from(SET_MODEL_REVISION));
-        self.reset();
-    }
-
-    pub fn model_set(&self) -> Option<&ModelSet> {
-        self.set.as_deref()
-    }
-
-    fn release(&mut self, key: Option<u8>) {
-        let frames = Smoother::ramp_frames(self.params.get(param::RELEASE), self.sample_rate);
-        let (release, noise) = (self.params.get(param::RELEASE), self.params.get(param::DAMPER_NOISE));
+    /// Release `key` (or every key): a struck voice fades over Release; a bar that damps on
+    /// release, or every bar when `all`, is damped to Release.
+    fn release(&mut self, key: Option<u8>, all: bool) {
+        let release = self.params.get(param::RELEASE);
+        let frames = Smoother::ramp_frames(release, self.sample_rate);
         for voice in &mut self.voices {
             if key.is_none_or(|key| key == voice.key) {
                 voice.held = false;
                 if !self.pedal {
-                    if voice.fitted_voice {
-                        voice.damp(self.sample_rate, release, noise);
-                    } else {
-                        voice.gate.set_ramp(frames);
-                        voice.gate.set_target(0.0);
-                    }
+                    voice.damp(frames, release, all);
                 }
             }
         }
@@ -453,25 +426,61 @@ impl Instrument {
         if !self.model_supported() {
             return;
         }
-        // Revision 4: the set fuses its recordings for this key and velocity.
-        let fitted = if let Some(set) = self.set.as_deref() {
-            let controls = Controls {
-                decay: self.params.get(param::DECAY),
-                brightness: self.params.get(param::BRIGHTNESS),
-                structure: self.params.get(param::STRUCTURE),
-                strike: self.params.get(param::STRIKE),
-                sines: if self.params.get(param::QUALITY) < 0.5 { MAX_VOICE_SINES / 2 } else { MAX_VOICE_SINES },
-                morph: self.params.get(param::MORPH),
-                velocity_brightness: self.params.get(param::VELOCITY_BRIGHTNESS),
-                pedal_resonance: if self.pedal { self.params.get(param::PEDAL_RESONANCE) } else { 0.0 },
-                // Controller 67 or the switch: either holds the soft pedal down.
-                soft: self.soft_pedal || self.params.get(param::SOFT_PEDAL) >= 0.5,
-            };
-            set.voice(key, velocity, &controls, self.sample_rate, &mut self.set_voice);
-            true
-        } else {
-            false
+        // An accepted profile (revision 2) is rendered whatever Body says.
+        match Profile::from_body(self.params.get(param::BODY)).filter(|_| self.profile.is_none()) {
+            Some(profile) => self.strike_bar(profile, key, velocity),
+            None => self.strike_struck(key, velocity),
+        }
+    }
+
+    /// One body per bar: a ringing bar of this key and profile is struck again.
+    fn strike_bar(&mut self, profile: Profile, key: u8, velocity: f32) {
+        let count = if self.params.get(param::QUALITY) < 0.5 { 8 } else { MAX_MODES };
+        let modes: [_; MAX_MODES] = profile.modes(
+            key,
+            count,
+            self.params.get(param::DECAY),
+            self.params.get(param::BRIGHTNESS),
+            self.params.get(param::STRIKE),
+        );
+        let excitation =
+            if self.params.get(param::MALLET_MODEL) < 0.5 { Excitation::Contact } else { Excitation::Pulse };
+        let mallet = bars::mallet(self.params.get(param::HARDNESS));
+        let same = self
+            .voices
+            .iter()
+            .position(|voice| voice.key == key && voice.profile == Some(profile) && voice.body.is_active());
+        let slot = same.or_else(|| self.free_or_oldest());
+        self.serial = self.serial.saturating_add(1);
+        let Some(voice) = slot.and_then(|index| self.voices.get_mut(index)) else {
+            return;
         };
+        if same.is_none() {
+            voice.start_steal_fade(self.sample_rate);
+            voice.body = Body::Bar(StruckBar::default());
+        }
+        if let Body::Bar(bar) = &mut voice.body {
+            bar.set_modes(self.sample_rate, &modes);
+            bar.transpose(self.bend_semitones);
+            bar.strike(excitation, mallet, bars::MAX_SPEED * f64::from(velocity));
+        }
+        voice.profile = Some(profile);
+        voice.key = key;
+        voice.held = true;
+        voice.serial = self.serial;
+        voice.amplitude = 1.0;
+        voice.gate = Smoother::new(1.0, 1);
+    }
+
+    fn free_or_oldest(&self) -> Option<usize> {
+        self.voices
+            .iter()
+            .position(|voice| !voice.body.is_active())
+            .or_else(|| self.voices.iter().enumerate().min_by_key(|(_, voice)| voice.serial).map(|(index, _)| index))
+    }
+
+    /// Revision 1's struck body, unchanged, or an accepted profile's modes.
+    fn strike_struck(&mut self, key: u8, velocity: f32) {
         let mut modes = [Mode { frequency_hz: 0.0, decay_seconds: 0.0, amplitude: 0.0 }; MAX_MODES];
         let fundamental = 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0);
         let structure = self.params.get(param::STRUCTURE);
@@ -508,95 +517,45 @@ impl Instrument {
                 mode.amplitude /= magnitude_sum.max(1.0);
             }
         }
-        let shift = self.modal_shift();
-        // Legato with Glide on: the newest key still held, a fitted note sounding, and where its
-        // pitch is now.
-        let legato_from = (self.params.get(param::GLIDE) >= 0.5)
-            .then(|| {
-                self.voices
-                    .iter()
-                    .filter(|v| v.held && v.fitted_voice && v.fitted.is_active() && v.key != key)
-                    .max_by_key(|v| v.serial)
-                    .map(|v| f64::from(v.key) + v.glide_semitones)
-            })
-            .flatten();
-        let glide_time = self.params.get(param::GLIDE_TIME);
-        let slot =
-            self.voices.iter().position(|voice| !voice.sounding()).or_else(|| {
-                self.voices.iter().enumerate().min_by_key(|(_, voice)| voice.serial).map(|(index, _)| index)
-            });
+        let slot = self.free_or_oldest();
         self.serial = self.serial.saturating_add(1);
         if let Some(voice) = slot.and_then(|index| self.voices.get_mut(index)) {
-            voice.stolen_tail = voice.last_output;
-            voice.stolen_fade = Smoother::new(
-                if voice.last_output == [0.0; 2] { 0.0 } else { 1.0 },
-                Smoother::ramp_frames(0.002, self.sample_rate),
-            );
-            voice.stolen_fade.set_target(0.0);
-            if fitted {
-                let count = self.set_voice.count;
-                voice.bank.reset();
-                voice.fitted.strike_phased_exact(
-                    self.sample_rate,
-                    self.set_voice.modes.get(..count).unwrap_or(&[]),
-                    self.set_voice.phases.get(..count).unwrap_or(&[]),
-                );
-                voice.fitted.set_other(self.set_voice.other.get(..count).unwrap_or(&[]));
-                voice.reference = self.set_voice.reference;
-                // Played legato, the note glides from the held note's pitch with the shape of the
-                // recorded glide; otherwise it starts on its pitch.
-                voice.stop_glide();
-                voice.glide =
-                    legato_glide(&self.set_voice.glide, legato_from.map(|from| from - f64::from(key)), glide_time);
-                voice.glide_semitones = voice.glide.cents_at(0.0) / 100.0;
-                voice.glide_ratio = 2.0_f64.powf(voice.glide_semitones / 12.0);
-                voice.fitted.transpose(self.sample_rate, shift + voice.glide_semitones);
-                voice.attack = self.set_voice.attack.map(|(recording, step)| (recording, 0.0, step));
-                voice.attack_gain = self.set_voice.attack_gain as f32;
-                // Seeded by the note's serial and key, so a render repeats exactly.
-                let seed = (self.serial as u32).wrapping_mul(0x0100_0193) ^ u32::from(key);
-                voice.layer.start(&self.set_voice.held, self.sample_rate, shift + voice.glide_semitones, seed);
-                // The tail comes in over the attack's second half, as the attack fades out.
-                let fade = match (self.set_voice.attack, self.set.as_deref()) {
-                    (Some((recording, step)), Some(set)) if step > 0.0 => {
-                        let end = (set.attack(recording).len() as f64 / step) as usize;
-                        (end / 2, end)
-                    }
-                    _ => (0, 0),
-                };
-                voice.tail.start(
-                    &self.set_voice.tail,
-                    self.set_voice.tail_decay_scale,
-                    self.sample_rate,
-                    fade,
-                    self.set_voice.tail_stereo,
-                    seed ^ 0x5bd1_e995,
-                );
-                voice.envelope.start();
-                voice.fitted_voice = true;
-                voice.damped = false;
-                voice.damper = None;
-                voice.amplitude = (f64::from(velocity) * self.set_voice.level) as f32;
-                // The attack reproduces the recorded onset; only a click guard remains.
-                voice.gate = Smoother::new(0.0, Smoother::ramp_frames(0.00025, self.sample_rate));
-            } else {
-                voice.fitted.reset();
-                voice.reference = 0;
-                voice.attack = None;
-                voice.layer = Performer::default();
-                voice.stop_glide();
-                voice.tail.reset();
-                voice.fitted_voice = false;
-                voice.damper = None;
-                voice.bank.strike(self.sample_rate, &modes);
-                voice.bank.transpose(self.sample_rate, shift);
-                voice.amplitude = velocity * 0.25;
-                voice.gate = Smoother::new(0.0, Smoother::ramp_frames(0.002, self.sample_rate));
-            }
+            voice.start_steal_fade(self.sample_rate);
+            let mut bank = ModalBank::default();
+            bank.strike(self.sample_rate, &modes);
+            bank.transpose(self.sample_rate, self.bend_semitones);
+            voice.body = Body::Struck(bank);
+            voice.profile = None;
             voice.key = key;
             voice.held = true;
             voice.serial = self.serial;
             voice.gate.set_target(1.0);
+        }
+    }
+}
+
+impl Voice {
+    /// The previous output fades for 2 ms while the voice starts another body.
+    fn start_steal_fade(&mut self, sample_rate: f64) {
+        self.stolen_tail = self.last_output;
+        self.stolen_fade =
+            Smoother::new(if self.last_output == 0.0 { 0.0 } else { 1.0 }, Smoother::ramp_frames(0.002, sample_rate));
+        self.stolen_fade.set_target(0.0);
+    }
+
+    /// Damp a released voice: Struck fades over `frames`; a bar is damped to `release` seconds
+    /// when its profile damps on release, or always when `all`.
+    fn damp(&mut self, frames: u32, release: f64, all: bool) {
+        match (&mut self.body, self.profile) {
+            (Body::Bar(bar), Some(profile)) => {
+                if all || profile.damps_on_release() {
+                    bar.damp(release);
+                }
+            }
+            _ => {
+                self.gate.set_ramp(frames);
+                self.gate.set_target(0.0);
+            }
         }
     }
 }
@@ -731,88 +690,16 @@ impl Device for Instrument {
         for frame in buffer.as_chunks_mut::<2>().0 {
             let mut modal = [0.0_f32; 2];
             for voice in &mut self.voices {
-                if !voice.sounding() && voice.stolen_fade.current() == 0.0 {
+                if !voice.body.is_active() && voice.stolen_fade.current() == 0.0 {
                     continue;
                 }
                 let gate = voice.gate.next_value();
                 if gate == 0.0 && voice.gate.is_settled() {
-                    voice.bank.reset();
-                    voice.fitted.reset();
-                    voice.attack = None;
-                    voice.damper = None;
-                    voice.layer = Performer::default();
-                    voice.stop_glide();
-                    voice.tail.reset();
+                    voice.body.reset();
                 }
-                // The glide moves the fitted sines every CONTROL samples until the note holds.
-                if !voice.glide.is_empty() {
-                    if voice.glide_at.is_multiple_of(CONTROL as u32) {
-                        let t = f64::from(voice.glide_at) / self.sample_rate;
-                        voice.glide_semitones = voice.glide.cents_at(t) / 100.0;
-                        voice.glide_ratio = 2.0_f64.powf(voice.glide_semitones / 12.0);
-                        if voice.fitted.is_active() {
-                            voice.tune_fitted(self.sample_rate, shift);
-                        }
-                        if t >= voice.glide.end() {
-                            voice.stop_glide();
-                        }
-                    }
-                    voice.glide_at = voice.glide_at.saturating_add(1);
-                }
-                let shape =
-                    if voice.fitted_voice { voice.envelope.next(&envelope, self.sample_rate) as f32 } else { 1.0 };
-                // Without a held layer the performer plays the fitted bank unchanged: the
-                // reference channel and the other channel with the recording's stereo weights.
-                let plain = voice.bank.next_sample();
-                let [mut reference, mut other] = voice.layer.next_stereo(&mut voice.fitted);
-                let [tail_reference, tail_other] = voice.tail.next_frame();
-                reference += tail_reference;
-                other += tail_other;
-                let mut attack_done = false;
-                if let Some((recording, position, step)) = voice.attack.as_mut() {
-                    let (first, second) =
-                        set.map_or((&[][..], &[][..]), |set| (set.attack(*recording), set.attack_other(*recording)));
-                    let index = *position as usize;
-                    let fraction = (*position - index as f64) as f32;
-                    let read = |x: &[f32]| match (x.get(index), x.get(index + 1)) {
-                        (Some(a), Some(b)) => Some(a + (b - a) * fraction),
-                        _ => None,
-                    };
-                    if let (Some(a), Some(b)) = (read(first), read(second)) {
-                        reference += a * voice.attack_gain;
-                        other += b * voice.attack_gain;
-                        *position += *step * bend_ratio * voice.glide_ratio;
-                    } else {
-                        attack_done = true;
-                    }
-                }
-                let body = if voice.reference == 1 {
-                    [plain + other, plain + reference]
-                } else {
-                    [plain + reference, plain + other]
-                };
-                if attack_done {
-                    voice.attack = None;
-                }
-                let mut noise = 0.0;
-                let mut damper_done = false;
-                if let Some(damper) = voice.damper.as_mut() {
-                    damper.seed = damper.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    let white = (damper.seed >> 8) as f32 / 8_388_608.0 - 1.0;
-                    damper.lowpass += damper_lowpass * (white - damper.lowpass);
-                    noise = damper.lowpass * damper.level * damper.remaining as f32 / damper.total as f32;
-                    damper.remaining = damper.remaining.saturating_sub(1);
-                    damper_done = damper.remaining == 0;
-                }
-                if damper_done {
-                    voice.damper = None;
-                }
-                let stolen = voice.stolen_fade.next_value();
-                for ((output, body), tail) in voice.last_output.iter_mut().zip(body).zip(voice.stolen_tail) {
-                    *output = (body * shape * voice.amplitude + noise) * gate + tail * stolen;
-                }
-                modal[0] += voice.last_output[0];
-                modal[1] += voice.last_output[1];
+                voice.last_output = voice.body.next_sample() * gate * voice.amplitude
+                    + voice.stolen_tail * voice.stolen_fade.next_value();
+                modal += voice.last_output;
             }
             let sample_mix = self.sample_mix.next_value();
             let modal_mix = self.modal_mix.next_value();
@@ -824,7 +711,7 @@ impl Device for Instrument {
             }
             if !hybrid && self.modal_mix.current() == 0.0 && self.modal_mix.is_settled() {
                 for voice in &mut self.voices {
-                    if voice.sounding() || voice.stolen_fade.current() != 0.0 {
+                    if voice.body.is_active() || voice.stolen_fade.current() != 0.0 {
                         *voice = Voice::default();
                     }
                 }
@@ -859,7 +746,7 @@ impl Device for Instrument {
         match event {
             NoteEvent::On { key, velocity } if key <= 127 && velocity.is_finite() => {
                 if velocity <= 0.0 {
-                    self.release(Some(key));
+                    self.release(Some(key), false);
                 } else if self.params.get(param::SOURCE) != 1.0
                     && f64::from(key) >= self.params.get(param::KEY_LOW)
                     && f64::from(key) <= self.params.get(param::KEY_HIGH)
@@ -869,21 +756,16 @@ impl Device for Instrument {
                     self.strike(key, velocity.clamp(0.0, 1.0));
                 }
             }
-            NoteEvent::Off { key, .. } if key <= 127 => self.release(Some(key)),
+            NoteEvent::Off { key, .. } if key <= 127 => self.release(Some(key), false),
             NoteEvent::Controller { number: 64, value } if value.is_finite() => {
                 let old = self.pedal;
                 self.pedal = value >= 0.5;
                 if old && !self.pedal {
-                    let frames = Smoother::ramp_frames(self.params.get(param::RELEASE), self.sample_rate);
-                    let (release, noise) = (self.params.get(param::RELEASE), self.params.get(param::DAMPER_NOISE));
+                    let release = self.params.get(param::RELEASE);
+                    let frames = Smoother::ramp_frames(release, self.sample_rate);
                     for voice in &mut self.voices {
                         if !voice.held {
-                            if voice.fitted_voice {
-                                voice.damp(self.sample_rate, release, noise);
-                            } else {
-                                voice.gate.set_ramp(frames);
-                                voice.gate.set_target(0.0);
-                            }
+                            voice.damp(frames, release, false);
                         }
                     }
                 }
@@ -894,11 +776,15 @@ impl Device for Instrument {
             }
             NoteEvent::AllNotesOff => {
                 self.pedal = false;
-                self.release(None);
+                self.release(None, true);
             }
             NoteEvent::PitchBend(value) if value.is_finite() => {
                 self.bend_semitones = f64::from(value.clamp(-1.0, 1.0)) * 2.0;
-                self.retune();
+                for voice in &mut self.voices {
+                    if voice.body.is_active() {
+                        voice.body.transpose(self.sample_rate, self.bend_semitones);
+                    }
+                }
             }
             _ => {}
         }
