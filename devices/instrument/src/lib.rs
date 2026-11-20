@@ -70,7 +70,8 @@ pub mod param {
     pub const HARDNESS: usize = 23;
     pub const MALLET_MODEL: usize = 24;
     pub const RESONATOR: usize = 25;
-    pub const COUNT: usize = 26;
+    pub const STEREO_WIDTH: usize = 26;
+    pub const COUNT: usize = 27;
 }
 
 const fn control(id: &'static str, name: &'static str, range: (f64, f64), default: f64, unit: Unit) -> ParamInfo {
@@ -104,6 +105,7 @@ pub static PARAMS: [ParamInfo; param::COUNT] = [
     control("mallet_hardness", "Mallet hardness", (0.0, 1.0), 0.5, Unit::Percent),
     ParamInfo::choice("mallet_model", "Mallet model", &["Contact", "Pulse"], 0),
     control("resonator", "Resonator", (0.0, 1.0), 1.0, Unit::Percent),
+    control("stereo_width", "Stereo width", (0.0, 1.0), 0.5, Unit::Percent),
 ];
 
 pub static INFO: DeviceInfo = DeviceInfo::new("instrument", "Instrument (experimental)", Role::Instrument, &PARAMS);
@@ -167,6 +169,8 @@ struct Voice {
     last_output: [f32; 2],
     stolen_tail: [f32; 2],
     stolen_fade: Smoother,
+    /// Left and right gains: a bar's place in the row, unity for every other body.
+    pan: (f32, f32),
 }
 
 impl Default for Voice {
@@ -183,6 +187,7 @@ impl Default for Voice {
             last_output: [0.0; 2],
             stolen_tail: [0.0; 2],
             stolen_fade: Smoother::new(0.0, 1),
+            pan: (1.0, 1.0),
         }
     }
 }
@@ -441,6 +446,46 @@ impl Instrument {
         }
     }
 
+    /// Revision 4: the set fuses its recordings for this key and velocity.
+    fn strike_fitted(&mut self, key: u8, velocity: f32) {
+        let Some(set) = self.set.as_deref() else {
+            return;
+        };
+        let controls = Controls {
+            decay: self.params.get(param::DECAY),
+            brightness: self.params.get(param::BRIGHTNESS),
+            structure: self.params.get(param::STRUCTURE),
+            strike: self.params.get(param::STRIKE),
+            sines: if self.params.get(param::QUALITY) < 0.5 { MAX_VOICE_SINES / 2 } else { MAX_VOICE_SINES },
+        };
+        set.voice(key, velocity, &controls, self.sample_rate, &mut self.set_voice);
+        let slot = self.free_or_oldest();
+        self.serial = self.serial.saturating_add(1);
+        let Some(voice) = slot.and_then(|index| self.voices.get_mut(index)) else {
+            return;
+        };
+        voice.start_steal_fade(self.sample_rate);
+        let count = self.set_voice.count;
+        let mut fitted = ModalBank::default();
+        fitted.strike_phased(
+            self.sample_rate,
+            self.set_voice.modes.get(..count).unwrap_or(&[]),
+            self.set_voice.phases.get(..count).unwrap_or(&[]),
+        );
+        fitted.transpose(self.sample_rate, self.bend_semitones);
+        voice.body = Body::Fitted(fitted);
+        voice.pan = (1.0, 1.0);
+        voice.profile = None;
+        voice.attack = self.set_voice.attack.map(|(recording, step)| (recording, 0.0, step));
+        voice.amplitude = (f64::from(velocity) * self.set_voice.level) as f32;
+        // The attack reproduces the recorded onset; only a click guard remains.
+        voice.gate = Smoother::new(0.0, Smoother::ramp_frames(0.00025, self.sample_rate));
+        voice.key = key;
+        voice.held = true;
+        voice.serial = self.serial;
+        voice.gate.set_target(1.0);
+    }
+
     /// One body per bar: a ringing bar of this key and profile is struck again.
     fn strike_bar(&mut self, profile: Profile, key: u8, velocity: f32) {
         let count = if self.params.get(param::QUALITY) < 0.5 { 8 } else { MAX_MODES };
@@ -453,7 +498,7 @@ impl Instrument {
         );
         let excitation =
             if self.params.get(param::MALLET_MODEL) < 0.5 { Excitation::Contact } else { Excitation::Pulse };
-        let mallet = bars::mallet(self.params.get(param::HARDNESS));
+        let mallet = bars::mallet(bars::graded_hardness(key, self.params.get(param::HARDNESS)));
         let same = self
             .voices
             .iter()
@@ -466,6 +511,7 @@ impl Instrument {
         if same.is_none() {
             voice.start_steal_fade(self.sample_rate);
             voice.body = Body::Bar(StruckBar::default());
+            voice.pan = bar_pan(key, self.params.get(param::STEREO_WIDTH));
         }
         if let Body::Bar(bar) = &mut voice.body {
             bar.set_modes(self.sample_rate, &modes);
@@ -535,6 +581,7 @@ impl Instrument {
             bank.strike(self.sample_rate, &modes);
             bank.transpose(self.sample_rate, self.bend_semitones);
             voice.body = Body::Struck(bank);
+            voice.pan = (1.0, 1.0);
             voice.profile = None;
             voice.key = key;
             voice.held = true;
@@ -542,6 +589,18 @@ impl Instrument {
             voice.gate.set_target(1.0);
         }
     }
+}
+
+/// A bar's left and right gains: its key's place in the row, scaled by `width`, by the shared
+/// equal-power law at unity in the centre.
+fn bar_pan(key: u8, width: f64) -> (f32, f32) {
+    let place = ((f64::from(key) - 60.0) / 36.0).clamp(-1.0, 1.0);
+    let pan = if width.is_finite() { width.clamp(0.0, 1.0) * place } else { 0.0 };
+    if pan == 0.0 {
+        return (1.0, 1.0);
+    }
+    let (left, right) = suhina_dsp::pan::gains(pan);
+    ((left * std::f64::consts::SQRT_2) as f32, (right * std::f64::consts::SQRT_2) as f32)
 }
 
 impl Voice {
@@ -698,7 +757,7 @@ impl Device for Instrument {
         };
         let damper_lowpass = (1.0 - (-std::f64::consts::TAU * 600.0 / self.sample_rate).exp()) as f32;
         for frame in buffer.as_chunks_mut::<2>().0 {
-            let mut modal = [0.0_f32; 2];
+            let (mut left, mut right) = (0.0, 0.0);
             for voice in &mut self.voices {
                 if !voice.body.is_active() && voice.stolen_fade.current() == 0.0 {
                     continue;
@@ -707,12 +766,29 @@ impl Device for Instrument {
                 if gate == 0.0 && voice.gate.is_settled() {
                     voice.body.reset();
                 }
-                voice.last_output = voice.body.next_sample() * gate * voice.amplitude
-                    + voice.stolen_tail * voice.stolen_fade.next_value();
-                modal += voice.last_output;
+                let mut output = voice.body.next_sample();
+                let mut attack_done = false;
+                if let Some((recording, position, step)) = voice.attack.as_mut() {
+                    let attack = set.map_or(&[][..], |set| set.attack(*recording));
+                    let index = *position as usize;
+                    if let (Some(a), Some(b)) = (attack.get(index), attack.get(index + 1)) {
+                        output += a + (b - a) * (*position - index as f64) as f32;
+                        *position += *step * bend_ratio;
+                    } else {
+                        attack_done = true;
+                    }
+                }
+                if attack_done {
+                    voice.attack = None;
+                }
+                voice.last_output =
+                    output * gate * voice.amplitude + voice.stolen_tail * voice.stolen_fade.next_value();
+                left += voice.last_output * voice.pan.0;
+                right += voice.last_output * voice.pan.1;
             }
             let sample_mix = self.sample_mix.next_value();
             let modal_mix = self.modal_mix.next_value();
+            let modal = [left * modal_mix, right * modal_mix];
             let gain = self.gain.next_value();
             for (sample, modal) in frame.iter_mut().zip(modal) {
                 // Imported float audio may already reach the finite f32 limit. Preserve normal
