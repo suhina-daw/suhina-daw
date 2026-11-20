@@ -32,13 +32,8 @@ The panel fits the standard 168-point body height and uses less width than the i
 The larger canvas uses the existing centred, scrollable SDK expanded-panel path. Its header
 identifies Instrument and its experimental model, with Source always available. The pages are:
 
-- **Play:** the shared Gain and Release, Hybrid sample blend, the amplitude envelope (Attack,
-  Decay, Sustain) shared by the Sample layer and fitted models, key/velocity admission ranges,
-  and a **Soft pedal** switch beside the page buttons, shown on every page as the Source menu
-  is (una corda for fitted models, the same as controller 67 held down). Release is the damper for fitted models and the fade otherwise.
-  Below the ranges, **Legato glide** and **Glide time** (seconds): a fitted note played while
-  another key is held glides from that key's pitch ([modal profiles](instrument-modal-profile.md)
-  › Glide).
+- **Play:** the shared Gain and Release, Hybrid sample blend, sample Attack and Sustain, the
+  bar bodies' Stereo width, and key/velocity admission ranges. Labels distinguish sample-only and Hybrid-only controls.
 - **Model:** Body decay, Brightness, Structure, Strike position and Modes per voice. These
   describe the actual struck-modal model, and apply to the next strike. Revision 2 labels the
   excitation control Strike colour: a creative weighting of accepted modes, not a measured
