@@ -62,7 +62,7 @@ mod freeze_lock;
 mod freeze_render;
 mod group_presets;
 mod history;
-mod instrument_analysis;
+pub(crate) mod instrument_profile;
 mod lane_layout;
 mod launch;
 mod library;

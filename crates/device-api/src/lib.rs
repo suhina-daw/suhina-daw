@@ -668,12 +668,14 @@ pub mod controller {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceError {
     InvalidSampleRate(f64),
+    InvalidModelState(&'static str),
 }
 
 impl fmt::Display for DeviceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSampleRate(sr) => write!(f, "sample rate {sr} is not supported"),
+            Self::InvalidModelState(reason) => write!(f, "model state is not supported: {reason}"),
         }
     }
 }
@@ -819,21 +821,12 @@ pub trait Device: Send {
     }
     fn info(&self) -> &DeviceInfo;
 
-    /// The values parameter `index` may take while the project plays besides the one it is set
-    /// to: those its automation lane reaches. Told once per lane when the device is built, before
-    /// [`Device::reset`], off the audio thread. A device that builds something only for some
-    /// values builds it for these too, so a lane that reaches them is heard: an EQ builds its
-    /// spectral transform, and reports its delay, for a lane that makes a band Spectral. Ignored
-    /// by default.
-    fn reachable(&mut self, index: usize, values: &[f64]) {
-        let _ = (index, values);
+    /// Prepare a device's data-only native model off the audio thread, before parameter
+    /// restoration. A rejected model leaves its model layer silent, never a default substitute;
+    /// independent layers may still run. Hosts retain the saved bytes for correction.
+    fn load_model_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
+        Err(DeviceError::InvalidModelState("this device has no native model loader"))
     }
-
-    /// The device is built: its values and its lanes' reach ([`Device::reachable`]) are set.
-    /// Told once, before [`Device::reset`], off the audio thread: a device that builds something
-    /// only for some values builds it here, allocating what it needs (an EQ's spectral transform,
-    /// at its resolution and way). Ignored by default.
-    fn built(&mut self) {}
 
     /// Live values for the device's panel (a band's level, its gain change), read after each
     /// block: up to [`MAX_READOUTS`], in an order the device's panel knows. `None` for a device
