@@ -16,7 +16,8 @@ use suhina_device_sdk::sample_instrument::{self, Sampler};
 use suhina_dsp::continuation::Continuation;
 use suhina_dsp::{
     Smoother,
-    bar::{Excitation, StruckBar},
+    bar::StruckBar,
+    envelope::{LinearEnvelope, LinearEnvelopeSettings},
     modal::{
         ModalBank, Mode,
         glide::{Glide, MAX_GLIDE_CENTS},
@@ -66,12 +67,23 @@ pub mod param {
     pub const SUSTAIN: usize = 19;
     pub const VELOCITY_LOW: usize = 20;
     pub const VELOCITY_HIGH: usize = 21;
-    pub const BODY: usize = 22;
-    pub const HARDNESS: usize = 23;
-    pub const MALLET_MODEL: usize = 24;
-    pub const RESONATOR: usize = 25;
-    pub const STEREO_WIDTH: usize = 26;
-    pub const COUNT: usize = 27;
+    /// Amplitude envelope decay, shared by the Sample layer and fitted models.
+    pub const ENVELOPE_DECAY: usize = 22;
+    pub const MORPH: usize = 23;
+    pub const VELOCITY_BRIGHTNESS: usize = 24;
+    pub const DAMPER_NOISE: usize = 25;
+    pub const PEDAL_RESONANCE: usize = 26;
+    pub const SOFT_PEDAL: usize = 27;
+    pub const BODY: usize = 28;
+    pub const HARDNESS: usize = 29;
+    pub const MALLET_MODEL: usize = 30;
+    pub const RESONATOR: usize = 31;
+    pub const STEREO_WIDTH: usize = 32;
+    pub const TUNING: usize = 33;
+    pub const RING: usize = 34;
+    pub const TORSION: usize = 35;
+    pub const MALLET_WEIGHT: usize = 36;
+    pub const COUNT: usize = 37;
 }
 
 const fn control(id: &'static str, name: &'static str, range: (f64, f64), default: f64, unit: Unit) -> ParamInfo {
@@ -101,11 +113,26 @@ pub static PARAMS: [ParamInfo; param::COUNT] = [
     control("sustain", "Sustain", (0.0, 1.0), 1.0, Unit::Percent),
     control("velocity_low", "Lowest velocity", (0.0, 1.0), 0.0, Unit::Percent),
     control("velocity_high", "Highest velocity", (0.0, 1.0), 1.0, Unit::Percent),
-    ParamInfo::choice("body", "Body", &["Struck", "Marimba bar", "Vibraphone bar"], 0),
+    control("decay", "Decay", (0.0, 10.0), 0.2, Unit::Seconds),
+    control("morph", "Source morph", (0.0, 1.0), 0.5, Unit::Percent),
+    control("velocity_brightness", "Velocity to brightness", (0.0, 1.0), 0.35, Unit::Percent),
+    control("damper_noise", "Damper noise", (0.0, 1.0), 0.2, Unit::Percent),
+    control("pedal_resonance", "Pedal resonance", (0.0, 1.0), 0.3, Unit::Percent),
+    ParamInfo::toggle("soft_pedal", "Soft pedal", false),
+    ParamInfo::choice(
+        "body",
+        "Body",
+        &["Struck", "Marimba bar", "Vibraphone bar", "Xylophone bar", "Glockenspiel bar", "Kalimba tine"],
+        0,
+    ),
     control("mallet_hardness", "Mallet hardness", (0.0, 1.0), 0.5, Unit::Percent),
     ParamInfo::choice("mallet_model", "Mallet model", &["Contact", "Pulse"], 0),
     control("resonator", "Resonator", (0.0, 1.0), 1.0, Unit::Percent),
     control("stereo_width", "Stereo width", (0.0, 1.0), 0.5, Unit::Percent),
+    control("tuning", "Tuning", (0.0, 1.0), 1.0, Unit::Percent),
+    control("ring", "Ring", (0.0, 1.0), 0.5, Unit::Percent),
+    control("torsion", "Torsion", (0.0, 1.0), 0.5, Unit::Percent),
+    control("mallet_weight", "Mallet weight", (0.0, 1.0), 0.5, Unit::Percent),
 ];
 
 pub static INFO: DeviceInfo = DeviceInfo::new("instrument", "Instrument (experimental)", Role::Instrument, &PARAMS);
@@ -495,10 +522,15 @@ impl Instrument {
             self.params.get(param::DECAY),
             self.params.get(param::BRIGHTNESS),
             self.params.get(param::STRIKE),
+            bars::Shaping {
+                tuning: self.params.get(param::TUNING),
+                ring: self.params.get(param::RING),
+                torsion: self.params.get(param::TORSION),
+            },
         );
-        let excitation =
-            if self.params.get(param::MALLET_MODEL) < 0.5 { Excitation::Contact } else { Excitation::Pulse };
-        let mallet = bars::mallet(bars::graded_hardness(key, self.params.get(param::HARDNESS)));
+        let excitation = profile.excitation(self.params.get(param::MALLET_MODEL));
+        let hardness = bars::graded_hardness(key, self.params.get(param::HARDNESS)) + profile.added_hardness();
+        let mallet = bars::mallet(hardness.min(1.0), self.params.get(param::MALLET_WEIGHT));
         let same = self
             .voices
             .iter()
