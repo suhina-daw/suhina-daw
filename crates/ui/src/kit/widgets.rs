@@ -2037,7 +2037,75 @@ pub(crate) fn play_glyph(painter: &egui::Painter, center: Pos2, playing: bool, c
 /// A push button the caller made `response` for (with [`button_area`]): [`push_face`] of the
 /// button with `id`, named `label`.
 pub(crate) fn push_button(ui: &Ui, painter: &Painter, rect: Rect, id: &str, response: &Response, label: &str) {
-    push_face(ui, painter, rect, response, (label, Push::Plain), Some(id));
+    let hover = hover(ui, response);
+    let el = BUTTON.id(id).response(response).enter();
+    push_face(painter, rect, &el, hover, label);
+}
+
+/// A [`push_button`] in a layout: as wide as its words with 8 px on each side, 20 px tall, its
+/// accessible label its words. Not `enabled`, it is drawn at half strength and takes no click.
+pub(crate) fn flow_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let width = text_width(ui, text, theme::ui_font(theme::TEXT_SMALL)) + 16.0;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let mut painter = ui.painter().clone();
+        if !enabled {
+            painter.multiply_opacity(0.5);
+        }
+        push_button(ui, &painter, rect, "flow-button", &response, text);
+    }
+    response
+}
+
+/// A progress bar in a layout: the width left, 16 px tall, `fraction` (0 to 1) of it filled in
+/// the accent colour over a fader rail's recess, `text` on it in the value colour.
+pub(crate) fn progress_bar(ui: &mut Ui, fraction: f32, text: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(40.0), 16.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, text));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, super::mixer_controls::recess());
+        let filled = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+        painter.rect_filled(filled, 2.0, super::element::accent_ink());
+        let font = theme::ui_font(theme::TEXT_SMALL);
+        text_in(painter, rect, Align2::CENTER_CENTER, text, font, super::element::value_ink());
+    }
+    response
+}
+
+/// [`push_button`] of the button `el`, its caller entered.
+pub(crate) fn push_face(painter: &Painter, rect: Rect, el: &Entered, hover: f32, label: &str) {
+    let fill = el.hover_fade(hover, Look::background);
+    el.paint_with(painter, rect, super::element::Native { radius: 0.0, fill });
+    if !el.style().is_some_and(|s| s.authored.border || s.authored.border_width) {
+        painter.rect_stroke(rect, 0.0, theme::hairline(el.border()), egui::StrokeKind::Inside);
+    }
+    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(theme::TEXT_SMALL), el.color());
+}
+
+/// A button the view paints itself, in a flat fill: `button` entered with its `response` (of its
+/// `kind`, when it has one: `button[kind="secondary"]` for one that stands back), its fill its
+/// `background-color`, fading to the one it has under the pointer; its text its `color`, in a font
+/// of `size`.
+pub(crate) fn flat_button(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    response: &Response,
+    label: &str,
+    (size, kind): (f32, Option<&str>),
+) {
+    let builder = BUTTON.response(response);
+    let el = match kind {
+        Some(kind) => builder.attribute("kind", kind),
+        None => builder,
+    }
+    .enter();
+    let fill = el.hover_fade(hover(ui, response), Look::background);
+    painter.rect_filled(rect, 0.0, fill);
+    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(size), el.color());
 }
 
 /// A button with `text` on it, `label` for screen readers and tests; true when clicked. Its id is
