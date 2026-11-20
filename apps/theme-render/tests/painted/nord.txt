@@ -24,7 +24,7 @@ expanded-delay nord 81a1bd02052facb7
 expanded-fm-synth nord 98264f584badb770
 expanded-instrument nord e756e2e9ac60b808
 expanded-instrument-model nord 32de450de44117e9
-expanded-instrument-sample nord 3fe5d9d805036aca
+expanded-instrument-sample nord 0b87ac37ef594662
 expanded-multiband nord 38c69ceb6bb43895
 expanded-reverb nord 5599b1813dfe4b74
 expanded-vinyl-distortion nord 1932c0fdf7f20365

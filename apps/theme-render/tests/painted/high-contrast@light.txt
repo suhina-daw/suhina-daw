@@ -24,7 +24,7 @@ expanded-delay high-contrast@light f9fed742457fc670
 expanded-fm-synth high-contrast@light d9f985a695f42c8b
 expanded-instrument high-contrast@light a1869df0b59c11b5
 expanded-instrument-model high-contrast@light a84c567a4130a930
-expanded-instrument-sample high-contrast@light 99178e89e64bfbfa
+expanded-instrument-sample high-contrast@light 906771d5781dbdb8
 expanded-multiband high-contrast@light a85aca661ae57847
 expanded-reverb high-contrast@light 44cc605548413bd8
 expanded-vinyl-distortion high-contrast@light fab6d60be100d1a0

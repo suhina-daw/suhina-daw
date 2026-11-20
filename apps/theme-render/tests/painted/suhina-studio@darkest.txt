@@ -24,7 +24,7 @@ expanded-delay suhina-studio@darkest 392043ca9a28b681
 expanded-fm-synth suhina-studio@darkest d52438ad7f09155b
 expanded-instrument suhina-studio@darkest 6fe5a4b98740911f
 expanded-instrument-model suhina-studio@darkest 99b3289210df1ea6
-expanded-instrument-sample suhina-studio@darkest b0bc0930c6c6d4c5
+expanded-instrument-sample suhina-studio@darkest b2ae91ae6f1ce061
 expanded-multiband suhina-studio@darkest c33eb779a6b1c56c
 expanded-reverb suhina-studio@darkest a64f69e95e6f7159
 expanded-vinyl-distortion suhina-studio@darkest 3adf91e3358d24bd
