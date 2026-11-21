@@ -4984,13 +4984,12 @@ impl App {
                 && !self.settings_open
                 && !self.dialog_holds_actions()
             {
-                // A press on it picks its device as a press on its panel in the chain does: the
-                // edit keys and the mute key then act on the device, not on the clip shown.
-                if detail_view::show_expanded(ui, inner, track, &device, &mut actions) {
-                    let picks = self.device_picks();
-                    let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                    self.press_device(track, device.at.clone(), &picks, modifiers);
-                }
+                // It floats over the whole workspace: the browser and the detail area too.
+                let workspace = [Region::Browser, Region::Detail]
+                    .into_iter()
+                    .filter_map(|r| layout.rect(r))
+                    .fold(main, |all, r| all.union(r));
+                detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions);
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui
