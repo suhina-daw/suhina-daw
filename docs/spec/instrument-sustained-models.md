@@ -229,10 +229,11 @@ A voice without a held layer plays exactly as before. The pitch wheel offset is 
 with the vibrato. Rendering is identical for every block split, since control updates count
 samples from the note-on.
 
-**Budget.** A voice's held state (per-sine levels, ramps, onsets and couplings, eleven filters
-and the control state) adds under 3 KiB: a voice stays under 8 KiB, 16 voices under 128 KiB,
-within the runtime's 256 KiB inline target. The 32-sample control update retunes at most 64
-sines. A vibrato of 50 cents at 6 Hz moves less than one cent between updates.
+**Budget.** A voice's held state (per-sine levels, ramps, onsets and couplings for 128 sines,
+eleven filters and the control state) adds under 4.5 KiB: with the stereo weights of
+[the modal profile](instrument-modal-profile.md) a voice stays under 14 KiB, 16 voices under
+224 KiB, within the runtime's 256 KiB inline target. The 32-sample control update retunes
+at most 128 sines. A vibrato of 50 cents at 6 Hz moves less than one cent between updates.
 
 ## Validation
 
