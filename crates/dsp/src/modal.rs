@@ -140,86 +140,10 @@ impl<const N: usize> ModalBank<N> {
         output as f32
     }
 
-    /// Like [`next_sample`](Self::next_sample), with mode `i` weighted by `gains[i]`, which then
-    /// moves by `steps[i]`: per-mode levels ramped by the caller without touching phase or decay.
-    /// All gains 1 and steps 0 give exactly `next_sample`.
-    pub fn next_sample_gained(&mut self, gains: &mut [f32; N], steps: &[f32; N]) -> f32 {
-        if !self.active {
-            return 0.0;
-        }
-        let mut output = 0.0;
-        let mut active = false;
-        for ((mode, gain), step) in self.modes.iter_mut().zip(gains.iter_mut()).zip(steps) {
-            if mode.real.abs() + mode.imaginary.abs() < 1e-12 {
-                mode.real = 0.0;
-                mode.imaginary = 0.0;
-                continue;
-            }
-            output += mode.imaginary * f64::from(*gain);
-            *gain += *step;
-            let real = mode.real * mode.cosine - mode.imaginary * mode.sine;
-            mode.imaginary = mode.real * mode.sine + mode.imaginary * mode.cosine;
-            mode.real = real;
-            active = true;
-        }
-        self.active = active;
-        output as f32
-    }
-
-    /// Sets mode `i`'s second output to `weights[i]` (see [`next_stereo`](Self::next_stereo)):
-    /// `[g cos d, g sin d]` plays the mode `g` times as loud and `d` radians later. Modes without
-    /// an entry keep `[1, 0]`, the same sine. Nonfinite weights are `[1, 0]`.
-    pub fn set_other(&mut self, weights: &[[f32; 2]]) {
-        for (index, mode) in self.modes.iter_mut().enumerate() {
-            mode.other = weights.get(index).copied().filter(|w| w.iter().all(|v| v.is_finite())).unwrap_or([1.0, 0.0]);
-        }
-    }
-
-    /// Like [`next_sample`](Self::next_sample), with a second output: `[first, second]`, where
-    /// the second weighs each mode by its [`set_other`](Self::set_other) weights. Without them
-    /// both outputs equal `next_sample`.
-    pub fn next_stereo(&mut self) -> [f32; 2] {
-        self.next_pair(None)
-    }
-
-    /// [`next_sample_gained`](Self::next_sample_gained) into two outputs, as
-    /// [`next_stereo`](Self::next_stereo).
-    pub fn next_stereo_gained(&mut self, gains: &mut [f32; N], steps: &[f32; N]) -> [f32; 2] {
-        self.next_pair(Some((gains, steps)))
-    }
-
-    fn next_pair(&mut self, mut gains: Option<(&mut [f32; N], &[f32; N])>) -> [f32; 2] {
-        if !self.active {
-            return [0.0; 2];
-        }
-        let (mut first, mut second) = (0.0, 0.0);
-        let mut active = false;
-        for (index, mode) in self.modes.iter_mut().enumerate() {
-            if mode.real.abs() + mode.imaginary.abs() < 1e-12 {
-                mode.real = 0.0;
-                mode.imaginary = 0.0;
-                continue;
-            }
-            let gain = match gains.as_mut() {
-                Some((gains, steps)) => match (gains.get_mut(index), steps.get(index)) {
-                    (Some(gain), Some(step)) => {
-                        let value = f64::from(*gain);
-                        *gain += *step;
-                        value
-                    }
-                    _ => 1.0,
-                },
-                None => 1.0,
-            };
-            first += mode.imaginary * gain;
-            second += (mode.imaginary * f64::from(mode.other[0]) + mode.real * f64::from(mode.other[1])) * gain;
-            let real = mode.real * mode.cosine - mode.imaginary * mode.sine;
-            mode.imaginary = mode.real * mode.sine + mode.imaginary * mode.cosine;
-            mode.real = real;
-            active = true;
-        }
-        self.active = active;
-        [first as f32, second as f32]
+    /// Mode `n`'s amplitude: the size of its rotating state, which falls as it decays and does
+    /// not move with its phase. Zero past the bank's modes.
+    pub fn level(&self, n: usize) -> f64 {
+        self.modes.get(n).map_or(0.0, |mode| mode.real.hypot(mode.imaginary))
     }
 
     pub fn is_active(&self) -> bool {
@@ -276,5 +200,132 @@ impl<const N: usize> ModalBank<N> {
 }
 
 #[cfg(test)]
-#[path = "modal_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_modes_level_is_its_decaying_amplitude() {
+        let mut bank = ModalBank::<2>::default();
+        assert_eq!(bank.level(0), 0.0);
+        bank.strike(48000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 0.5, amplitude: 0.5 }]);
+        for n in 1..=24000 {
+            bank.next_sample();
+            if n % 6000 == 0 {
+                let expected = 0.5 * (-1000.0_f64.ln() * n as f64 / 24000.0).exp();
+                assert!((bank.level(0) - expected).abs() < 1e-6, "sample {n}: {} against {expected}", bank.level(0));
+            }
+        }
+        assert_eq!(bank.level(1), 0.0, "an unused mode");
+        assert_eq!(bank.level(9), 0.0, "past the bank");
+    }
+
+    #[test]
+    fn one_mode_matches_the_analytical_decay_and_pitch() {
+        let mut bank = ModalBank::<1>::default();
+        bank.strike(48000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 0.25, amplitude: 0.5 }]);
+        for n in 0..24000 {
+            let expected =
+                0.5 * (-1000.0_f64.ln() * n as f64 / 12000.0).exp() * (TAU * 440.0 * n as f64 / 48000.0).sin();
+            assert!((f64::from(bank.next_sample()) - expected).abs() < 2e-8);
+        }
+    }
+
+    #[test]
+    fn hostile_modes_are_silent_and_strikes_are_bounded() {
+        let mut bank = ModalBank::<16>::default();
+        for rate in [f64::NAN, f64::INFINITY, -1.0, 0.0, 8000.0, 48000.0, 384000.0] {
+            for frequency in [f64::NAN, f64::INFINITY, -1.0, 0.0, 440.0, 200000.0] {
+                bank.strike(rate, &[Mode { frequency_hz: frequency, decay_seconds: 0.01, amplitude: 1.0 }; 32]);
+                for _ in 0..8192 {
+                    let output = bank.next_sample();
+                    assert!(output.is_finite() && output.abs() <= 1.00001);
+                }
+                bank.reset();
+                assert_eq!(bank.next_sample(), 0.0);
+                assert!(!bank.is_active());
+            }
+        }
+    }
+
+    #[test]
+    fn modes_above_the_anti_alias_margin_are_not_folded_down() {
+        let mut bank = ModalBank::<1>::default();
+        bank.strike(8000.0, &[Mode { frequency_hz: 3600.0, decay_seconds: 1.0, amplitude: 1.0 }]);
+        assert!(!bank.is_active());
+        assert_eq!(bank.next_sample(), 0.0);
+    }
+
+    #[test]
+    fn a_capped_decay_keeps_phase_and_follows_the_new_t60() {
+        let mut bank = ModalBank::<1>::default();
+        bank.strike(48000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 10.0, amplitude: 0.5 }]);
+        for _ in 0..480 {
+            bank.next_sample();
+        }
+        let at_cap = 0.5 * (-1000.0_f64.ln() * 480.0 / (48000.0 * 10.0)).exp();
+        bank.cap_decay(48000.0, 0.1);
+        for n in 0..4800 {
+            let t = (480 + n) as f64;
+            let expected =
+                at_cap * (-1000.0_f64.ln() * n as f64 / (48000.0 * 0.1)).exp() * (TAU * 440.0 * t / 48000.0).sin();
+            assert!((f64::from(bank.next_sample()) - expected).abs() < 1e-7, "{n}");
+        }
+        // A longer cap changes nothing.
+        let mut long = ModalBank::<1>::default();
+        let mut plain = ModalBank::<1>::default();
+        let mode = [Mode { frequency_hz: 220.0, decay_seconds: 0.2, amplitude: 0.5 }];
+        long.strike(48000.0, &mode);
+        plain.strike(48000.0, &mode);
+        long.cap_decay(48000.0, 5.0);
+        for _ in 0..2000 {
+            assert_eq!(long.next_sample(), plain.next_sample());
+        }
+    }
+
+    #[test]
+    fn phased_strikes_start_each_mode_at_its_phase() {
+        let mut bank = ModalBank::<2>::default();
+        let modes = [
+            Mode { frequency_hz: 440.0, decay_seconds: 0.5, amplitude: 0.3 },
+            Mode { frequency_hz: 1234.5, decay_seconds: 0.2, amplitude: 0.2 },
+        ];
+        bank.strike_phased(48000.0, &modes, &[0.7, -2.1]);
+        for n in 0..4800 {
+            let t = n as f64;
+            let expected: f64 = modes
+                .iter()
+                .zip([0.7, -2.1])
+                .map(|(m, phase)| {
+                    m.amplitude
+                        * (-1000.0_f64.ln() * t / (48000.0 * m.decay_seconds)).exp()
+                        * (TAU * m.frequency_hz * t / 48000.0 + phase).sin()
+                })
+                .sum();
+            assert!((f64::from(bank.next_sample()) - expected).abs() < 2e-7, "{n}");
+        }
+        let mut plain = ModalBank::<2>::default();
+        let mut zero = ModalBank::<2>::default();
+        plain.strike(48000.0, &modes);
+        zero.strike_phased(48000.0, &modes, &[]);
+        for _ in 0..256 {
+            assert_eq!(plain.next_sample(), zero.next_sample());
+        }
+    }
+
+    #[test]
+    fn retuning_keeps_phase_and_applies_an_absolute_pitch_offset() {
+        let mut bank = ModalBank::<1>::default();
+        bank.strike(48000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 1.0, amplitude: 0.5 }]);
+        for _ in 0..100 {
+            bank.next_sample();
+        }
+        bank.transpose(48000.0, 12.0);
+        bank.transpose(48000.0, 12.0);
+        for n in 0..100 {
+            let expected = 0.5
+                * (-1000.0_f64.ln() * (100 + n) as f64 / 48000.0).exp()
+                * (TAU * (440.0 * 100.0 + 880.0 * n as f64) / 48000.0).sin();
+            assert!((f64::from(bank.next_sample()) - expected).abs() < 2e-8);
+        }
+    }
+}
