@@ -1366,8 +1366,10 @@ impl Session {
             let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
-            let import = suhina_flp::import_file_with_samples(path, trusted, resolve)
+            let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
+            // FL Studio has no scenes: the Launcher gets a new project's empty ones.
+            crate::blank::give_empty_scenes(&mut import.project);
             (import.project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose

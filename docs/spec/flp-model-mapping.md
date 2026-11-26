@@ -219,6 +219,13 @@ data but do not become project tracks.
 
 Playlist track records (event 238) have a one-based row number u32 at 0 and enabled byte at 12. A disabled row disables all its placements, including automation.
 
+### The Launcher
+
+FL Studio has no scenes. Opened in Suhina, an imported project gets a new project's eight empty
+scenes and a column of empty slots for every track but a return, so the Launcher view has
+somewhere to put clips; the importer itself leaves the launcher empty, and the window adds them
+as it opens the import (`blank::give_empty_scenes`).
+
 ## Audio volume automation
 
 Event 234 holds a channel automation curve: point count u32 at 17, followed at 21 by

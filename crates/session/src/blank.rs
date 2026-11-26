@@ -86,9 +86,70 @@ pub fn blank_project_with(returns: bool) -> Project {
     project
 }
 
+/// An imported project with no scenes (an FL Studio project has none) gets the blank project's
+/// empty scenes, and every track but a return a column of empty slots in them, so the Launcher
+/// view has somewhere to put clips, as in a new project. A project with scenes is left as it is.
+pub(crate) fn give_empty_scenes(project: &mut Project) {
+    if !project.launcher.scenes.is_empty() {
+        return;
+    }
+    project.launcher.scenes = (1..=SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect();
+    let returns: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .filter(|t| t.channel.and_then(|c| project.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect))
+        .map(|t| t.id)
+        .collect();
+    let empty = || Slot { clip: None, has_stop: true };
+    for column in &mut project.launcher.columns {
+        column.slots.resize_with(SCENES, empty);
+    }
+    let missing: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .filter(|t| !returns.contains(t) && !project.launcher.columns.iter().any(|c| c.track == *t))
+        .collect();
+    for track in missing {
+        project.launcher.columns.push(LauncherColumn { track, slots: (0..SCENES).map(|_| empty()).collect() });
+    }
+    // The new scenes get ids after the project's own.
+    let _ = project.assign_ids();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project imported without scenes gets the blank project's eight, a column of empty
+    /// slots for every track but a return; one with scenes keeps them.
+    #[test]
+    fn an_import_without_scenes_gets_empty_scenes() {
+        let mut project = blank_project();
+        project.launcher = Launcher::default();
+        give_empty_scenes(&mut project);
+        assert_eq!(project.launcher.scenes.len(), SCENES);
+        let regular: Vec<TrackId> = project.tracks.iter().map(|t| t.id).filter(|t| t.0 < 10).collect();
+        let columns: Vec<TrackId> = project.launcher.columns.iter().map(|c| c.track).collect();
+        assert_eq!(columns, regular, "every track but the returns");
+        assert!(
+            project
+                .launcher
+                .columns
+                .iter()
+                .all(|c| c.slots.len() == SCENES && c.slots.iter().all(|s| s.clip.is_none()))
+        );
+        assert!(project.launcher.scenes.iter().all(|s| s.id.0 != 0), "the new scenes have ids");
+        assert_eq!(project.validate(), Ok(()));
+
+        let mut kept = blank_project();
+        kept.launcher.scenes.truncate(2);
+        for column in &mut kept.launcher.columns {
+            column.slots.truncate(2);
+        }
+        give_empty_scenes(&mut kept);
+        assert_eq!(kept.launcher.scenes.len(), 2, "a project with scenes keeps them");
+    }
 
     #[test]
     fn a_blank_project_holds_together() {
