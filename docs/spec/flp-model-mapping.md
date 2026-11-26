@@ -223,8 +223,8 @@ Playlist track records (event 238) have a one-based row number u32 at 0 and enab
 
 FL Studio has no scenes. Opened in Suhina, an imported project gets a new project's eight empty
 scenes and a column of empty slots for every track but a return, so the Launcher view has
-somewhere to put clips; the importer itself leaves the launcher empty, and the window adds them
-as it opens the import (`blank::give_empty_scenes`).
+somewhere to put clips; the importer itself leaves the launcher empty, and opening the import adds them
+(`Session::open`, `blank::give_empty_scenes`).
 
 ## Audio volume automation
 
