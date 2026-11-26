@@ -205,7 +205,10 @@ sample lands on its slot. Double-clicking a clip opens it. Dropping a file or cl
 the clip there; on an empty audio track the track takes the clip's name **(observed in the corpus)**.
 
 Below the last scene each track has a **stop all clips** button for that track, and the main
-column has **stop all clips** for the whole set.
+column has **stop all clips** for the whole set, and under it **+ Scene**, which adds an empty
+scene after the last one (`scene.insert`): the way to a first scene too, when a project has none
+(an imported one) and so no scene's menu to insert one from. The new row gives every track an
+empty slot, a track that had no column in the launcher included.
 
 **Suhina:** a click on a track's slot also selects it (a group's slots only launch; with
 **Select on launch** off, a click on an occupied slot's launch control launches without selecting),

@@ -1791,6 +1791,31 @@ fn scene_column(
         let text = Rect::from_min_max(Pos2::new(square.right() + PAD, rect.top()), rect.max);
         widgets::text_in(painter, text, Align2::LEFT_CENTER, "Stop all", theme::ui_font(theme::TEXT), ink);
     }
+    // Under Stop all, a scene added after the last one: the way to a first scene too, when a
+    // project has none (an imported one) and no scene's menu to insert one from.
+    let add = Rect::from_x_y_ranges(
+        span,
+        egui::Rangef::new(stop_top + slot_pitch(), stop_top + slot_pitch() + slot_height()),
+    );
+    if add.intersects(clip) {
+        let response = widgets::button_area(ui, add.intersect(clip), Id::unique("add-scene"), "Add a scene");
+        if response.clicked() {
+            actions.push(Action::new("scene.insert", json!({})));
+        }
+        // `scene[kind="add"]`, under Stop all.
+        let el = crate::kit::element::SCENE.attribute("kind", "add").response(&response).enter();
+        painter.rect_filled(
+            add,
+            0.0,
+            el.background_or(motion::mix(
+                crate::kit::style_class::surface_or(el.look_hovered(false).background()),
+                el.look_hovered(true).background(),
+                widgets::hover(ui, &response),
+            )),
+        );
+        let text = Rect::from_min_max(Pos2::new(add.left() + PAD, add.top()), add.max);
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, "+ Scene", theme::ui_font(theme::TEXT), el.color());
+    }
 }
 
 #[cfg(test)]

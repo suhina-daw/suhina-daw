@@ -66,6 +66,8 @@ fn scenes_and_stop_buttons_send_their_commands() {
     harness.run();
     assert_eq!(clicked(&mut harness, "Stop Drums"), [Action::new("track.stop", json!({ "track": 1 }))]);
     assert_eq!(clicked(&mut harness, "Stop all clips"), [Action::new("launcher.stopAll", json!({}))]);
+    // Under Stop all, a scene added after the last.
+    assert_eq!(clicked(&mut harness, "Add a scene"), [Action::new("scene.insert", json!({}))]);
     assert_eq!(
         clicked(&mut harness, "Turn Vox off"),
         [Action::new("track.setMute", json!({ "tracks": [4], "mute": true }))]

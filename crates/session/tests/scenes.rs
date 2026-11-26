@@ -87,6 +87,22 @@ fn inserting_a_scene_adds_a_row_of_empty_slots_and_undo_removes_it() {
     assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..project() });
 }
 
+/// A project with no scene, its tracks without columns (as an import can be), gets its first
+/// scene from scene.insert, with an empty slot for every track.
+#[test]
+fn the_first_scene_gives_every_track_a_slot() {
+    let mut empty = project();
+    empty.launcher = Launcher::default();
+    let tracks: Vec<TrackId> = empty.tracks.iter().map(|t| t.id).collect();
+    let mut session = Session::new(empty);
+    assert_eq!(run(&mut session, "scene.insert", json!({})).unwrap()["scene"], 0);
+    let p = session.project();
+    assert_eq!(p.launcher.scenes.len(), 1);
+    let columns: Vec<TrackId> = p.launcher.columns.iter().map(|c| c.track).collect();
+    assert_eq!(columns, tracks, "a column for every track");
+    assert!(p.launcher.columns.iter().all(|c| c.slots.len() == 1 && c.slots[0].clip.is_none() && c.slots[0].has_stop));
+}
+
 #[test]
 fn duplicating_a_scene_copies_its_clips_below_it() {
     let mut session = Session::new(project());

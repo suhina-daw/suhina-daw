@@ -94,27 +94,29 @@ pub(crate) fn give_empty_scenes(project: &mut Project) {
         return;
     }
     project.launcher.scenes = (1..=SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect();
-    let returns: Vec<TrackId> = project
-        .tracks
-        .iter()
-        .filter(|t| t.channel.and_then(|c| project.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect))
-        .map(|t| t.id)
-        .collect();
+    columns_for_every_track(project);
+    // The new scenes get ids after the project's own.
+    let _ = project.assign_ids();
+}
+
+/// Gives every track but a return a launcher column, and every column a slot for each scene
+/// (empty ones, with stop buttons): an imported project's tracks may have none.
+pub(crate) fn columns_for_every_track(project: &mut Project) {
+    let scenes = project.launcher.scenes.len();
     let empty = || Slot { clip: None, has_stop: true };
     for column in &mut project.launcher.columns {
-        column.slots.resize_with(SCENES, empty);
+        column.slots.resize_with(scenes, empty);
     }
     let missing: Vec<TrackId> = project
         .tracks
         .iter()
+        .filter(|t| !t.channel.and_then(|c| project.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect))
         .map(|t| t.id)
-        .filter(|t| !returns.contains(t) && !project.launcher.columns.iter().any(|c| c.track == *t))
+        .filter(|t| !project.launcher.columns.iter().any(|c| c.track == *t))
         .collect();
     for track in missing {
-        project.launcher.columns.push(LauncherColumn { track, slots: (0..SCENES).map(|_| empty()).collect() });
+        project.launcher.columns.push(LauncherColumn { track, slots: (0..scenes).map(|_| empty()).collect() });
     }
-    // The new scenes get ids after the project's own.
-    let _ = project.assign_ids();
 }
 
 #[cfg(test)]
