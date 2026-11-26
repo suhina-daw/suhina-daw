@@ -1543,11 +1543,12 @@ pub(super) fn mapping_target(p: &serde_json::Value) -> String {
     }
 }
 
-/// What the status bar says after a command ran, or nothing for silent ones.
-pub(super) fn describe(action: &Action) -> Option<String> {
+/// What the status bar says after a command ran, or nothing for silent ones. `track_name` names
+/// a track the command's parameters give (by id), as its header shows it.
+pub(super) fn describe(action: &Action, track_name: &dyn Fn(&serde_json::Value) -> String) -> Option<String> {
     let p = &action.params;
     Some(match action.id {
-        "clip.launch" => format!("Launched scene {} on track {}", shown_scene(&p["scene"]), p["track"]),
+        "clip.launch" => format!("Launched scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"])),
         "scene.launch" => format!("Launched scene {}", shown_scene(&p["scene"])),
         "track.stop" => format!("Stopping track {}", p["track"]),
         "launcher.stopAll" => "Stopping all clips".into(),
@@ -1573,9 +1574,15 @@ pub(super) fn describe(action: &Action) -> Option<String> {
             }
         }
         "transport.setTempo" => format!("Tempo {}", p["bpm"]),
-        "clip.copy" => "Copied the clip".into(),
+        "clip.copy" => match p["slots"].as_array().map(Vec::len) {
+            Some(n) if n > 1 => format!("Copied {n} slots"),
+            _ => "Copied the clip".into(),
+        },
+        "clip.delete" if p["slots"].as_array().is_some_and(|s| s.len() > 1) => {
+            format!("Deleted the clips of {} slots", p["slots"].as_array().map_or(0, Vec::len))
+        }
         "clip.paste" if p.get("scene").is_some() => {
-            format!("Pasted into scene {} on track {}", shown_scene(&p["scene"]), p["track"])
+            format!("Pasted into scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"]))
         }
         "clip.paste" => "Pasted the clip".into(),
         "edit.undo" => "Undone".into(),

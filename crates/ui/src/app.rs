@@ -3245,7 +3245,15 @@ impl App {
                     self.revision += 1;
                 }
                 self.fold_new_groups(&result);
-                if let Some(done) = describe(action) {
+                let project = session.project();
+                let track_name = |id: &Value| {
+                    id.as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .map(TrackId)
+                        .filter(|t| project.track(*t).is_some())
+                        .map_or_else(|| format!("track {id}"), |t| project.shown_track_name(t))
+                };
+                if let Some(done) = describe(action, &track_name) {
                     self.status = Status::Done(done);
                 }
             }

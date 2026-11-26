@@ -2203,3 +2203,22 @@ fn the_edit_keys_act_on_several_selected_slots() {
     assert_eq!(actions, [Action::new("clip.delete", json!({ "slots": slots }))]);
     assert!(app.view.picked_slots().is_empty(), "the slots let go once their clips are deleted");
 }
+
+/// The status line names a track by its name, not its id (an imported track's id is a large
+/// number), and says how many slots a copy took.
+#[test]
+fn the_status_line_names_tracks_and_counts_copied_slots() {
+    let name =
+        |id: &serde_json::Value| if id == &json!(131109) { "drumclone".to_string() } else { format!("track {id}") };
+    let launched = actions::describe(&Action::new("clip.launch", json!({ "track": 131109, "scene": 2 })), &name);
+    assert_eq!(launched.as_deref(), Some("Launched scene 3 on drumclone"));
+    let pasted = actions::describe(&Action::new("clip.paste", json!({ "track": 131109, "scene": 0 })), &name);
+    assert_eq!(pasted.as_deref(), Some("Pasted into scene 1 on drumclone"));
+    let slots = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }, { "track": 1, "scene": 2 }]);
+    let copied = actions::describe(&Action::new("clip.copy", json!({ "slots": slots })), &name);
+    assert_eq!(copied.as_deref(), Some("Copied 3 slots"));
+    let deleted = actions::describe(&Action::new("clip.delete", json!({ "slots": slots })), &name);
+    assert_eq!(deleted.as_deref(), Some("Deleted the clips of 3 slots"));
+    let one = actions::describe(&Action::new("clip.copy", json!({ "track": 1, "scene": 0 })), &name);
+    assert_eq!(one.as_deref(), Some("Copied the clip"));
+}

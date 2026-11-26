@@ -1537,9 +1537,16 @@ fn column_body(
                 actions,
             );
         }
+        // An empty slot selected: alone, outlined; among several, tinted with the selection
+        // color, so a block of them reads as one area rather than a stack of outlines.
         if selected && !selectable {
             let outline = slot_style.border();
-            painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            if state.in_several(key) {
+                let tint = crate::kit::selection::fill(&slot_style).unwrap_or(outline);
+                painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.35));
+            } else {
+                painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            }
         }
         painter.hline(span, rect.bottom() + 0.5, theme::hairline(bands.lines.slot));
     }
