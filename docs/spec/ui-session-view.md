@@ -193,7 +193,7 @@ tracks as the view shows them and down the scenes, and a drag that starts on an 
 such a rectangle. Empty slots inside it are part of it, so the block keeps its shape; Escape lets
 go of them. The selected slots are drawn as the one selected slot is, and the detail area shows
 the slot clicked last. A press on one of them keeps them all, so a drag from a selected clip
-carries the whole block: dropped, it moves so the clip carried lands where it was dropped, the
+carries the whole block, drawn while carried as shadows (each clip faded in its color, with its name) in the slots it would land in: dropped, it moves so the clip carried lands where it was dropped, the
 others keeping their places, and replaces the clips there; with Ctrl (Cmd) held it is copied
 (`clip.moveSlot` with `slots`, and `copy`, one undo step). A block that would go past the last
 track or scene, or put a clip on a track that cannot play it, is refused with a message and

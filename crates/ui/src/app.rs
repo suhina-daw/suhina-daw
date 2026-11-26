@@ -3856,6 +3856,12 @@ impl App {
             self.arrangement.tracks_copied = tracks_copied;
             self.view.drop = probe.clone();
             self.arrangement.drop = probe;
+            // The slot a carried clip came from, so the Launcher view draws it, and the block it
+            // belongs to, where they would land.
+            self.view.carried = match self.carry.as_ref().map(|c| &c.from) {
+                Some(CarryFrom::Slot { track, scene }) => Some((*track, *scene)),
+                _ => None,
+            };
             let meters =
                 crate::kit::meter::Meters::read(self.session().and_then(|s| s.player()).map(|p| p.meter_monitor()));
             // Meters fall for a moment after the sound stops: drawn again at once while they

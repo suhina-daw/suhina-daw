@@ -83,6 +83,10 @@ pub struct SessionViewState {
     slot_rect: Option<((TrackId, usize), (TrackId, usize))>,
     /// The tracks with slots as the view shows them, left to right, for a rectangle's columns.
     slot_order: Vec<TrackId>,
+    /// The slot of the clip being carried (dragged), which the window sets each frame: while it
+    /// is over a slot, it (and the block of several selected slots it belongs to) is drawn as
+    /// shadows where it would land.
+    pub carried: Option<(TrackId, usize)>,
     /// A track's header (or a return's column) was the last thing clicked: Delete removes the
     /// track then (#690). A click on a slot takes it away.
     pub track_focus: bool,
@@ -526,6 +530,10 @@ pub fn show(
         let below_headers = Rect::from_min_max(Pos2::new(empty.left(), header.bottom() + 1.0), empty.max);
         empty_space(ui, &painter, below_headers, actions);
     }
+    // The carried clip's slot and the block it belongs to, read before the probe takes the state.
+    let carried = state
+        .carried
+        .map(|from| (from, if state.in_several(from) { state.selected_slots.clone() } else { vec![from] }));
     if let Some(probe) = state.drop.as_mut() {
         let row_of = |y: f32| ((y - bands.top) / slot_pitch()).floor().max(0.0) as usize;
         if probe.devices && !probe.files && !probe.clip {
@@ -579,6 +587,46 @@ pub fn show(
                 egui::Stroke::new(1.5, color),
                 StrokeKind::Inside,
             );
+        }
+        // A carried clip, and the block of selected slots it belongs to, drawn as shadows in the
+        // slots they would land in: each clip in its color, faded, with its name (#1317).
+        if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
+            (probe.target, carried)
+        {
+            let place = |track: TrackId| spans.iter().position(|(c, _)| c.track == track);
+            let shadows = painter.with_clip_rect(tracks_clip.intersect(body));
+            for (track, scene) in block {
+                let Some(column) = grid.columns.iter().find(|c| c.track == track) else { continue };
+                let Some(slot) =
+                    column.slots.get(scene).filter(|s| !matches!(s.state, SlotState::Empty | SlotState::EmptyStop))
+                else {
+                    continue;
+                };
+                let (Some(at), Some(from_place), Some(to_place)) = (place(track), place(from.0), place(to_track))
+                else {
+                    continue;
+                };
+                let landing = (at + to_place).checked_sub(from_place);
+                let row = (scene + to_scene).checked_sub(from.1);
+                let (Some((_, span)), Some(row)) = (landing.and_then(|i| spans.get(i)), row) else { continue };
+                if row >= grid.scenes.len() {
+                    continue;
+                }
+                let top = bands.top + row as f32 * slot_pitch();
+                let cell = Rect::from_x_y_ranges(*span, egui::Rangef::new(top, top + slot_height())).shrink(1.0);
+                let color = rgb(slot.color.unwrap_or(column.color));
+                shadows.rect_filled(cell, 2.0, color.gamma_multiply(0.45));
+                shadows.rect_stroke(cell, 2.0, egui::Stroke::new(1.0, color.gamma_multiply(0.8)), StrokeKind::Inside);
+                let name = Rect::from_min_max(Pos2::new(cell.left() + LAUNCH_WIDTH, cell.top()), cell.max);
+                widgets::text_in(
+                    &shadows,
+                    name,
+                    Align2::LEFT_CENTER,
+                    &slot.name,
+                    theme::ui_font(theme::TEXT),
+                    theme::text_on(color).gamma_multiply(0.8),
+                );
+            }
         }
     }
     // Container centers mean inside; edges mean before/after, even when folded.

@@ -1464,3 +1464,49 @@ fn a_slots_menu_colors_its_clip_and_track_color_hands_it_back() {
     harness.run();
     assert_eq!(walk_color(&harness), Some(first), "one undo brings the swatch's color back");
 }
+
+/// A clip dragged over the slots is drawn as a shadow where it would land: a fill of its color,
+/// faded, in the target slot (#1317).
+#[test]
+fn a_carried_clip_is_drawn_as_a_shadow_where_it_would_land() {
+    use suhina_ui::interaction::drop::{DropProbe, DropTarget};
+    let mut harness = view();
+    let grid = &harness.state().grid;
+    let (track, scene, label, color) = grid
+        .columns
+        .iter()
+        .find_map(|column| {
+            column.slots.iter().enumerate().find_map(|(scene, slot)| {
+                (!matches!(slot.state, SlotState::Empty | SlotState::EmptyStop)).then(|| {
+                    let name = if slot.name.is_empty() { "clip" } else { slot.name.as_str() };
+                    let color = slot.color.unwrap_or(column.color);
+                    (column.track, scene, format!("Select {name} on {} (scene {})", column.name, scene + 1), color)
+                })
+            })
+        })
+        .expect("the demo has a clip in a slot");
+    let at = harness.get_by_label(&label).rect().center();
+    let faded = egui::Color32::from_rgb(color.0, color.1, color.2).gamma_multiply(0.45);
+    let shadows = |harness: &Harness<'static, SessionHarness>| {
+        fn walk(shape: &egui::Shape, color: egui::Color32, found: &mut usize) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, color, found)),
+                egui::Shape::Rect(rect) if rect.fill == color => *found += 1,
+                _ => {}
+            }
+        }
+        let mut found = 0;
+        harness.output().shapes.iter().for_each(|shape| walk(&shape.shape, faded, &mut found));
+        found
+    };
+    assert_eq!(shadows(&harness), 0, "no shadow before a drag");
+    harness.state_mut().state.carried = Some((track, scene));
+    harness.state_mut().state.drop = Some(DropProbe::for_clip(at));
+    harness.run();
+    assert_eq!(
+        harness.state().state.drop.as_ref().and_then(|p| p.target),
+        Some(DropTarget::Slot { track, scene }),
+        "the slot under the pointer is the target"
+    );
+    assert_eq!(shadows(&harness), 1, "the carried clip's shadow in it");
+}
