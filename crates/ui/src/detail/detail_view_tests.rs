@@ -1616,9 +1616,8 @@ fn the_open_semitones_field_steps_from_the_applied_value() {
 }
 
 /// With each step applied to the clip as the window applies it, repeated Shift+Up in the open
-/// Semitones field adds exactly an octave each time on a fractional transpose: -0.5, then 11.5,
-/// then 23.5, the cents kept, though the field's whole number rounds the other way after the
-/// first step.
+/// Semitones field adds exactly an octave each time on a fractional transpose: -0.5 (-1 st and
+/// +50 ct), then 11.5, then 23.5, the cents kept.
 #[test]
 fn shift_up_in_the_open_semitones_field_adds_an_octave_each_time_on_a_fractional_transpose() {
     use egui_kittest::kittest::Queryable;
@@ -1648,6 +1647,44 @@ fn shift_up_in_the_open_semitones_field_adds_an_octave_each_time_on_a_fractional
         let sent = harness.state().1.iter().rev().find_map(|a| a.params["transpose"].as_f64());
         assert_eq!(sent, Some(wanted));
     }
+}
+
+/// The Cents field dragged up past +50, with each value sent applied as the window applies it,
+/// stays at +50 on the semitone it began on: the semitones never run away a step a frame.
+#[test]
+fn the_cents_field_dragged_past_its_end_keeps_the_semitones() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1000.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                    info.transpose = transpose;
+                }
+                show_row(ui, detail, &[], actions, &mut Vec::new());
+            },
+            (detail, Vec::new()),
+        );
+    harness.run();
+    let at = harness.get_by_label("Cents: 0").rect().center();
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.step();
+    for dy in (1..=40).map(|i| i as f32 * 8.0) {
+        harness.hover_at(at - egui::vec2(0.0, dy));
+        harness.step();
+    }
+    harness.drop_at(at - egui::vec2(0.0, 320.0));
+    harness.step();
+    harness.run();
+    let sent = harness.state().1.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+    assert_eq!(sent, Some(0.5), "0 st and +50 ct, however far it was dragged");
 }
 
 /// The tempo is typed into a text field opened by a double-click, halved and doubled, each a
@@ -1797,6 +1834,20 @@ fn the_scale_is_switched_and_picked_from_lists_under_its_fields() {
 fn a_transpose_splits_into_semitones_and_cents_and_the_fader_maps_both_ways() {
     assert_eq!(super::clip_panel::split_transpose(2.25), (2.0, 25.0));
     assert_eq!(super::clip_panel::split_transpose(-0.4), (-0.0, -40.0));
+    // Half way reads as the lower semitone and +50, and a whole number as no cents, never "-0".
+    use super::clip_panel::split_transpose as split;
+    assert_eq!(split(0.5), (0.0, 50.0));
+    assert_eq!(split(11.5), (11.0, 50.0));
+    assert_eq!(split(0.51), (1.0, -49.0));
+    assert_eq!(split(-0.5), (-1.0, 50.0));
+    assert!(split(0.0).0.is_sign_positive() && split(-0.3).0.is_sign_positive(), "0, not -0");
+    // What the fields compose splits back into the same fields, for every cent of a semitone.
+    for st in [-3.0, 0.0, 7.0] {
+        for ct in -49..=50 {
+            let ct = f64::from(ct);
+            assert_eq!(split(st + ct / 100.0), (st, ct), "{st} st {ct} ct");
+        }
+    }
     for db in [-70.0, -40.0, -24.0, -6.0, 0.0, 12.0, 24.0] {
         let back = super::clip_panel::fader_db(super::clip_panel::fader_position(db));
         assert!((back - db).abs() < 1e-9, "{db} {back}");
