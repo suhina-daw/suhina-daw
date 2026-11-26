@@ -347,18 +347,38 @@ impl App {
                 let suffix = self.settings.view.copy_suffix();
                 actions.push(Action::new("track.paste", json!({ "after": null, "suffix": suffix })));
             }
-            "selection.copy" | "selection.paste" if self.shown == View::Session => {
+            // The Launcher view: the selected slots, one or several (#1317). Ctrl+C copies their
+            // clips as a block, Ctrl+V pastes the copy with its top-left on the selected slot,
+            // Ctrl+X copies and deletes them, and Ctrl+D copies the block right below itself.
+            "selection.copy" | "selection.paste" | "selection.cut" | "selection.duplicate"
+                if self.shown == View::Session =>
+            {
+                let picked = self.view.picked_slots();
                 let Some((track, scene)) = self.view.selected_slot else {
                     self.status = Status::Hint("Click a clip slot first".into());
                     return;
                 };
-                let params = json!({ "track": track.0, "scene": scene });
-                actions.push(Action::new(if action == "selection.copy" { "clip.copy" } else { "clip.paste" }, params));
-            }
-            // Cut and duplicate of a slot's clip wait for launcher clip commands; Delete works,
-            // in the arm below.
-            "selection.cut" | "selection.duplicate" if self.shown == View::Session => {
-                self.status = Status::Hint("In the Launcher view, a slot's clip can be copied and pasted".into());
+                let slots: Vec<Value> = picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                match action {
+                    "selection.paste" => {
+                        actions.push(Action::new("clip.paste", json!({ "track": track.0, "scene": scene })));
+                    }
+                    "selection.copy" => actions.push(Action::new("clip.copy", json!({ "slots": slots }))),
+                    "selection.cut" => {
+                        actions.push(Action::new("clip.copy", json!({ "slots": slots })));
+                        actions.push(Action::new("clip.delete", json!({ "slots": slots })));
+                    }
+                    _ => {
+                        // Below the block: by as many scenes as it is tall.
+                        let top = picked.iter().map(|(_, s)| *s).min().unwrap_or(scene);
+                        let bottom = picked.iter().map(|(_, s)| *s).max().unwrap_or(scene);
+                        let params = json!({
+                            "track": track.0, "scene": scene, "slots": slots,
+                            "toScene": scene + (bottom - top + 1), "copy": true,
+                        });
+                        actions.push(Action::new("clip.moveSlot", params));
+                    }
+                }
             }
             // Take lanes picked by their headers: Delete deletes them, in one undo step.
             "selection.delete" if self.shown == View::Arrangement && !self.arrangement.take_lanes_picked.is_empty() => {
@@ -522,6 +542,15 @@ impl App {
                 // The Launcher view: Delete takes the selected slot's clip off its slot, and the
                 // detail area falls back to the track's devices.
                 if self.shown == View::Session {
+                    // Several slots: their clips, in one undo step (#1317).
+                    let picked = self.view.picked_slots();
+                    if action == "selection.delete" && picked.len() > 1 {
+                        let slots: Vec<Value> =
+                            picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                        self.view.clear_slots();
+                        actions.push(Action::new("clip.delete", json!({ "slots": slots })));
+                        return;
+                    }
                     if action == "selection.delete"
                         && let Some((track, scene)) = self.view.selected_slot
                         && self.session().is_some_and(|s| {

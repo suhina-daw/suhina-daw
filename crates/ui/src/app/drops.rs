@@ -756,6 +756,15 @@ impl App {
         })
     }
 
+    /// The tracks with clip slots, left to right as the Launcher view shows them (the project's
+    /// track order), as the slot commands count a block's places.
+    pub(super) fn view_track_order(&self) -> Vec<TrackId> {
+        self.session().map_or_else(Vec::new, |s| {
+            let p = s.project();
+            p.tracks.iter().map(|t| t.id).filter(|id| p.launcher.columns.iter().any(|c| c.track == *id)).collect()
+        })
+    }
+
     /// Puts a copy of the carried clip on `target`: `clip.copy` from where it came, then
     /// `clip.paste` there, the same commands as Ctrl+C and Ctrl+V; the paste is one undo step.
     pub(super) fn drop_carried(&mut self, carry: &Carry, target: DropTarget, copy: bool) {
@@ -765,6 +774,46 @@ impl App {
             (&carry.from, &target)
         {
             if track == to_track && scene == to_scene {
+                return;
+            }
+            // One of several slots selected: the whole block goes, the clip carried landing where
+            // it was dropped, moved or with Ctrl copied, in one undo step (#1317).
+            let block = self.view.picked_slots();
+            if block.len() > 1 && block.contains(&(*track, *scene)) {
+                let slots: Vec<serde_json::Value> =
+                    block.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                let params = json!({
+                    "track": track.0, "scene": scene, "slots": slots,
+                    "toTrack": to_track.0, "toScene": to_scene, "copy": copy,
+                });
+                let Ok(session) = self.projects.session_mut(None) else { return };
+                match session.execute("clip.moveSlot", &params) {
+                    Ok(_) => {
+                        self.revision += 1;
+                        let verb = if copy { "Copied" } else { "Moved" };
+                        self.status = Status::Done(format!("{verb} {} clips", block.len()));
+                        // The block is selected where it landed.
+                        let order = self.view_track_order();
+                        let place = |t: TrackId| order.iter().position(|x| *x == t).and_then(|i| i64::try_from(i).ok());
+                        let shift = |a: i64, b: usize, c: usize| -> Option<i64> {
+                            Some(a + i64::try_from(b).ok()? - i64::try_from(c).ok()?)
+                        };
+                        let moved: Vec<(TrackId, usize)> = block
+                            .iter()
+                            .filter_map(|(t, s)| {
+                                let across = place(*to_track)? - place(*track)?;
+                                let at = usize::try_from(place(*t)? + across).ok()?;
+                                let row = usize::try_from(shift(i64::try_from(*s).ok()?, *to_scene, *scene)?).ok()?;
+                                Some((*order.get(at)?, row))
+                            })
+                            .collect();
+                        self.view.select_slot(*to_track, *to_scene);
+                        if moved.len() > 1 {
+                            self.view.selected_slots = moved;
+                        }
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
+                }
                 return;
             }
             if !copy {

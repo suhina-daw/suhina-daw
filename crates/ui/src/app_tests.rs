@@ -2168,3 +2168,38 @@ fn a_waiting_transient_edit_waits_for_a_dialog_to_close() {
     assert!(harness.state().transients_waiting.is_empty());
     assert_eq!(slot_markers(harness.state(), a), 4, "and goes once About is closed");
 }
+
+/// With several slots selected in the Launcher view, Delete, Ctrl+C and Ctrl+D act on all of
+/// them, as one command each (#1317).
+#[test]
+fn the_edit_keys_act_on_several_selected_slots() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    app.shown = View::Session;
+    let tracks: Vec<TrackId> = app.session().unwrap().project().launcher.columns.iter().map(|c| c.track).collect();
+    let (a, b) = (tracks[0], tracks[1]);
+    app.view.select_slot(a, 0);
+    app.view.selected_slots = vec![(a, 0), (a, 1), (b, 0), (b, 1)];
+    let slots = json!([
+        { "track": a.0, "scene": 0 }, { "track": a.0, "scene": 1 }, { "track": b.0, "scene": 0 }, { "track": b.0, "scene": 1 }
+    ]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.copy", &mut actions);
+    assert_eq!(actions, [Action::new("clip.copy", json!({ "slots": slots }))]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.duplicate", &mut actions);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, "clip.moveSlot");
+    assert_eq!(
+        (&actions[0].params["toScene"], &actions[0].params["copy"]),
+        (&json!(2), &json!(true)),
+        "right below the block"
+    );
+
+    let mut actions = Vec::new();
+    app.do_action("selection.delete", &mut actions);
+    assert_eq!(actions, [Action::new("clip.delete", json!({ "slots": slots }))]);
+    assert!(app.view.picked_slots().is_empty(), "the slots let go once their clips are deleted");
+}

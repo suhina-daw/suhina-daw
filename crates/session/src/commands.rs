@@ -32,6 +32,7 @@ mod range;
 mod registry;
 mod returns;
 mod scene;
+mod slot_block;
 pub(crate) mod take;
 mod tempo;
 mod time_signature;
