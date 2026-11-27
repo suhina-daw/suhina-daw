@@ -129,7 +129,7 @@ pub use export::{
 };
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
-pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView};
+pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView, ContinuationSummary};
 pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport};
 pub use library::{
     Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
