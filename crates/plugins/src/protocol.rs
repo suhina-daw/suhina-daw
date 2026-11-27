@@ -394,12 +394,12 @@ impl Default for WindowLook {
 }
 
 /// `#rrggbb`.
-fn hex(rgb: [u8; 3]) -> String {
+fn color_hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
 /// The color of `#rrggbb`, or `None`.
-fn from_hex(text: &str) -> Option<[u8; 3]> {
+fn color_from_hex(text: &str) -> Option<[u8; 3]> {
     let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.is_ascii())?;
     let byte = |at: usize| digits.get(at..at + 2).and_then(|d| u8::from_str_radix(d, 16).ok());
     Some([byte(0)?, byte(2)?, byte(4)?])
@@ -801,11 +801,11 @@ impl Message {
             }
             Self::WindowLook(look) => json!({
                 "op": "window_look",
-                "panel": hex(look.panel),
-                "text": hex(look.text),
-                "accent": hex(look.accent),
-                "title_bar": hex(look.title_bar),
-                "title_text": hex(look.title_text),
+                "panel": color_hex(look.panel),
+                "text": color_hex(look.text),
+                "accent": color_hex(look.accent),
+                "title_bar": color_hex(look.title_bar),
+                "title_text": color_hex(look.title_text),
                 "shortcuts": look.shortcuts,
             }),
             Self::ShortcutsToggled { on } => json!({ "op": "shortcuts_toggled", "on": on }),
@@ -1005,7 +1005,7 @@ impl Message {
                 Self::PlaceEditor { instance: instance()?, placement: Placement::from_json(value.get("placement")?)? }
             }
             "window_look" => {
-                let color = |name: &str| value.get(name).and_then(Value::as_str).and_then(from_hex);
+                let color = |name: &str| value.get(name).and_then(Value::as_str).and_then(color_from_hex);
                 Self::WindowLook(WindowLook {
                     panel: color("panel")?,
                     text: color("text")?,
