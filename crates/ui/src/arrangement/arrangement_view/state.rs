@@ -850,9 +850,7 @@ impl ArrangementViewState {
             *height = (*height * factor).clamp(MIN_LANE, MAX_LANE);
         }
         // The zoom of a track added later, against the default size it starts from.
-        let base = crate::kit::style_class::theme_track_height()
-            .unwrap_or(f32::from(self.sizes.height(self.sizes.tracks)))
-            .max(1.0);
+        let base = self.base_height();
         self.lane_zoom = (self.lane_zoom * factor).clamp(MIN_LANE / base, MAX_LANE / base);
         let ratio = if before > 0.0 { content(self) / before } else { 1.0 };
         self.scroll.y = ((self.scroll.y + anchor) * ratio - anchor).max(0.0);
@@ -1040,7 +1038,9 @@ impl ArrangementViewState {
         self.heights.get(&track).copied().unwrap_or(f32::from(self.sizes.height(self.sizes.returns)))
     }
 
-    /// Set every track and return to one named size, including folded/hidden rows.
+    /// Set every track and return to one named size, including folded/hidden rows. A track added
+    /// later is that size too, and zooms with the rest from there: the lanes' zoom is set to it, as
+    /// zooming them to it would.
     pub(super) fn resize_all(&mut self, timeline: &Timeline, size: TrackSize) {
         let height = f32::from(self.sizes.height(size));
         for lane in &timeline.lanes {
@@ -1049,6 +1049,8 @@ impl ArrangementViewState {
                 self.expanded_heights.insert(lane.track, height);
             }
         }
+        let base = self.base_height();
+        self.lane_zoom = (height / base).clamp(MIN_LANE / base, MAX_LANE / base);
     }
 
     /// Apply named sizes live, retaining manual heights that do not match a preset.
@@ -1111,9 +1113,15 @@ impl ArrangementViewState {
     /// How tall a row is that has not been resized: the theme's height or the default size, as far
     /// as the lanes have been zoomed.
     pub(super) fn zoomed_height(&self) -> f32 {
-        let base =
-            crate::kit::style_class::theme_track_height().unwrap_or(f32::from(self.sizes.height(self.sizes.tracks)));
-        (base * self.lane_zoom).clamp(MIN_LANE, MAX_LANE)
+        (self.base_height() * self.lane_zoom).clamp(MIN_LANE, MAX_LANE)
+    }
+
+    /// The height a row starts from before the lanes are zoomed: the theme's
+    /// (`--suhina-track-height`) or the default track size.
+    fn base_height(&self) -> f32 {
+        crate::kit::style_class::theme_track_height()
+            .unwrap_or(f32::from(self.sizes.height(self.sizes.tracks)))
+            .max(1.0)
     }
 
     /// How tall the view is when it shows only `track` ([`Self::focus`]): the ruler, the loop

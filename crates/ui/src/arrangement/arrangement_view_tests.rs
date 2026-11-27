@@ -1366,3 +1366,18 @@ fn carried_files_rows_fit_the_room_below_the_tracks() {
     // A lane lower than the least row keeps its own height.
     assert_eq!(ghost_row_height(14.0, 10.0, 5), 14.0);
 }
+
+/// After Resize all, a track added later is as tall as the others, and stays so as the lanes
+/// zoom: the new tracks a drop makes no longer come in at a height of their own.
+#[test]
+fn a_track_added_after_resize_all_is_as_tall_as_the_others_and_zooms_with_them() {
+    let timeline = Timeline::build(&crate::demo::demo_project(), None);
+    let tracks: Vec<&Lane> = timeline.lanes.iter().filter(|l| l.kind != ColumnKind::Return).collect();
+    let mut state = ArrangementViewState::default();
+    state.resize_all(&timeline, TrackSize::Large);
+    let large = state.height(tracks[0]);
+    assert_eq!(state.lane_height(TrackId(999)), large, "a new track comes in at the size chosen");
+    state.zoom_lanes(&timeline.lanes, 0.5, 0.0);
+    assert_eq!(state.height(tracks[0]), (large * 0.5).round());
+    assert_eq!(state.lane_height(TrackId(999)), (large * 0.5).round(), "and zooms with the rest");
+}

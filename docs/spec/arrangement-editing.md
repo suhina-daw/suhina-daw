@@ -1254,8 +1254,9 @@ preset heights, preserving other manual sizes.
 
 Resize all, beside Hide returns and waveform zoom above the track headers, sets every track
 and return to one of the five named heights (including hidden returns and folded children).
-It changes view state, not the project or its undo history. Subsequent tracks still use the
-independent defaults. Quick-expand restores the last expanded height or the customized Small
+It changes view state, not the project or its undo history. A track added later (the new tracks
+a drop makes, say) comes in at that height too and zooms with the rest from there, as the lanes'
+zoom is set to it; the default size applies again once the setting changes. Quick-expand restores the last expanded height or the customized Small
 height; collapse uses the customized Compact height. No Minimal size is offered.
 
 Loop boundaries follow the live right-edge resize span before release. They are calculated from
