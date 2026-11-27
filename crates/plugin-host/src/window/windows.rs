@@ -18,8 +18,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
     CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC,
-    InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient,
-    SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
+    InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ScreenToClient, SelectObject,
+    SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -400,29 +400,6 @@ fn lines(dc: HDC, segments: &[Segment], width: i32, color: [u8; 3]) {
     unsafe { DeleteObject(pen) };
 }
 
-/// Draws a rounded rectangle over `area` of `dc`, filled and edged in `color`, its corners
-/// `radius` across.
-fn rounded(dc: HDC, area: super::Area, radius: i32, color: [u8; 3]) {
-    // SAFETY: makes a pen and a brush, owned here.
-    let pen = unsafe { CreatePen(PS_SOLID, 1, colorref(color)) };
-    // SAFETY: as above.
-    let brush = unsafe { CreateSolidBrush(colorref(color)) };
-    // SAFETY: the given device context and the pen; the previous one is selected back below.
-    let old_pen = unsafe { SelectObject(dc, pen) };
-    // SAFETY: as above, the brush.
-    let old_brush = unsafe { SelectObject(dc, brush) };
-    // SAFETY: the given device context, with the pen and brush selected.
-    unsafe { RoundRect(dc, area.x, area.y, area.x + area.width, area.y + area.height, radius, radius) };
-    // SAFETY: the previous pen and brush put back, then the ones made above deleted.
-    unsafe { SelectObject(dc, old_pen) };
-    // SAFETY: as above.
-    unsafe { SelectObject(dc, old_brush) };
-    // SAFETY: as above.
-    unsafe { DeleteObject(pen) };
-    // SAFETY: as above.
-    unsafe { DeleteObject(brush) };
-}
-
 /// The window's own title, as the engine set it.
 fn title_of(hwnd: HWND) -> Vec<u16> {
     let mut text = [0u16; 256];
@@ -488,8 +465,9 @@ fn paint_panel(hwnd: HWND) {
         unsafe { DrawTextW(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut area, format) };
     };
     let one_line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-    // The shortcuts button: a keyboard, lit in the accent on a tint of it while the app's shortcuts
-    // go to the app, dim and struck through while they stay with the plug-in.
+    // The shortcuts button at the left edge, as Close is at the right: a keyboard, lit in the
+    // accent on a tint of it while the app's shortcuts go to the app, dim and struck through while
+    // they stay with the plug-in.
     let button = layout.shortcuts;
     let on = look.shortcuts;
     let over_button = hover == Some(super::Part::Shortcuts);
@@ -500,7 +478,7 @@ fn paint_panel(hwnd: HWND) {
         (false, false) => None,
     };
     if let Some(tint) = tint {
-        rounded(dc, button, px(6.0), tint);
+        fill(dc, button, tint);
     }
     let ink = if on { look.accent } else { mix(look.panel, look.text, 0.5) };
     paint_keyboard(dc, button, scale, line, ink, !on);

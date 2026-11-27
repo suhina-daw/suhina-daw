@@ -71,17 +71,17 @@ fn caught_shortcuts_are_taken_once_in_order() {
 fn the_title_bar_puts_the_shortcuts_and_title_left_the_logo_in_the_middle_and_the_buttons_right() {
     let bar = panel_layout(600, 96, false);
     assert_eq!(bar.height, 32);
-    assert_eq!(bar.shortcuts, Area { x: 4, y: 2, width: 28, height: 28 });
+    assert_eq!(bar.shortcuts, Area { x: 0, y: 0, width: 46, height: 32 }, "at the left edge, as Close at the right");
     let logo_width = (14.0 * suhina_brand::aspect()).round() as i32;
     assert_eq!(bar.logo, Area { x: (600 - logo_width) / 2, y: 9, width: logo_width, height: 14 });
-    assert_eq!(bar.title, Area { x: 4 + 28 + 6, y: 0, width: bar.logo.x - 10 - (4 + 28 + 6), height: 32 });
+    assert_eq!(bar.title, Area { x: 46 + 8, y: 0, width: bar.logo.x - 10 - (46 + 8), height: 32 });
     assert_eq!(bar.close, Area { x: 600 - 46, y: 0, width: 46, height: 32 });
     assert_eq!(bar.maximize, None, "an editor that cannot be resized");
     let resizable = panel_layout(600, 96, true);
     assert_eq!(resizable.maximize.map(|m| m.x), Some(600 - 2 * 46));
     // At 150 % everything is half again as large.
     let large = panel_layout(900, 144, true);
-    assert_eq!((large.height, large.close.width, large.shortcuts.width, large.logo.height), (48, 69, 42, 21));
+    assert_eq!((large.height, large.close.width, large.shortcuts.width, large.logo.height), (48, 69, 69, 21));
     // A window too narrow for the logo leaves it out and gives the title the room up to the
     // window's buttons.
     let narrow = panel_layout(150, 96, false);

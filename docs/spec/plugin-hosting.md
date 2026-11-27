@@ -649,8 +649,8 @@ the plug-ins when off. macOS and X11 pass on Space only.
 
 **The title bar of an editor's window** (Windows). An editor in a window of its own has the
 title bar Suhina draws, as its own window's application bar looks, in place of the system's
-caption: the theme's window background with the bars' line under it; at the left the shortcuts
-button, a keyboard, and the window's title beside it (`4 Audio – SerumFX`); Suhina's logo in the
+caption: the theme's window background with the bars' line under it; at the left edge the
+shortcuts button, a keyboard as wide and as tall as a window button, and the window's title beside it (`4 Audio – SerumFX`); Suhina's logo in the
 middle of the window (`suhina-brand` draws it, its name in the theme's text color; a window too
 narrow for it leaves it out); and at the right the window's buttons, the system's width each,
 lit under the pointer and Close red: Close, and Maximize for an editor that can be resized. There

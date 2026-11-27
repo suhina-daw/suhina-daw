@@ -258,9 +258,9 @@ pub(crate) fn panel_layout(width: i32, dpi: u32, resizable: bool) -> PanelLayout
     // Where the window's buttons start.
     let buttons = maximize.map_or(close.x, |m| m.x);
     let margin = px(10.0);
-    let side = px(28.0);
-    let shortcuts = Area { x: px(4.0), y: (height - side) / 2, width: side, height: side };
-    let title_x = shortcuts.x + shortcuts.width + px(6.0);
+    // At the left edge, the bar's height and a window button's width, as Close is at the right.
+    let shortcuts = button(0);
+    let title_x = shortcuts.x + shortcuts.width + px(8.0);
     // The logo in the middle of the window, as the application bar centers Suhina's name; left
     // out when it would run into the shortcuts button or the window's buttons.
     let logo_height = px(14.0);
