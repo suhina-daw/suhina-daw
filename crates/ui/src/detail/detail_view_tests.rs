@@ -1553,11 +1553,13 @@ fn the_pitch_knob_and_the_cents_field_set_the_transpose() {
     // egui's threshold), the 25 cents kept.
     let last = actions.last().and_then(|a| a.params["transpose"].as_f64()).unwrap_or(0.0);
     assert!(last > 2.25 && ((last - 0.25) - (last - 0.25).round()).abs() < 1e-9, "{last}");
+    // A double-click puts the cents at 0; a number typed over the field and Enter sets them.
     let cents = harness.get_by_label("Cents: +25").rect().center();
     double_click(&mut harness, cents);
-    harness.get_by_label("Cents value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Cents value").type_text("-10");
+    let reset = harness.state().last().map(|a| a.params["transpose"].clone());
+    assert_eq!(reset, Some(json!(2.0)), "the cents at 0, the semitones kept");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let typed = harness.state().last().map(|a| a.params["transpose"].clone());
@@ -1587,9 +1589,9 @@ fn shift_and_an_arrow_move_the_pitch_by_an_octave() {
     }
 }
 
-/// The open Semitones field steps from the value as applied, not from the text it put in the
-/// box: the harness never applies a step, so the box goes back to +2 and the next Up sends +3
-/// again, where a stale box would send +4. A number typed is stepped from as typed.
+/// The Semitones field, clicked, takes the keys as the control bar's tempo does: the arrows step
+/// it from the value as applied (the harness never applies a step, so each Up from +2 sends +3),
+/// and a number typed over it and Enter set it.
 #[test]
 fn the_open_semitones_field_steps_from_the_applied_value() {
     use egui_kittest::kittest::Queryable;
@@ -1606,13 +1608,13 @@ fn the_open_semitones_field_steps_from_the_applied_value() {
     assert_eq!(sent, [3.25, 3.25], "each step from the applied +2");
 
     harness.state_mut().clear();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Semitones value").type_text("7");
+    assert!(harness.query_by_label("Semitones value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("7".into()));
     harness.run();
-    harness.key_press(egui::Key::ArrowUp);
+    harness.key_press(egui::Key::Enter);
     harness.run();
     let sent = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
-    assert_eq!(sent, Some(8.25), "from the 7 typed");
+    assert_eq!(sent, Some(7.25), "7 typed, the cents kept");
 }
 
 /// With each step applied to the clip as the window applies it, repeated Shift+Up in the open
@@ -1928,9 +1930,8 @@ fn the_transpose_stays_within_48_semitones() {
     let mut harness = panel_harness(detail);
     let cents = harness.get_by_label("Cents: 0").rect().center();
     double_click(&mut harness, cents);
-    harness.get_by_label("Cents value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Cents value").type_text("25");
+    harness.input_mut().events.push(egui::Event::Text("25".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let sent = harness.state().last().map(|a| a.params["transpose"].clone());

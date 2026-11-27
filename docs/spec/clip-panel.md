@@ -123,7 +123,10 @@ Every number in the column is a field that:
 
 The fader and the knob follow a drag as the fields do, and take keys the same way: clicked, a
 number typed and Enter set them and the arrows step them (the fader 1 dB, Shift 0.1; the knob
-and the Semitones field a semitone, Shift an octave). A double-click on them puts them back to 0 (0 dB, 0 semitones). A marker typed as
+and the Semitones field a semitone, Shift an octave). A double-click on them puts them back to 0 (0 dB, 0 semitones). The Pitch group's **Semitones** and **Cents** fields are typed into
+as the control bar's tempo is, not through a text field: a click takes the keys (no cursor), a
+number typed shows over the field and Enter sets it, the arrows step it, and a double-click puts
+that field's own part at 0 (the semitones or the cents, the other kept). A marker typed as
 `3.2` is bar 3, beat 2; `3` alone is bar 3's start.
 
 | Value | Range | Steps (drag, arrows) | Shown |
