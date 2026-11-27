@@ -305,7 +305,8 @@ new tracks after it. Settings › Importing › Dropping files › Several files
 without Ctrl). While they hover, the label says which (`Add 3 clips, one track each: Bass and 2 new
 tracks`). In the Arrangement each file is drawn while it hovers as the clip it becomes, at its
 length and where it lands: on the track under the pointer and, for the new tracks, in rows in the
-empty space below the tracks, laid out as the drop places them (a sample as long as its tempo, the
+empty space below the tracks (as tall as a new track's lane, lower when they would not all fit
+there, as zoomed in, so every file shows), laid out as the drop places them (a sample as long as its tempo, the
 file's own or the project's, makes it; a MIDI file in whole bars). A file the browser has not read
 yet is drawn a bar long until it has. Files dragged in from the system (Explorer, Finder) show the same
 label and outline and land where the pointer is, as files from the browser do: on Windows, which

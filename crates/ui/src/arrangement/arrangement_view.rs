@@ -2264,7 +2264,8 @@ fn show_lanes(
                     start,
                     bar_beats,
                 );
-                let height = new_lane_height;
+                let new_rows = ghosts.iter().map(|g| g.row).max().unwrap_or(0);
+                let height = ghost_row_height(new_lane_height, empty.height(), new_rows);
                 let fill = target.background_or(target.color().gamma_multiply(0.28));
                 let ghost_painter = painter.with_clip_rect(Rect::from_x_y_ranges(
                     time.x_range(),
@@ -2352,6 +2353,20 @@ fn play_from_selection(state: &ArrangementViewState, timeline: &Timeline, action
     {
         actions.push(Action::new("transport.setStart", json!({ "beats": start })));
     }
+}
+
+/// The lowest a carried file's row below the tracks is drawn: its name still fits.
+const MIN_GHOST_ROW: f32 = 18.0;
+
+/// How tall each of `rows` new tracks' rows is drawn while files hover over the empty space
+/// below the tracks, `room` tall: as tall as a new track's lane (`lane`), lower when they would not
+/// all fit, so every file shows at once also zoomed in, down to [`MIN_GHOST_ROW`].
+fn ghost_row_height(lane: f32, room: f32, rows: usize) -> f32 {
+    if rows == 0 || !room.is_finite() || room <= 0.0 {
+        return lane;
+    }
+    let fitted = (room / rows as f32).floor();
+    fitted.min(lane).max(MIN_GHOST_ROW.min(lane))
 }
 
 #[cfg(test)]

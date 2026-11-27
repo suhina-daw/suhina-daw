@@ -1348,3 +1348,21 @@ fn a_stacked_clips_row_never_shrinks_to_nothing_on_a_low_lane() {
         }
     }
 }
+
+/// The new tracks' rows drawn below the tracks while files hover there fit the room, so all of
+/// them show zoomed in too: as tall as a new track's lane while they fit, lower when they would not,
+/// never so low the names no longer fit.
+#[test]
+fn carried_files_rows_fit_the_room_below_the_tracks() {
+    // Zoomed out: five 40-point rows fit in 300 points.
+    assert_eq!(ghost_row_height(40.0, 300.0, 5), 40.0);
+    // Zoomed in: five 120-point lanes in 130 points of room become 26 points each.
+    assert_eq!(ghost_row_height(120.0, 130.0, 5), 26.0);
+    // Many files in little room stop at the lowest row a name fits in.
+    assert_eq!(ghost_row_height(120.0, 60.0, 20), MIN_GHOST_ROW);
+    // No new track, or no room: a lane's height.
+    assert_eq!(ghost_row_height(120.0, 130.0, 0), 120.0);
+    assert_eq!(ghost_row_height(120.0, 0.0, 3), 120.0);
+    // A lane lower than the least row keeps its own height.
+    assert_eq!(ghost_row_height(14.0, 10.0, 5), 14.0);
+}
