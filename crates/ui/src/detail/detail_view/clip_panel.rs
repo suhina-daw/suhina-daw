@@ -394,20 +394,6 @@ pub(super) fn number_field(
     let mono = theme::mono_font(theme::TEXT_SMALL);
     let ink = if field.dim { super::hint_ink() } else { field_ink };
     widgets::text_in(painter, text_area, field.align, &shown, mono.clone(), ink);
-    // Typed over: clicked, it takes the keys as every value control does, with no text field; a
-    // number typed shows over it and Enter sets it (read by the field's own `parse`), the arrows
-    // step it, Shift an octave in semitones.
-    if field.typed_over {
-        let (steps, shift, typed) = widgets::value_keys(ui, &response);
-        if let Some(number) = typed.as_deref().and_then(|t| (text.parse)(t)) {
-            return Some(Change { value: (field.snap)(number).clamp(field.range.0, field.range.1), more: false });
-        }
-        if steps != 0 {
-            let step = if shift && field.semitones { widgets::OCTAVE } else { field.per_tick };
-            let next = (field.snap)(value + f64::from(steps) * step).clamp(field.range.0, field.range.1);
-            return Some(Change { value: next, more: false });
-        }
-    }
     // One click opens the text field (a drag moves the value instead): a double-click was
     // needed before, and a click that only took the keys was easy to miss.
     if response.clicked() && !field.typed_over {
@@ -459,6 +445,25 @@ pub(super) fn number_field(
         Some(step) if !places.is_empty() => (step / 4.0, step),
         _ => (field.per_point, field.per_tick),
     };
+    // Typed over: clicked, it takes the keys as every value control does, with no text field; a
+    // number typed shows over it and Enter sets it (read by the field's own `parse`), the arrows
+    // step it (the place under the pointer's step), Shift a tenth, or an octave in semitones.
+    if field.typed_over {
+        let (steps, shift, typed) = widgets::value_keys(ui, &response);
+        if let Some(number) = typed.as_deref().and_then(|t| (text.parse)(t)) {
+            return Some(Change { value: (field.snap)(number).clamp(field.range.0, field.range.1), more: false });
+        }
+        if steps != 0 {
+            let fine = (field.snap)(value + per_tick * 0.1) != (field.snap)(value);
+            let step = match (shift, field.semitones) {
+                (true, true) => widgets::OCTAVE,
+                (true, false) if fine => per_tick * 0.1,
+                _ => per_tick,
+            };
+            let next = (field.snap)(value + f64::from(steps) * step).clamp(field.range.0, field.range.1);
+            return Some(Change { value: next, more: false });
+        }
+    }
     let drag = if field.semitones && places.is_empty() {
         widgets::drag_semitones(
             ui,
@@ -1316,7 +1321,8 @@ fn audio_part(
         align: Align2::RIGHT_CENTER,
         dim: false,
         semitones: false,
-        typed_over: false,
+        // Typed over as the control bar's tempo is; no tempo to put it back to on a double-click.
+        typed_over: true,
         reset: None,
     };
     let id = Id::unique(("clip-panel-field", "Tempo", clip.0));
@@ -1633,8 +1639,9 @@ fn gain_part(
         align: Align2::CENTER_CENTER,
         dim: false,
         semitones: false,
-        typed_over: false,
-        reset: None,
+        // Typed over as the control bar's tempo is; a double-click puts it at 0 dB.
+        typed_over: true,
+        reset: Some(0.0),
     };
     let text = Text { shown: &gain_text, parse: &plain_number, places: None };
     if let Some(change) =

@@ -1529,6 +1529,28 @@ fn the_gain_fader_drags_and_resets() {
     assert_eq!(reset, Some(json!(0.0)));
 }
 
+/// The clip's Gain, clicked, takes the keys as the tempo does: a number typed over it and Enter
+/// set it, no text field opens, and a double-click puts it back at 0 dB.
+#[test]
+fn the_gain_field_is_typed_over_and_a_double_click_zeroes_it() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), -4.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let field = harness.get_by_label("Gain: -4.0 dB").rect().center();
+    click(&mut harness, field);
+    assert!(harness.query_by_label("Gain value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let gains = |actions: &[Action]| -> Vec<f64> {
+        actions.iter().filter(|a| a.id == "clip.setGain").filter_map(|a| a.params["db"].as_f64()).collect()
+    };
+    assert_eq!(gains(harness.state()), [-10.0]);
+    double_click(&mut harness, field);
+    assert_eq!(gains(harness.state()).last().copied(), Some(0.0), "a double-click zeroes it");
+}
+
 /// The Pitch group's knob moves whole semitones and keeps the cents; the Cents field typed after
 /// a double-click keeps the semitones.
 #[test]
@@ -1695,8 +1717,8 @@ fn the_cents_field_drags_smoothly_across_semitones() {
     }
 }
 
-/// The tempo is typed into a text field opened by a double-click, halved and doubled, each a
-/// `clip.setTempo` set by hand; Escape leaves a typed tempo unset.
+/// The tempo is typed over the field once clicked (no text field opens), halved and doubled, each
+/// a `clip.setTempo` set by hand; Escape leaves a typed tempo unset.
 #[test]
 fn the_tempo_is_typed_halved_and_doubled() {
     use egui_kittest::kittest::Queryable;
@@ -1712,12 +1734,12 @@ fn the_tempo_is_typed_halved_and_doubled() {
     harness.run();
     harness.get_by_label("Double the tempo").click();
     harness.run();
-    // One click opens the text field.
+    // One click takes the keys; the number is typed over the field.
     let field = harness.get_by_label("Tempo: 96.000").rect().center();
     click(&mut harness, field);
-    harness.get_by_label("Tempo value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Tempo value").type_text("124.5");
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("124.5".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let sets: Vec<(f64, String)> = harness
@@ -1730,16 +1752,16 @@ fn the_tempo_is_typed_halved_and_doubled() {
     assert!(harness.state().iter().all(|a| a.params["clip"] == json!(beat_b.0)));
     let before = harness.state().len();
     click(&mut harness, field);
-    harness.get_by_label("Tempo value").click();
-    harness.get_by_label("Tempo value").type_text("80");
+    harness.input_mut().events.push(egui::Event::Text("80".into()));
+    harness.run();
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert_eq!(harness.state().len(), before);
 }
 
-/// The tempo field opened with one click still steps with the arrows, a whole BPM each.
+/// The tempo field, clicked, steps with the arrows, a whole BPM each, with no text field open.
 #[test]
-fn the_tempo_field_opened_with_a_click_steps_with_the_arrows() {
+fn the_tempo_field_clicked_steps_with_the_arrows() {
     use egui_kittest::kittest::Queryable;
     let panel = AudioPanel {
         tempo: Some(96.0),
@@ -1750,7 +1772,7 @@ fn the_tempo_field_opened_with_a_click_steps_with_the_arrows() {
     let mut harness = panel_harness(detail);
     let field = harness.get_by_label("Tempo: 96.000").rect().center();
     click(&mut harness, field);
-    assert!(harness.query_by_label("Tempo value").is_some(), "one click opens the text field");
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
     harness.key_press(egui::Key::ArrowUp);
     harness.run();
     let sets: Vec<f64> =
