@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 19);
+    assert_eq!(VERSION, 20);
     let messages = [
         Message::Hello { version: VERSION },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
@@ -88,6 +88,8 @@ fn every_message_round_trips() {
         Message::Reconfigured { instance: 7, latency: 512 },
         Message::TransportKey,
         Message::TypedKey { key: b'A', pressed: true },
+        Message::ShortcutKey(ShortcutPress { key: "S".into(), ctrl: true, shift: false, alt: false, repeat: false }),
+        Message::ShortcutKey(ShortcutPress { key: "F9".into(), ctrl: false, shift: true, alt: true, repeat: true }),
         Message::AraPlayback(AraPlayback::Start),
         Message::AraPlayback(AraPlayback::Stop),
         Message::AraPlayback(AraPlayback::Position(12.5)),
@@ -274,6 +276,10 @@ fn malformed_lines_are_refused() {
         r#"{"op":"error","instance":"x","message":"m"}"#,
         r#"{"op":"error","instance":-3,"message":"m"}"#,
         r#"{"op":"error","instance":1}"#,
+        r#"{"op":"shortcut_key","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"AVeryLongKeyNameIndeed","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"S","ctrl":1,"shift":false,"alt":false}"#,
     ] {
         assert_eq!(Message::decode(line), None, "{line}");
     }

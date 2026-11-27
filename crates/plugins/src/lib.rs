@@ -738,7 +738,9 @@ impl Group {
                     self.ara_analysis.push((*instance, *progress));
                 }
             }
-            Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_) => take_in_transport(message),
+            Message::TransportKey | Message::TypedKey { .. } | Message::ShortcutKey(_) | Message::AraPlayback(_) => {
+                take_in_transport(message)
+            }
             Message::Memory { bytes } => {
                 // Only a process that is still there reports; the host sends it once a second,
                 // so the latest is what the control bar adds.
@@ -1657,6 +1659,19 @@ pub fn take_typed_keys() -> Vec<(u8, bool)> {
     std::mem::take(&mut *lock(&TYPED_KEYS))
 }
 
+/// Shortcuts pressed in plug-in editor windows that the window has not taken yet.
+static SHORTCUT_KEYS: Mutex<Vec<protocol::ShortcutPress>> = Mutex::new(Vec::new());
+/// At most this many wait; more are dropped.
+const MAX_SHORTCUT_KEYS: usize = 32;
+
+/// The app's shortcuts pressed in plug-in editor windows since the last call, oldest first: the
+/// window runs each as if it had been pressed there. Takes in what the hosts sent without waiting
+/// for any of them.
+pub fn take_shortcut_keys() -> Vec<protocol::ShortcutPress> {
+    drain_groups();
+    std::mem::take(&mut *lock(&SHORTCUT_KEYS))
+}
+
 pub fn take_transport_keys() -> u32 {
     drain_groups();
     TRANSPORT_KEYS.swap(0, std::sync::atomic::Ordering::Relaxed)
@@ -1723,6 +1738,12 @@ fn take_in_transport(message: &Message) {
             let mut keys = lock(&TYPED_KEYS);
             if keys.len() < MAX_TYPED_KEYS {
                 keys.push((*key, *pressed));
+            }
+        }
+        Message::ShortcutKey(press) => {
+            let mut keys = lock(&SHORTCUT_KEYS);
+            if keys.len() < MAX_SHORTCUT_KEYS {
+                keys.push(press.clone());
             }
         }
         Message::AraPlayback(request) => {
@@ -1804,14 +1825,20 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                             message,
                             Message::TransportKey
                                 | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
                                 | Message::AraPlayback(_)
                                 | Message::AraNotes { .. }
                                 | Message::AraAnalysis { .. }
                                 | Message::EditorClosed { .. }
                                 | Message::ParamChanged { .. }
                         );
-                        if matches!(message, Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_))
-                        {
+                        if matches!(
+                            message,
+                            Message::TransportKey
+                                | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
+                                | Message::AraPlayback(_)
+                        ) {
                             take_in_transport(&message);
                             wake();
                             continue;

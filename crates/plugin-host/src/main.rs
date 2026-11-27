@@ -549,6 +549,10 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
         for (key, pressed) in window::take_typed_keys() {
             send(&mut writer, &Message::TypedKey { key, pressed })?;
         }
+        // The app's shortcuts pressed in an editor window: Suhina runs them as its own.
+        for press in window::take_shortcut_keys() {
+            send(&mut writer, &Message::ShortcutKey(press))?;
+        }
         // What ARA plug-ins asked of the transport (their play buttons, their timeline).
         for request in ara::take_playback_requests() {
             send(&mut writer, &Message::AraPlayback(request))?;

@@ -42,6 +42,7 @@ raises its version and adds a row here.
 | 17 | `get_params` marks a parameter whose values are a list of choices (`list`: VST3 `kIsList`, CLAP `CLAP_PARAM_IS_ENUM`), so automation holds only switches and lists (#1482) |
 | 18 | `reset_audio` clears a suspended instance's processing state without unloading its preset or editor; answered `audio_reset` |
 | 19 | Requires block region 5 so an idle host audio wait can be interrupted without sending a block |
+| 20 | `shortcut_key`, unasked when one of Suhina's shortcuts (Ctrl or Alt with a key, a function key, Tab) is pressed in a plug-in's window: the key's name, `ctrl`, `shift`, `alt` and `repeat` |
 
 **Block region** (`ipc::region`): 2, events as fixed 16-byte records with their frame; 3, the
 block's followers ([plug-in hosting](plugin-hosting.md) › One round trip); 4, how long each
@@ -86,12 +87,13 @@ Messages go over a local socket or pipe, one JSON object per message with an `op
   new size; `latency_changed` when a running plug-in reports another latency; `memory` once a
   second, the host process's resident memory, which `host_memory` reads for the control bar's
   total; `transport_key` when Space is pressed in a plug-in's window, so the engine starts or
-  stops playback; `ara_playback` when an ARA plug-in asks the transport to play, stop, move or
+  stops playback; `shortcut_key` when one of Suhina's shortcuts is pressed there, so the window
+  runs it ([plug-in hosting](plugin-hosting.md) › Editors); `ara_playback` when an ARA plug-in asks the transport to play, stop, move or
   loop (`cycle`, `cycle_on`); `ara_notes` when the notes it found in a region change; and
-  `param_changed` (below). The lines the window shows (`transport_key`, a typed key,
+  `param_changed` (below). The lines the window shows (`transport_key`, a typed key, a shortcut,
   `ara_playback`, `ara_notes`, the ARA analysis and `editor_closed`) wake Suhina's window as
   they are read, so it answers at once even while it is in the background (`set_waker`, #714).
-  A `transport_key`, a typed key or an `ara_playback` is taken in on the reading thread before
+  A `transport_key`, a typed key, a shortcut or an `ara_playback` is taken in on the reading thread before
   the wake, so the frame it wakes already plays, stops or moves.
 
 **Parameters.** `get_params` lists each with its id, name, group, range, default,

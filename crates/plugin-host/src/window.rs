@@ -63,6 +63,92 @@ pub(crate) fn take_typed_keys() -> Vec<(u8, bool)> {
     TYPED_KEYS.with(|k| std::mem::take(&mut *k.borrow_mut()))
 }
 
+thread_local! {
+    static SHORTCUT_KEYS: std::cell::RefCell<Vec<suhina_plugins::protocol::ShortcutPress>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The app's shortcuts caught in editor windows since the last call, oldest first.
+pub(crate) fn take_shortcut_keys() -> Vec<suhina_plugins::protocol::ShortcutPress> {
+    SHORTCUT_KEYS.with(|k| std::mem::take(&mut *k.borrow_mut()))
+}
+
+#[cfg(windows)]
+fn caught_shortcut(press: suhina_plugins::protocol::ShortcutPress) {
+    SHORTCUT_KEYS.with(|k| {
+        let mut keys = k.borrow_mut();
+        if keys.len() < 32 {
+            keys.push(press);
+        }
+    });
+}
+
+/// The name the app's key map gives a Windows virtual-key code, for the keys a shortcut can be
+/// on: letters, digits (the number pad's too), F1 to F24, Tab, Enter, Escape, Backspace, Delete,
+/// Insert, Home, End, the page keys, the arrows, plus, minus, comma and period. `None` for the
+/// rest (the modifiers themselves among them).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shortcut_key_name(key: u8) -> Option<String> {
+    const NAMED: [(u8, &str); 20] = [
+        (0x08, "Backspace"),
+        (0x09, "Tab"),
+        (0x0D, "Enter"),
+        (0x1B, "Escape"),
+        (0x21, "PageUp"),
+        (0x22, "PageDown"),
+        (0x23, "End"),
+        (0x24, "Home"),
+        (0x25, "Left"),
+        (0x26, "Up"),
+        (0x27, "Right"),
+        (0x28, "Down"),
+        (0x2D, "Insert"),
+        (0x2E, "Delete"),
+        (0x6B, "Plus"),
+        (0x6D, "Minus"),
+        (0xBB, "Plus"),
+        (0xBC, "Comma"),
+        (0xBD, "Minus"),
+        (0xBE, "Period"),
+    ];
+    match key {
+        b'A'..=b'Z' | b'0'..=b'9' => Some(char::from(key).to_string()),
+        // The number pad's digits.
+        0x60..=0x69 => Some(char::from(b'0' + (key - 0x60)).to_string()),
+        // F1 to F24.
+        0x70..=0x87 => Some(format!("F{}", key - 0x70 + 1)),
+        _ => NAMED.iter().find(|(code, _)| *code == key).map(|(_, name)| (*name).to_string()),
+    }
+}
+
+/// Whether a key pressed in an editor window is one of the app's shortcuts rather than the
+/// plug-in's: Ctrl or Alt held with a key (not Ctrl+Space, the plug-in's, nor Alt+F4, which
+/// closes the window), a function key, or Tab. Plain keys, and Shift with them, stay with the
+/// plug-in (its own arrows, Delete, letters), and so does everything while one of its text
+/// fields has the keyboard. `key` is a Windows virtual-key code. Returns the press to send, or
+/// `None`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shortcut_press(
+    key: u8,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    repeat: bool,
+) -> Option<suhina_plugins::protocol::ShortcutPress> {
+    const VK_TAB: u8 = 0x09;
+    const VK_SPACE: u8 = 0x20;
+    const VK_F4: u8 = 0x73;
+    let function = (0x70..=0x87).contains(&key);
+    let wanted = match key {
+        VK_SPACE => false,
+        VK_F4 if alt => false,
+        VK_TAB => !alt,
+        _ => ctrl || alt || function,
+    };
+    let name = shortcut_key_name(key).filter(|_| wanted)?;
+    Some(suhina_plugins::protocol::ShortcutPress { key: name, ctrl, shift, alt, repeat })
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn caught_space(repeat: bool) {
     if !repeat {
@@ -139,3 +225,7 @@ impl Window {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;

@@ -3495,6 +3495,8 @@ impl App {
         // The floating color tool owns Escape while a text draft or drag is active.
         self.show_color_window(ui.ctx(), &mut actions);
         self.preview_color_targets(ui.ctx());
+        // A shortcut pressed in a plug-in's editor window runs as if pressed here.
+        editor_shortcuts(ui.ctx(), suhina_plugins::take_shortcut_keys());
         self.shortcuts(ui, &mut actions);
         self.apply_zoom(ui.ctx());
         self.frame_trace.mark("keys");

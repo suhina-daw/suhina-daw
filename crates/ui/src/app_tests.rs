@@ -2222,3 +2222,32 @@ fn the_status_line_names_tracks_and_counts_copied_slots() {
     let one = actions::describe(&Action::new("clip.copy", json!({ "track": 1, "scene": 0 })), &name);
     assert_eq!(one.as_deref(), Some("Copied the clip"));
 }
+
+/// A shortcut pressed in a plug-in's editor window comes into the frame as the key it is, with
+/// its modifiers (Ctrl as the command key), so the key map runs it; a name the key map does not
+/// know is passed over.
+#[test]
+fn a_shortcut_from_an_editor_window_is_pressed_in_the_window() {
+    use suhina_plugins::protocol::ShortcutPress;
+    let press =
+        |key: &str, ctrl: bool, shift: bool| ShortcutPress { key: key.into(), ctrl, shift, alt: false, repeat: false };
+    let mut pending = Some(vec![press("S", true, false), press("Z", true, true), press("NoSuchKey", true, false)]);
+    let mut harness = egui_kittest::Harness::builder().build_ui_state(
+        move |ui, seen: &mut Vec<&'static str>| {
+            if let Some(presses) = pending.take() {
+                editor_shortcuts(ui.ctx(), presses);
+            }
+            let ctrl_s = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+            let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            if ui.input_mut(|i| i.consume_shortcut(&redo)) {
+                seen.push("Ctrl+Shift+Z");
+            }
+            if ui.input_mut(|i| i.consume_shortcut(&ctrl_s)) {
+                seen.push("Ctrl+S");
+            }
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert_eq!(harness.state(), &["Ctrl+Shift+Z", "Ctrl+S"]);
+}

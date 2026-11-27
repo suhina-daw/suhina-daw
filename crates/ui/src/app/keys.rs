@@ -167,6 +167,30 @@ impl App {
     }
 }
 
+/// The shortcuts pressed in plug-in editor windows (`shortcut_key`), put in this frame's input
+/// as the keys they are, so the key map runs them as if they had been pressed in the window: the
+/// window never sees a key pressed in another process's window. A key the key map has no name
+/// for is passed over.
+pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins::protocol::ShortcutPress>) {
+    let events: Vec<egui::Event> = presses
+        .into_iter()
+        .filter_map(|press| {
+            let key = egui::Key::from_name(&press.key)?;
+            let modifiers = egui::Modifiers {
+                alt: press.alt,
+                ctrl: press.ctrl,
+                shift: press.shift,
+                mac_cmd: false,
+                command: press.ctrl,
+            };
+            Some(egui::Event::Key { key, physical_key: None, pressed: true, repeat: press.repeat, modifiers })
+        })
+        .collect();
+    if !events.is_empty() {
+        ctx.input_mut(|i| i.events.extend(events));
+    }
+}
+
 /// Keys are the shortcuts' (Tab switches the view, the arrows move the selection): egui's own
 /// keyboard focus, which Tab and the arrows move from widget to widget, is kept to text fields.
 /// A button that held it would also make every shortcut wait, as if the user were typing.

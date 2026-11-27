@@ -544,6 +544,9 @@ pub(crate) fn interactive() {
 thread_local! {
     /// The last Space press went to the engine, so its release does too.
     static SPACE_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The keys whose press went to the app as a shortcut: their release goes there too (that
+    /// is, nowhere), so the plug-in never sees a release without its press.
+    static SHORTCUTS_HELD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Handles the window messages waiting for this thread's windows (the editors' and the
@@ -576,6 +579,41 @@ pub(crate) fn pump() {
             }
         } else if message.wParam == VK_SPACE && message.message == WM_KEYUP && SPACE_OURS.with(std::cell::Cell::get) {
             continue;
+        }
+        // The app's shortcuts (Ctrl+S, Ctrl+Z, F9, Tab…) go to the app, not to the plug-in, unless
+        // a text field of the plug-in's has the keyboard: the app's window never sees a key
+        // pressed here. With Alt they come as system keys.
+        const WM_SYSKEYDOWN: u32 = 0x0104;
+        const WM_SYSKEYUP: u32 = 0x0105;
+        if let Ok(key) = u8::try_from(message.wParam) {
+            if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) && !typing(message.hwnd) {
+                let held = |key: u16| {
+                    // SAFETY: reads this thread's keyboard state; no pointers.
+                    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(key)) < 0 }
+                };
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+                let repeat = message.lParam & (1 << 30) != 0;
+                if let Some(press) = super::shortcut_press(key, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU), repeat)
+                {
+                    super::caught_shortcut(press);
+                    SHORTCUTS_HELD.with(|h| {
+                        let mut held = h.borrow_mut();
+                        if !held.contains(&key) && held.len() < 16 {
+                            held.push(key);
+                        }
+                    });
+                    continue;
+                }
+            } else if matches!(message.message, WM_KEYUP | WM_SYSKEYUP)
+                && SHORTCUTS_HELD.with(|h| {
+                    let mut held = h.borrow_mut();
+                    let was = held.contains(&key);
+                    held.retain(|k| *k != key);
+                    was
+                })
+            {
+                continue;
+            }
         }
         // While the app's computer keyboard plays notes, its keys go to the app as well, not to
         // the plug-in (#944), unless a text field of the plug-in's has the keyboard or Ctrl, Alt

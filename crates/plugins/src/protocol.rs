@@ -8,13 +8,14 @@
 //! `set_state`, `get_params`, `set_param`, `open_editor`, `place_editor`, `close_editor`,
 //! `fit_editor`, `editor_title`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
 //! `editor_opened`, `editor_closed`, `editor_resized`, `latency_changed`, `ara_updated`, `ara_exported`, `ara_imported`, `memory`,
-//! `transport_key`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
+//! `transport_key`, `typed_key`, `shortcut_key`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
 //! `editor_title`, `ara_select` and `quit` (so the engine never waits on them).
 //! `editor_closed` also comes unasked, when the user closes an editor's window; `editor_resized`
 //! only comes unasked, when a plug-in gives its editor a new size, `latency_changed` only
 //! comes unasked, when a running plug-in reports another latency, `memory` only comes unasked,
 //! once a second, `transport_key` only comes unasked, when Space is pressed in a plug-in's
-//! window, `ara_playback` only comes unasked, when an ARA plug-in asks the transport to play,
+//! window, `shortcut_key` only comes unasked, when one of Suhina's shortcuts is pressed there,
+//! `ara_playback` only comes unasked, when an ARA plug-in asks the transport to play,
 //! stop or move, and `ara_notes` only comes unasked, when the notes it found in a region change.
 //!
 //! One host process runs several plug-in instances. The engine names each with an `instance`
@@ -25,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 19;
+pub const VERSION: u64 = 20;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -349,6 +350,21 @@ impl AraDocument {
     }
 }
 
+/// A shortcut pressed in a plug-in's editor window: the key as the app's key map names it
+/// (`S`, `F9`, `Tab`, `Up`, `Plus`) and the modifiers held with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutPress {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// A key held down that repeats.
+    pub repeat: bool,
+}
+
+/// The longest key name a `shortcut_key` carries (`ArrowDown`, `PageDown`, `F24`).
+const MAX_KEY_NAME: usize = 16;
+
 /// What an ARA plug-in asked of the host's transport (ARA's playback controller).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AraPlayback {
@@ -579,6 +595,10 @@ pub enum Message {
         key: u8,
         pressed: bool,
     },
+    /// One of the app's shortcuts pressed in an editor window (unasked): a key with Ctrl or Alt,
+    /// a function key or Tab, which the window never sees there, so its action runs as it would
+    /// in the window. Kept from the plug-in.
+    ShortcutKey(ShortcutPress),
     /// An ARA plug-in asked the host's transport to play, stop or move (unasked): its own
     /// transport buttons and a click in its editor's timeline (#717).
     AraPlayback(AraPlayback),
@@ -659,6 +679,7 @@ impl Message {
             | Self::Memory { .. }
             | Self::TransportKey
             | Self::TypedKey { .. }
+            | Self::ShortcutKey(_)
             | Self::AraPlayback(_)
             | Self::Quit => None,
         }
@@ -768,6 +789,14 @@ impl Message {
             Self::Memory { bytes } => json!({ "op": "memory", "bytes": bytes }),
             Self::TransportKey => json!({ "op": "transport_key" }),
             Self::TypedKey { key, pressed } => json!({ "op": "typed_key", "key": key, "pressed": pressed }),
+            Self::ShortcutKey(press) => json!({
+                "op": "shortcut_key",
+                "key": press.key,
+                "ctrl": press.ctrl,
+                "shift": press.shift,
+                "alt": press.alt,
+                "repeat": press.repeat,
+            }),
             Self::AraPlayback(AraPlayback::Start) => json!({ "op": "ara_playback", "request": "start" }),
             Self::AraPlayback(AraPlayback::Stop) => json!({ "op": "ara_playback", "request": "stop" }),
             Self::AraPlayback(AraPlayback::Position(seconds)) => {
@@ -978,6 +1007,16 @@ impl Message {
                 key: value.get("key").and_then(Value::as_u64).and_then(|k| u8::try_from(k).ok())?,
                 pressed: value.get("pressed").and_then(Value::as_bool)?,
             },
+            "shortcut_key" => {
+                let flag = |name: &str| value.get(name).and_then(Value::as_bool);
+                Self::ShortcutKey(ShortcutPress {
+                    key: text("key").filter(|k| !k.is_empty() && k.len() <= MAX_KEY_NAME)?,
+                    ctrl: flag("ctrl")?,
+                    shift: flag("shift")?,
+                    alt: flag("alt")?,
+                    repeat: flag("repeat").unwrap_or(false),
+                })
+            }
             "ara_playback" => Self::AraPlayback(match text("request")?.as_str() {
                 "start" => AraPlayback::Start,
                 "stop" => AraPlayback::Stop,
