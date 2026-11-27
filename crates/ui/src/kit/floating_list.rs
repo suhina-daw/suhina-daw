@@ -119,14 +119,7 @@ pub fn show(
                             ui.painter().rect_filled(rect, 2.0, fill);
                             let words = rect.shrink2(Vec2::new(4.0, 0.0));
                             let ink = row_look.color();
-                            super::widgets::text_in(
-                                ui.painter(),
-                                words,
-                                egui::Align2::LEFT_CENTER,
-                                &row.text,
-                                egui::FontId::proportional(theme::TEXT),
-                                ink,
-                            );
+                            paint_words(ui.painter(), words, &row.text, ink, hint);
                             if let Some(tag) = &row.tag {
                                 ui.painter().text(
                                     response.rect.right_center() - Vec2::new(10.0, 0.0),
@@ -153,3 +146,25 @@ pub fn show(
 #[cfg(test)]
 #[path = "floating_list_tests.rs"]
 mod tests;
+
+/// A row's words in `rect`: the first line in `ink`, and a second line, when the text has one
+/// (a quick-add item's kind, a project's folder), under it in `hint`, smaller. Each line is laid
+/// out on its own: a line break inside one single-line layout is drawn as a missing glyph.
+fn paint_words(painter: &egui::Painter, rect: Rect, text: &str, ink: egui::Color32, hint: egui::Color32) {
+    let (first, second) = match text.split_once('\n') {
+        Some((first, second)) => (first, Some(second.lines().next().unwrap_or_default())),
+        None => (text, None),
+    };
+    let first_font = egui::FontId::proportional(theme::TEXT);
+    let Some(second) = second else {
+        super::widgets::text_in(painter, rect, egui::Align2::LEFT_CENTER, first, first_font, ink);
+        return;
+    };
+    let middle = rect.center().y;
+    let gap = 1.0;
+    let upper = Rect::from_min_max(rect.min, egui::pos2(rect.right(), middle - gap));
+    let lower = Rect::from_min_max(egui::pos2(rect.left(), middle + gap), rect.max);
+    super::widgets::text_in(painter, upper, egui::Align2::LEFT_BOTTOM, first, first_font, ink);
+    let second_font = egui::FontId::proportional(theme::TEXT_SMALL);
+    super::widgets::text_in(painter, lower, egui::Align2::LEFT_TOP, second, second_font, hint);
+}

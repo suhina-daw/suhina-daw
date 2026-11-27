@@ -465,7 +465,7 @@ selected track header's.
 
 - **The list:** the built-in instruments, effects and MIDI effects, the installed plug-ins, the
   samples and MIDI files in the browser's folders, and presets, best matches first, at most 200
-  of each kind; each row shows the name and what it is (Instrument, Effect, MIDI effect, Plug-in
+  of each kind; each row shows the name and, on a smaller dimmed line under it, what it is (Instrument, Effect, MIDI effect, Plug-in
   instrument, Plug-in effect, Sample, MIDI file, Preset), and a plug-in's format (VST2, VST3,
   CLAP) at its right edge, so one plug-in installed in two formats reads as two rows told
   apart. The list is twelve rows tall whatever the search finds, so the palette keeps its size
