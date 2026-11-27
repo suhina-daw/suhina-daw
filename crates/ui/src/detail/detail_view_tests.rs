@@ -1649,42 +1649,48 @@ fn shift_up_in_the_open_semitones_field_adds_an_octave_each_time_on_a_fractional
     }
 }
 
-/// The Cents field dragged up past +50, with each value sent applied as the window applies it,
-/// stays at +50 on the semitone it began on: the semitones never run away a step a frame.
+/// The Cents field dragged past +50 goes on into the next semitones, and dragged down past -50
+/// into the ones under, smoothly: each value sent applied as the window applies it, every frame
+/// moves on from the last, never stuck at a semitone's edge and never jumping a semitone a frame.
 #[test]
-fn the_cents_field_dragged_past_its_end_keeps_the_semitones() {
+fn the_cents_field_drags_smoothly_across_semitones() {
     use egui_kittest::kittest::Queryable;
-    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
-    let mut harness = egui_kittest::Harness::builder()
-        .allow_missing_glyphs()
-        .with_size(egui::vec2(1000.0, 260.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_max_steps(60)
-        .build_ui_state(
-            |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
-                let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
-                if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
-                    info.transpose = transpose;
-                }
-                show_row(ui, detail, &[], actions, &mut Vec::new());
-            },
-            (detail, Vec::new()),
-        );
-    harness.run();
-    let at = harness.get_by_label("Cents: 0").rect().center();
-    harness.hover_at(at);
-    harness.step();
-    harness.drag_at(at);
-    harness.step();
-    for dy in (1..=40).map(|i| i as f32 * 8.0) {
-        harness.hover_at(at - egui::vec2(0.0, dy));
+    for (way, beyond) in [(-1.0_f32, 1.0), (1.0, -1.0)] {
+        let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1000.0, 260.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(60)
+            .build_ui_state(
+                |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                    let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                    if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                        info.transpose = transpose;
+                    }
+                    show_row(ui, detail, &[], actions, &mut Vec::new());
+                },
+                (detail, Vec::new()),
+            );
+        harness.run();
+        let at = harness.get_by_label("Cents: 0").rect().center();
+        harness.hover_at(at);
         harness.step();
+        harness.drag_at(at);
+        harness.step();
+        for step in 1..=40 {
+            harness.hover_at(at + egui::vec2(0.0, way * step as f32 * 8.0));
+            harness.step();
+        }
+        harness.drop_at(at + egui::vec2(0.0, way * 320.0));
+        harness.step();
+        harness.run();
+        let sent: Vec<f64> = harness.state().1.iter().filter_map(|a| a.params["transpose"].as_f64()).collect();
+        let last = sent.last().copied().unwrap_or(0.0);
+        assert!(last * beyond > 1.0, "{way}: past a whole semitone: {sent:?}");
+        let steps: Vec<f64> = sent.windows(2).map(|w| (w[1] - w[0]) * beyond).collect();
+        assert!(steps.iter().all(|d| *d >= -1e-9 && *d < 0.5), "{way}: smooth, one way: {sent:?}");
     }
-    harness.drop_at(at - egui::vec2(0.0, 320.0));
-    harness.step();
-    harness.run();
-    let sent = harness.state().1.iter().rev().find_map(|a| a.params["transpose"].as_f64());
-    assert_eq!(sent, Some(0.5), "0 st and +50 ct, however far it was dragged");
 }
 
 /// The tempo is typed into a text field opened by a double-click, halved and doubled, each a

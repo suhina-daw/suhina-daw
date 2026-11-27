@@ -1700,34 +1700,26 @@ fn pitch_part(
     {
         set_semitones = Some(change);
     }
-    let text = Text { shown: &signed, parse: &plain_number, places: None };
+    // The Cents field moves the whole transpose a cent at a time: dragged or stepped past +50 it
+    // goes on into the next semitone, and below −50 into the one under, the Semitones field
+    // following, so a drag runs smoothly both ways. It shows the cents part; a number typed is
+    // the cents of the semitone shown.
+    let total = (info.transpose * 100.0).round();
+    let cents_text = |total: f64| signed(split_transpose(total / 100.0).1);
+    let typed_cents = |text: &str| plain_number(text).map(|c| semitones * 100.0 + c.clamp(CENTS.0, CENTS.1));
+    let text = Text { shown: &cents_text, parse: &typed_cents, places: None };
     let id = Id::unique(("clip-panel-field", "Cents", clip.0));
-    if let Some(change) = number_field(ui, painter, ct, id, "Cents", cents, text, centered(CENTS, 0.5, false)) {
+    let all_cents = (SEMITONES.0 * 100.0, SEMITONES.1 * 100.0);
+    if let Some(change) = number_field(ui, painter, ct, id, "Cents", total, text, centered(all_cents, 0.5, false)) {
         set_cents = Some(change);
     }
-    // A cents drag keeps the semitones it began on: dragged down to −50, `x` − 0.5 reads again as
-    // `x` − 1 and +50, and composing the next frame from that would lower it a semitone a frame.
-    let base_id = id.with("semitone-base");
-    // Let go of a drag that ended without a last change (released where it already was).
-    if set_cents.is_none() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<f64>(base_id));
-    }
-    let cents_base = match set_cents {
-        Some(change) if set_semitones.is_none() => {
-            let base = ui.data(|d| d.get_temp::<f64>(base_id)).unwrap_or(semitones);
-            if change.more {
-                ui.data_mut(|d| d.insert_temp(base_id, base));
-            } else {
-                ui.data_mut(|d| d.remove::<f64>(base_id));
-            }
-            Some(base)
-        }
-        _ => None,
-    };
     if let Some(change) = set_semitones.or(set_cents) {
-        let st = set_semitones.map_or(cents_base.unwrap_or(semitones), |c| c.value);
-        let ct = set_cents.map_or(cents, |c| c.value);
-        let transpose = (((st + ct / 100.0) * 100.0).round() / 100.0).clamp(SEMITONES.0, SEMITONES.1);
+        let transpose = match (set_semitones, set_cents) {
+            (Some(st), _) => st.value + cents / 100.0,
+            (None, Some(total)) => total.value / 100.0,
+            (None, None) => info.transpose,
+        };
+        let transpose = ((transpose * 100.0).round() / 100.0).clamp(SEMITONES.0, SEMITONES.1);
         sent = Some(transpose);
         if change.more || (transpose - info.transpose).abs() > 1e-9 {
             let params = on_clip(at, json!({ "transpose": transpose }));

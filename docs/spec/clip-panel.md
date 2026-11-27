@@ -136,9 +136,12 @@ and the Semitones field a semitone, Shift an octave). A double-click on them put
 | Loop length | a quarter beat to 120 000 beats, as `bars.beats.sixteenths` from 0 | as the markers | `1.0.2` |
 
 The transpose is semitones and cents together (`clip.setAudio` takes semitones with a fraction, a
-cent a hundredth). The knob sets the whole semitones and keeps the cents; the Cents field keeps the
-semitones. A transpose with cents past ±50 (from a file or an agent) is shown as the nearest
-semitone and the rest.
+cent a hundredth). The knob sets the whole semitones and keeps the cents. The Cents field moves the
+whole transpose a cent at a time: dragged or stepped past +50 it goes on into the next semitone,
+and below −50 into the one under, the Semitones field following, so a drag runs smoothly both
+ways; a number typed into it is the cents of the semitone shown. A transpose is shown as whole
+semitones and the cents over −50 and up to +50: half way between two semitones reads as the lower
+one and +50.
 
 ## Set to the playhead
 
