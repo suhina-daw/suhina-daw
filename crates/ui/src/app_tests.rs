@@ -2252,8 +2252,8 @@ fn a_shortcut_from_an_editor_window_is_pressed_in_the_window() {
     assert_eq!(harness.state(), &["Ctrl+Shift+Z", "Ctrl+S"]);
 }
 
-/// The plug-ins' own windows take the theme's colors (the panel, its words, the button's
-/// accent, the title bar) and the setting, and the button on one of their panels sets the
+/// The plug-ins' own windows take the theme's colors (their title bar's background as the
+/// application bar's, its words, its line, the button's accent) and the setting, and the button on one of their panels sets the
 /// setting, which goes back to every window.
 #[test]
 fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
@@ -2270,8 +2270,8 @@ fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
     };
     let look = harness.state().window_look_sent.expect("the hosts were given a look");
     assert_eq!(look.accent, rgb("accent"));
-    assert_eq!(look.panel, rgb("panel-background"));
-    assert_eq!(look.title_bar, rgb("window-background"));
+    assert_eq!(look.panel, rgb("window-background"), "as the application bar");
+    assert_eq!(look.border, rgb("border"));
     assert_eq!(look.text, rgb("text-primary"));
     assert!(look.shortcuts, "on by default");
     // The panel's button, as a host reports it.

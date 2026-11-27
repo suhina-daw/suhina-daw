@@ -257,7 +257,7 @@ fn a_process_is_told_its_window_look_once_per_change() {
     assert_eq!(group.look_sent, None, "a new process is told again");
 }
 
-/// The button on an editor window's panel: what it set is taken once.
+/// The button on an editor window's title bar: what it set is taken once.
 #[test]
 fn a_toggle_from_an_editor_window_is_taken_once() {
     take_in_transport(&Message::ShortcutsToggled { on: false });

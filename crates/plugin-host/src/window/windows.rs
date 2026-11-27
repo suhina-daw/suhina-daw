@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
 };
@@ -18,23 +18,25 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
     CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
     DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect,
-    GetStockObject, InvalidateRect, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject,
-    SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
+    GetTextExtentPoint32W, HDC, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect,
+    ScreenToClient, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_CHILD,
-    GetClientRect, GetWindow, HWND_TOP, IDC_ARROW, IsWindow, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SW_HIDE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_LBUTTONDOWN, WM_PAINT, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    GWL_STYLE, GetClientRect, GetWindow, GetWindowLongW, GetWindowTextW, HTCAPTION, HTCLIENT, HTTOP, HWND_TOP,
+    IDC_ARROW, IsWindow, IsZoomed, LoadCursorW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
+    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETFOCUS, WM_SIZE,
+    WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::{Placement, Size, WindowId};
@@ -83,9 +85,15 @@ struct State {
     /// Where an embedded editor was last put, and the screen point the engine's window's
     /// inside started at then: when that window moves, the editor moves with it.
     placed: Option<(Placement, (i32, i32))>,
-    /// A window of its own: the child the plug-in's view is attached to, under the panel the
-    /// window draws over it (Suhina's logo and the shortcuts button). `None` for an embedded one.
+    /// A window of its own: the child the plug-in's view is attached to, under the title bar
+    /// Suhina draws over it. `None` for an embedded one.
     view: Option<HWND>,
+    /// The user may resize the window (its title bar has Maximize, and its top edge resizes it).
+    resizable: bool,
+    /// The part of the title bar under the pointer, lit.
+    hover: Option<super::Part>,
+    /// The part of the title bar the button went down on, which acts when it comes up there.
+    pressed: Option<super::Part>,
 }
 
 thread_local! {
@@ -109,6 +117,27 @@ fn wide(text: &str) -> Vec<u16> {
 
 const CLASS: &str = "SuhinaPluginEditor";
 
+/// The mouse left the window (`WM_MOUSELEAVE`, which `TrackMouseEvent` asked for).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// The `(x, y)` a mouse message carries in `lparam`, signed.
+fn point_of(lparam: LPARAM) -> (i32, i32) {
+    (i32::from((lparam & 0xFFFF) as u16 as i16), i32::from(((lparam >> 16) & 0xFFFF) as u16 as i16))
+}
+
+/// Whether `hwnd` is the frame of an editor in a window of its own, with the title bar Suhina
+/// draws: its system caption is taken away (`WM_NCCALCSIZE`) wherever its style asks for one.
+fn framed(hwnd: HWND) -> bool {
+    // SAFETY: reads a window's style; any handle is allowed.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    style & WS_CAPTION == WS_CAPTION
+}
+
+/// Whether window `id` is the frame of an editor in a window of its own (it has a view).
+fn has_bar(id: WindowId) -> bool {
+    with_state(id, |s| s.view.is_some()).unwrap_or(false)
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let id = WindowId(hwnd as usize);
     match message {
@@ -117,18 +146,61 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             with_state(id, |s| s.close_requested = true);
             0
         }
+        // A window of its own keeps the system's frame at its sides and bottom (where it is
+        // resized) and loses its caption: the inside reaches up to its top edge, where Suhina
+        // draws its title bar. Maximized, the frame's thickness stays off screen at the top too.
+        WM_NCCALCSIZE if wparam != 0 && framed(hwnd) => {
+            let params = lparam as *mut NCCALCSIZE_PARAMS;
+            // SAFETY: for this message with `wparam` set, `lparam` points to the structure the
+            // system asks to have filled, alive for the call.
+            let (top, left) = unsafe { ((*params).rgrc[0].top, (*params).rgrc[0].left) };
+            // SAFETY: the system's default handling, which sets the inside with the frame.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            // SAFETY: as above.
+            let inset = unsafe { (*params).rgrc[0].left } - left;
+            // SAFETY: a window of this thread.
+            let zoomed = unsafe { IsZoomed(hwnd) } != 0;
+            // SAFETY: as above; only the top of the inside moves back up.
+            unsafe { (*params).rgrc[0].top = top + if zoomed { inset } else { 0 } };
+            0
+        }
+        // On the title bar: its top edge resizes an editor that can be resized, its buttons
+        // are pressed, and the rest of it moves the window (and a double-click maximizes it,
+        // and a right-click opens the window's menu), as a caption does.
+        WM_NCHITTEST if has_bar(id) => {
+            // SAFETY: the system's default answer: the frame's edges and the inside.
+            let hit = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            if hit != HTCLIENT as LRESULT {
+                return hit;
+            }
+            let (x, y) = point_of(lparam);
+            let mut point = POINT { x, y };
+            // SAFETY: a window of this thread; the call fills the point it is given.
+            unsafe { ScreenToClient(hwnd, &mut point) };
+            let layout = panel_layout_of(hwnd);
+            if point.y >= layout.height {
+                return hit;
+            }
+            let part = layout.part_at(point.x, point.y);
+            let resizable = with_state(id, |s| s.resizable).unwrap_or(false);
+            let edge = i32::try_from(5 * dpi_of(hwnd) / 96).unwrap_or(5);
+            if resizable && point.y < edge && part.is_none() {
+                return HTTOP as LRESULT;
+            }
+            if part.is_some() { HTCLIENT as LRESULT } else { HTCAPTION as LRESULT }
+        }
         WM_SIZE => {
             let (width, height) = ((lparam & 0xFFFF) as u32, ((lparam >> 16) & 0xFFFF) as u32);
-            // A window of its own: the view takes what the panel leaves, and that is the
+            // A window of its own: the view takes what the title bar leaves, and that is the
             // editor's size.
-            let panel = panel_height(hwnd);
+            let bar = panel_height(hwnd);
             let view = with_state(id, |s| {
-                let panel = if s.view.is_some() { panel } else { 0 };
-                s.size = Size { width, height: height.saturating_sub(panel) };
-                s.view.map(|view| (view, panel, s.size))
+                let bar = if s.view.is_some() { bar } else { 0 };
+                s.size = Size { width, height: height.saturating_sub(bar) };
+                s.view.map(|view| (view, bar, s.size))
             })
             .flatten();
-            if let Some((view, panel, size)) = view {
+            if let Some((view, bar, size)) = view {
                 let span = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
                 // SAFETY: the view, a live child of this window; only its place and size change.
                 unsafe {
@@ -136,27 +208,83 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                         view,
                         std::ptr::null_mut(),
                         0,
-                        span(panel),
+                        span(bar),
                         span(size.width),
                         span(size.height),
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     )
                 };
+                // The title and the buttons move with the window's width.
+                // SAFETY: a window of this thread.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
             }
             0
         }
-        WM_PAINT if with_state(id, |s| s.view.is_some()).unwrap_or(false) => {
+        WM_PAINT if has_bar(id) => {
             paint_panel(hwnd);
             0
         }
-        // A press on the panel's button: the app's shortcuts go to the app or stay with the
-        // plug-ins, in every editor window.
-        WM_LBUTTONDOWN if with_state(id, |s| s.view.is_some()).unwrap_or(false) => {
-            let x = i32::from((lparam & 0xFFFF) as u16 as i16);
-            let y = i32::from(((lparam >> 16) & 0xFFFF) as u16 as i16);
-            if panel_layout_of(hwnd).button.contains(x, y) {
-                super::toggle_shortcuts();
-                restyle();
+        // The part under the pointer is lit; when the pointer leaves, none is.
+        WM_MOUSEMOVE | WM_MOUSELEAVE if has_bar(id) => {
+            let part = if message == WM_MOUSELEAVE {
+                None
+            } else {
+                let (x, y) = point_of(lparam);
+                panel_layout_of(hwnd).part_at(x, y)
+            };
+            let changed = with_state(id, |s| std::mem::replace(&mut s.hover, part) != part).unwrap_or(false);
+            if message == WM_MOUSEMOVE {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: a structure filled for this window, alive for the call.
+                unsafe { TrackMouseEvent(&mut track) };
+            }
+            if changed {
+                // SAFETY: a window of this thread.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            }
+            0
+        }
+        // A part is pressed where the button goes down and acts where it comes up on the same
+        // part: the shortcuts button switches where the app's shortcuts go, in every editor
+        // window; the window's buttons minimize, maximize or restore it, and close it.
+        WM_LBUTTONDOWN if has_bar(id) => {
+            let (x, y) = point_of(lparam);
+            let part = panel_layout_of(hwnd).part_at(x, y);
+            with_state(id, |s| s.pressed = part);
+            // SAFETY: a window of this thread.
+            unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            0
+        }
+        WM_LBUTTONUP if has_bar(id) => {
+            let (x, y) = point_of(lparam);
+            let part = panel_layout_of(hwnd).part_at(x, y);
+            let pressed = with_state(id, |s| s.pressed.take()).flatten();
+            // SAFETY: a window of this thread.
+            unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            if part.is_some() && part == pressed {
+                // SAFETY: a window of this thread.
+                let zoomed = unsafe { IsZoomed(hwnd) } != 0;
+                let command = match part {
+                    Some(super::Part::Shortcuts) => {
+                        super::toggle_shortcuts();
+                        restyle();
+                        None
+                    }
+                    Some(super::Part::Minimize) => Some(SC_MINIMIZE),
+                    Some(super::Part::Maximize) => Some(if zoomed { SC_RESTORE } else { SC_MAXIMIZE }),
+                    Some(super::Part::Close) => Some(SC_CLOSE),
+                    None => None,
+                };
+                if let Some(command) = command {
+                    // SAFETY: a window of this thread and a system command for it, handled
+                    // after this message.
+                    unsafe { PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0) };
+                }
             }
             0
         }
@@ -210,18 +338,19 @@ fn dpi_of(hwnd: HWND) -> u32 {
     if dpi == 0 { 96 } else { dpi }
 }
 
-/// Where the panel's parts go in window `hwnd`, as wide as its inside is now.
+/// Where the title bar's parts go in window `hwnd`, as wide as its inside is now.
 fn panel_layout_of(hwnd: HWND) -> super::PanelLayout {
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: the call fills the rectangle it is given; a handle that is no window makes it fail
     // and leaves it empty.
     unsafe { GetClientRect(hwnd, &mut rect) };
-    super::panel_layout(rect.right - rect.left, dpi_of(hwnd))
+    let resizable = with_state(WindowId(hwnd as usize), |s| s.resizable).unwrap_or(false);
+    super::panel_layout(rect.right - rect.left, dpi_of(hwnd), resizable)
 }
 
-/// The height of the panel over a window of its own at `hwnd`'s scale, in pixels.
+/// The height of the title bar over a window of its own at `hwnd`'s scale, in pixels.
 fn panel_height(hwnd: HWND) -> u32 {
-    u32::try_from(super::panel_layout(0, dpi_of(hwnd)).height).unwrap_or(0)
+    u32::try_from(super::panel_layout(0, dpi_of(hwnd), false).height).unwrap_or(0)
 }
 
 /// A color as GDI and the window manager take it (`0x00BBGGRR`).
@@ -229,13 +358,60 @@ fn colorref([r, g, b]: [u8; 3]) -> COLORREF {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
 }
 
-/// Draws the panel over window `hwnd`'s editor: the theme's panel color, Suhina's logo at the
-/// left with its name in the theme's text color, and the shortcuts button at the right, filled
-/// with the theme's accent while the app's shortcuts go to the app and only outlined while they
-/// stay with the plug-in.
+/// `over` laid on `under` at `amount` (0 to 1).
+fn mix(under: [u8; 3], over: [u8; 3], amount: f32) -> [u8; 3] {
+    let channel =
+        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round().clamp(0.0, 255.0) as u8;
+    [channel(under[0], over[0]), channel(under[1], over[1]), channel(under[2], over[2])]
+}
+
+/// The red of a window's Close button under the pointer, the system's own.
+const CLOSE_RED: [u8; 3] = [0xC4, 0x2B, 0x1C];
+
+/// Fills `area` of `dc` with `color`.
+fn fill(dc: HDC, area: super::Area, color: [u8; 3]) {
+    let rect = RECT { left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height };
+    // SAFETY: a brush made here, used on the given device context and deleted after.
+    unsafe {
+        let brush = CreateSolidBrush(colorref(color));
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush);
+    }
+}
+
+/// Draws straight lines between `points` pairs on `dc`, `width` pixels wide, in `color`.
+fn lines(dc: HDC, segments: &[((i32, i32), (i32, i32))], width: i32, color: [u8; 3]) {
+    // SAFETY: a pen made here, selected into the given device context and deleted once the
+    // previous pen is selected back.
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width.max(1), colorref(color));
+        let old = SelectObject(dc, pen);
+        for &((x0, y0), (x1, y1)) in segments {
+            MoveToEx(dc, x0, y0, std::ptr::null_mut());
+            LineTo(dc, x1, y1);
+        }
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+}
+
+/// The window's own title, as the engine set it.
+fn title_of(hwnd: HWND) -> Vec<u16> {
+    let mut text = [0u16; 256];
+    // SAFETY: the buffer and its length are this array's; the call writes at most that many.
+    let length = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+    text.get(..usize::try_from(length).unwrap_or(0)).unwrap_or_default().to_vec()
+}
+
+/// Draws the title bar over window `hwnd`'s editor, as Suhina's own application bar looks: the
+/// window's background with the bars' line under it; at the left the shortcuts button, filled
+/// with the accent while the app's shortcuts go to the app and only outlined while they stay
+/// with the plug-in; in the middle Suhina's logo and the window's title (`suhina · Massive #2`);
+/// at the right the window's buttons, lit under the pointer, Close in red.
 fn paint_panel(hwnd: HWND) {
     let look = super::look();
     let layout = panel_layout_of(hwnd);
+    let (hover, pressed) = with_state(WindowId(hwnd as usize), |s| (s.hover, s.pressed)).unwrap_or((None, None));
     // SAFETY: a zeroed paint structure is a valid value for the call to fill.
     let mut paint: PAINTSTRUCT = unsafe { std::mem::zeroed() };
     // SAFETY: a window of this thread asked to paint; the structure outlives the call.
@@ -246,130 +422,195 @@ fn paint_panel(hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: as in `panel_layout_of`.
     unsafe { GetClientRect(hwnd, &mut client) };
-    let strip = RECT { left: 0, top: 0, right: client.right, bottom: layout.height };
-    // SAFETY: a brush made here, used on this paint's device context and deleted after.
-    unsafe {
-        let brush = CreateSolidBrush(colorref(look.panel));
-        FillRect(dc, &strip, brush);
-        DeleteObject(brush);
-    }
-    // The logo, drawn over the panel's color so every pixel is opaque and is copied as it is.
-    let logo = layout.logo;
-    let size = (u32::try_from(logo.width).unwrap_or(0), u32::try_from(logo.height).unwrap_or(0));
-    let [r, g, b] = look.text;
-    if let Some(mut pixels) = suhina_brand::render(size.0, size.1, [r, g, b, 255], Some(look.panel)) {
-        // RGBA to the BGRA rows a device-independent bitmap holds.
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        let header = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: logo.width,
-            // Negative: the rows go from the top down, as tiny-skia writes them.
-            biHeight: -logo.height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
-        };
-        // SAFETY: a zeroed info with its header set describes 32-bit pixels with no palette.
-        let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
-        info.bmiHeader = header;
-        // SAFETY: `pixels` holds `size.0 * size.1` 32-bit pixels, as the header says, and
-        // outlives the call.
+    let width = client.right - client.left;
+    let scale = dpi_of(hwnd) as f32 / 96.0;
+    let px = |points: f32| (points * scale).round() as i32;
+    let line = px(1.0).max(1);
+    fill(dc, super::Area { x: 0, y: 0, width, height: layout.height }, look.panel);
+    fill(dc, super::Area { x: 0, y: layout.height - line, width, height: line }, look.border);
+    let face = wide("Segoe UI");
+    // SAFETY: a font made here, selected into this paint's device context and deleted once the
+    // previous font is selected back, below.
+    let font = unsafe {
+        CreateFontW(
+            -px(12.0),
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            u32::from(DEFAULT_CHARSET),
+            u32::from(OUT_DEFAULT_PRECIS),
+            u32::from(CLIP_DEFAULT_PRECIS),
+            u32::from(CLEARTYPE_QUALITY),
+            u32::from(DEFAULT_PITCH),
+            face.as_ptr(),
+        )
+    };
+    // SAFETY: as above.
+    let old_font = unsafe { SelectObject(dc, font) };
+    // SAFETY: this paint's device context; the text is drawn over what is there.
+    unsafe { SetBkMode(dc, TRANSPARENT as i32) };
+    let words = |text: &[u16], area: RECT, color: [u8; 3], format: u32| {
+        let mut area = area;
+        // SAFETY: the text and the rectangle outlive the call; the length is the text's.
         unsafe {
-            SetDIBitsToDevice(
-                dc,
-                logo.x,
-                logo.y,
-                size.0,
-                size.1,
-                0,
-                0,
-                0,
-                size.1,
-                pixels.as_ptr().cast(),
-                &info,
-                DIB_RGB_COLORS,
-            )
-        };
-    }
-    let button = layout.button;
+            SetTextColor(dc, colorref(color));
+            DrawTextW(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut area, format);
+        }
+    };
+    let one_line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    // The shortcuts button.
+    let button = layout.shortcuts;
     if button.width > 0 {
         let on = look.shortcuts;
-        let scale = dpi_of(hwnd) as f32 / 96.0;
-        let radius = (6.0 * scale).round() as i32;
-        let words = if on { look.panel } else { look.text };
-        // SAFETY: a pen, a brush and a font made here, selected into this paint's device context
-        // and deleted once the previous objects are selected back.
+        let lit = hover == Some(super::Part::Shortcuts) || pressed == Some(super::Part::Shortcuts);
+        let face_color = if on { look.accent } else { mix(look.panel, look.text, if lit { 0.12 } else { 0.0 }) };
+        let edge = if on { look.accent } else { mix(look.panel, look.text, 0.5) };
+        let radius = px(6.0);
+        // SAFETY: a pen and a brush made here, selected into this paint's device context and
+        // deleted once the previous ones are selected back.
         unsafe {
-            let pen =
-                CreatePen(PS_SOLID, (scale.round() as i32).max(1), colorref(if on { look.accent } else { look.text }));
-            let fill = if on { CreateSolidBrush(colorref(look.accent)) } else { GetStockObject(NULL_BRUSH) };
+            let pen = CreatePen(PS_SOLID, line, colorref(edge));
+            let brush = CreateSolidBrush(colorref(face_color));
             let old_pen = SelectObject(dc, pen);
-            let old_brush = SelectObject(dc, fill);
+            let old_brush = SelectObject(dc, brush);
             RoundRect(dc, button.x, button.y, button.x + button.width, button.y + button.height, radius, radius);
             SelectObject(dc, old_pen);
             SelectObject(dc, old_brush);
             DeleteObject(pen);
-            if on {
-                DeleteObject(fill);
-            }
-            let face = wide("Segoe UI");
-            let font = CreateFontW(
-                -(12.0 * scale).round() as i32,
-                0,
-                0,
-                0,
-                FW_NORMAL as i32,
-                0,
-                0,
-                0,
-                u32::from(DEFAULT_CHARSET),
-                u32::from(OUT_DEFAULT_PRECIS),
-                u32::from(CLIP_DEFAULT_PRECIS),
-                u32::from(CLEARTYPE_QUALITY),
-                u32::from(DEFAULT_PITCH),
-                face.as_ptr(),
-            );
-            let old_font = SelectObject(dc, font);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, colorref(words));
-            let label: Vec<u16> = super::shortcuts_label(on).encode_utf16().collect();
-            let mut area = RECT {
-                left: button.x,
-                top: button.y,
-                right: button.x + button.width,
-                bottom: button.y + button.height,
-            };
-            DrawTextW(
-                dc,
-                label.as_ptr(),
-                i32::try_from(label.len()).unwrap_or(0),
-                &mut area,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-            SelectObject(dc, old_font);
-            DeleteObject(font);
+            DeleteObject(brush);
         }
+        let label: Vec<u16> = super::shortcuts_label(on).encode_utf16().collect();
+        let area =
+            RECT { left: button.x, top: button.y, right: button.x + button.width, bottom: button.y + button.height };
+        words(&label, area, if on { look.panel } else { look.text }, one_line | DT_CENTER);
+    }
+    // The logo and the title, centered.
+    let logo_height = layout.logo_height;
+    let logo_width = (logo_height as f32 * suhina_brand::aspect()).round() as i32;
+    let title = title_of(hwnd);
+    let text: Vec<u16> = if title.is_empty() { Vec::new() } else { "· ".encode_utf16().chain(title).collect() };
+    let mut extent = SIZE { cx: 0, cy: 0 };
+    if !text.is_empty() {
+        // SAFETY: this paint's device context, the text and its length; the call fills the size.
+        unsafe { GetTextExtentPoint32W(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut extent) };
+    }
+    let gap = if text.is_empty() { 0 } else { px(6.0) };
+    let (logo_x, text_x, text_room) = super::title_place(layout.title, width, logo_width, gap, extent.cx);
+    let logo_y = (layout.height - logo_height) / 2;
+    if logo_x + logo_width <= layout.title.x + layout.title.width {
+        paint_logo(dc, logo_x, logo_y, logo_width, logo_height, look);
+    }
+    if text_room > 0 {
+        let area = RECT { left: text_x, top: 0, right: text_x + text_room, bottom: layout.height - line };
+        words(&text, area, look.text, one_line);
+    }
+    // SAFETY: the font selected above, put back and deleted.
+    unsafe {
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+    }
+    // The window's buttons.
+    // SAFETY: a window of this thread.
+    let zoomed = unsafe { IsZoomed(hwnd) } != 0;
+    for (part, area) in [
+        (super::Part::Minimize, Some(layout.minimize)),
+        (super::Part::Maximize, layout.maximize),
+        (super::Part::Close, Some(layout.close)),
+    ] {
+        let Some(area) = area else { continue };
+        let lit = hover == Some(part);
+        let down = lit && pressed == Some(part);
+        let close = part == super::Part::Close;
+        if lit {
+            let color = match (close, down) {
+                (true, _) => CLOSE_RED,
+                (false, true) => mix(look.panel, [128, 128, 128], 0.12),
+                (false, false) => mix(look.panel, [128, 128, 128], 0.18),
+            };
+            fill(dc, area, color);
+        }
+        let ink = if close && lit { [255, 255, 255] } else { look.text };
+        let (cx, cy) = (area.x + area.width / 2, area.y + (area.height - line) / 2);
+        let r = px(5.0);
+        let segments: Vec<((i32, i32), (i32, i32))> = match part {
+            super::Part::Minimize => vec![((cx - r, cy), (cx + r + 1, cy))],
+            super::Part::Maximize if zoomed => {
+                // Two windows, the front one lower left: the window can be put back.
+                let (s, o) = (r * 2 - px(2.0), px(2.0));
+                let (x, y) = (cx - r, cy - r + o);
+                vec![
+                    ((x, y), (x + s, y)),
+                    ((x + s, y), (x + s, y + s)),
+                    ((x + s, y + s), (x, y + s)),
+                    ((x, y + s), (x, y)),
+                    ((x + o, y), (x + o, y - o)),
+                    ((x + o, y - o), (x + s + o, y - o)),
+                    ((x + s + o, y - o), (x + s + o, y + s - o)),
+                    ((x + s + o, y + s - o), (x + s, y + s - o)),
+                ]
+            }
+            super::Part::Maximize => vec![
+                ((cx - r, cy - r), (cx + r, cy - r)),
+                ((cx + r, cy - r), (cx + r, cy + r)),
+                ((cx + r, cy + r), (cx - r, cy + r)),
+                ((cx - r, cy + r), (cx - r, cy - r)),
+            ],
+            super::Part::Close => {
+                vec![((cx - r, cy - r), (cx + r + 1, cy + r + 1)), ((cx - r, cy + r), (cx + r + 1, cy - r - 1))]
+            }
+            super::Part::Shortcuts => Vec::new(),
+        };
+        lines(dc, &segments, line, ink);
     }
     // SAFETY: the paint begun above, ended once.
     unsafe { EndPaint(hwnd, &paint) };
 }
 
-/// The title bar of window `hwnd` in the theme's colors (Windows 11; earlier systems keep
-/// their own).
-fn color_title_bar(hwnd: HWND) {
+/// Suhina's logo at `(x, y)`, `width` × `height` pixels, its name in the theme's text color, drawn
+/// over the title bar's color so every pixel is opaque and is copied as it is.
+fn paint_logo(dc: HDC, x: i32, y: i32, width: i32, height: i32, look: suhina_plugins::protocol::WindowLook) {
+    let size = (u32::try_from(width).unwrap_or(0), u32::try_from(height).unwrap_or(0));
+    let [r, g, b] = look.text;
+    let Some(mut pixels) = suhina_brand::render(size.0, size.1, [r, g, b, 255], Some(look.panel)) else { return };
+    // RGBA to the BGRA rows a device-independent bitmap holds.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        // Negative: the rows go from the top down, as tiny-skia writes them.
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: 0,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+    // SAFETY: a zeroed info with its header set describes 32-bit pixels with no palette.
+    let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+    info.bmiHeader = header;
+    // SAFETY: `pixels` holds `size.0 * size.1` 32-bit pixels, as the header says, and outlives
+    // the call.
+    unsafe {
+        SetDIBitsToDevice(dc, x, y, size.0, size.1, 0, 0, 0, size.1, pixels.as_ptr().cast(), &info, DIB_RGB_COLORS)
+    };
+}
+
+/// The window manager's colors for window `hwnd`: its border in the bars' line color (Windows
+/// 11; earlier systems keep their own), and the caption it no longer shows in the title bar's.
+fn color_frame(hwnd: HWND) {
     let look = super::look();
-    for (attribute, color) in [
-        (DWMWA_CAPTION_COLOR, look.title_bar),
-        (DWMWA_BORDER_COLOR, look.title_bar),
-        (DWMWA_TEXT_COLOR, look.title_text),
-    ] {
+    for (attribute, color) in
+        [(DWMWA_CAPTION_COLOR, look.panel), (DWMWA_BORDER_COLOR, look.border), (DWMWA_TEXT_COLOR, look.text)]
+    {
         let value = colorref(color);
         // SAFETY: a window of this thread and a 4-byte color that outlives the call; a system
         // without the attribute refuses it, which changes nothing.
@@ -384,8 +625,8 @@ fn color_title_bar(hwnd: HWND) {
     }
 }
 
-/// Every editor in a window of its own takes the look the engine last said: its title bar's
-/// colors, and its panel drawn again.
+/// Every editor in a window of its own takes the look the engine last said: its frame's colors,
+/// and its title bar drawn again.
 pub(crate) fn restyle() {
     let frames: Vec<HWND> = OPEN
         .with(|open| {
@@ -393,11 +634,22 @@ pub(crate) fn restyle() {
         })
         .unwrap_or_default();
     for frame in frames {
-        color_title_bar(frame);
+        color_frame(frame);
         // SAFETY: an open window of this thread; the whole of it is drawn again (the view
         // inside paints itself).
         unsafe { InvalidateRect(frame, std::ptr::null(), 0) };
     }
+}
+
+/// The outer size of a window of its own, with the system's frame at its sides and bottom and
+/// no caption, for an inside of `size` with `style`.
+fn framed_outer(size: Size, style: u32) -> (i32, i32) {
+    let mut rect = RECT { left: 0, top: 0, right: size.width as i32, bottom: size.height as i32 };
+    // SAFETY: a rectangle to adjust in place.
+    unsafe { AdjustWindowRectEx(&mut rect, style, 0, 0) };
+    // The caption and the top frame are taken away (`WM_NCCALCSIZE`): the window starts where
+    // the inside does.
+    (rect.right - rect.left, rect.bottom)
 }
 
 /// The outer size for an inside of `size` with `style`.
@@ -422,12 +674,14 @@ impl Window {
         if !register() {
             return Err("could not register the editor's window class".into());
         }
-        // Its children (the view) are not painted over by the panel.
+        // A caption in its style, for the system's minimize, snap and window menu, which Suhina's
+        // title bar takes the place of (`WM_NCCALCSIZE`); its children (the view) are not
+        // painted over by the title bar.
         let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         if resizable {
             style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
         }
-        let (width, height) = outer(size, style);
+        let (width, height) = framed_outer(size, style);
         let (class, title) = (wide(CLASS), wide(title));
         // SAFETY: as in `register`.
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -494,15 +748,19 @@ impl Window {
             owner: None,
             placed: None,
             view: Some(view),
+            resizable,
+            hover: None,
+            pressed: None,
         };
         let kept = OPEN.with(|open| open.try_borrow_mut().map(|mut open| open.push(state)).is_ok());
         let window = Self { hwnd, view };
         if !kept {
             return Err("could not keep the editor's window".into());
         }
-        // Tall enough for the panel and the editor under it, at the window's own scale.
+        // Tall enough for the title bar and the editor under it, at the window's own scale, and
+        // its frame measured again without the caption.
         resize(window.id(), size);
-        color_title_bar(hwnd);
+        color_frame(hwnd);
         // SAFETY: the window just made.
         unsafe { ShowWindow(hwnd, SW_SHOW) };
         Ok(window)
@@ -589,6 +847,9 @@ impl Window {
             owner: Some(parent),
             placed: None,
             view: None,
+            resizable: false,
+            hover: None,
+            pressed: None,
         };
         let kept = OPEN.with(|open| open.try_borrow_mut().map(|mut open| open.push(state)).is_ok());
         if !kept {
@@ -733,10 +994,15 @@ pub(crate) fn resize(id: WindowId, size: Size) {
     }) else {
         return;
     };
-    // A window of its own is as much taller as its panel.
-    let panel = if framed { panel_height(id.0 as HWND) } else { 0 };
-    let (width, height) = outer(Size { width: size.width, height: size.height.saturating_add(panel) }, style);
-    // SAFETY: an open window (it is in the list); only its size changes.
+    // A window of its own is as much taller as its title bar, and has no caption.
+    let (width, height) = if framed {
+        let bar = panel_height(id.0 as HWND);
+        framed_outer(Size { width: size.width, height: size.height.saturating_add(bar) }, style)
+    } else {
+        outer(size, style)
+    };
+    // SAFETY: an open window (it is in the list); only its size changes, and its frame is
+    // measured again (`WM_NCCALCSIZE`).
     unsafe {
         SetWindowPos(
             id.0 as HWND,
@@ -745,7 +1011,7 @@ pub(crate) fn resize(id: WindowId, size: Size) {
             0,
             width,
             height,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )
     };
 }
@@ -759,6 +1025,9 @@ pub(crate) fn set_title(id: WindowId, title: &str) {
     // SAFETY: an open window (it is in the list) and a string that outlives the call, ended by
     // the 0 `wide` adds; the system copies it.
     unsafe { SetWindowTextW(id.0 as HWND, title.as_ptr()) };
+    // Suhina's title bar shows it.
+    // SAFETY: as above.
+    unsafe { InvalidateRect(id.0 as HWND, std::ptr::null(), 0) };
 }
 
 /// Whether the user asked window `id` to close since the last call.

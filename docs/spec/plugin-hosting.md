@@ -647,19 +647,25 @@ letters), stays with the plug-in, which may use it in its own editor. The window
 too. Settings › Plug-ins › **Shortcuts in plug-in windows** (on by default) keeps them all with
 the plug-ins when off. macOS and X11 pass on Space only.
 
-**The panel over an editor's window** (Windows). An editor in a window of its own has a panel
-across the top, over the plug-in's view: Suhina's logo at the left (`suhina-brand` draws it, the
-name in the theme's text color) and at the right a button that says where the shortcuts go
-(**Shortcuts: Suhina** or **Shortcuts: plug-in**), filled with the theme's accent while they go to
-Suhina and only outlined while they stay with the plug-in. A click on it switches the setting
-for every editor window: the host switches its own windows at once and tells the engine
+**The title bar of an editor's window** (Windows). An editor in a window of its own has the
+title bar Suhina draws, as its own window's application bar looks, in place of the system's
+caption: the theme's window background with the bars' line under it, Suhina's logo and the
+window's title in the middle (`suhina · Massive #2`; `suhina-brand` draws the logo, its name in
+the theme's text color), the window's buttons at the right (Minimize, Maximize for an editor that
+can be resized, Close, the system's width each, lit under the pointer and Close red), and at the
+left a button that says where the shortcuts go (**Shortcuts: Suhina** or **Shortcuts: plug-in**),
+filled with the theme's accent while they go to Suhina and only outlined while they stay with the
+plug-in. The rest of the bar moves the window as a caption does: a double-click maximizes an
+editor that can be resized, a right-click opens the window's menu, and dragging it to a screen's
+edge snaps it; the window keeps the system's frame at its sides and bottom, where it is resized,
+and its top edge resizes it too. A click on the shortcuts button switches the setting for every
+editor window: the host switches its own windows at once and tells the engine
 (`shortcuts_toggled`), whose setting keeps it and goes back to every host process
-(`window_look`). The panel takes the theme's panel color, and the window's title bar the
-theme's window background and text color (the window manager's caption colors, Windows 11;
-earlier systems keep their own). Both follow a change of theme while the window is open. The
-window is as much taller as the panel, 30 pixels at 100 %, scaled with the monitor; the view
-under it is the editor's size, and a size the plug-in asks for or the user drags is the view's.
-An embedded editor has no panel: its device panel is around it.
+(`window_look`). The title bar follows a change of theme while the window is open, and the
+window's border takes the bars' line color (Windows 11). The window is as much taller as the
+title bar, 32 pixels at 100 %, scaled with the monitor; the view under it is the editor's size,
+and a size the plug-in asks for or the user drags is the view's. An embedded editor has no title
+bar: its device panel is around it.
 
 ## Plug-ins inside device groups
 

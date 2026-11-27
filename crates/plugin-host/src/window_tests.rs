@@ -63,27 +63,56 @@ fn caught_shortcuts_are_taken_once_in_order() {
     assert!(take_shortcut_keys().is_empty());
 }
 
-/// The panel over an editor's window: Suhina's logo at the left in its proportions, the
-/// shortcuts button at the right, both centered in its height and scaled with the window; a
-/// narrow window keeps the button from running over the logo.
+/// The title bar over an editor's window: the window's buttons at the right, the system's width
+/// each, Maximize only for an editor that can be resized; the shortcuts button at the left; and
+/// the room for the logo and the title between them. All of it scales with the window.
 #[test]
-fn the_panel_puts_the_logo_left_and_the_button_right() {
-    let panel = panel_layout(600, 96);
-    assert_eq!(panel.height, 30);
-    assert_eq!((panel.logo.x, panel.logo.height), (10, 14));
-    assert_eq!(panel.logo.width, (14.0 * suhina_brand::aspect()).round() as i32);
-    assert_eq!(panel.logo.y, (30 - 14) / 2);
-    assert_eq!((panel.button.width, panel.button.height), (150, 20));
-    assert_eq!(panel.button.x + panel.button.width, 600 - 8, "at the right edge");
-    assert!(panel.button.contains(panel.button.x + 1, panel.button.y + 1));
-    assert!(!panel.button.contains(panel.logo.x, panel.logo.y), "the logo is not the button");
+fn the_title_bar_puts_the_shortcuts_left_and_the_window_buttons_right() {
+    let bar = panel_layout(600, 96, false);
+    assert_eq!(bar.height, 32);
+    assert_eq!(bar.close, Area { x: 600 - 46, y: 0, width: 46, height: 32 });
+    assert_eq!(bar.maximize, None, "an editor that cannot be resized");
+    assert_eq!(bar.minimize.x, 600 - 2 * 46);
+    assert_eq!((bar.shortcuts.x, bar.shortcuts.width, bar.shortcuts.height), (8, 130, 20));
+    assert_eq!(bar.title.x, 8 + 130 + 8);
+    assert_eq!(bar.title.x + bar.title.width, bar.minimize.x - 8);
+    let resizable = panel_layout(600, 96, true);
+    assert_eq!(resizable.maximize.map(|m| m.x), Some(600 - 2 * 46));
+    assert_eq!(resizable.minimize.x, 600 - 3 * 46);
     // At 150 % everything is half again as large.
-    let large = panel_layout(600, 144);
-    assert_eq!((large.height, large.button.height), (45, 30));
-    // A narrow window: the button takes only what the logo leaves.
-    let narrow = panel_layout(120, 96);
-    assert!(narrow.button.x >= narrow.logo.x + narrow.logo.width, "{narrow:?}");
-    assert!(narrow.button.width >= 0);
+    let large = panel_layout(900, 144, true);
+    assert_eq!((large.height, large.close.width, large.logo_height), (48, 69, 21));
+    // A narrow window keeps the window's buttons; the shortcuts button gives way.
+    let narrow = panel_layout(160, 96, false);
+    assert!(narrow.shortcuts.x + narrow.shortcuts.width <= narrow.minimize.x, "{narrow:?}");
+    assert!(narrow.title.width >= 0);
+}
+
+/// What a press lands on: each button, and nothing over the title, which moves the window.
+#[test]
+fn a_press_lands_on_the_part_under_it() {
+    let bar = panel_layout(600, 96, true);
+    assert_eq!(bar.part_at(bar.close.x + 5, 5), Some(Part::Close));
+    assert_eq!(bar.part_at(bar.maximize.map_or(0, |m| m.x) + 5, 5), Some(Part::Maximize));
+    assert_eq!(bar.part_at(bar.minimize.x + 5, 5), Some(Part::Minimize));
+    assert_eq!(bar.part_at(bar.shortcuts.x + 2, bar.shortcuts.y + 2), Some(Part::Shortcuts));
+    assert_eq!(bar.part_at(300, 10), None, "the title");
+    assert_eq!(panel_layout(600, 96, false).part_at(600 - 2 * 46 + 5, 5), Some(Part::Minimize));
+}
+
+/// The logo and the title are centered in the window together, and kept in their room: pushed
+/// right of the shortcuts button, and the words cut where the window's buttons start.
+#[test]
+fn the_logo_and_the_title_are_centered_in_their_room() {
+    let room = Area { x: 146, y: 0, width: 300, height: 32 };
+    // 48 + 6 + 100 = 154 wide in a 600 wide window: centered at 223.
+    assert_eq!(title_place(room, 600, 48, 6, 100), (223, 277, 100));
+    // Too far left for the room: it starts where the room does.
+    assert_eq!(title_place(room, 300, 48, 6, 100).0, 146);
+    // Wider than the room: the words are cut at its end.
+    let (logo, words, width) = title_place(room, 600, 48, 6, 400);
+    assert_eq!((logo, words), (146, 200));
+    assert_eq!(width, 146 + 300 - 200);
 }
 
 /// The button says where the app's shortcuts pressed in the window go.
@@ -93,7 +122,7 @@ fn the_shortcuts_button_names_where_they_go() {
     assert_eq!(shortcuts_label(false), "Shortcuts: plug-in");
 }
 
-/// The look the engine sends is the look the windows draw, and the panel's button flips where
+/// The look the engine sends is the look the windows draw, and the title bar's button flips where
 /// the shortcuts go at once and tells the engine, once.
 #[test]
 fn the_button_flips_the_shortcuts_and_tells_the_engine_once() {

@@ -152,7 +152,7 @@ fn shortcut_press(
 thread_local! {
     /// How the editors' own windows look, as the engine last said (`window_look`).
     static LOOK: Cell<suhina_plugins::protocol::WindowLook> = Cell::new(suhina_plugins::protocol::WindowLook::default());
-    /// What the panel's button set the shortcuts to, not yet sent to the engine.
+    /// What the title bar's button set the shortcuts to, not yet sent to the engine.
     static TOGGLED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
@@ -162,14 +162,14 @@ pub(crate) fn look() -> suhina_plugins::protocol::WindowLook {
     LOOK.with(Cell::get)
 }
 
-/// Takes in how the editors' own windows look: their panels and title bars follow at once.
+/// Takes in how the editors' own windows look: their title bars follow at once.
 pub(crate) fn set_look(look: suhina_plugins::protocol::WindowLook) {
     LOOK.with(|l| l.set(look));
     #[cfg(windows)]
     imp::restyle();
 }
 
-/// The panel's button was pressed: the app's shortcuts go to the app from the editors' windows,
+/// The title bar's button was pressed: the app's shortcuts go to the app from the editors' windows,
 /// or stay with the plug-ins, from now on in this process, and the engine is told so that the
 /// setting and the other processes follow.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -179,13 +179,17 @@ fn toggle_shortcuts() {
     TOGGLED.with(|t| t.set(Some(on)));
 }
 
-/// What the panel's button set the shortcuts to since the last call, for the engine.
+/// What the title bar's button set the shortcuts to since the last call, for the engine.
 pub(crate) fn take_shortcuts_toggled() -> Option<bool> {
     TOGGLED.with(Cell::take)
 }
 
-/// The panel over an editor in a window of its own, in pixels at 96 dpi: its height.
-const PANEL_HEIGHT: f32 = 30.0;
+/// The title bar Suhina draws over an editor in a window of its own, in pixels at 96 dpi: its
+/// height, as the system's own and the application bar of Suhina's window.
+const BAR_HEIGHT: f32 = 32.0;
+
+/// How wide each of the window's buttons is, at 96 dpi: the system's own width.
+const CONTROL_WIDTH: f32 = 46.0;
 
 /// A rectangle in a window's pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,40 +208,88 @@ impl Area {
     }
 }
 
-/// Where the panel over an editor's window puts its parts: its height, Suhina's logo at the
-/// left and the shortcuts button at the right, for a window `width` pixels wide at `dpi`.
+/// What can be pressed on the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Part {
+    /// Where the app's shortcuts pressed in the window go.
+    Shortcuts,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Where the title bar over an editor's window puts its parts, for a window `width` pixels wide
+/// at `dpi`: the shortcuts button at the left, the window's buttons at the right (Maximize only
+/// for an editor the user may resize), and between them the room for Suhina's logo and the
+/// window's title, centered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct PanelLayout {
     pub height: i32,
-    pub logo: Area,
-    pub button: Area,
+    pub shortcuts: Area,
+    pub minimize: Area,
+    pub maximize: Option<Area>,
+    pub close: Area,
+    /// The room between the shortcuts button and the window's buttons.
+    pub title: Area,
+    /// The logo's height in the title.
+    pub logo_height: i32,
+}
+
+impl PanelLayout {
+    /// The part under `(x, y)`, if any.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn part_at(&self, x: i32, y: i32) -> Option<Part> {
+        [
+            (Part::Shortcuts, Some(self.shortcuts)),
+            (Part::Minimize, Some(self.minimize)),
+            (Part::Maximize, self.maximize),
+            (Part::Close, Some(self.close)),
+        ]
+        .into_iter()
+        .find_map(|(part, area)| area.filter(|a| a.width > 0 && a.contains(x, y)).map(|_| part))
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn panel_layout(width: i32, dpi: u32) -> PanelLayout {
+pub(crate) fn panel_layout(width: i32, dpi: u32, resizable: bool) -> PanelLayout {
     let scale = dpi.clamp(48, 960) as f32 / 96.0;
     let px = |points: f32| (points * scale).round() as i32;
-    let height = px(PANEL_HEIGHT);
+    let height = px(BAR_HEIGHT);
+    let control = px(CONTROL_WIDTH);
+    let button = |at: i32| Area { x: at, y: 0, width: control, height };
+    let close = button(width - control);
+    let maximize = resizable.then(|| button(close.x - control));
+    let minimize = button(maximize.map_or(close.x, |m| m.x) - control);
     let margin = px(8.0);
-    let logo_height = px(14.0);
-    let logo = Area {
-        x: px(10.0),
-        y: (height - logo_height) / 2,
-        width: (logo_height as f32 * suhina_brand::aspect()).round() as i32,
-        height: logo_height,
-    };
-    // The button takes what the logo leaves, up to its own width, so a narrow window keeps both.
-    let room = (width - (logo.x + logo.width) - 2 * margin).max(0);
-    let button_height = px(20.0);
-    let button_width = px(150.0).min(room);
-    let button = Area {
-        x: width - margin - button_width,
-        y: (height - button_height) / 2,
-        width: button_width,
-        height: button_height,
-    };
-    PanelLayout { height, logo, button }
+    let shortcuts_height = px(20.0);
+    // The shortcuts button takes what the window's buttons leave, up to its own width.
+    let shortcuts_width = px(130.0).min((minimize.x - 2 * margin).max(0));
+    let shortcuts =
+        Area { x: margin, y: (height - shortcuts_height) / 2, width: shortcuts_width, height: shortcuts_height };
+    let title_left = shortcuts.x + shortcuts.width + margin;
+    let title = Area { x: title_left, y: 0, width: (minimize.x - margin - title_left).max(0), height };
+    PanelLayout { height, shortcuts, minimize, maximize, close, title, logo_height: px(14.0) }
+}
+
+/// Where the logo and the title's words go in the title bar `window_width` pixels wide: the two
+/// together, `gap` apart, centered in the window as the application bar centers Suhina's name,
+/// and moved into `room` when that would leave it. Returns the logo's left edge, the words' left
+/// edge and how wide the words may be (shorter than `text_width` when cut).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn title_place(
+    room: Area,
+    window_width: i32,
+    logo_width: i32,
+    gap: i32,
+    text_width: i32,
+) -> (i32, i32, i32) {
+    let whole = logo_width + gap + text_width;
+    let start = ((window_width - whole) / 2).min(room.x + room.width - whole).max(room.x);
+    let text_x = start + logo_width + gap;
+    let text_room = (room.x + room.width - text_x).clamp(0, text_width.max(0));
+    (start, text_x, text_room)
 }
 
 /// What the shortcuts button says: where the app's shortcuts pressed in the window go.

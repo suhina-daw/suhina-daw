@@ -553,7 +553,7 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
         for press in window::take_shortcut_keys() {
             send(&mut writer, &Message::ShortcutKey(press))?;
         }
-        // The button on an editor window's panel: the engine keeps it as its setting.
+        // The button on an editor window's title bar: the engine keeps it as its setting.
         if let Some(on) = window::take_shortcuts_toggled() {
             send(&mut writer, &Message::ShortcutsToggled { on })?;
         }

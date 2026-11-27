@@ -471,7 +471,7 @@ pub struct Settings {
     /// Whether a plug-in's editor opens by itself once the plug-in is added and running.
     pub plugin_editor_on_add: bool,
     /// Whether the app's shortcuts pressed in a plug-in's own window run in the app (the button
-    /// on the window's panel sets it too).
+    /// on the window's title bar sets it too).
     pub plugin_window_shortcuts: bool,
     /// The theme in use: [`crate::kit::theme::BUILT_IN`] or the name of a file in the themes folder,
     /// without `.json`.

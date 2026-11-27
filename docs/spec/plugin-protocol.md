@@ -43,7 +43,7 @@ raises its version and adds a row here.
 | 18 | `reset_audio` clears a suspended instance's processing state without unloading its preset or editor; answered `audio_reset` |
 | 19 | Requires block region 5 so an idle host audio wait can be interrupted without sending a block |
 | 20 | `shortcut_key`, unasked when one of Suhina's shortcuts (Ctrl or Alt with a key, a function key, Tab) is pressed in a plug-in's window: the key's name, `ctrl`, `shift`, `alt` and `repeat` |
-| 21 | `window_look` (not answered): the colors of the panel over an editor's own window and of its title bar (`panel`, `text`, `accent`, `title_bar`, `title_text`, each `#rrggbb`) and whether the shortcuts go to Suhina (`shortcuts`); `shortcuts_toggled`, unasked when the panel's button switches that (`on`) |
+| 21 | `window_look` (not answered): the colors of the title bar Suhina draws over an editor's own window (`panel`, `text`, `border`, `accent`, each `#rrggbb`) and whether the shortcuts go to Suhina (`shortcuts`); `shortcuts_toggled`, unasked when the title bar's button switches that (`on`) |
 
 **Block region** (`ipc::region`): 2, events as fixed 16-byte records with their frame; 3, the
 block's followers ([plug-in hosting](plugin-hosting.md) › One round trip); 4, how long each
@@ -92,7 +92,7 @@ Messages go over a local socket or pipe, one JSON object per message with an `op
   second, the host process's resident memory, which `host_memory` reads for the control bar's
   total; `transport_key` when Space is pressed in a plug-in's window, so the engine starts or
   stops playback; `shortcut_key` when one of Suhina's shortcuts is pressed there, so the window
-  runs it, and `shortcuts_toggled` when the button on the window's panel switches where they go
+  runs it, and `shortcuts_toggled` when the button on the window's title bar switches where they go
   ([plug-in hosting](plugin-hosting.md) › Editors); `ara_playback` when an ARA plug-in asks the transport to play, stop, move or
   loop (`cycle`, `cycle_on`); `ara_notes` when the notes it found in a region change; and
   `param_changed` (below). The lines the window shows (`transport_key`, a typed key, a shortcut,

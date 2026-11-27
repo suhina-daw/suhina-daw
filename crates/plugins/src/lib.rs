@@ -1719,7 +1719,7 @@ fn drain_groups() {
 /// app, as the window last said ([`set_window_look`]).
 static WINDOW_LOOK: Mutex<Option<protocol::WindowLook>> = Mutex::new(None);
 
-/// Sets how the editors' own windows look (the panel over each editor, the title bar) and
+/// Sets how the editors' own windows look (the title bar Suhina draws over each editor) and
 /// whether the app's shortcuts pressed there go to the app: every host process running is told
 /// now or, while it is busy, on a later call that takes in what the hosts sent; one started
 /// later is told once it runs. The window calls it on every frame; only a change is sent.
@@ -1728,7 +1728,7 @@ pub fn set_window_look(look: protocol::WindowLook) {
     drain_groups();
 }
 
-/// What the button on an editor window's panel last switched the app's shortcuts to there, since
+/// What the button on an editor window's title bar last switched the app's shortcuts to there, since
 /// the last call: the window keeps it as its setting.
 static SHORTCUTS_TOGGLED: Mutex<Option<bool>> = Mutex::new(None);
 

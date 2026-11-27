@@ -93,9 +93,8 @@ fn every_message_round_trips() {
         Message::WindowLook(WindowLook {
             panel: [1, 2, 3],
             text: [250, 240, 230],
+            border: [40, 40, 40],
             accent: [0xA6, 0xA3, 0xFF],
-            title_bar: [0, 0, 0],
-            title_text: [255, 255, 255],
             shortcuts: false,
         }),
         Message::ShortcutsToggled { on: true },
@@ -289,9 +288,9 @@ fn malformed_lines_are_refused() {
         r#"{"op":"shortcut_key","key":"","ctrl":true,"shift":false,"alt":false}"#,
         r#"{"op":"shortcut_key","key":"AVeryLongKeyNameIndeed","ctrl":true,"shift":false,"alt":false}"#,
         r#"{"op":"shortcut_key","key":"S","ctrl":1,"shift":false,"alt":false}"#,
-        r##"{"op":"window_look","panel":"#123","text":"#ffffff","accent":"#ffffff","title_bar":"#000000","title_text":"#ffffff","shortcuts":true}"##,
-        r##"{"op":"window_look","panel":"#zz0000","text":"#ffffff","accent":"#ffffff","title_bar":"#000000","title_text":"#ffffff","shortcuts":true}"##,
-        r##"{"op":"window_look","panel":"#000000","text":"#ffffff","accent":"#ffffff","title_bar":"#000000","title_text":"#ffffff"}"##,
+        r##"{"op":"window_look","panel":"#123","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#zz0000","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#000000","text":"#ffffff","border":"#ffffff","accent":"#ffffff"}"##,
         r#"{"op":"shortcuts_toggled"}"#,
     ] {
         assert_eq!(Message::decode(line), None, "{line}");

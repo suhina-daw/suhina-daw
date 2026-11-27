@@ -6,9 +6,10 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// How the plug-ins' own editor windows look (the panel over each, its title bar) from the
-/// theme's colors, and whether the app's shortcuts pressed there go to the app (`shortcuts`, the
-/// setting). Before the theme has been read, the built-in look.
+/// How the plug-ins' own editor windows look, from the theme's colors: the title bar Suhina
+/// draws over each, as its own application bar looks (the window's background and main text
+/// color, the bars' line), and whether the app's shortcuts pressed there go to the app
+/// (`shortcuts`, the setting). Before the theme has been read, the built-in look.
 pub(super) fn window_look(shortcuts: bool) -> suhina_plugins::protocol::WindowLook {
     let fallback = suhina_plugins::protocol::WindowLook::default();
     let color = |name: &str, or: [u8; 3]| {
@@ -18,11 +19,10 @@ pub(super) fn window_look(shortcuts: bool) -> suhina_plugins::protocol::WindowLo
         })
     };
     suhina_plugins::protocol::WindowLook {
-        panel: color("--panel-background", fallback.panel),
+        panel: color("--window-background", fallback.panel),
         text: color("--text-primary", fallback.text),
+        border: color("--border", fallback.border),
         accent: color("--accent", fallback.accent),
-        title_bar: color("--window-background", fallback.title_bar),
-        title_text: color("--text-primary", fallback.title_text),
         shortcuts,
     }
 }

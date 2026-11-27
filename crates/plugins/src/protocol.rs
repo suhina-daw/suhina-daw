@@ -365,16 +365,15 @@ pub struct ShortcutPress {
 /// The longest key name a `shortcut_key` carries (`ArrowDown`, `PageDown`, `F24`).
 const MAX_KEY_NAME: usize = 16;
 
-/// How the editors' own windows look and behave, from the app's theme and settings: the panel
-/// over each editor (its background, its words and the lit button's accent), the window's title
-/// bar, and whether the app's shortcuts pressed there go to the app.
+/// How the editors' own windows look and behave, from the app's theme and settings: the title
+/// bar Suhina draws over each editor (its background, its words, the line under it and the lit
+/// button's accent), and whether the app's shortcuts pressed there go to the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowLook {
     pub panel: [u8; 3],
     pub text: [u8; 3],
+    pub border: [u8; 3],
     pub accent: [u8; 3],
-    pub title_bar: [u8; 3],
-    pub title_text: [u8; 3],
     pub shortcuts: bool,
 }
 
@@ -383,11 +382,10 @@ impl Default for WindowLook {
     /// app has said.
     fn default() -> Self {
         Self {
-            panel: [0x2A, 0x29, 0x27],
+            panel: [0x1F, 0x1E, 0x1C],
             text: [0xE8, 0xE6, 0xE1],
+            border: [0x3A, 0x39, 0x36],
             accent: [0xA6, 0xA3, 0xFF],
-            title_bar: [0x1F, 0x1E, 0x1C],
-            title_text: [0xE8, 0xE6, 0xE1],
             shortcuts: true,
         }
     }
@@ -555,7 +553,7 @@ pub enum Message {
     /// How the editors' own windows look, for every editor of the process: sent once the process
     /// has said hello and again when the theme or the setting changes. Not answered.
     WindowLook(WindowLook),
-    /// The button on an editor window's panel switched whether the app's shortcuts pressed there
+    /// The button on an editor window's title bar switched whether the app's shortcuts pressed there
     /// go to the app (unasked): the app keeps it as its setting and sends `window_look` back.
     ShortcutsToggled {
         on: bool,
@@ -803,9 +801,8 @@ impl Message {
                 "op": "window_look",
                 "panel": color_hex(look.panel),
                 "text": color_hex(look.text),
+                "border": color_hex(look.border),
                 "accent": color_hex(look.accent),
-                "title_bar": color_hex(look.title_bar),
-                "title_text": color_hex(look.title_text),
                 "shortcuts": look.shortcuts,
             }),
             Self::ShortcutsToggled { on } => json!({ "op": "shortcuts_toggled", "on": on }),
@@ -1009,9 +1006,8 @@ impl Message {
                 Self::WindowLook(WindowLook {
                     panel: color("panel")?,
                     text: color("text")?,
+                    border: color("border")?,
                     accent: color("accent")?,
-                    title_bar: color("title_bar")?,
-                    title_text: color("title_text")?,
                     shortcuts: value.get("shortcuts").and_then(Value::as_bool)?,
                 })
             }
