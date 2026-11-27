@@ -3430,9 +3430,6 @@ impl App {
             session.set_take_crossfade_ms(take_crossfade);
         }
         self.arrangement.set_size_settings(self.settings.view.track_sizes);
-        if let Some((_, _, timeline)) = &self.timeline {
-            self.arrangement.apply_size_defaults(timeline);
-        }
         self.arrangement.stretch_alt = self.settings.view.stretch_alt;
         self.arrangement.zoom_one = self.settings.view.alt_wheel_one;
         // The Arrangement's toolbar (#991): off, its Select tool; the view has the focus while the

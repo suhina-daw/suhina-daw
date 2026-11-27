@@ -513,7 +513,6 @@ fn show_lanes(
     state: &mut ArrangementViewState,
     actions: &mut Vec<Action>,
 ) {
-    state.apply_size_defaults(timeline);
     // The track lanes shown: every one but the return tracks, or only the focused one.
     let focus = state.focus;
     let whole = ui.available_rect_before_wrap();

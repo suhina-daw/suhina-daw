@@ -1390,7 +1390,7 @@
       ],
       "sourceFingerprint": "f5c03a2f1e905bf9a71e0940f03483e10226addcea8dbb781d9c05fac1ab1714",
       "helpStatus": "reviewed",
-      "description": "Applies the selected named height immediately to all ordinary tracks, replacing their previous manual height overrides. Newly created rows of this kind use it too. Heights of return tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+      "description": "The named height ordinary tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of return tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
       "options": [
         {
           "name": "Tiny",
@@ -1427,7 +1427,7 @@
       ],
       "sourceFingerprint": "78a1096236cabac761de1c28d2210c9dba411fbf386176114d6da723b4012653",
       "helpStatus": "reviewed",
-      "description": "Applies the selected named height immediately to all return tracks, replacing their previous manual height overrides. Newly created rows of this kind use it too. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+      "description": "The named height return tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
       "options": [
         {
           "name": "Tiny",

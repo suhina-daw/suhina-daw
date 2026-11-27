@@ -355,9 +355,9 @@ Arrangement › Advanced › Exact track heights is on; the same bounded control
 
 Track sizes is an interdependent search group: a match on any of its settings shows the whole
 group and Exact track heights, so searching for the default also shows the per-size tuning. Default changes
-and tuning apply on the next frame, including while Settings is open. Changing a default replaces
-height overrides for that kind of row (regular tracks or returns); preset tuning preserves manual
-heights that do not match a named size.
+and tuning apply on the next frame, including while Settings is open. A changed default applies to
+the next project opened, not to the rows of the open one; preset tuning preserves manual heights
+that do not match a named size.
 
 ## Experimental surface materials
 

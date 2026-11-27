@@ -1256,7 +1256,7 @@ Resize all, beside Hide returns and waveform zoom above the track headers, sets 
 and return to one of the five named heights (including hidden returns and folded children).
 It changes view state, not the project or its undo history. A track added later (the new tracks
 a drop makes, say) comes in at that height too and zooms with the rest from there, as the lanes'
-zoom is set to it; the default size applies again once the setting changes. Quick-expand restores the last expanded height or the customized Small
+zoom is set to it. Quick-expand restores the last expanded height or the customized Small
 height; collapse uses the customized Compact height. No Minimal size is offered.
 
 Loop boundaries follow the live right-edge resize span before release. They are calculated from
@@ -1273,10 +1273,11 @@ the live edge. Pitches outside that span do not squeeze the visible pitch rows. 
 the edge commits the trim without changing the preview's notes.
 
 Searching for a track-size setting keeps the entire Track sizes section visible, including
-Advanced and the height controls. Changing a default applies immediately to all rows of that
-kind, replacing earlier Resize all/manual height overrides for those rows. The other kind's
-heights stay as they are. Editing a named height updates matching sizes live, including while
-Settings remains open.
+Advanced and the height controls. The default track and return sizes apply as a project opens:
+its rows start at them, and a track added to it later comes in as tall as its lanes are zoomed
+from there. Changing a default leaves the open project's rows as they are, the tracks added to
+it later included; the next project opened starts at the new default. Editing a named height
+updates the rows set to that size live, including while Settings remains open.
 
 ## Selection color
 

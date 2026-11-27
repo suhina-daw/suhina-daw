@@ -1381,3 +1381,28 @@ fn a_track_added_after_resize_all_is_as_tall_as_the_others_and_zooms_with_them()
     assert_eq!(state.height(tracks[0]), (large * 0.5).round());
     assert_eq!(state.lane_height(TrackId(999)), (large * 0.5).round(), "and zooms with the rest");
 }
+
+/// The default track and return sizes apply as a project opens, not afterwards: changing the
+/// setting leaves the open project's rows, and the tracks added to it later, as they were.
+#[test]
+fn a_changed_default_size_leaves_the_open_project_as_it_is() {
+    let timeline = Timeline::build(&crate::demo::demo_project(), None);
+    let ret = timeline.lanes.iter().find(|l| l.kind == ColumnKind::Return).map(|l| l.track);
+    let mut state = ArrangementViewState::default();
+    let opened = TrackSizes::default();
+    state.set_size_settings(opened);
+    let small = f32::from(opened.height(TrackSize::Small));
+    assert_eq!(state.lane_height(TrackId(999)), small, "a track at the default as the project opened");
+    let mut changed = opened;
+    changed.tracks = TrackSize::Large;
+    changed.returns = TrackSize::Medium;
+    state.set_size_settings(changed);
+    assert_eq!(state.lane_height(TrackId(999)), small, "a new track still at the opening default");
+    if let Some(ret) = ret {
+        assert_eq!(state.return_height(ret), f32::from(opened.height(TrackSize::Compact)), "and a return");
+    }
+    // A project opened after the change starts at the new default.
+    let mut next = ArrangementViewState::default();
+    next.set_size_settings(changed);
+    assert_eq!(next.lane_height(TrackId(999)), f32::from(changed.height(TrackSize::Large)));
+}
