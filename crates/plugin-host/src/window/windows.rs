@@ -10,16 +10,16 @@ use std::sync::OnceLock;
 
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
-    CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect,
-    GetTextExtentPoint32W, HDC, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect,
-    ScreenToClient, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
+    CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC,
+    InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient,
+    SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -32,11 +32,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindow, GetWindowLongW, GetWindowTextW, HTCAPTION, HTCLIENT, HTTOP, HWND_TOP,
     IDC_ARROW, IsWindow, IsZoomed, LoadCursorW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
-    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WM_APP,
-    WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETFOCUS, WM_SIZE,
+    SC_CLOSE, SC_MAXIMIZE, SC_RESTORE, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETFOCUS, WM_SIZE,
     WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::{Placement, Size, WindowId};
@@ -153,7 +153,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             let params = lparam as *mut NCCALCSIZE_PARAMS;
             // SAFETY: for this message with `wparam` set, `lparam` points to the structure the
             // system asks to have filled, alive for the call.
-            let (top, left) = unsafe { ((*params).rgrc[0].top, (*params).rgrc[0].left) };
+            let before = unsafe { (*params).rgrc[0] };
+            let (top, left) = (before.top, before.left);
             // SAFETY: the system's default handling, which sets the inside with the frame.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
             // SAFETY: as above.
@@ -275,7 +276,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                         restyle();
                         None
                     }
-                    Some(super::Part::Minimize) => Some(SC_MINIMIZE),
                     Some(super::Part::Maximize) => Some(if zoomed { SC_RESTORE } else { SC_MAXIMIZE }),
                     Some(super::Part::Close) => Some(SC_CLOSE),
                     None => None,
@@ -371,28 +371,56 @@ const CLOSE_RED: [u8; 3] = [0xC4, 0x2B, 0x1C];
 /// Fills `area` of `dc` with `color`.
 fn fill(dc: HDC, area: super::Area, color: [u8; 3]) {
     let rect = RECT { left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height };
-    // SAFETY: a brush made here, used on the given device context and deleted after.
-    unsafe {
-        let brush = CreateSolidBrush(colorref(color));
-        FillRect(dc, &rect, brush);
-        DeleteObject(brush);
-    }
+    // SAFETY: makes a brush, owned here.
+    let brush = unsafe { CreateSolidBrush(colorref(color)) };
+    // SAFETY: the given device context, a rectangle that outlives the call and the brush.
+    unsafe { FillRect(dc, &rect, brush) };
+    // SAFETY: the brush made above, used no more.
+    unsafe { DeleteObject(brush) };
 }
 
-/// Draws straight lines between `points` pairs on `dc`, `width` pixels wide, in `color`.
-fn lines(dc: HDC, segments: &[((i32, i32), (i32, i32))], width: i32, color: [u8; 3]) {
-    // SAFETY: a pen made here, selected into the given device context and deleted once the
-    // previous pen is selected back.
-    unsafe {
-        let pen = CreatePen(PS_SOLID, width.max(1), colorref(color));
-        let old = SelectObject(dc, pen);
-        for &((x0, y0), (x1, y1)) in segments {
-            MoveToEx(dc, x0, y0, std::ptr::null_mut());
-            LineTo(dc, x1, y1);
-        }
-        SelectObject(dc, old);
-        DeleteObject(pen);
+/// A straight line from one point to another.
+type Segment = ((i32, i32), (i32, i32));
+
+/// Draws `segments` on `dc`, `width` pixels wide, in `color`.
+fn lines(dc: HDC, segments: &[Segment], width: i32, color: [u8; 3]) {
+    // SAFETY: makes a pen, owned here.
+    let pen = unsafe { CreatePen(PS_SOLID, width.max(1), colorref(color)) };
+    // SAFETY: the given device context and the pen; the previous pen is selected back below.
+    let old = unsafe { SelectObject(dc, pen) };
+    for &((x0, y0), (x1, y1)) in segments {
+        // SAFETY: the given device context; no previous point is asked for.
+        unsafe { MoveToEx(dc, x0, y0, std::ptr::null_mut()) };
+        // SAFETY: as above.
+        unsafe { LineTo(dc, x1, y1) };
     }
+    // SAFETY: the pen that was selected before, put back.
+    unsafe { SelectObject(dc, old) };
+    // SAFETY: the pen made above, no longer selected.
+    unsafe { DeleteObject(pen) };
+}
+
+/// Draws a rounded rectangle over `area` of `dc`, filled and edged in `color`, its corners
+/// `radius` across.
+fn rounded(dc: HDC, area: super::Area, radius: i32, color: [u8; 3]) {
+    // SAFETY: makes a pen and a brush, owned here.
+    let pen = unsafe { CreatePen(PS_SOLID, 1, colorref(color)) };
+    // SAFETY: as above.
+    let brush = unsafe { CreateSolidBrush(colorref(color)) };
+    // SAFETY: the given device context and the pen; the previous one is selected back below.
+    let old_pen = unsafe { SelectObject(dc, pen) };
+    // SAFETY: as above, the brush.
+    let old_brush = unsafe { SelectObject(dc, brush) };
+    // SAFETY: the given device context, with the pen and brush selected.
+    unsafe { RoundRect(dc, area.x, area.y, area.x + area.width, area.y + area.height, radius, radius) };
+    // SAFETY: the previous pen and brush put back, then the ones made above deleted.
+    unsafe { SelectObject(dc, old_pen) };
+    // SAFETY: as above.
+    unsafe { SelectObject(dc, old_brush) };
+    // SAFETY: as above.
+    unsafe { DeleteObject(pen) };
+    // SAFETY: as above.
+    unsafe { DeleteObject(brush) };
 }
 
 /// The window's own title, as the engine set it.
@@ -404,10 +432,9 @@ fn title_of(hwnd: HWND) -> Vec<u16> {
 }
 
 /// Draws the title bar over window `hwnd`'s editor, as Suhina's own application bar looks: the
-/// window's background with the bars' line under it; at the left the shortcuts button, filled
-/// with the accent while the app's shortcuts go to the app and only outlined while they stay
-/// with the plug-in; in the middle Suhina's logo and the window's title (`suhina · Massive #2`);
-/// at the right the window's buttons, lit under the pointer, Close in red.
+/// window's background with the bars' line under it; at the left the shortcuts button (a
+/// keyboard) and the window's title beside it; Suhina's logo in the middle; at the right the
+/// window's buttons, lit under the pointer, Close in red.
 fn paint_panel(hwnd: HWND) {
     let look = super::look();
     let layout = panel_layout_of(hwnd);
@@ -455,72 +482,52 @@ fn paint_panel(hwnd: HWND) {
     unsafe { SetBkMode(dc, TRANSPARENT as i32) };
     let words = |text: &[u16], area: RECT, color: [u8; 3], format: u32| {
         let mut area = area;
+        // SAFETY: this paint's device context.
+        unsafe { SetTextColor(dc, colorref(color)) };
         // SAFETY: the text and the rectangle outlive the call; the length is the text's.
-        unsafe {
-            SetTextColor(dc, colorref(color));
-            DrawTextW(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut area, format);
-        }
+        unsafe { DrawTextW(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut area, format) };
     };
     let one_line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-    // The shortcuts button.
+    // The shortcuts button: a keyboard, lit in the accent on a tint of it while the app's shortcuts
+    // go to the app, dim and struck through while they stay with the plug-in.
     let button = layout.shortcuts;
-    if button.width > 0 {
-        let on = look.shortcuts;
-        let lit = hover == Some(super::Part::Shortcuts) || pressed == Some(super::Part::Shortcuts);
-        let face_color = if on { look.accent } else { mix(look.panel, look.text, if lit { 0.12 } else { 0.0 }) };
-        let edge = if on { look.accent } else { mix(look.panel, look.text, 0.5) };
-        let radius = px(6.0);
-        // SAFETY: a pen and a brush made here, selected into this paint's device context and
-        // deleted once the previous ones are selected back.
-        unsafe {
-            let pen = CreatePen(PS_SOLID, line, colorref(edge));
-            let brush = CreateSolidBrush(colorref(face_color));
-            let old_pen = SelectObject(dc, pen);
-            let old_brush = SelectObject(dc, brush);
-            RoundRect(dc, button.x, button.y, button.x + button.width, button.y + button.height, radius, radius);
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-            DeleteObject(pen);
-            DeleteObject(brush);
-        }
-        let label: Vec<u16> = super::shortcuts_label(on).encode_utf16().collect();
-        let area =
-            RECT { left: button.x, top: button.y, right: button.x + button.width, bottom: button.y + button.height };
-        words(&label, area, if on { look.panel } else { look.text }, one_line | DT_CENTER);
+    let on = look.shortcuts;
+    let over_button = hover == Some(super::Part::Shortcuts);
+    let tint = match (on, over_button) {
+        (true, false) => Some(mix(look.panel, look.accent, 0.18)),
+        (true, true) => Some(mix(look.panel, look.accent, 0.28)),
+        (false, true) => Some(mix(look.panel, [128, 128, 128], 0.18)),
+        (false, false) => None,
+    };
+    if let Some(tint) = tint {
+        rounded(dc, button, px(6.0), tint);
     }
-    // The logo and the title, centered.
-    let logo_height = layout.logo_height;
-    let logo_width = (logo_height as f32 * suhina_brand::aspect()).round() as i32;
-    let title = title_of(hwnd);
-    let text: Vec<u16> = if title.is_empty() { Vec::new() } else { "· ".encode_utf16().chain(title).collect() };
-    let mut extent = SIZE { cx: 0, cy: 0 };
-    if !text.is_empty() {
-        // SAFETY: this paint's device context, the text and its length; the call fills the size.
-        unsafe { GetTextExtentPoint32W(dc, text.as_ptr(), i32::try_from(text.len()).unwrap_or(0), &mut extent) };
+    let ink = if on { look.accent } else { mix(look.panel, look.text, 0.5) };
+    paint_keyboard(dc, button, scale, line, ink, !on);
+    // Beside it the window's title, or, under the pointer, where the shortcuts go.
+    let (text, color): (Vec<u16>, [u8; 3]) = if over_button {
+        (super::shortcuts_label(on).encode_utf16().collect(), mix(look.panel, look.text, 0.65))
+    } else {
+        (title_of(hwnd), look.text)
+    };
+    let title = layout.title;
+    if title.width > 0 && !text.is_empty() {
+        let area = RECT { left: title.x, top: 0, right: title.x + title.width, bottom: layout.height - line };
+        words(&text, area, color, one_line);
     }
-    let gap = if text.is_empty() { 0 } else { px(6.0) };
-    let (logo_x, text_x, text_room) = super::title_place(layout.title, width, logo_width, gap, extent.cx);
-    let logo_y = (layout.height - logo_height) / 2;
-    if logo_x + logo_width <= layout.title.x + layout.title.width {
-        paint_logo(dc, logo_x, logo_y, logo_width, logo_height, look);
+    // Suhina's logo in the middle.
+    let logo = layout.logo;
+    if logo.width > 0 {
+        paint_logo(dc, logo.x, logo.y, logo.width, logo.height, look);
     }
-    if text_room > 0 {
-        let area = RECT { left: text_x, top: 0, right: text_x + text_room, bottom: layout.height - line };
-        words(&text, area, look.text, one_line);
-    }
-    // SAFETY: the font selected above, put back and deleted.
-    unsafe {
-        SelectObject(dc, old_font);
-        DeleteObject(font);
-    }
+    // SAFETY: the font that was selected before, put back.
+    unsafe { SelectObject(dc, old_font) };
+    // SAFETY: the font made above, no longer selected.
+    unsafe { DeleteObject(font) };
     // The window's buttons.
     // SAFETY: a window of this thread.
     let zoomed = unsafe { IsZoomed(hwnd) } != 0;
-    for (part, area) in [
-        (super::Part::Minimize, Some(layout.minimize)),
-        (super::Part::Maximize, layout.maximize),
-        (super::Part::Close, Some(layout.close)),
-    ] {
+    for (part, area) in [(super::Part::Maximize, layout.maximize), (super::Part::Close, Some(layout.close))] {
         let Some(area) = area else { continue };
         let lit = hover == Some(part);
         let down = lit && pressed == Some(part);
@@ -536,8 +543,7 @@ fn paint_panel(hwnd: HWND) {
         let ink = if close && lit { [255, 255, 255] } else { look.text };
         let (cx, cy) = (area.x + area.width / 2, area.y + (area.height - line) / 2);
         let r = px(5.0);
-        let segments: Vec<((i32, i32), (i32, i32))> = match part {
-            super::Part::Minimize => vec![((cx - r, cy), (cx + r + 1, cy))],
+        let segments: Vec<Segment> = match part {
             super::Part::Maximize if zoomed => {
                 // Two windows, the front one lower left: the window can be put back.
                 let (s, o) = (r * 2 - px(2.0), px(2.0));
@@ -570,6 +576,37 @@ fn paint_panel(hwnd: HWND) {
     unsafe { EndPaint(hwnd, &paint) };
 }
 
+/// A keyboard in `area`, drawn in `ink` with `line` wide strokes at `scale`: its outline, two rows
+/// of keys and the space bar; struck through from corner to corner when `struck`.
+fn paint_keyboard(dc: HDC, area: super::Area, scale: f32, line: i32, ink: [u8; 3], struck: bool) {
+    let px = |points: f32| (points * scale).round() as i32;
+    let (width, height) = (px(16.0), px(11.0));
+    let (x, y) = (area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+    let (right, bottom) = (x + width - 1, y + height - 1);
+    lines(
+        dc,
+        &[((x, y), (right, y)), ((right, y), (right, bottom)), ((right, bottom), (x, bottom)), ((x, bottom), (x, y))],
+        line,
+        ink,
+    );
+    // Two rows of four keys, then the space bar.
+    let key = px(2.0).max(1);
+    let step = (width - 2 * px(3.0)) / 3;
+    for row in [px(3.0), px(5.5)] {
+        for column in 0..4 {
+            fill(
+                dc,
+                super::Area { x: x + px(3.0) + column * step - key / 2, y: y + row - key / 2, width: key, height: key },
+                ink,
+            );
+        }
+    }
+    fill(dc, super::Area { x: x + px(5.0), y: y + px(8.0) - key / 2, width: width - 2 * px(5.0), height: key }, ink);
+    if struck {
+        lines(dc, &[((x - px(2.0), y - px(3.0)), (right + px(2.0), bottom + px(3.0)))], line, ink);
+    }
+}
+
 /// Suhina's logo at `(x, y)`, `width` × `height` pixels, its name in the theme's text color, drawn
 /// over the title bar's color so every pixel is opaque and is copied as it is.
 fn paint_logo(dc: HDC, x: i32, y: i32, width: i32, height: i32, look: suhina_plugins::protocol::WindowLook) {
@@ -577,7 +614,7 @@ fn paint_logo(dc: HDC, x: i32, y: i32, width: i32, height: i32, look: suhina_plu
     let [r, g, b] = look.text;
     let Some(mut pixels) = suhina_brand::render(size.0, size.1, [r, g, b, 255], Some(look.panel)) else { return };
     // RGBA to the BGRA rows a device-independent bitmap holds.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let header = BITMAPINFOHEADER {
@@ -677,7 +714,9 @@ impl Window {
         // A caption in its style, for the system's minimize, snap and window menu, which Suhina's
         // title bar takes the place of (`WM_NCCALCSIZE`); its children (the view) are not
         // painted over by the title bar.
-        let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        // No Minimize: the window belongs to Suhina's and goes with it; minimized on its own, it
+        // would only leave a stub on the screen.
+        let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         if resizable {
             style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
         }

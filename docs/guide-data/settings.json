@@ -521,7 +521,7 @@
       ],
       "sourceFingerprint": "d3014482e9edbf195b162d99d1e30e95127281089efb577d0c8aa24c9536575e",
       "helpStatus": "reviewed",
-      "description": "A key pressed while a plug-in's editor is in its own window goes to that window, not to Suhina. When this is on, Suhina's shortcuts pressed there (a key with Ctrl or Alt, such as Ctrl+S to save or Ctrl+Z to undo, a function key such as F9 to record, and Tab) run in Suhina as if you had pressed them in its own window. Plain keys, such as the letters, the arrows and Delete, stay with the plug-in, and so does every key while you type in one of the plug-in's text fields.\n\nThe button at the left of the title bar of each plug-in window says where the shortcuts go and switches this setting from there.",
+      "description": "A key pressed while a plug-in's editor is in its own window goes to that window, not to Suhina. When this is on, Suhina's shortcuts pressed there (a key with Ctrl or Alt, such as Ctrl+S to save or Ctrl+Z to undo, a function key such as F9 to record, and Tab) run in Suhina as if you had pressed them in its own window. Plain keys, such as the letters, the arrows and Delete, stay with the plug-in, and so does every key while you type in one of the plug-in's text fields.\n\nThe keyboard at the left of the title bar of each plug-in window switches this setting from there: lit while the shortcuts go to Suhina, dim and struck through while they stay with the plug-in.",
       "options": [
         {
           "name": "On",

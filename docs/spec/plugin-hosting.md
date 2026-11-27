@@ -649,23 +649,25 @@ the plug-ins when off. macOS and X11 pass on Space only.
 
 **The title bar of an editor's window** (Windows). An editor in a window of its own has the
 title bar Suhina draws, as its own window's application bar looks, in place of the system's
-caption: the theme's window background with the bars' line under it, Suhina's logo and the
-window's title in the middle (`suhina · Massive #2`; `suhina-brand` draws the logo, its name in
-the theme's text color), the window's buttons at the right (Minimize, Maximize for an editor that
-can be resized, Close, the system's width each, lit under the pointer and Close red), and at the
-left a button that says where the shortcuts go (**Shortcuts: Suhina** or **Shortcuts: plug-in**),
-filled with the theme's accent while they go to Suhina and only outlined while they stay with the
-plug-in. The rest of the bar moves the window as a caption does: a double-click maximizes an
-editor that can be resized, a right-click opens the window's menu, and dragging it to a screen's
-edge snaps it; the window keeps the system's frame at its sides and bottom, where it is resized,
-and its top edge resizes it too. A click on the shortcuts button switches the setting for every
-editor window: the host switches its own windows at once and tells the engine
-(`shortcuts_toggled`), whose setting keeps it and goes back to every host process
-(`window_look`). The title bar follows a change of theme while the window is open, and the
-window's border takes the bars' line color (Windows 11). The window is as much taller as the
-title bar, 32 pixels at 100 %, scaled with the monitor; the view under it is the editor's size,
-and a size the plug-in asks for or the user drags is the view's. An embedded editor has no title
-bar: its device panel is around it.
+caption: the theme's window background with the bars' line under it; at the left the shortcuts
+button, a keyboard, and the window's title beside it (`4 Audio – SerumFX`); Suhina's logo in the
+middle of the window (`suhina-brand` draws it, its name in the theme's text color; a window too
+narrow for it leaves it out); and at the right the window's buttons, the system's width each,
+lit under the pointer and Close red: Close, and Maximize for an editor that can be resized. There
+is no Minimize: the window belongs to Suhina's and is minimized with it, and minimized on its own
+it would only leave a stub on the screen. The keyboard is lit in the theme's accent, on a tint of
+it, while the shortcuts go to Suhina, and dim and struck through while they stay with the
+plug-in; under the pointer the title gives way to where they go (**Shortcuts: Suhina** or
+**Shortcuts: plug-in**). A click on it switches the setting for every editor window: the host
+switches its own windows at once and tells the engine (`shortcuts_toggled`), whose setting keeps
+it and goes back to every host process (`window_look`). The rest of the bar moves the window as a
+caption does: a double-click maximizes an editor that can be resized, a right-click opens the
+window's menu, and dragging it to a screen's edge snaps it; the window keeps the system's frame
+at its sides and bottom, where it is resized, and its top edge resizes it too. The title bar
+follows a change of theme while the window is open, and the window's border takes the bars' line
+color (Windows 11). The window is as much taller as the title bar, 32 pixels at 100 %, scaled
+with the monitor; the view under it is the editor's size, and a size the plug-in asks for or the
+user drags is the view's. An embedded editor has no title bar: its device panel is around it.
 
 ## Plug-ins inside device groups
 
