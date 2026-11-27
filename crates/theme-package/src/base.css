@@ -242,8 +242,10 @@ tempo-mark { color: var(--accent); }
 arrangement playhead { color: var(--accent); }
 start-marker { color: var(--text-primary); }
 loop-line { color: var(--accent); }
-loop-region { background-color: var(--control-background); color: var(--text-hint); }
-loop-region[checked] { background-color: var(--control-activeBackground); color: var(--text-secondary); }
+/* The loop brace reads at a glance: hollow, a hint-colored outline, while looping is off; filled
+   with the accent, the loop lines' color, while it is on. */
+loop-region { background-color: transparent; color: var(--text-hint); }
+loop-region[checked] { background-color: var(--accent); color: var(--accent); }
 marker { background-color: var(--control-background); border-color: var(--text-secondary); color: var(--text-value); }
 marker:hover { background-color: var(--control-hoverBackground); }
 marker[checked] { background-color: var(--control-activeBackground); }

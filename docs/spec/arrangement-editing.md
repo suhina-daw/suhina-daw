@@ -881,8 +881,9 @@ under `transport.loop` ([format](suhina-format.md)); a Live Set's arrangement lo
 ([.als format](als-format.md#arrangement-loop)).
 
 **In the Arrangement view** the loop brace sits in a row of its own between the ruler and the
-marker row: a bar from the loop start to the loop end, bright while looping is on and dim while
-it is off. While looping is on, a line in the accent color runs down every lane, the return tracks and
+marker row: a bar from the loop start to the loop end, filled in the accent color while looping
+is on and only a dim outline while it is off, so which it is reads at a glance (the base sheet's
+`loop-region` and `loop-region[checked]`). While looping is on, a line in the accent color runs down every lane, the return tracks and
 Main at the loop start and at the loop end, so the region reads in the lanes too; while the
 brace is dragged the lines follow it. Dragging along an empty part of the row draws a new region on the grid a ruler click
 uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of the brace, outside it or in (in, at most a

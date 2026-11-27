@@ -1193,3 +1193,18 @@ fn the_window_buttons_look_like_the_system_s_in_every_theme() {
         assert_eq!((close, close_ink), (egui::Color32::from_rgb(0xc4, 0x2b, 0x1c), egui::Color32::WHITE), "{css}");
     }
 }
+
+/// The loop brace says whether looping is on at a glance: off, it is a hollow outline in the hint
+/// color; on, it is filled with the accent, the color of the loop lines down the lanes.
+#[test]
+fn the_loop_brace_is_hollow_off_and_filled_with_the_accent_on() {
+    let (off, on) = frames("", || {
+        let off = LOOP_REGION.look();
+        let on = LOOP_REGION.attr(Checked, true).look();
+        ((off.background(), off.color()), (on.background(), on.color()))
+    });
+    let accent = crate::kit::theme::studio("accent");
+    assert_eq!(off.0.a(), 0, "no fill while looping is off");
+    assert_eq!(off.1, crate::kit::theme::studio("text-hint"), "its outline in the hint color");
+    assert_eq!(on, (accent, accent), "filled with the accent while it is on");
+}
