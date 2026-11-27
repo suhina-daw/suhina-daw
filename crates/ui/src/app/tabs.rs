@@ -33,7 +33,14 @@ impl App {
         let returns_hidden = self.arrangement.returns_hidden;
         let waveform_zoom = self.arrangement.waveform_zoom;
         self.view = stash.view;
+        let first_shown = stash.arrangement.is_none();
         self.arrangement = stash.arrangement.unwrap_or_default();
+        // A project shown for the first time (new, opened, imported) starts on the default grid
+        // of Settings, not the built-in one.
+        if first_shown {
+            self.arrangement.grid =
+                crate::detail::piano_roll_grid::PianoGrid::from_setting(self.settings.view.default_grid);
+        }
         self.arrangement.headers_left = headers_left;
         self.arrangement.returns_hidden = returns_hidden;
         self.arrangement.waveform_zoom = waveform_zoom;

@@ -435,3 +435,25 @@ fn each_project_tab_keeps_its_own_launch_quantisation() {
     harness.run();
     assert_eq!(grid_of(&harness), Some(suhina_engine::Quantization::Beats(0.25)));
 }
+
+/// A project opened in a new tab starts on the default grid of Settings, not on the grid the
+/// project before it was left on, nor the built-in one.
+#[test]
+fn a_new_project_starts_on_the_default_grid_of_settings() {
+    let mut harness = arrangement_app();
+    let mut settings = suhina_ui::settings::Settings::default();
+    settings.view.default_grid = "1/16";
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16");
+    // The first project's grid changed by hand stays its own.
+    let bar = suhina_ui::detail::piano_roll_grid::PianoGrid::from_setting("1 bar");
+    harness.state_mut().set_arrangement_grid(bar);
+    harness.run();
+    let session = suhina_session::Session::new(suhina_session::blank_project());
+    harness.state_mut().open_project(session, &[], suhina_ui::OpenAs::NewTab);
+    harness.run();
+    assert_eq!(harness.state().projects().len(), 2);
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16", "the new project's grid is the setting's");
+}

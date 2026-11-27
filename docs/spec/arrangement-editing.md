@@ -139,7 +139,8 @@ Ctrl+4 snapping; with the piano roll clicked last the same keys change its grid.
 quarter-note beats (`1/16` is a quarter of a beat, a triplet two thirds of that note), and bars are
 the time signature's bar. The grid is the window's, not saved in the project file and not an undo
 step; it starts on Settings › Arrangement › **Default grid** (`arrangement_grid`, `1/4` unless
-changed), and changing that setting sets it again. With snapping off its lines are still drawn and nothing snaps, as if
+changed), at start and in each project opened or made in a new tab (each tab keeps its own grid
+after that), and changing that setting sets it again. With snapping off its lines are still drawn and nothing snaps, as if
 Alt were held.
 
 **Lines follow the zoom.** A line is drawn at every step of the value, starting again at every bar

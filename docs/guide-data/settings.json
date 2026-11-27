@@ -1530,13 +1530,13 @@
       "page": "Arrangement",
       "section": "Tools",
       "name": "Default grid",
-      "note": "Choose the Arrangement's grid when Suhina starts.",
+      "note": "Choose the Arrangement's grid when Suhina starts and in each project you open.",
       "keys": [
         "arrangement_grid"
       ],
       "sourceFingerprint": "cf4e204d5bf10b8bf78d76727dfded8fda752be1a68795a77039fd74a18930c2",
       "helpStatus": "reviewed",
-      "description": "The Arrangement has a grid of its own, apart from the control bar's Quantize box: its lines, and where clips, fades, automation points and ruler clicks snap. This sets what it starts on.\n\nA fixed value keeps its lines that far apart (coarser when zoomed far out); an adaptive grid makes its lines finer as you zoom in. From there the grid menu (the toolbar, an empty lane's right-click menu, an automation lane's menu) and Ctrl+1 to Ctrl+4 change it; changing this setting sets the grid again.",
+      "description": "The Arrangement has a grid of its own, apart from the control bar's Quantize box: its lines, and where clips, fades, automation points and ruler clicks snap. This sets what it starts on, when Suhina starts and in each project opened or made after.\n\nA fixed value keeps its lines that far apart (coarser when zoomed far out); an adaptive grid makes its lines finer as you zoom in. From there the grid menu (the toolbar, an empty lane's right-click menu, an automation lane's menu) and Ctrl+1 to Ctrl+4 change it; changing this setting sets the grid again.",
       "options": [
         {
           "name": "Adaptive widest",
