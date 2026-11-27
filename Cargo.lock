@@ -5510,6 +5510,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-brand"
+version = "0.0.1"
+dependencies = [
+ "tiny-skia 0.12.0",
+]
+
+[[package]]
 name = "suhina-cli"
 version = "0.0.1"
 dependencies = [
@@ -5863,6 +5870,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "serde_json",
+ "suhina-brand",
  "suhina-device-api",
  "suhina-device-registry",
  "suhina-engine",
@@ -6029,6 +6037,7 @@ dependencies = [
  "resvg",
  "rustfft",
  "serde_json",
+ "suhina-brand",
  "suhina-device-api",
  "suhina-device-compressor",
  "suhina-device-eq",
@@ -6047,7 +6056,6 @@ dependencies = [
  "suhina-theme-package",
  "suhina-update",
  "sysinfo",
- "tiny-skia 0.12.0",
 ]
 
 [[package]]

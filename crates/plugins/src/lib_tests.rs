@@ -218,3 +218,49 @@ fn a_state_applied_late_is_kept_until_the_plug_in_reports_something_else() {
     assert_eq!(edited_early.read(edited.clone()), (edited.clone(), true));
     assert_eq!(edited_early.get(), Some(&edited));
 }
+
+/// A process is told how its editors' windows look once, and again only when that changes; a
+/// new process is told again.
+#[test]
+fn a_process_is_told_its_window_look_once_per_change() {
+    let (address, name) = control_name().unwrap();
+    let listener = ListenerOptions::new().name(name).create_sync().unwrap();
+    let remote = connect(&address).unwrap();
+    let control = listener.accept().unwrap();
+    let lines = read_lines(remote);
+    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
+    if cfg!(windows) {
+        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
+    } else {
+        child.arg("10");
+    }
+    let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let (_feed, replies) = mpsc::channel();
+    let process =
+        HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() };
+    let mut group = Group::new();
+    group.process = Some(process);
+    let look = protocol::WindowLook::default();
+    group.send_look(look);
+    group.send_look(look);
+    let dark = protocol::WindowLook { shortcuts: false, ..look };
+    group.send_look(dark);
+    let first = lines.recv_timeout(Duration::from_secs(60)).expect("the look was sent");
+    let second = lines.recv_timeout(Duration::from_secs(60)).expect("the changed look was sent");
+    assert_eq!(
+        (first, second),
+        (Message::WindowLook(look), Message::WindowLook(dark)),
+        "the same look is not sent twice"
+    );
+    assert_eq!(group.look_sent, Some(dark));
+    group.end();
+    assert_eq!(group.look_sent, None, "a new process is told again");
+}
+
+/// The button on an editor window's panel: what it set is taken once.
+#[test]
+fn a_toggle_from_an_editor_window_is_taken_once() {
+    take_in_transport(&Message::ShortcutsToggled { on: false });
+    assert_eq!(take_shortcuts_toggled(), Some(false));
+    assert_eq!(take_shortcuts_toggled(), None);
+}

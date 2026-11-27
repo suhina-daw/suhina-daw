@@ -57,6 +57,7 @@ suhina-device-registry = { path = "crates/device-registry" }
 suhina-stretch = { path = "crates/stretch" }
 suhina-output = { path = "crates/output" }
 suhina-realtime = { path = "crates/realtime" }
+suhina-brand = { path = "crates/brand" }
 suhina-midi = { path = "crates/midi" }
 suhina-ui = { path = "crates/ui" }
 suhina-ui-gpu = { path = "crates/ui-gpu" }

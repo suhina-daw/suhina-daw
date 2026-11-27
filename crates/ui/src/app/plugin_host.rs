@@ -6,6 +6,44 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+/// How the plug-ins' own editor windows look (the panel over each, its title bar) from the
+/// theme's colors, and whether the app's shortcuts pressed there go to the app (`shortcuts`, the
+/// setting). Before the theme has been read, the built-in look.
+pub(super) fn window_look(shortcuts: bool) -> suhina_plugins::protocol::WindowLook {
+    let fallback = suhina_plugins::protocol::WindowLook::default();
+    let color = |name: &str, or: [u8; 3]| {
+        crate::kit::native_css::root_color(name).map_or(or, |c| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            [r, g, b]
+        })
+    };
+    suhina_plugins::protocol::WindowLook {
+        panel: color("--panel-background", fallback.panel),
+        text: color("--text-primary", fallback.text),
+        accent: color("--accent", fallback.accent),
+        title_bar: color("--window-background", fallback.title_bar),
+        title_text: color("--text-primary", fallback.title_text),
+        shortcuts,
+    }
+}
+
+impl App {
+    /// The plug-ins' own windows: the button on one of their panels set whether their shortcuts
+    /// come here (`toggled`), which the setting keeps; and they follow the theme and the setting,
+    /// given to the hosts when either changed.
+    pub(super) fn follow_plugin_windows(&mut self, toggled: Option<bool>) {
+        if let Some(on) = toggled {
+            self.settings.plugin_window_shortcuts = on;
+            self.settings_changed = true;
+        }
+        let look = window_look(self.settings.plugin_window_shortcuts);
+        if self.window_look_sent != Some(look) {
+            suhina_plugins::set_window_look(look);
+            self.window_look_sent = Some(look);
+        }
+    }
+}
+
 /// How long an added plug-in may take to start before its editor is no longer opened for it.
 pub(super) const EDITOR_WAIT: Duration = Duration::from_secs(10);
 

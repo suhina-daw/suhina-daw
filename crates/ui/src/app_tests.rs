@@ -2251,3 +2251,32 @@ fn a_shortcut_from_an_editor_window_is_pressed_in_the_window() {
     harness.run();
     assert_eq!(harness.state(), &["Ctrl+Shift+Z", "Ctrl+S"]);
 }
+
+/// The plug-ins' own windows take the theme's colors (the panel, its words, the button's
+/// accent, the title bar) and the setting, and the button on one of their panels sets the
+/// setting, which goes back to every window.
+#[test]
+fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let rgb = |name: &str| {
+        let [r, g, b, _] = crate::kit::theme::studio(name).to_srgba_unmultiplied();
+        [r, g, b]
+    };
+    let look = harness.state().window_look_sent.expect("the hosts were given a look");
+    assert_eq!(look.accent, rgb("accent"));
+    assert_eq!(look.panel, rgb("panel-background"));
+    assert_eq!(look.title_bar, rgb("window-background"));
+    assert_eq!(look.text, rgb("text-primary"));
+    assert!(look.shortcuts, "on by default");
+    // The panel's button, as a host reports it.
+    harness.state_mut().follow_plugin_windows(Some(false));
+    harness.run();
+    assert!(!harness.state().settings.plugin_window_shortcuts, "the setting follows the button");
+    assert_eq!(harness.state().window_look_sent.map(|l| l.shortcuts), Some(false), "and goes back to the windows");
+}

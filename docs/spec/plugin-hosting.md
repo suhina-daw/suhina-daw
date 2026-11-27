@@ -644,7 +644,22 @@ gain envelope), a function key (F9 records) and Tab or Shift+Tab. Ctrl+Space and
 the plug-in's and the system's. A plain key, or Shift with one (the arrows, Delete, the
 letters), stays with the plug-in, which may use it in its own editor. The window runs a
 `shortcut_key` through its key map like a key of its own, so a key bound in Settings follows
-too. macOS and X11 pass on Space only.
+too. Settings › Plug-ins › **Shortcuts in plug-in windows** (on by default) keeps them all with
+the plug-ins when off. macOS and X11 pass on Space only.
+
+**The panel over an editor's window** (Windows). An editor in a window of its own has a panel
+across the top, over the plug-in's view: Suhina's logo at the left (`suhina-brand` draws it, the
+name in the theme's text color) and at the right a button that says where the shortcuts go
+(**Shortcuts: Suhina** or **Shortcuts: plug-in**), filled with the theme's accent while they go to
+Suhina and only outlined while they stay with the plug-in. A click on it switches the setting
+for every editor window: the host switches its own windows at once and tells the engine
+(`shortcuts_toggled`), whose setting keeps it and goes back to every host process
+(`window_look`). The panel takes the theme's panel color, and the window's title bar the
+theme's window background and text color (the window manager's caption colors, Windows 11;
+earlier systems keep their own). Both follow a change of theme while the window is open. The
+window is as much taller as the panel, 30 pixels at 100 %, scaled with the monitor; the view
+under it is the editor's size, and a size the plug-in asks for or the user drags is the view's.
+An embedded editor has no panel: its device panel is around it.
 
 ## Plug-ins inside device groups
 

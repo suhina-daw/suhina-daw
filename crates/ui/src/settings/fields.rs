@@ -190,6 +190,7 @@ pub(super) const FIELDS: &[Field] = &[
         EditorPlacement::DeviceView => "device",
     }),
     switch!("plugin_editor_on_add", plugin_editor_on_add),
+    switch!("plugin_window_shortcuts", plugin_window_shortcuts),
     Field {
         key: "theme",
         write: |s| s.theme.clone(),

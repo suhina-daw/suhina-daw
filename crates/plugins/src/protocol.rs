@@ -6,10 +6,10 @@
 //!
 //! Every message has an `op`. Engine to host: `hello`, `load`, `reconfigure`, `unload`, `ping`, `get_state`,
 //! `set_state`, `get_params`, `set_param`, `open_editor`, `place_editor`, `close_editor`,
-//! `fit_editor`, `editor_title`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
+//! `fit_editor`, `editor_title`, `window_look`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
 //! `editor_opened`, `editor_closed`, `editor_resized`, `latency_changed`, `ara_updated`, `ara_exported`, `ara_imported`, `memory`,
-//! `transport_key`, `typed_key`, `shortcut_key`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
-//! `editor_title`, `ara_select` and `quit` (so the engine never waits on them).
+//! `transport_key`, `typed_key`, `shortcut_key`, `shortcuts_toggled`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
+//! `editor_title`, `window_look`, `ara_select` and `quit` (so the engine never waits on them).
 //! `editor_closed` also comes unasked, when the user closes an editor's window; `editor_resized`
 //! only comes unasked, when a plug-in gives its editor a new size, `latency_changed` only
 //! comes unasked, when a running plug-in reports another latency, `memory` only comes unasked,
@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 20;
+pub const VERSION: u64 = 21;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -365,6 +365,46 @@ pub struct ShortcutPress {
 /// The longest key name a `shortcut_key` carries (`ArrowDown`, `PageDown`, `F24`).
 const MAX_KEY_NAME: usize = 16;
 
+/// How the editors' own windows look and behave, from the app's theme and settings: the panel
+/// over each editor (its background, its words and the lit button's accent), the window's title
+/// bar, and whether the app's shortcuts pressed there go to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowLook {
+    pub panel: [u8; 3],
+    pub text: [u8; 3],
+    pub accent: [u8; 3],
+    pub title_bar: [u8; 3],
+    pub title_text: [u8; 3],
+    pub shortcuts: bool,
+}
+
+impl Default for WindowLook {
+    /// The built-in theme's dark grays, shortcuts going to the app: what a window shows before the
+    /// app has said.
+    fn default() -> Self {
+        Self {
+            panel: [0x2A, 0x29, 0x27],
+            text: [0xE8, 0xE6, 0xE1],
+            accent: [0xA6, 0xA3, 0xFF],
+            title_bar: [0x1F, 0x1E, 0x1C],
+            title_text: [0xE8, 0xE6, 0xE1],
+            shortcuts: true,
+        }
+    }
+}
+
+/// `#rrggbb`.
+fn hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// The color of `#rrggbb`, or `None`.
+fn from_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.is_ascii())?;
+    let byte = |at: usize| digits.get(at..at + 2).and_then(|d| u8::from_str_radix(d, 16).ok());
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
 /// What an ARA plug-in asked of the host's transport (ARA's playback controller).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AraPlayback {
@@ -511,6 +551,14 @@ pub enum Message {
     EditorTitle {
         instance: u32,
         title: String,
+    },
+    /// How the editors' own windows look, for every editor of the process: sent once the process
+    /// has said hello and again when the theme or the setting changes. Not answered.
+    WindowLook(WindowLook),
+    /// The button on an editor window's panel switched whether the app's shortcuts pressed there
+    /// go to the app (unasked): the app keeps it as its setting and sends `window_look` back.
+    ShortcutsToggled {
+        on: bool,
     },
     /// Ask an embedded editor to take the size of the room the engine has for it, in pixels,
     /// when its plug-in lets its editor be resized (it may keep within its own limits). Not
@@ -680,6 +728,8 @@ impl Message {
             | Self::TransportKey
             | Self::TypedKey { .. }
             | Self::ShortcutKey(_)
+            | Self::WindowLook(_)
+            | Self::ShortcutsToggled { .. }
             | Self::AraPlayback(_)
             | Self::Quit => None,
         }
@@ -749,6 +799,16 @@ impl Message {
             Self::PlaceEditor { instance, placement } => {
                 json!({ "op": "place_editor", "instance": instance, "placement": placement.to_json() })
             }
+            Self::WindowLook(look) => json!({
+                "op": "window_look",
+                "panel": hex(look.panel),
+                "text": hex(look.text),
+                "accent": hex(look.accent),
+                "title_bar": hex(look.title_bar),
+                "title_text": hex(look.title_text),
+                "shortcuts": look.shortcuts,
+            }),
+            Self::ShortcutsToggled { on } => json!({ "op": "shortcuts_toggled", "on": on }),
             Self::EditorTitle { instance, title } => {
                 json!({ "op": "editor_title", "instance": instance, "title": title })
             }
@@ -944,6 +1004,18 @@ impl Message {
             "place_editor" => {
                 Self::PlaceEditor { instance: instance()?, placement: Placement::from_json(value.get("placement")?)? }
             }
+            "window_look" => {
+                let color = |name: &str| value.get(name).and_then(Value::as_str).and_then(from_hex);
+                Self::WindowLook(WindowLook {
+                    panel: color("panel")?,
+                    text: color("text")?,
+                    accent: color("accent")?,
+                    title_bar: color("title_bar")?,
+                    title_text: color("title_text")?,
+                    shortcuts: value.get("shortcuts").and_then(Value::as_bool)?,
+                })
+            }
+            "shortcuts_toggled" => Self::ShortcutsToggled { on: value.get("on").and_then(Value::as_bool)? },
             "editor_title" => {
                 Self::EditorTitle { instance: instance()?, title: value.get("title")?.as_str()?.to_string() }
             }

@@ -149,6 +149,103 @@ fn shortcut_press(
     Some(suhina_plugins::protocol::ShortcutPress { key: name, ctrl, shift, alt, repeat })
 }
 
+thread_local! {
+    /// How the editors' own windows look, as the engine last said (`window_look`).
+    static LOOK: Cell<suhina_plugins::protocol::WindowLook> = Cell::new(suhina_plugins::protocol::WindowLook::default());
+    /// What the panel's button set the shortcuts to, not yet sent to the engine.
+    static TOGGLED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// How the editors' own windows look, as the engine last said.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn look() -> suhina_plugins::protocol::WindowLook {
+    LOOK.with(Cell::get)
+}
+
+/// Takes in how the editors' own windows look: their panels and title bars follow at once.
+pub(crate) fn set_look(look: suhina_plugins::protocol::WindowLook) {
+    LOOK.with(|l| l.set(look));
+    #[cfg(windows)]
+    imp::restyle();
+}
+
+/// The panel's button was pressed: the app's shortcuts go to the app from the editors' windows,
+/// or stay with the plug-ins, from now on in this process, and the engine is told so that the
+/// setting and the other processes follow.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toggle_shortcuts() {
+    let on = !look().shortcuts;
+    LOOK.with(|l| l.set(suhina_plugins::protocol::WindowLook { shortcuts: on, ..l.get() }));
+    TOGGLED.with(|t| t.set(Some(on)));
+}
+
+/// What the panel's button set the shortcuts to since the last call, for the engine.
+pub(crate) fn take_shortcuts_toggled() -> Option<bool> {
+    TOGGLED.with(Cell::take)
+}
+
+/// The panel over an editor in a window of its own, in pixels at 96 dpi: its height.
+const PANEL_HEIGHT: f32 = 30.0;
+
+/// A rectangle in a window's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Area {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+}
+
+/// Where the panel over an editor's window puts its parts: its height, Suhina's logo at the
+/// left and the shortcuts button at the right, for a window `width` pixels wide at `dpi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct PanelLayout {
+    pub height: i32,
+    pub logo: Area,
+    pub button: Area,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn panel_layout(width: i32, dpi: u32) -> PanelLayout {
+    let scale = dpi.clamp(48, 960) as f32 / 96.0;
+    let px = |points: f32| (points * scale).round() as i32;
+    let height = px(PANEL_HEIGHT);
+    let margin = px(8.0);
+    let logo_height = px(14.0);
+    let logo = Area {
+        x: px(10.0),
+        y: (height - logo_height) / 2,
+        width: (logo_height as f32 * suhina_brand::aspect()).round() as i32,
+        height: logo_height,
+    };
+    // The button takes what the logo leaves, up to its own width, so a narrow window keeps both.
+    let room = (width - (logo.x + logo.width) - 2 * margin).max(0);
+    let button_height = px(20.0);
+    let button_width = px(150.0).min(room);
+    let button = Area {
+        x: width - margin - button_width,
+        y: (height - button_height) / 2,
+        width: button_width,
+        height: button_height,
+    };
+    PanelLayout { height, logo, button }
+}
+
+/// What the shortcuts button says: where the app's shortcuts pressed in the window go.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn shortcuts_label(on: bool) -> &'static str {
+    if on { "Shortcuts: Suhina" } else { "Shortcuts: plug-in" }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn caught_space(repeat: bool) {
     if !repeat {

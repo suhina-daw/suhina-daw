@@ -511,6 +511,31 @@
       "workInProgress": false
     },
     {
+      "id": "Plugins/Editors/plugin_window_shortcuts",
+      "page": "Plugins",
+      "section": "Editors",
+      "name": "Shortcuts in plug-in windows",
+      "note": "Let Suhina's shortcuts work while a plug-in's own window is in front.",
+      "keys": [
+        "plugin_window_shortcuts"
+      ],
+      "sourceFingerprint": "d3014482e9edbf195b162d99d1e30e95127281089efb577d0c8aa24c9536575e",
+      "helpStatus": "reviewed",
+      "description": "A key pressed while a plug-in's editor is in its own window goes to that window, not to Suhina. When this is on, Suhina's shortcuts pressed there (a key with Ctrl or Alt, such as Ctrl+S to save or Ctrl+Z to undo, a function key such as F9 to record, and Tab) run in Suhina as if you had pressed them in its own window. Plain keys, such as the letters, the arrows and Delete, stay with the plug-in, and so does every key while you type in one of the plug-in's text fields.\n\nThe button at the right of the panel over each plug-in window says where the shortcuts go and switches this setting from there.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Suhina's shortcuts run in Suhina from a plug-in's window. This is the default."
+        },
+        {
+          "name": "Off",
+          "description": "Every key pressed in a plug-in's window goes to the plug-in, Space and the computer keyboard's notes apart."
+        }
+      ],
+      "whenToChange": "Turn it off when a plug-in has shortcuts of its own with Ctrl or Alt, such as its own undo, and you want them to reach it.",
+      "workInProgress": false
+    },
+    {
       "id": "Devices/NAM/nam_models_folder",
       "page": "Devices",
       "section": "NAM",

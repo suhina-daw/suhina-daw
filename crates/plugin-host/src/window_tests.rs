@@ -62,3 +62,47 @@ fn caught_shortcuts_are_taken_once_in_order() {
     assert_eq!(taken, ["S", "Z"]);
     assert!(take_shortcut_keys().is_empty());
 }
+
+/// The panel over an editor's window: Suhina's logo at the left in its proportions, the
+/// shortcuts button at the right, both centered in its height and scaled with the window; a
+/// narrow window keeps the button from running over the logo.
+#[test]
+fn the_panel_puts_the_logo_left_and_the_button_right() {
+    let panel = panel_layout(600, 96);
+    assert_eq!(panel.height, 30);
+    assert_eq!((panel.logo.x, panel.logo.height), (10, 14));
+    assert_eq!(panel.logo.width, (14.0 * suhina_brand::aspect()).round() as i32);
+    assert_eq!(panel.logo.y, (30 - 14) / 2);
+    assert_eq!((panel.button.width, panel.button.height), (150, 20));
+    assert_eq!(panel.button.x + panel.button.width, 600 - 8, "at the right edge");
+    assert!(panel.button.contains(panel.button.x + 1, panel.button.y + 1));
+    assert!(!panel.button.contains(panel.logo.x, panel.logo.y), "the logo is not the button");
+    // At 150 % everything is half again as large.
+    let large = panel_layout(600, 144);
+    assert_eq!((large.height, large.button.height), (45, 30));
+    // A narrow window: the button takes only what the logo leaves.
+    let narrow = panel_layout(120, 96);
+    assert!(narrow.button.x >= narrow.logo.x + narrow.logo.width, "{narrow:?}");
+    assert!(narrow.button.width >= 0);
+}
+
+/// The button says where the app's shortcuts pressed in the window go.
+#[test]
+fn the_shortcuts_button_names_where_they_go() {
+    assert_eq!(shortcuts_label(true), "Shortcuts: Suhina");
+    assert_eq!(shortcuts_label(false), "Shortcuts: plug-in");
+}
+
+/// The look the engine sends is the look the windows draw, and the panel's button flips where
+/// the shortcuts go at once and tells the engine, once.
+#[test]
+fn the_button_flips_the_shortcuts_and_tells_the_engine_once() {
+    let dark = suhina_plugins::protocol::WindowLook { panel: [1, 2, 3], ..Default::default() };
+    set_look(dark);
+    assert_eq!(look(), dark);
+    toggle_shortcuts();
+    assert!(!look().shortcuts, "they stay with the plug-in now");
+    assert_eq!(look().panel, [1, 2, 3], "the colors are kept");
+    assert_eq!(take_shortcuts_toggled(), Some(false));
+    assert_eq!(take_shortcuts_toggled(), None);
+}

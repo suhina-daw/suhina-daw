@@ -781,6 +781,8 @@ pub struct App {
     device_carry: Option<(TrackId, usize)>,
     /// The default Arrangement grid last taken from the settings.
     applied_grid: Option<&'static str>,
+    /// How the plug-ins' own windows look, as last given to the hosts.
+    window_look_sent: Option<suhina_plugins::protocol::WindowLook>,
     /// How much of the browser shows, 0 to 1, while it slides in or out (#708).
     browser_part: f32,
     /// The hosts' reader threads wake this window ([`suhina_plugins::set_waker`]).
@@ -973,6 +975,7 @@ impl App {
             carry: None,
             device_carry: None,
             applied_grid: None,
+            window_look_sent: None,
             browser_part: 1.0,
             waker_set: false,
             selection_drag: None,
@@ -3495,6 +3498,7 @@ impl App {
         // The floating color tool owns Escape while a text draft or drag is active.
         self.show_color_window(ui.ctx(), &mut actions);
         self.preview_color_targets(ui.ctx());
+        self.follow_plugin_windows(suhina_plugins::take_shortcuts_toggled());
         // A shortcut pressed in a plug-in's editor window runs as if pressed here.
         editor_shortcuts(ui.ctx(), suhina_plugins::take_shortcut_keys());
         self.shortcuts(ui, &mut actions);

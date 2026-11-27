@@ -252,6 +252,14 @@ pub(crate) static ROWS: &[Entry] = &[
         |cx, r| cx.on_off(r, |s| &mut s.plugin_editor_on_add),
     ),
     row(
+        Page::Plugins,
+        "Editors",
+        "Shortcuts in plug-in windows",
+        "Suhina's shortcuts pressed in a plug-in's own window run in Suhina rather than in the plug-in",
+        &["plugin_window_shortcuts"],
+        |cx, r| cx.on_off(r, |s| &mut s.plugin_window_shortcuts),
+    ),
+    row(
         Page::Devices,
         "NAM",
         "Amp models folder",
