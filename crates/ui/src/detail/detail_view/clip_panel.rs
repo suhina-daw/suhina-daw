@@ -1454,8 +1454,6 @@ fn warp_part(
             semitones: false,
             typed_over: false,
             reset: None,
-            typed_over: false,
-            reset: None,
         };
         let shown = move |v: f64| format!("{v:.0} {unit}");
         let text = Text { shown: &shown, parse: &plain_number, places: None };
