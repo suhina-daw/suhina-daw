@@ -188,7 +188,9 @@ as **New track** while carried, the clips (moved or copied) go to a new track of
 after the last (`toNewTrack`), in the same undo step.
 
 A click on an empty spot of a lane, or on the empty space under the tracks, clears the clip
-selection (a double-click there still makes a clip, › Making an empty clip). The track
+selection, the time selection (the one a click on the loop brace makes over every track among
+them) and the take pieces picked (a double-click there still makes a clip, › Making an empty
+clip). The track
 selection stays, so the detail area shows the selected track's devices (or its hint); it does not
 close or hide the detail area ([clip editor](ui-clip-editor.md) › Least height and closing).
 

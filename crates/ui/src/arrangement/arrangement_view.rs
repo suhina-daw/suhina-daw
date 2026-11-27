@@ -2170,8 +2170,13 @@ fn show_lanes(
     let empty_time = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
     if empty_time.is_positive() {
         let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click());
+        // A click there lets go of what is selected: the clips, the time selection (the loop's
+        // too, which a click on the brace selects over every track) and the take pieces.
         if space.clicked() {
             state.clear_selected_clip();
+            state.time_selection = None;
+            state.clear_take_selection();
+            state.take_lanes_picked.clear();
         }
         let menu = crate::interaction::empty_space::EmptyMenu {
             selection: &state.selected_tracks,

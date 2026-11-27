@@ -2417,16 +2417,18 @@ pub(super) fn take_lanes(
                 painter.rect_stroke(rect, 0.0, Stroke::new(1.5, take_sel.color()), StrokeKind::Inside);
             }
         }
-        // Ctrl and a click picks a piece, or takes it out of what is picked, so Delete deletes
-        // them; a click without Ctrl lets go of them all (#989).
+        // A click picks the piece under it, the only one picked, so Delete deletes it; Ctrl and a
+        // click adds a piece or takes it out of what is picked (#989). A click between pieces
+        // lets go of them all. Either way the take lanes have the selection: the clips and the
+        // time selection let go, as a click on a clip lets go of the time selection.
         if body.clicked()
             && let Some(pointer) = body.interact_pointer_pos()
         {
             state.take_area = None;
-            if ctrl {
-                let beat = f64::from((pointer.x - at.time.min + scroll_x) / beat_width);
-                if let Some(piece) = take.clips.iter().position(|c| (c.start..c.start + c.length).contains(&beat)) {
-                    let key = (lane.track, take.number, piece);
+            let beat = f64::from((pointer.x - at.time.min + scroll_x) / beat_width);
+            let under = take.clips.iter().position(|c| (c.start..c.start + c.length).contains(&beat));
+            match under.map(|piece| (lane.track, take.number, piece)) {
+                Some(key) if ctrl => {
                     if let Some(i) = state.take_selected.iter().position(|k| *k == key) {
                         state.take_selected.remove(i);
                     } else {
@@ -2434,9 +2436,16 @@ pub(super) fn take_lanes(
                     }
                     state.take_piece = Some(key);
                 }
-            } else {
-                state.take_selected.clear();
+                Some(key) => {
+                    state.take_selected = vec![key];
+                    state.take_piece = Some(key);
+                }
+                None if ctrl => {}
+                None => state.take_selected.clear(),
             }
+            state.take_lanes_picked.clear();
+            state.clear_selected_clip();
+            state.time_selection = None;
         }
         if !ctrl
             && state.gesture.take().is_none()

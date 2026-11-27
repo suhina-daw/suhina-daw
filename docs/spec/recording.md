@@ -125,11 +125,13 @@ name; the take commands' `take` is that number. Take lanes do not play: their cl
 greyed. They are where the best parts of each pass are picked and put together on the track
 (comping):
 
-- The pointer over a take lane is the text cursor, as for selecting. A single click takes nothing;
-  a **double-click** on a piece of a take copies the whole piece onto the track over what is there.
+- The pointer over a take lane is the text cursor, as for selecting. A single click comps nothing:
+  it picks the piece under it, the only one picked (outlined), and lets go of the clips and the
+  time selection, so **Delete** acts on the piece; a click between pieces lets go of them all. A
+  **double-click** on a piece of a take copies the whole piece onto the track over what is there.
   With **Ctrl** held the take lane takes ordinary clicks: a click adds a piece to the pieces picked
-  or takes it out (each outlined; **Recolor** colors the one clicked), and a drag comps nothing. A
-  click without Ctrl lets go of them all. **Delete** deletes the picked pieces
+  or takes it out (each outlined; **Recolor** colors the one clicked), and a drag comps nothing.
+  **Delete** deletes the picked pieces
   (`take.deletePieces {track, take, pieces}`, one undo step per take); a take left with no piece
   stays as an empty lane, ready for others to be moved onto, and the track's clips stay.
 - **Ctrl and a drag** anywhere on a take lane only paints an **area** across the track's take lanes:
