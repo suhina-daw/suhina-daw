@@ -354,6 +354,9 @@ pub struct Extensions {
     /// The extensions a scan's auto-start failed for, so the scan does not try the same
     /// start every two seconds; cleared when the store re-reads.
     auto_blocked: std::collections::BTreeSet<String>,
+    /// The deadlines every program this store starts is supervised with: production's, unless
+    /// a test gave others ([`crate::Projects::test_extensions_deadlines`]).
+    pub(crate) deadlines: programs::Deadlines,
 }
 
 /// A live subscription: the program that made it, its token, the reading command and its
@@ -387,6 +390,7 @@ impl Extensions {
             claims_epoch: 1,
             subs: Vec::new(),
             auto_blocked: std::collections::BTreeSet::new(),
+            deadlines: programs::Deadlines::PRODUCTION,
         };
         extensions.reload();
         extensions
@@ -774,6 +778,7 @@ impl Extensions {
                 &candidate.folder,
                 &candidate.script,
                 candidate.ports,
+                self.deadlines,
             ) {
                 Ok(handle) => {
                     if let Some(known) = self.known.iter_mut().find(|known| known.id == candidate.id) {
@@ -1013,7 +1018,8 @@ fn restart(projects: &mut Projects, params: &Value) -> Result<Value, CommandErro
     // where it was a moment ago, and the router opens the same ports for the new handle at
     // its next look.
     let ports = projects.program_ports(id);
-    let handle = match programs::start(id, runner, &folder, script, ports) {
+    let deadlines = projects.extensions.deadlines;
+    let handle = match programs::start(id, runner, &folder, script, ports, deadlines) {
         Ok(handle) => handle,
         Err(reason) => {
             // The old process is already gone: the store says so with the reason, its

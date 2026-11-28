@@ -21,6 +21,7 @@ fn a_stop_before_the_process_exists_starts_nothing() {
         &QuitReset::default(),
         &mut ports,
         &mut Pending::default(),
+        Deadlines::PRODUCTION,
     );
     assert_eq!(watch_result, Ok(()));
     assert_eq!(pid.load(std::sync::atomic::Ordering::Relaxed), 0, "no process was started");
@@ -75,6 +76,7 @@ fn a_stop_while_the_runner_connects_ends_the_start_without_a_crash() {
                 &QuitReset::default(),
                 &mut ports,
                 &mut Pending::default(),
+                Deadlines::PRODUCTION,
             ));
         });
         done_rx
@@ -269,4 +271,57 @@ fn a_queued_send_back_wakes_the_tests_pump() {
     assert!(wake.try_recv().is_ok(), "the send-back did not wake the pump");
     let queue = events.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(matches!(queue.front(), Some(Event::SendBack { .. })), "{queue:?}");
+}
+
+/// A deadline passes its span after the moment it counts from, not before, and
+/// [`Deadlines::NEVER`]'s span — past what the clock can add — never passes rather than
+/// overflowing. The instants are made by hand, so nothing turns on the machine's clock.
+#[test]
+fn a_deadline_passes_after_its_span_and_never_never_does() {
+    let from = Instant::now();
+    let span = Duration::from_secs(2);
+    assert!(!passed(from, span, from + Duration::from_millis(1999)));
+    assert!(passed(from, span, from + span));
+    assert!(!passed(from, Duration::MAX, from + Duration::from_secs(24 * 3600)));
+    assert_eq!(Deadlines::default(), Deadlines::PRODUCTION);
+}
+
+/// A waiting write's deadline counts from the runner's last progress, and every byte the
+/// link reads is progress — part of a line too. The runner reads only between its handlers:
+/// one working through a burst of presses it had already read, sending a MiB for each, took
+/// none of the host's next port message for longer than the write timeout and was ended
+/// healthy, its storm lost (the big-send test's Windows hang, #1670). The write's start and
+/// the last byte heard are set by hand, so nothing turns on the machine's scheduling.
+#[test]
+fn a_waiting_writes_deadline_counts_from_the_last_byte_heard() {
+    let (address, name) = control_name().expect("the socket's name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("the listener");
+    // The peer writes part of a line — a big send-back's first bytes — and holds the
+    // connection until the test lets it go.
+    let (written_ok, written) = channel::<()>();
+    let (may_close, close_ok) = channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let mut stream = suhina_plugins::connect(&address).expect("the peer connects");
+        stream.write_all(b"par").expect("part of the line goes");
+        stream.flush().expect("the writer flushes");
+        written_ok.send(()).expect("the part is in");
+        close_ok.recv().expect("the test allows the close");
+    });
+    let stream = listener.accept().expect("the peer connects");
+    stream.set_nonblocking(true).expect("the socket is nonblocking");
+    let mut link = Link::new(stream).expect("the link is made");
+    link.write_timeout = Duration::from_secs(60);
+    let now = Instant::now();
+    let began = now.checked_sub(Duration::from_secs(600)).expect("the clock reaches ten minutes back");
+    // The write began ten minutes ago and nothing has been heard since: the runner stopped.
+    link.heard = began;
+    assert_eq!(link.wait_for_room(began), Ok(false));
+    // A byte heard, though its line is not whole: the runner is working, and the same write's
+    // wait goes on however long ago it began.
+    written.recv().expect("the peer wrote first");
+    assert_eq!(link.read().expect("a read"), None, "the line is not whole yet");
+    assert!(link.heard >= now, "the partial line is heard");
+    assert_eq!(link.wait_for_room(began), Ok(true));
+    may_close.send(()).expect("the close is allowed");
+    peer.join().expect("the peer ends");
 }

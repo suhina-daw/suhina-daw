@@ -174,9 +174,9 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   program's ports on their profiles; `extensions.restart` starts the program again.
 - **A crash or a hang is the process's.** The runner process ending, or five seconds passing
   with nothing heard from it (Suhina pings a running program at the plug-in host's health
-  rhythm, every 250 ms, and any message from it counts — a ping's answer, a send-back, a
-  command or a read: a runner streaming megabytes of send-backs is alive even while its pong
-  sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
+  rhythm, every 250 ms, and any byte from it counts — a ping's answer, a send-back, a command
+  or a read, whole or still arriving: a runner streaming megabytes of send-backs is alive even
+  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
   their profiles meanwhile. A handler that runs longer than the deadline is such a hang — the
   amendment's price for a script whose stopping nobody can know in advance.
 - **The process's end, not the socket's silence, is the crash signal.** The host's reads take
@@ -196,8 +196,13 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   parked lines hold the send-backs' own caps ([Caps](#caps)): a line past them is still read
   — the peer must be unjammed — and let go, counted the way the queue's own drops are, so a
   peer streaming while it never reads cannot grow the host's memory with its lines. A runner
-  that stops taking the host's messages for two seconds is ended the way a hung one is: no
-  wait of the script's outlives the answer it waits on, and a restart takes over.
+  that for two seconds neither takes a byte of the waiting message nor sends one of its own is
+  ended the way a hung one is: no wait of the script's outlives the answer it waits on, and a
+  restart takes over. The two seconds count from that last progress, not from the write's
+  start: the runner reads only between its handlers, so one working through a burst of port
+  messages it already read — a send-back going out for each — takes nothing of the next
+  message for as long as the burst lasts, and it is healthy all along (#1670's big-send storm
+  on Windows' small pipes, where it was ended and its presses lost).
 
 ## Caps
 
@@ -240,7 +245,10 @@ Each part lands with tests, by what it is:
   boundary, `quit`.
 
 No test depends on timing (AGENTS.md rule 7): the harness reads answers by blocking on the
-socket, and nothing waits a wall-clock while.
+socket, and nothing waits a wall-clock while. The supervisor's end-to-end tests start their
+programs with no deadlines (`Projects::test_extensions_deadlines` with `Deadlines::NEVER`), so
+a loaded machine never has a healthy runner taken for hung there, and a crash fails the test at
+once with its reason; the deadlines' own rules are tested with instants set by hand.
 
 ## Open
 

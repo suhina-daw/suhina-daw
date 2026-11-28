@@ -1030,6 +1030,15 @@ impl Projects {
         self.extensions.peek_for_event(which)
     }
 
+    /// The deadlines the programs started from now on are supervised with. The end-to-end
+    /// tests give [`crate::extensions::programs::Deadlines::NEVER`]: a runner on a loaded
+    /// machine is never ended by a clock there, so a crash is a failure the test says at once
+    /// instead of a restart it must ride out (AGENTS.md rule 7). Not `cfg(test)`: the
+    /// integration tests in other crates call it.
+    pub fn test_extensions_deadlines(&mut self, deadlines: crate::extensions::programs::Deadlines) {
+        self.extensions.deadlines = deadlines;
+    }
+
     /// Why the running program's supervisor is over, for the tests' pump: `None` while it can
     /// still report an event.
     pub fn test_extensions_reason(&self) -> Option<String> {
