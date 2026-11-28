@@ -21,7 +21,7 @@ device-group suhina-glass 5f213b962cbe08c7
 devices suhina-glass 4c88a9bac75608d5
 empty-space-menu suhina-glass 9c53ac6812514a08
 expanded-delay suhina-glass adf60aa770da2aea
-expanded-fm-synth suhina-glass 2352dbb0bc08a7db
+expanded-fm-synth suhina-glass ed4edbcc1285c4be
 expanded-instrument suhina-glass b99cd49140ad233c
 expanded-instrument-model suhina-glass f1be35f2d5d02fa2
 expanded-instrument-sample suhina-glass f13cc7f259e7633e

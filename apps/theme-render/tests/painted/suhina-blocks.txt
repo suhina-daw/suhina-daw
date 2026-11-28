@@ -21,7 +21,7 @@ device-group suhina-blocks 8f48130dd7af296c
 devices suhina-blocks b7300b183b208a31
 empty-space-menu suhina-blocks 10ddc3771e3d9abf
 expanded-delay suhina-blocks 43db8d101c160aec
-expanded-fm-synth suhina-blocks 2093e8d56b055530
+expanded-fm-synth suhina-blocks 7cb61eda8f8bec99
 expanded-instrument suhina-blocks cb26566e334ff838
 expanded-instrument-model suhina-blocks 807fc6923558e39c
 expanded-instrument-sample suhina-blocks 1a061d9021da370a

@@ -21,7 +21,7 @@ device-group suhina-studio@light 4036750d1b2ea1e1
 devices suhina-studio@light a4918e8110bd6de3
 empty-space-menu suhina-studio@light 6bdac8cf447f78b4
 expanded-delay suhina-studio@light f8c986ee01944cb0
-expanded-fm-synth suhina-studio@light 901f01b303452aa3
+expanded-fm-synth suhina-studio@light e0ab010bc697bfad
 expanded-instrument suhina-studio@light 0fded149d34d008b
 expanded-instrument-model suhina-studio@light aed4b641dfd7643a
 expanded-instrument-sample suhina-studio@light 05fe834c32f209b3

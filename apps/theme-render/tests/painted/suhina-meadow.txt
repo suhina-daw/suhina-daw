@@ -21,7 +21,7 @@ device-group suhina-meadow 5271338d4a097a67
 devices suhina-meadow 714fc21d4775d407
 empty-space-menu suhina-meadow 52703ef5b212cad4
 expanded-delay suhina-meadow 9fb0ff4bddd565a0
-expanded-fm-synth suhina-meadow 9193fe1886e73d34
+expanded-fm-synth suhina-meadow da011c2fdbdaef06
 expanded-instrument suhina-meadow 3a42ef82ae2c7b05
 expanded-instrument-model suhina-meadow bf4cdaf1de9d714b
 expanded-instrument-sample suhina-meadow 7575a10ba804097c

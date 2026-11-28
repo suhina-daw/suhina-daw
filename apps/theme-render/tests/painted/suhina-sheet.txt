@@ -21,7 +21,7 @@ device-group suhina-sheet 608f905d990413dc
 devices suhina-sheet 55ccb69b7253b216
 empty-space-menu suhina-sheet 429813c654118c28
 expanded-delay suhina-sheet d836ee1bbc31955e
-expanded-fm-synth suhina-sheet 8a44d40a5172dfb9
+expanded-fm-synth suhina-sheet 1999c60c8eece453
 expanded-instrument suhina-sheet fafc1df6bc5af46a
 expanded-instrument-model suhina-sheet abb20b7426a47bb7
 expanded-instrument-sample suhina-sheet 853f9b00b0c2aaeb

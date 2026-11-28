@@ -21,7 +21,7 @@ device-group nord 62adbda15b9715c4
 devices nord b265bf7f4eff39bb
 empty-space-menu nord 771cb92f0ada108d
 expanded-delay nord 88fb01ee1efb6b04
-expanded-fm-synth nord efc070e4731a32cb
+expanded-fm-synth nord ffea4b0a8453c958
 expanded-instrument nord 541f6c31923cc540
 expanded-instrument-model nord 6cfc410e9e3b1e6c
 expanded-instrument-sample nord 49815ceaa6710ed3
