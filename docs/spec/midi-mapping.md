@@ -3,7 +3,7 @@ description: What a MIDI controller can do in Suhina - sources, targets, ranges,
 read_when: MIDI learn, MIDI mapping, map a knob, mapping mode, controller profile, controllers folder, controller_mappings, launch keys, launcher.mappings, Map keys, Map button, mapping.list, mapping.remove, takeover, pick up, relative encoder, 14-bit CC, mapping.add, mapping.learn, controllers.list, gesture, controller feedback, surface program, Lua runner
 type: spec
 status: planned
-last_verified: 2026-11-23
+last_verified: 2026-11-28
 ---
 
 # MIDI controllers and mapping
@@ -87,7 +87,9 @@ A trigger's value description may name the command its release runs; only `clip.
 Sends, plug-in parameters and launch quantisation join when they are commands with a value. A
 target may be **relative to the focus** instead of naming a track or device:
 
-- `selected` track or device: whatever is selected in the window when the message arrives;
+- `selected` track or device: the session's selection ([selection](selection.md)) — the selected
+  track and the device selected in its chain, the same one `project.selection` reads and the
+  window shows;
 - `bank` track *n*: the *n*-th track (1 to 8) of the current bank, a run of eight tracks that
   starts at the leftmost track shown in the Launcher view, moved by the triggers
   `mapping.bankNext` and `mapping.bankPrevious`;
