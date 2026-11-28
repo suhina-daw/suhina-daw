@@ -1482,6 +1482,41 @@ fn the_randomizer_refuses_what_it_cannot_do() {
     assert!(run(&mut session, "device.randomize", json!({ "track": 1, "device": 0, "amount": 2 })).is_err());
 }
 
+/// `device.setCollapsed` (#1082): a device folds to a strip and opens again, kept by its id in the
+/// project's `collapsed_devices`, one undo step that leaves the device as it was; malformed
+/// requests are refused.
+#[test]
+fn a_device_folds_to_a_strip_and_opens_again() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let devices = |s: &Session| s.project().channels.iter().flat_map(|c| &c.devices).cloned().collect::<Vec<_>>();
+    let before = devices(&session);
+    let second = before[1].id;
+    let out =
+        run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": true })).unwrap();
+    assert_eq!(out["collapsed"], true);
+    assert_eq!(session.project().collapsed_devices, [second]);
+    assert_eq!(devices(&session), before, "the device itself is left as it was");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(session.project().collapsed_devices.is_empty(), "one undo step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project().collapsed_devices, [second]);
+    // Folding it again keeps it once.
+    run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": true })).unwrap();
+    assert_eq!(session.project().collapsed_devices, [second]);
+    run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": false })).unwrap();
+    assert!(session.project().collapsed_devices.is_empty(), "open again");
+    for bad in [
+        json!({ "track": "Keys", "device": 1 }),
+        json!({ "track": "Keys", "device": 1, "collapsed": "yes" }),
+        json!({ "track": "Keys", "device": 9, "collapsed": true }),
+        json!({ "track": "Nowhere", "device": 0, "collapsed": true }),
+    ] {
+        assert!(run(&mut session, "device.setCollapsed", bad.clone()).is_err(), "{bad}");
+    }
+}
+
 /// `device.rename`: the panel's name changes, one undo step; an empty or too long name is refused;
 /// a renamed plug-in is still found among the installed ones by the name it had.
 #[test]

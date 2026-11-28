@@ -305,6 +305,7 @@ fn everything() -> Project {
                 device: Some(DeviceId(5)),
             }],
         }],
+        collapsed_devices: Vec::new(),
         next_id: 0,
     };
     // Every lane, clip and scene gets an id, as a project in the app has.
@@ -1540,7 +1541,10 @@ fn every_feature() -> Project {
         Device::new("Lost synth", DeviceKind::Foreign { format: "flp".into(), id: "Lost synth".into() });
     placeholder.mark_missing_instrument();
     project.channels[0].devices.push(placeholder);
-    renumbered(project)
+    let mut project = renumbered(project);
+    // Version 17: a device folded to a strip (#1082).
+    project.collapsed_devices = vec![project.channels[0].devices[0].id];
+    project
 }
 
 /// `project` with its devices' ids given again in document order, right after the other objects'
@@ -1626,6 +1630,10 @@ fn a_file_of_every_version_reads() {
                     notes.iter_mut().for_each(|n| n.velocity_range = 0);
                 }
             }
+        }
+        if version < 17 {
+            // Folded devices came with version 17 (#1082).
+            expected.collapsed_devices.clear();
         }
         if version < 16 {
             // The stretch modes' settings came with version 16.

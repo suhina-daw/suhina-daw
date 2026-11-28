@@ -51,6 +51,30 @@ graph, off the audio thread. A render with chains is 2 s longer, for releases an
 The main channel runs a chain of its own too, last, over the mix that reaches the main
 output, when it holds devices or its volume, pan or mute follows a lane.
 
+## Folding a device
+
+A double-click on a device's header folds it to a thin strip in its chain (#1082), and a
+double-click on the strip opens its panel again, as wide as it was. It works the same for every
+device: built-in effects, instruments and MIDI effects, device groups and hosted plug-ins
+(`device.setCollapsed {track, device, collapsed}`, one undo step). The strip keeps the on switch
+(the power symbol) at its top and the device's name written up the strip under it; in the
+stacked layout, where the strip runs across, the switch is at its left and the name after it.
+A folded device is picked, carried to another place or track and removed as its panel is: a
+click picks it, a drag carries it, a right-click opens its menu, Delete removes it.
+
+Folding is how the chain looks, nothing it plays: the device runs on as it was, its state and
+parameters unchanged, and the command does not rebuild what plays (it is unheard, as a rename
+is). An embedded plug-in editor hides while its device is folded and shows again when it opens;
+an editor in a window of its own stays as it is. The folded devices are saved with the project,
+by id, in its `collapsed_devices` ([project file](suhina-format.md)), so a device keeps its fold
+when it moves within its track or to another one. A double-click elsewhere in a panel does what
+it did (a control's reset, the panel's own), and only one on the header's bare part folds it: the
+switch and the header's buttons keep their clicks.
+
+When a device is picked (the copy Ctrl+D makes, one added, one clicked) and the chain is wider
+than the area, the chain scrolls once so the device's whole panel shows, or its left edge when
+it is wider than the area.
+
 ## Instruments and their notes
 
 `DeviceInfo::role` says whether a device is an `Effect` or an `Instrument`; an instrument writes its output over the buffer. `Device::event` hands it a

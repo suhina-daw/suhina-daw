@@ -149,6 +149,12 @@ fn chain_row(
     let boxes: Vec<(f32, f32, bool, f32)> = entries
         .iter()
         .map(|device| {
+            // Folded (#1082): a strip, its border and padding round it as a panel's.
+            if chain.collapsed.contains(&device.id) {
+                let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
+                let [top, right, bottom, left] = strip_element(device, lit).enter().insets();
+                return (STRIP_WIDTH + left + right, 0.0, false, top + bottom);
+            }
             if let Some(group) = &device.group {
                 // Its border and padding round what it holds, in the state it is painted in, as
                 // a device's do (#1477).
@@ -259,7 +265,9 @@ fn chain_row(
     let mut tallest: f32 = 0.0;
     let mut slots = Vec::new();
     for (device, (width, height, own, _)) in entries.iter().zip(boxes) {
-        let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top());
+        // A folded device shows no editor: an embedded one is hidden while it is folded.
+        let folded = chain.collapsed.contains(&device.id);
+        let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top() && !folded);
         // A panel with its editor embedded takes the area's whole height, and the editor is
         // fitted to it (#689).
         let shown_height = match (editor, own) {
@@ -283,6 +291,9 @@ fn chain_row(
         let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
         // A plug-in's button and editor go in the panel's content box.
         let (clicked, content) = match &device.group {
+            _ if folded => {
+                (device_strip(ui, &painter.with_clip_rect(area), rect, chain.track, device, lit, actions), rect)
+            }
             Some(group) => {
                 (group_panel(ui, &painter.with_clip_rect(area), rect, chain.track, device, group, lit, actions), rect)
             }
@@ -344,6 +355,129 @@ fn chain_row(
     }
     picked.content_height = Some((tallest + if bar.is_some() { 8.0 } else { 0.0 }).ceil() as u32);
     picked
+}
+
+/// How wide a device folded to a strip is, inside its border and padding (#1082).
+const STRIP_WIDTH: f32 = 24.0;
+
+/// The element a folded device's strip is painted as: `device[kind="strip"]`, `[selected]` while
+/// picked and `[muted]` while off, so a theme's look for every device reaches its strip and a
+/// rule of the strip's own can set it apart.
+fn strip_element(device: &DeviceBox, selected: bool) -> crate::kit::element::Builder<'static> {
+    crate::kit::element::DEVICE
+        .attribute("kind", "strip")
+        .attr(crate::kit::element::Selected, selected)
+        .attr(crate::kit::element::Muted, !device.enabled)
+}
+
+/// A device folded to a strip (#1082): its on switch at the top and its name written up the strip
+/// under it; in a stack, where the strip runs across, the switch at its left and the name after
+/// it. A double-click opens its panel again. It is picked, carried to another place or
+/// track and removed as its panel is: a click picks it, a drag carries it, a right-click opens the
+/// device's menu. Returns whether it was clicked.
+fn device_strip(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    track: TrackId,
+    device: &DeviceBox,
+    selected: bool,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let strip = ui
+        .interact(rect, Id::unique(("device-panel", track.0, &device.at)), Sense::click_and_drag())
+        .on_hover_text(format!("{}: double-click to open its panel again", device.name));
+    if strip.drag_started_by(egui::PointerButton::Primary) && device.at.top() {
+        crate::interaction::drop::start_device_carry(ui.ctx(), track, device.index);
+    }
+    strip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Device {}", device.name)));
+    egui::Popup::context_menu(&strip).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        menus::device_menu(
+            ui,
+            track,
+            &device.at,
+            device.group.as_ref().map(|g| g.branches.len()),
+            device.is_builtin,
+            &device.name,
+            device.sidechain.as_ref(),
+            actions,
+        )
+    });
+    if strip.double_clicked() {
+        actions.push(Action::new(
+            "device.setCollapsed",
+            json!({ "track": track.0, "device": device.at.value(), "collapsed": false }),
+        ));
+    }
+    let own = strip_element(device, selected).enter();
+    let content = own
+        .paint_with(
+            painter,
+            rect,
+            crate::kit::element::Native { radius: 0.0, fill: crate::detail::detail_fill("panel") },
+        )
+        .content;
+    // The header's square at its top, in the header's colors, with the switch in it; across a
+    // stack, the whole strip is the header.
+    let across = rect.width() > rect.height();
+    let header = if across { content } else { Rect::from_min_size(content.min, Vec2::new(content.width(), ROW)) };
+    let header_el = crate::kit::element::DEVICE_HEADER.enter();
+    header_el.paint_with(painter, header, crate::kit::element::Native { radius: 0.0, fill: header_el.background() });
+    let (bright, dim) = (header_el.color(), hint_ink());
+    drop(header_el);
+    let switch = if across {
+        Rect::from_min_size(Pos2::new(header.left() + PAD, header.center().y - ON_SWITCH / 2.0), Vec2::splat(ON_SWITCH))
+    } else {
+        Rect::from_center_size(header.center(), Vec2::splat(ON_SWITCH))
+    };
+    let label = if device.enabled { format!("Bypass {}", device.name) } else { format!("Enable {}", device.name) };
+    let bypass = ui
+        .interact(switch, Id::unique(("device-bypass", track.0, &device.at)), Sense::click())
+        .on_hover_text(label.clone());
+    bypass.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    if bypass.clicked() {
+        actions.push(Action::new(
+            "device.setEnabled",
+            json!({ "track": track.0, "device": device.at.value(), "enabled": !device.enabled }),
+        ));
+    }
+    device_switch(painter, switch, &bypass, device.enabled, (bright, dim));
+    let ink = if device.enabled { bright } else { dim };
+    if across {
+        let name = Rect::from_min_max(Pos2::new(switch.right() + PAD, header.top()), header.max);
+        widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
+        drop(own);
+        if selected {
+            let edge = strip_element(device, true).enter().accent();
+            painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
+        }
+        return strip.clicked();
+    }
+    // The name, read from the bottom up, cut short to the strip's height.
+    let room = Rect::from_min_max(Pos2::new(content.left(), header.bottom() + PAD), content.max);
+    let mut job = egui::text::LayoutJob::simple(
+        device.name.clone(),
+        theme::ui_font(theme::TEXT_SMALL),
+        ink,
+        (room.height() - PAD).max(0.0),
+    );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let galley = painter.layout_job(job);
+    // Turned a quarter to the left, the text's top toward the strip's left: it starts at the
+    // bottom of where it fits and runs up.
+    let size = galley.size();
+    let at = Pos2::new(room.center().x - size.y / 2.0, room.top() + size.x);
+    painter
+        .with_clip_rect(room.intersect(painter.clip_rect()))
+        .add(egui::epaint::TextShape::new(at, galley, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+    drop(own);
+    if selected {
+        let edge = strip_element(device, true).enter().accent();
+        painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
+    }
+    strip.clicked()
 }
 
 /// The chain's scroll that shows a panel `width` wide, `left` from the chain's start, in an area
@@ -729,6 +863,25 @@ fn chain_stack_in(
     let limited: Vec<Option<DeviceBox>> = entries.iter().map(|d| limited_list(ui, chain.track, d)).collect();
     let entries: Vec<&DeviceBox> = entries.iter().zip(&limited).map(|(d, l)| l.as_ref().unwrap_or(d)).collect();
     for device in entries {
+        // Folded (#1082): a strip across the stack, as tall as a header.
+        if chain.collapsed.contains(&device.id) {
+            let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
+            let [top, _, bottom, _] = strip_element(device, lit).enter().insets();
+            let rect = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), ROW + top + bottom));
+            y = rect.bottom() + 1.0;
+            if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
+                continue;
+            }
+            let clicked = device_strip(ui, &painter.with_clip_rect(area), rect, chain.track, device, lit, actions);
+            inside_group_mark(&painter.with_clip_rect(area), rect, &device.at);
+            if clicked {
+                picked.clicked = Some((chain.track, device.at.clone()));
+            }
+            if pressed_in(ui, rect.intersect(visible)) {
+                picked.pressed = Some((chain.track, device.at.clone()));
+            }
+            continue;
+        }
         if let Some(group) = &device.group {
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
             let insets = group_element(device, lit).enter().insets();
@@ -1139,6 +1292,14 @@ fn device_panel(
         }
     };
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW));
+    // A double-click on the header folds the device to a strip (#1082); one on a control in it
+    // (the switch, a button) or anywhere else in the panel does what it did.
+    if panel.double_clicked() && panel.interact_pointer_pos().is_some_and(|p| header.contains(p)) {
+        actions.push(Action::new(
+            "device.setCollapsed",
+            json!({ "track": track.0, "device": device.at.value(), "collapsed": true }),
+        ));
+    }
     // `device-header`, in scope while its switch, name and buttons are drawn: its `color` is the
     // name's and its buttons' under the pointer, `label[kind="hint"]` the dim ones.
     let header_el = crate::kit::element::DEVICE_HEADER.enter();

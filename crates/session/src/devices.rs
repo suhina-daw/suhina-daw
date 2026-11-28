@@ -1280,6 +1280,26 @@ pub(crate) fn rename(session: &mut Session, params: &Value) -> Result<Value, Com
     Ok(json!({ "device": path_value(&path), "name": name }))
 }
 
+/// `device.setCollapsed {track, device, collapsed}`: folds a device to a thin strip in its chain,
+/// or opens it again (#1082). Only how the chain looks: the project's `collapsed_devices`, saved
+/// with it and one undo step, the device itself and what it plays left as they are.
+pub(crate) fn set_collapsed(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let collapsed = Args::new(params).bool("collapsed")?;
+    let (id, path) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        (device.id, path)
+    };
+    let folded = &mut session.project.collapsed_devices;
+    folded.retain(|d| *d != id);
+    if collapsed {
+        folded.push(id);
+        folded.sort_unstable_by_key(|d| d.0);
+    }
+    Ok(json!({ "device": path_value(&path), "collapsed": collapsed }))
+}
+
 /// `device.setEnabledMany {track, devices, enabled}`: several devices of a track on or off, one
 /// undo step (0 or an on/off button with several devices picked, #948).
 pub(crate) fn set_enabled_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

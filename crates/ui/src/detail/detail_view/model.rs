@@ -526,6 +526,8 @@ pub struct Chain {
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
+    /// The devices folded to a strip (#1082), by id: the project's `collapsed_devices`.
+    pub collapsed: Vec<suhina_engine::model::DeviceId>,
 }
 
 /// What the detail area shows: a selected clip comes with its track's chain, since that chain
@@ -875,7 +877,7 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
-    Chain { track: id, name: track_name, devices, host, nam }
+    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone() }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a

@@ -222,6 +222,18 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::UNHEARD,
     },
     CommandSpec {
+        id: "device.setCollapsed",
+        label: "Fold a device to a thin strip in its chain, or open it again: how the chain looks, saved with the project; the device plays on as it was",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("collapsed", ParamType::Bool, "true folds the device to a strip, false opens its panel again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_collapsed,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
         id: "device.setKey",
         label: "Make a device read another track's signal as its key (sidechain): a compressor or a plug-in with a sidechain input ducks to it; source \"none\" removes the key",
         params: &[

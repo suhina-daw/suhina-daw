@@ -2662,3 +2662,51 @@ fn the_on_switch_is_a_power_symbol() {
     assert_eq!(points[0].x, points[1].x, "upright");
     assert_eq!(points[1], rect.center(), "down into the middle");
 }
+
+/// A device folded to a strip (#1082): a thin strip in the row with its switch and name, no
+/// panel; a double-click on it opens the panel again, and a double-click on an open panel's
+/// header folds it, one elsewhere in the panel does not.
+#[test]
+fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices = vec![
+        Device::new("Utility", DeviceKind::Builtin("utility".into())),
+        Device::new("Second", DeviceKind::Builtin("utility".into())),
+    ];
+    project.assign_ids().unwrap();
+    let first = project.channels[0].devices[0].id;
+    project.collapsed_devices = vec![first];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 260.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    let strip = harness.get_by_label("Device Utility").rect();
+    assert!(strip.width() < 40.0, "a strip, not a panel: {strip:?}");
+    assert!(harness.query_by_label("Bypass Utility").is_some(), "its switch stays");
+    assert_eq!(harness.query_all_by_label("Gain").count(), 1, "its controls are folded away, the open one's shown");
+    let panel = harness.get_by_label("Device Second").rect();
+    assert!(panel.left() > strip.right(), "the next device beside the strip");
+    // A double-click on the strip opens it.
+    double_click(&mut harness, strip.center() + egui::vec2(0.0, 40.0));
+    let open = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(false) && a.params["device"] == json!(0)
+    });
+    assert!(open, "{:?}", harness.state());
+    // A double-click on an open panel's body does not fold it; one on its header does.
+    harness.state_mut().clear();
+    double_click(&mut harness, panel.center() + egui::vec2(0.0, 40.0));
+    assert!(!harness.state().iter().any(|a| a.id == "device.setCollapsed"), "the body leaves it open");
+    let name = harness.get_by_label("Bypass Second").rect();
+    double_click(&mut harness, egui::pos2(panel.center().x, name.center().y));
+    let folded = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(true) && a.params["device"] == json!(1)
+    });
+    assert!(folded, "{:?}", harness.state());
+}
