@@ -219,6 +219,14 @@ fn stroke(shape: impl Fn(usize) -> f64) -> Vec<Option<f64>> {
 }
 
 #[test]
+fn a_gain_on_the_display_is_divided_by_scale() {
+    assert_eq!(gain_divisor(&[]), 1.0, "no Scale: the display shows the gains as they are");
+    assert_eq!(divisor(Some(0.33)), 0.33);
+    assert_eq!(divisor(Some(-0.5)), -0.5, "a negative Scale turns the gains over");
+    assert_eq!(divisor(Some(0.0)), 0.01, "Scale at 0 never divides by 0");
+}
+
+#[test]
 fn a_drawn_hump_becomes_a_bell_at_its_peak() {
     let peak = 64;
     let columns = stroke(|c| 9.0 * (-((c as f64 - peak as f64) / 6.0).powi(2)).exp());

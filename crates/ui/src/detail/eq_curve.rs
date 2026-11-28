@@ -393,8 +393,9 @@ impl Panel<'_> {
         }
     }
 
-    /// Widens the display's range when a gain reaches past it.
+    /// Widens the display's range when a band's gain, drawn after Scale, reaches past it.
     fn widen_for(&mut self, gain: f64) {
+        let gain = gain * value(self.parameters, "scale");
         if gain.abs() > self.state.db_range - 0.5
             && let Some(range) = DB_RANGES.iter().copied().find(|range| gain.abs() <= range - 0.5)
         {
@@ -521,6 +522,19 @@ pub(crate) fn show(
 /// The parameter's value, or 0 when the panel has no such id.
 fn value(parameters: &[GraphParameter], id: &str) -> f64 {
     parameters.iter().find(|p| p.id == id).map_or(0.0, |p| p.value)
+}
+
+/// What a gain drawn on the display is divided by to give the band's own gain: Scale (1 when the
+/// device has none), at least 1 % either way, so a point on the display, a drag or a drawn curve
+/// sets the gain whose dot lands under the pointer whatever Scale is.
+fn gain_divisor(parameters: &[GraphParameter]) -> f64 {
+    divisor(parameters.iter().find(|p| p.id == "scale").map(|p| p.value))
+}
+
+/// [`gain_divisor`] for a Scale of `scale`, or of none.
+fn divisor(scale: Option<f64>) -> f64 {
+    let scale = scale.unwrap_or(1.0);
+    if scale.abs() < 0.01 { 0.01f64.copysign(scale) } else { scale }
 }
 
 /// The parameter of band `slot` (from 0) named by its field, e.g. `a3Gain`.
@@ -2595,7 +2609,13 @@ fn draw_stroke(
     if !down {
         ui.ctx().data_mut(|d| d.remove::<Vec<Option<f64>>>(stroke_id));
         let Some(span) = stroke_span(&columns) else { return };
-        let wanted = stroke_bands(&columns);
+        // The stroke is drawn where the curve is drawn, after Scale: each band's own gain is
+        // what lands its curve there.
+        let divisor = gain_divisor(panel.parameters);
+        let wanted: Vec<(usize, f64, f64, f64)> = stroke_bands(&columns)
+            .into_iter()
+            .map(|(kind, frequency, gain, q)| (kind, frequency, (gain / divisor).clamp(-30.0, 30.0), q))
+            .collect();
         let slots: Vec<Drawable> = panel
             .bands
             .iter()
@@ -2737,6 +2757,35 @@ fn adds_to_selection(ui: &egui::Ui) -> bool {
     })
 }
 
+/// The wheel's notches this frame, up positive, taken so the panel does not scroll as well. They
+/// are counted from the wheel's own events: egui's smoothed scroll spreads one notch over many
+/// frames, and a step on each of them made one notch move a value many steps, each an edit, and
+/// go on after the wheel stopped. A wheel that reports lines gives one notch a line; a touchpad's
+/// points give one a 40-point stretch, counted across frames.
+fn wheel_notches(ui: &egui::Ui) -> i32 {
+    let id = egui::Id::new("eq-wheel-points");
+    let (lines, points) = ui.input(|i| {
+        i.events.iter().fold((0.0f32, 0.0f32), |(lines, points), event| match event {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => (lines, points + delta.y),
+            egui::Event::MouseWheel { delta, .. } => (lines + delta.y, points),
+            _ => (lines, points),
+        })
+    });
+    // The panel can be drawn more than once in a pass; the events count in the first.
+    if (lines == 0.0 && points == 0.0) || !once(ui, id.with("pass")) {
+        return 0;
+    }
+    ui.input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        i.raw_scroll_delta = Vec2::ZERO;
+    });
+    let held = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) + points;
+    let from_points = (held / 40.0).trunc();
+    ui.ctx().data_mut(|d| d.insert_temp(id, held - from_points * 40.0));
+    let from_lines = if lines.abs() < 1.0 && lines != 0.0 { lines.signum() } else { lines.round() };
+    (from_lines + from_points).clamp(-20.0, 20.0) as i32
+}
+
 /// The order the dots are drawn in, bottom to top: the bands that are off, then those that are on,
 /// each by slot, and the selected band last.
 fn dot_order(panel: &Panel<'_>) -> Vec<usize> {
@@ -2794,7 +2843,7 @@ fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
     let Some(slot) = panel.bands.iter().position(|band| !band.in_use) else { return };
     let along = (pointer.x - display.left()) / display.width();
     let frequency = x_frequency(pointer.x, display);
-    let gain = y_db(pointer.y, plot, panel.state.db_range);
+    let gain = (y_db(pointer.y, plot, panel.state.db_range) / gain_divisor(panel.parameters)).clamp(-30.0, 30.0);
     let (kind, gain) = if along < 0.06 {
         (0.0, 0.0)
     } else if along > 0.94 {
@@ -2958,23 +3007,27 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
             continue;
         }
-        // The wheel over a dot sets the band's Q and does not scroll the panel.
+        // The wheel over a dot sets the band's Q and does not scroll the panel: one step a notch,
+        // as the notches come, and no edit once the value stops at its end.
         if response.hovered() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            if wheel != 0.0 {
-                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            let notches = wheel_notches(ui);
+            if notches != 0 {
                 if ui.input(|i| i.modifiers.alt) {
                     // Alt and the wheel set the dynamic range, making a Static band Dynamic.
-                    let range = (band.range + if wheel > 0.0 { 0.5 } else { -0.5 }).clamp(-30.0, 30.0);
+                    let range = (band.range + 0.5 * f64::from(notches)).clamp(-30.0, 30.0);
                     let mut edits = vec![(slot, "Range", range)];
                     if band.mode == 0 && has_gain(band.kind) {
                         edits.insert(0, (slot, "Mode", 1.0));
                     }
-                    panel.edit(&edits, "eq-curve-range");
+                    if range != band.range || edits.len() > 1 {
+                        panel.edit(&edits, "eq-curve-range");
+                    }
                 } else {
-                    let step = if ui.input(|i| i.modifiers.shift) { 1.03 } else { 1.12 };
-                    let q = (band.q * if wheel > 0.0 { step } else { 1.0 / step }).clamp(0.1, 18.0);
-                    panel.edit(&[(slot, "Q", q)], "eq-curve-q");
+                    let step: f64 = if ui.input(|i| i.modifiers.shift) { 1.03 } else { 1.12 };
+                    let q = (band.q * step.powi(notches)).clamp(0.1, 18.0);
+                    if q != band.q {
+                        panel.edit(&[(slot, "Q", q)], "eq-curve-q");
+                    }
                 }
             }
         }
@@ -2992,7 +3045,7 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                     [
                         f64::from(frequency_x(band.frequency, display)),
                         band.gain,
-                        2.0 * range / f64::from(plot.height()),
+                        2.0 * range / f64::from(plot.height()) / gain_divisor(panel.parameters),
                     ],
                 );
             }
@@ -3251,10 +3304,9 @@ fn draw_band_list(ui: &mut egui::Ui, panel: &mut Panel<'_>, list: Rect) {
     let used = panel.used();
     let rows = ((list.height() - 20.0) / 20.0).floor().max(1.0) as usize;
     if ui.rect_contains_pointer(list) {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        if wheel != 0.0 {
-            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
-            let scroll = panel.state.list_scroll as i64 - wheel.signum() as i64;
+        let notches = wheel_notches(ui);
+        if notches != 0 {
+            let scroll = panel.state.list_scroll as i64 - i64::from(notches);
             panel.state.list_scroll = scroll.max(0) as usize;
         }
     }

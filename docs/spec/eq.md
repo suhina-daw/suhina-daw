@@ -336,9 +336,13 @@ Measurements in canvas px, `[x, y, w, h]`:
   number in the ink that reads on it; a selected band that is off keeps its dim fill with a dashed
   ring of that colour. The dots are drawn bands that are off first, then those that are on, the selected band
   last, and the dot on top takes a click: of two dots in one place (a new EQ's bands 4 and 7 both
-  sit at 5 kHz and 0 dB) a click picks the band that is heard, or selected. Dragging moves the frequency, and the gain where the type has one (Shift for precision);
+  sit at 5 kHz and 0 dB) a click picks the band that is heard, or selected. Dragging moves the frequency, and the gain where the type has one (Shift for precision), the
+  dot staying under the pointer whatever Scale is (the drag's dB are divided by Scale, as are a
+  double-click's gain and a drawn curve's, and the display widens for the gain as drawn);
   dragging a band that is off turns it on. A click or a drag start selects the band; a
-  double-click switches it on or off; the wheel over it sets its Q (12 % a step, 3 % with Shift);
+  double-click switches it on or off; the wheel over it sets its Q (12 % a notch, 3 % with Shift; the notches
+  are counted from the wheel's own events, not from smoothed scrolling, and a step that changes
+  nothing is not an edit);
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
   making a Static band Dynamic. Hovering or dragging a dot shows the band's card over it (under it
   where there is no room), 124 × 64: an on/off switch lit in the band's colour, the frequency, the
