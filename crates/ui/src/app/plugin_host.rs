@@ -44,6 +44,17 @@ impl App {
     }
 }
 
+/// Where the device to pick is after the devices at `removed` (indices before the removal) leave
+/// a chain whose devices are `hosts` long (`true` for the clip host, which its chain does not
+/// show): the first shown device after the last one removed, else the last shown one before it,
+/// each moved up by the removed devices before it. `None` when no shown device is left.
+pub(super) fn beside_removed(hosts: &[bool], removed: &[usize]) -> Option<usize> {
+    let last = *removed.iter().max()?;
+    let shown = |i: &usize| hosts.get(*i).is_some_and(|host| !host) && !removed.contains(i);
+    let pick = (last + 1..hosts.len()).find(shown).or_else(|| (0..last).rev().find(shown))?;
+    Some(pick - removed.iter().filter(|r| **r < pick).count())
+}
+
 /// How long an added plug-in may take to start before its editor is no longer opened for it.
 pub(super) const EDITOR_WAIT: Duration = Duration::from_secs(10);
 
@@ -136,6 +147,28 @@ impl App {
 
     /// How many devices `track`'s chain holds (Main's for [`TrackId::MAIN`]), if the track is in
     /// the project.
+    /// The device to pick once `removed` (devices on `track`'s chain, by where they are before the
+    /// removal) are taken away, where it will be after it: the first device after them or, when
+    /// they were the last, the one before; nothing when none is left, or when one removed is inside
+    /// a group. The channel's clip host, which its chain does not show, is never picked.
+    pub(super) fn pick_beside_removed(&mut self, track: TrackId, removed: &[detail_view::DeviceAt]) {
+        self.selected_device = None;
+        self.device_picks.clear();
+        let tops: Vec<usize> = removed.iter().filter_map(detail_view::DeviceAt::index).collect();
+        if tops.is_empty() || tops.len() != removed.len() {
+            return;
+        }
+        let hosts: Vec<bool> = self
+            .session()
+            .and_then(|s| s.project().channel_of_track(track))
+            .map(|c| c.devices.iter().map(|d| d.clip_host).collect())
+            .unwrap_or_default();
+        let Some(pick) = beside_removed(&hosts, &tops) else { return };
+        let at = detail_view::DeviceAt::at(pick);
+        self.selected_device = Some((track, at.clone()));
+        self.device_picks = vec![(track, at)];
+    }
+
     pub(super) fn device_count(&self, track: TrackId) -> Option<usize> {
         self.session().and_then(|s| s.project().channel_of_track(track).map(|ch| ch.devices.len()))
     }

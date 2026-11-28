@@ -75,6 +75,11 @@ When a device is picked (the copy Ctrl+D makes, one added, one clicked) and the 
 than the area, the chain scrolls once so the device's whole panel shows, or its left edge when
 it is wider than the area.
 
+Delete or Ctrl+X on the picked devices picks the one beside them: the first device after them,
+or, when they were the last, the one before them (never the channel's clip host, which the chain
+does not show), so Delete again takes that one and the chain scrolls to it. With none left,
+nothing is picked. An undo of a single device's removal picks that device again.
+
 ## Instruments and their notes
 
 `DeviceInfo::role` says whether a device is an `Effect` or an `Instrument`; an instrument writes its output over the buffer. `Device::event` hands it a

@@ -2280,3 +2280,21 @@ fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
     assert!(!harness.state().settings.plugin_window_shortcuts, "the setting follows the button");
     assert_eq!(harness.state().window_look_sent.map(|l| l.shortcuts), Some(false), "and goes back to the windows");
 }
+
+/// Where the pick goes once devices leave a chain: to the first shown device after them, or the
+/// last shown one before when they were the last, by where it is after the removal; never the
+/// clip host, which its chain does not show; nowhere when none is left.
+#[test]
+fn the_pick_goes_beside_the_removed_devices() {
+    use super::plugin_host::beside_removed;
+    let four = [false; 4];
+    assert_eq!(beside_removed(&four, &[3]), Some(2), "the last: the one before");
+    assert_eq!(beside_removed(&four, &[1]), Some(1), "one inside: the next, now in its place");
+    assert_eq!(beside_removed(&four, &[1, 2]), Some(1), "a run: the one after it");
+    assert_eq!(beside_removed(&four, &[2, 3]), Some(1), "the last ones: the one before them");
+    assert_eq!(beside_removed(&four, &[0, 1, 2, 3]), None, "none left");
+    // The clip host first in the chain, never picked.
+    let hosted = [true, false, false];
+    assert_eq!(beside_removed(&hosted, &[2]), Some(1));
+    assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
+}

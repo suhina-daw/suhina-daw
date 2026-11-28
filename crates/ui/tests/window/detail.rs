@@ -452,6 +452,60 @@ fn a_launcher_header_click_after_a_device_pick_gives_delete_to_the_track() {
     assert_eq!(devices(&harness), 1, "the device picked before the header click stays");
 }
 
+/// Delete on the last device picks the one before it, so Delete again takes that one; on one with
+/// a device after it, that device, now in its place.
+#[test]
+fn delete_picks_the_device_beside_the_one_removed() {
+    use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};
+    let devices = |h: &Harness<'static, App>| {
+        h.state()
+            .session()
+            .map(|s| s.project().channels[0].devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let mut project = project_with_a_device();
+    for name in ["Utility 2", "Utility 3", "Utility 4"] {
+        project.channels[0].devices.push(Device {
+            instrument: false,
+            inputs: Vec::new(),
+            id: Default::default(),
+            name: name.into(),
+            kind: DeviceKind::Builtin("utility".into()),
+            enabled: true,
+            state: None,
+            params: vec![DeviceParam::new("gain", -3.5)],
+            automation: Vec::new(),
+            clip_host: false,
+            extensions: Extensions::default(),
+        });
+    }
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let names = devices(&harness);
+    // The last one: Delete takes it, and the one before is picked, so Delete takes it next.
+    harness.get_by_label(&format!("Device {}", names[names.len() - 1])).click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 1], "the last went");
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 2], "then the one before it");
+    // The first one: the device after it, now first, is picked next.
+    let left = devices(&harness);
+    harness.get_by_label(&format!("Device {}", left[0])).click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), left[1..], "the first went");
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), left[2..], "then the one after it");
+}
+
 #[test]
 fn removing_a_device_below_the_selected_one_moves_the_selection_with_it() {
     use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};

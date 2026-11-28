@@ -4290,7 +4290,19 @@ impl App {
             {
                 let followed = Some((track, selected));
                 if selected == index {
-                    self.selected_device = None;
+                    // The pick goes beside: to the device after it, or the one before it when it
+                    // was the last.
+                    let hosts: Vec<bool> = (0..count)
+                        .map(|i| {
+                            self.session()
+                                .and_then(|s| s.project().channel_of_track(track))
+                                .and_then(|c| c.devices.get(if i < index { i } else { i.saturating_sub(1) }))
+                                .is_some_and(|d| d.clip_host && i != index)
+                        })
+                        .collect();
+                    let beside = plugin_host::beside_removed(&hosts, &[index]).map(detail_view::DeviceAt::at);
+                    self.device_picks = beside.iter().map(|at| (track, at.clone())).collect();
+                    self.selected_device = beside.map(|at| (track, at));
                 } else if selected > index {
                     self.selected_device = Some((track, detail_view::DeviceAt::at(selected - 1)));
                 }
