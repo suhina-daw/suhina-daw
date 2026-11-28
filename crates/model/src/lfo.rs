@@ -319,7 +319,7 @@ impl NoteLfo {
         if self.to <= end {
             return Some(*self);
         }
-        (end - self.from >= MIN_LFO_SPAN).then(|| Self { to: end, tail: self.tail + (self.to - end), ..*self })
+        (end - self.from >= MIN_LFO_SPAN).then_some(Self { to: end, tail: self.tail + (self.to - end), ..*self })
     }
 
     /// Moved `by` beats earlier (the note's start moved `by` later), cut at the new start:

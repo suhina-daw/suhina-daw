@@ -1188,13 +1188,13 @@ pub(crate) fn split_piece(note: &Note, from: f64, to: f64) -> Note {
     piece
 }
 
-/// Sets a note's duration, cropping its curves at a shorter end; a longer note holds the last
-/// value, so its curves stay as they are.
+/// Sets a note's duration, cropping its curves and the LFOs it keeps at a shorter end; a longer
+/// note holds the last value, so its curves and LFOs stay as they are.
 pub(crate) fn set_duration_cropping(note: &mut Note, duration: f64) {
-    if note
-        .expression()
-        .is_some_and(|e| ExpressionKind::ALL.iter().any(|k| e.curve(*k).last().is_some_and(|p| p.offset > duration)))
-    {
+    if note.expression().is_some_and(|e| {
+        ExpressionKind::ALL.iter().any(|k| e.curve(*k).last().is_some_and(|p| p.offset > duration))
+            || e.lfos.iter().any(|lfo| lfo.to > duration)
+    }) {
         note.expression_mut().crop_end(duration);
     }
     note.duration = duration;
