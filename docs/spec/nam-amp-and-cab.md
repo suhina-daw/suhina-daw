@@ -111,7 +111,7 @@ EQ and delay still work.
   Switching it off mid-stream hands the right instance the left one's state, so the model
   carries on without a jump; switching it on runs the left instance for both again.
 - **No bypass of its own** (decided 2026-10-18, #645): a device has one on/off state, the
-  header's square and the 0 key (`device.setEnabled`), which turns the whole device off.
+  header's power symbol and the 0 key (`device.setEnabled`), which turns the whole device off.
 - **Latency:** the model adds none. The device reports its 512-frame chunk in `latency()`, plus
   the resamplers' holdback when they run (about a millisecond), so the engine's compensation
   keeps parallel chains in phase. The **Delay** knob's frames are not reported.
@@ -414,7 +414,7 @@ Both panels are `devices/<name>/panel.json` layouts ([ADR 0021] › Amendment: d
 the device-SDK's UI system draws them from the layouts and the device's parameters — the host's
 `DeviceFiles` and `DeviceNote` widgets for the body's state, its `Dial` dials and `Button`
 toggles for the parameters, a drawn control for the Mid Freq ([sdk-custom-ui.md](sdk-custom-ui.md)
-› Reusable functional widgets). The existing header (the square on/off switch, the name,
+› Reusable functional widgets). The existing header (the power symbol that switches it on and off, the name,
 "Suhina") is unchanged and is the only on/off switch. Everything interactive is `device.*`
 commands; labels are as a user reads them, and the tests find the panels by them. Each canvas
 is 428 × 168: the panel the chain row draws is 440 points wide (the canvas plus its padding) and

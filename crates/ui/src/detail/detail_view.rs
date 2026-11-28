@@ -59,7 +59,7 @@ const LABEL_WIDTH: f32 = 52.0;
 /// The Clip / Devices switch in the clip column's title row: one part's width, and its height.
 const SWITCH_PART: f32 = 44.0;
 const SWITCH_HEIGHT: f32 = 15.0;
-const ON_SWITCH: f32 = 9.0;
+const ON_SWITCH: f32 = 11.0;
 /// A plug-in device's button (open its editor, restart it).
 const BUTTON_HEIGHT: f32 = 18.0;
 const BUTTON_WIDTH: f32 = 96.0;
@@ -225,6 +225,23 @@ fn chain_row(
     if most > 0.0 && ui.rect_contains_pointer(area) {
         offset = (offset - ui.input(|i| i.smooth_scroll_delta.x)).clamp(0.0, most);
     }
+    // A device newly picked on this chain (the copy Ctrl+D made, one added, one clicked) is
+    // brought into view once: the chain scrolls so its whole panel shows, or its left edge when
+    // it is wider than the area. A device not in the chain yet (its copy arrives a frame later) is
+    // looked for again on the next frame.
+    let revealed_id = scroll_id.with("revealed");
+    let newest = selected.iter().rev().find(|(t, _)| *t == chain.track).map(|(_, at)| at.clone());
+    if ui.data(|d| d.get_temp::<Option<DeviceAt>>(revealed_id)).flatten() != newest {
+        let place = newest.as_ref().and_then(|at| entries.iter().position(|d| d.at == *at));
+        if let Some(place) = place {
+            let left: f32 = boxes.iter().take(place).map(|(w, ..)| w + 1.0).sum();
+            let width = boxes.get(place).map_or(0.0, |(w, ..)| *w);
+            offset = reveal(offset, left, width, area.width()).clamp(0.0, most);
+        }
+        if place.is_some() || newest.is_none() {
+            ui.data_mut(|d| d.insert_temp(revealed_id, newest));
+        }
+    }
     // The bar along the bottom while the chain is wider than the area.
     let bar = (most > 0.0).then(|| Rect::from_min_max(Pos2::new(area.left(), area.bottom() - 6.0), area.max));
     if let Some(bar) = bar {
@@ -327,6 +344,19 @@ fn chain_row(
     }
     picked.content_height = Some((tallest + if bar.is_some() { 8.0 } else { 0.0 }).ceil() as u32);
     picked
+}
+
+/// The chain's scroll that shows a panel `width` wide, `left` from the chain's start, in an area
+/// `view` wide, from the scroll `offset`: unchanged when it shows whole; else as little moved as
+/// shows it whole, or its left edge when it is wider than the area.
+fn reveal(offset: f32, left: f32, width: f32, view: f32) -> f32 {
+    if left < offset || width >= view {
+        left
+    } else if left + width > offset + view {
+        left + width - view
+    } else {
+        offset
+    }
 }
 
 /// How tall a device's panel is in a row or a stack: its header, then its parameters, its
@@ -989,10 +1019,11 @@ fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT), hint_ink());
 }
 
-/// A device's on switch in its header, `on` while it runs: filled in `bright` (the header's
-/// `color`), else outlined in `dim`. It is `button#control-device-on`, `[checked]` while on, and a
-/// theme's rule that reaches it, one for every `button` as well as one for the switch, beats that
-/// look (#1448): its `background-color` while on, its `border-color` while off.
+/// A device's on switch in its header, `on` while it runs: a power symbol (a ring open at the
+/// top, a stroke down into it), drawn in `bright` (the header's `color`) while on, else in `dim`.
+/// It is `button#control-device-on`, `[checked]` while on, and a theme's rule that reaches it, one
+/// for every `button` as well as one for the switch, beats that look (#1448): its
+/// `background-color` colors it while on, its `border-color` while off.
 pub(crate) fn device_switch(
     painter: &egui::Painter,
     switch: Rect,
@@ -1002,17 +1033,31 @@ pub(crate) fn device_switch(
 ) {
     let own =
         crate::kit::element::BUTTON.id("device-on").response(response).attr(crate::kit::element::Checked, on).enter();
-    if on {
-        let fill = own.look().themed(crate::kit::element::Paint::Background).unwrap_or(bright);
-        crate::kit::widgets::button_surface(painter, switch, &own, response, true, fill, 0.0);
+    let ink = if on {
+        own.look().themed(crate::kit::element::Paint::Background).unwrap_or(bright)
     } else {
-        painter.rect_stroke(
-            switch,
-            0.0,
-            theme::hairline(own.look().themed(crate::kit::element::Paint::Border).unwrap_or(dim)),
-            egui::StrokeKind::Inside,
-        );
-    }
+        own.look().themed(crate::kit::element::Paint::Border).unwrap_or(dim)
+    };
+    paint_power(painter, switch, ink);
+}
+
+/// The power symbol in `rect`, in `ink`: a ring open at the top and a stroke from the top down
+/// into its middle.
+pub(crate) fn paint_power(painter: &egui::Painter, rect: Rect, ink: egui::Color32) {
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) / 2.0 - 0.75).max(1.0);
+    let stroke = egui::Stroke::new(1.4, ink);
+    // The ring, but for 80 degrees around the top (straight up is -90 degrees, y down).
+    let (gap, steps) = (40f32.to_radians(), 24);
+    let (from, to) = (-std::f32::consts::FRAC_PI_2 + gap, 3.0 * std::f32::consts::FRAC_PI_2 - gap);
+    let ring: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let angle = from + (to - from) * i as f32 / steps as f32;
+            center + radius * Vec2::new(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(ring, stroke));
+    painter.line_segment([Pos2::new(center.x, center.y - radius - 0.5), Pos2::new(center.x, center.y)], stroke);
 }
 
 /// Whether the primary button went down this frame inside `rect` (a device panel's, as shown),

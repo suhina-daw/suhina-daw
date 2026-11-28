@@ -2619,3 +2619,46 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     assert!((mark.center().y - cell.center().y).abs() < 0.5, "{mark:?} in {cell:?}");
     assert!(hit.unwrap().contains(mark.center()));
 }
+
+/// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
+/// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
+/// or one wider than the area, brings its left edge to the start.
+#[test]
+fn a_picked_device_is_scrolled_into_view() {
+    // The area is 600 wide, scrolled 100 in.
+    assert_eq!(reveal(100.0, 200.0, 200.0, 600.0), 100.0, "shown whole");
+    assert_eq!(reveal(100.0, 900.0, 300.0, 600.0), 600.0, "past the right edge");
+    assert_eq!(reveal(100.0, 40.0, 200.0, 600.0), 40.0, "before the left edge");
+    assert_eq!(reveal(100.0, 900.0, 800.0, 600.0), 900.0, "wider than the area");
+}
+
+/// A device's on switch is a power symbol in its ink: a ring open at the top and a stroke from
+/// the top down into its middle, both inside the switch.
+#[test]
+fn the_on_switch_is_a_power_symbol() {
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(Pos2::new(10.0, 10.0), egui::Vec2::splat(11.0));
+    let ink = egui::Color32::from_rgb(40, 200, 90);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| paint_power(ui.painter(), rect, ink));
+    output.textures_delta.clear();
+    let shapes: Vec<&egui::Shape> = output.shapes.iter().map(|s| &s.shape).collect();
+    let ring = shapes.iter().find_map(|s| match s {
+        egui::Shape::Path(path) => Some(path),
+        _ => None,
+    });
+    let ring = ring.expect("the ring");
+    assert!(!ring.closed, "open at the top");
+    assert!(ring.points.iter().all(|p| rect.expand(0.5).contains(*p)), "inside the switch");
+    assert!(
+        ring.points.iter().all(|p| p.y > rect.top() + 1.0 || (p.x - rect.center().x).abs() > 2.0),
+        "no ring at the top"
+    );
+    let stroke = shapes.iter().find_map(|s| match s {
+        egui::Shape::LineSegment { points, stroke } => Some((points, stroke)),
+        _ => None,
+    });
+    let (points, stroke) = stroke.expect("the stroke down");
+    assert_eq!(stroke.color, ink);
+    assert_eq!(points[0].x, points[1].x, "upright");
+    assert_eq!(points[1], rect.center(), "down into the middle");
+}
