@@ -1715,6 +1715,33 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     Ok(json!({ "device": path_value(&path), "band": band }))
 }
 
+/// The commands whose every call changes only the parameter values and automation lanes of the
+/// one device it names ([`values_of`]): a call that joins the gesture its drag opened takes the
+/// light path of `Session::run`, which keeps that device's values instead of the whole project.
+pub const VALUE_EDITS: [&str; 2] = ["device.setParam", "device.setParams"];
+
+/// What a [`VALUE_EDITS`] call may change: the named device's parameter values and its
+/// automation lanes.
+pub(crate) type DeviceValues = (Vec<DeviceParam>, Vec<AutomationLane>);
+
+/// The parameter values and automation lanes of the device `params` names.
+pub(crate) fn values_of(session: &mut Session, params: &Value) -> Result<DeviceValues, CommandError> {
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
+    Ok((device.params.clone(), device.automation.clone()))
+}
+
+/// Puts back what [`values_of`] kept, after a call that failed part of the way.
+pub(crate) fn restore_values(session: &mut Session, params: &Value, (values, lanes): DeviceValues) {
+    let Ok(channel) = device_channel(session, params) else { return };
+    let Ok(path) = device_path(&channel.devices, params, "device") else { return };
+    if let Some(device) = device_at_mut(&mut channel.devices, &path) {
+        device.params = values;
+        device.automation = lanes;
+    }
+}
+
 /// `device.randomize`: new values for a device with a randomizer, as one edit.
 pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let seed = match params.get("seed") {

@@ -173,6 +173,44 @@ fn set_params_refuses_malformed_lists_and_changes_nothing() {
     assert!(run(&mut session, "device.setParams", json!({ "track": 1, "device": 0, "values": [1.0] })).is_err());
 }
 
+/// A drag's later calls take the light path (only the device's values kept and compared): the
+/// drag is still one undo step back to where it began, a value that does not move is no change,
+/// and a call that fails changes nothing.
+#[test]
+fn a_drags_later_value_calls_are_one_step_and_change_only_what_moved() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();
+    run(&mut session, "device.setParam", json!({ "track": 1, "device": 0, "param": "gain", "value": -2.0 })).unwrap();
+    let before = session.project().clone();
+    let path = std::env::temp_dir().join(format!("suhina-light-values-{}.suhina", std::process::id()));
+    let set = |session: &mut Session, value: f64| {
+        run(
+            session,
+            "device.setParam",
+            json!({ "track": 1, "device": 0, "param": "gain", "value": value, "gesture": "drag" }),
+        )
+    };
+    set(&mut session, 1.0).unwrap();
+    set(&mut session, 2.0).unwrap();
+    run(&mut session, "project.save", json!({ "path": path })).unwrap();
+    set(&mut session, 2.0).unwrap();
+    assert!(!session.has_unsaved_changes(), "a value that does not move changes nothing");
+    let refused = run(
+        &mut session,
+        "device.setParam",
+        json!({ "track": 1, "device": 0, "param": "nothing", "value": 1.0, "gesture": "drag" }),
+    );
+    assert!(refused.is_err());
+    assert_eq!(session.project().channels[0].devices[0].params[0].value, 2.0, "a refused call changes nothing");
+    set(&mut session, 3.0).unwrap();
+    assert!(session.has_unsaved_changes());
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &before, "the whole drag is one step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project().channels[0].devices[0].params[0].value, 3.0);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn saving_during_a_parameter_gesture_keeps_later_updates_dirty() {
     let mut session = Session::new(project());
