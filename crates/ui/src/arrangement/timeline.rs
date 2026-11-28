@@ -1105,7 +1105,8 @@ fn marks_before(
 ) -> Vec<NoteMark> {
     let mut marks = Vec::new();
     let pass = loop_end - loop_start;
-    if !(pass > 0.0) || !(room > 0.0) || most == 0 {
+    // Nothing to lay out: no loop to go back through, no room, or no marks left to give.
+    if pass.is_nan() || pass <= 0.0 || room.is_nan() || room <= 0.0 || most == 0 {
         return marks;
     }
     // The engine starts a clip whose offset is past the loop's end at the loop's start.

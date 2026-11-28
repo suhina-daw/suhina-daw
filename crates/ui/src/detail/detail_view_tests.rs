@@ -2681,7 +2681,7 @@ fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     let detail = Detail::Devices(chain);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 260.0)).build_ui_state(
-        |ui, actions: &mut Vec<Action>| {
+        move |ui, actions: &mut Vec<Action>| {
             show_row(ui, &detail, &[], actions, &mut Vec::new());
         },
         Vec::new(),

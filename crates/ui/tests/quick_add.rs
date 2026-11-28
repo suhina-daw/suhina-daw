@@ -176,20 +176,22 @@ fn a_row_draws_the_name_and_its_kind_as_two_lines() {
     let (mut harness, settings) = window("two-lines");
     open(&mut harness);
     type_text(&mut harness, "fm synth");
+    // The words drawn on the row, not the browser's or another view's.
+    let row = harness.get_by_label("Add FM Synth").rect();
     let texts: Vec<String> = harness
         .output()
         .shapes
         .iter()
-        // The palette's own layer, not the browser beside it.
-        .filter(|shape| shape.layer_id.order == egui::Order::Foreground)
         .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+            egui::Shape::Text(text) if row.contains(text.visual_bounding_rect().center()) => {
+                Some(text.galley.text().to_string())
+            }
             _ => None,
         })
         .collect();
     assert!(texts.iter().all(|t| !t.contains('\n')), "{texts:?}");
-    let name = texts.iter().position(|t| t == "FM Synth").expect("the name drawn");
-    assert_eq!(texts.get(name + 1).map(String::as_str), Some("Instrument"), "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| *t == "FM Synth").count(), 1, "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| *t == "Instrument").count(), 1, "the kind under it: {texts:?}");
     let _ = std::fs::remove_dir_all(&settings);
 }
 

@@ -3248,15 +3248,21 @@ impl App {
                     self.revision += 1;
                 }
                 self.fold_new_groups(&result);
-                let project = session.project();
-                let track_name = |id: &Value| {
-                    id.as_u64()
-                        .and_then(|n| u32::try_from(n).ok())
-                        .map(TrackId)
-                        .filter(|t| project.track(*t).is_some())
-                        .map_or_else(|| format!("track {id}"), |t| project.shown_track_name(t))
+                // The status line names a track by its name, read from the project as it is now.
+                let done = {
+                    let project = self.session().map(Session::project);
+                    let track_name = |id: &Value| {
+                        let track = id.as_u64().and_then(|n| u32::try_from(n).ok()).map(TrackId);
+                        match (project, track) {
+                            (Some(project), Some(track)) if project.track(track).is_some() => {
+                                project.shown_track_name(track)
+                            }
+                            _ => format!("track {id}"),
+                        }
+                    };
+                    describe(action, &track_name)
                 };
-                if let Some(done) = describe(action, &track_name) {
+                if let Some(done) = done {
                     self.status = Status::Done(done);
                 }
             }
