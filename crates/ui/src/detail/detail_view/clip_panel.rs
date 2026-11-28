@@ -104,6 +104,26 @@ fn tempo_places(text: &str) -> Vec<(usize, usize, f64)> {
     out
 }
 
+/// The places of a value's text with a unit after it ("12 %", "-0.45 st"), as the tempo's are: the
+/// whole part (with its sign) 1, each decimal a tenth of the one before; the unit is no place.
+pub(super) fn value_places(text: &str) -> Vec<(usize, usize, f64)> {
+    let chars: Vec<char> = text.chars().collect();
+    let signed = usize::from(chars.first().is_some_and(|c| matches!(c, '-' | '+')));
+    let whole = signed + chars.iter().skip(signed).take_while(|c| c.is_ascii_digit()).count();
+    if whole == signed {
+        return Vec::new();
+    }
+    let mut out = vec![(0, whole, 1.0)];
+    if chars.get(whole) == Some(&'.') {
+        let mut step = 1.0;
+        for (i, _) in chars.iter().enumerate().skip(whole + 1).take_while(|(_, c)| c.is_ascii_digit()) {
+            step /= 10.0;
+            out.push((i, i + 1, step));
+        }
+    }
+    out
+}
+
 /// A number typed, with a unit after it ("96 BPM", "-6 dB") left off.
 pub(super) fn plain_number(text: &str) -> Option<f64> {
     let number: String =

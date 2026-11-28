@@ -940,6 +940,7 @@ pub(super) fn handle_points(
     }
     busy |= point_menu(&cx, state, actions);
     busy |= lfo_menu(&cx, state, actions);
+    busy |= kept_panel(&cx, state, actions);
     if state.mpe.lfo_drag.is_some() && !ui.input(|i| i.pointer.primary_down()) {
         state.mpe.lfo_drag = None;
     }
@@ -1320,7 +1321,6 @@ fn lfo_bar(
         }
         if response.clicked() || response.drag_started() {
             state.mpe.kept = Some((id, lfo));
-            state.tools.load_lfo(&kept, cx.clip.bar_beats);
         }
         let pos = cx.ui.ctx().pointer_latest_pos();
         if response.drag_started() {
@@ -1428,6 +1428,35 @@ fn lfo_menu(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) 
         state.mpe.lfo_menu = None;
     }
     true
+}
+
+/// The picked kept LFO's own panel over its bar (› MPE LFO › A kept LFO): its settings, each
+/// change sent at once. True while the pointer is over it, so the grid under it takes nothing.
+fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) -> bool {
+    let Some((id, lfo)) = state.mpe.kept else { return false };
+    if state.mpe.lfo_menu.is_some() {
+        return false;
+    }
+    let Some(note) = cx.clip.notes.position(id).and_then(|i| cx.clip.notes.get(i)) else { return false };
+    let Some(kept) = note.expression().and_then(|e| e.lfos.get(lfo)).copied() else { return false };
+    let Some(area) = area_of(state, cx.layout, kept.kind) else { return false };
+    let drawn = with_lfo_drag(state, Some(id), note.clone());
+    let Some((_, bar)) = kept_bars(cx.layout, &drawn, kept.kind, area).into_iter().find(|(i, _)| *i == lfo) else {
+        return false;
+    };
+    let panel = crate::detail::detail_view::KeptPanel {
+        address: &cx.clip.address,
+        note: id,
+        index: lfo,
+        lfo: kept,
+        bar,
+        bar_beats: cx.clip.bar_beats,
+    };
+    let shown = crate::detail::detail_view::kept_lfo_panel(cx.ui.ctx(), &panel, actions);
+    if shown.closed {
+        state.mpe.kept = None;
+    }
+    cx.ui.ctx().pointer_hover_pos().is_some_and(|p| shown.rect.contains(p))
 }
 
 /// Lets go of a picked kept LFO whose note is gone or no longer keeps it, or is not selected.

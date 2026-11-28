@@ -1355,14 +1355,22 @@ and the panel shows the wave over one bar under Target and Mode.
   and falls back to nothing over the last part of the note given by the decay; together they are at
   most 100 %, and raising one lowers the other.
 
+Its number fields are dragged place by place, as the clip's tempo is: the place under the pointer
+is underlined, and a drag up or down steps that place (the whole part by 1, a decimal by its own
+step).
+
 Add and Replace give each note points every 1/32 of a cycle (at most every 1/256 beat), within the
 curve's limit; values outside the target's range are held at its ends.
 
 **A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
 just above the curve over the stretch it covers (in a lane, at the lane's top), named `LFO`:
 
-- **A click on the bar** picks it: the panel shows its settings and its Apply becomes **Update
-  the picked LFO** (`note.setLfo`). Picking another note lets it go.
+- **A click on the bar** picks it and opens its own panel over the bar: Wave, Rate, Shape, Shift,
+  Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,
+  Reseed. Each change is sent at once (`note.setLfo`), so the wave is heard and drawn as it is
+  edited, and a field's drag is one undo step. **×** closes it; picking another note lets it go.
+  The Transform tab's MPE LFO is not changed by a pick: it stays the settings a new LFO starts
+  from.
 - **Dragging the bar** moves its stretch, **dragging an end** (`LFO start`, `LFO end`) moves that
   end, on the grid unless Alt is held and inside the note; **dragging the knob** in its middle
   (`LFO depth`) up or down sets how far it swings (pitch by rows, in steps of 0.05 semitone; a lane

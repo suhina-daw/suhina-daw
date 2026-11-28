@@ -298,6 +298,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 "with to: the stretch it covers, in the clip's beats, kept inside the note",
             ),
             optional("to", ParamType::Number, "with from: where the stretch it covers ends, in the clip's beats"),
+            GESTURE,
         ],
         kind: CommandKind::EDIT,
         run: note_expression::set_lfo,

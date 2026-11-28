@@ -329,31 +329,4 @@ impl ToolSettings {
         };
         (kind, lfo, self.lfo_mode)
     }
-
-    /// The panel set to a kept LFO's settings, so it shows them and Apply updates it.
-    pub fn load_lfo(&mut self, kept: &suhina_engine::model::NoteLfo, bar_beats: f64) {
-        use suhina_engine::model::ExpressionKind;
-        let pitch = kept.kind == ExpressionKind::Pitch;
-        self.lfo_target = match kept.kind {
-            ExpressionKind::Pitch => 0,
-            ExpressionKind::Timbre => 1,
-            ExpressionKind::Pressure => 2,
-        };
-        let lfo = kept.lfo;
-        self.lfo_wave = LFO_WAVES.iter().position(|(name, _)| *name == lfo.wave.name()).unwrap_or(0);
-        self.lfo_shape = lfo.shape * 100.0;
-        self.lfo_shift = lfo.shift * 100.0;
-        let bar = if bar_beats.is_finite() && bar_beats > 0.0 { bar_beats } else { 4.0 };
-        let part = lfo.period / bar;
-        self.lfo_rate = LFO_RATES
-            .iter()
-            .enumerate()
-            .min_by(|a, b| (a.1.1 - part).abs().total_cmp(&(b.1.1 - part).abs()))
-            .map_or(self.lfo_rate, |(i, _)| i);
-        self.lfo_amount = if pitch { lfo.amount } else { lfo.amount * 127.0 };
-        self.lfo_attack = lfo.attack * 100.0;
-        self.lfo_decay = lfo.decay * 100.0;
-        self.lfo_seed = lfo.seed;
-        self.lfo_mode = LfoMode::Keep;
-    }
 }

@@ -315,3 +315,77 @@ fn of_two_points_close_together_the_one_pressed_is_dragged() {
     assert_eq!(value_at(&h, 1.0), Some(2.0), "{:?}", curve(&h, ExpressionKind::Pitch));
     assert_eq!(value_at(&h, 1.02), Some(0.0), "the later point stayed");
 }
+
+/// [`mpe_app_with`] note A bent as in [`bent_app`] and keeping a sine over its whole two beats.
+fn kept_app() -> Harness<'static, App> {
+    let mut a = Note::new(0.0, 2.0, 60, 0.8);
+    let lfo = suhina_engine::model::Lfo {
+        wave: suhina_engine::model::LfoWave::Sine,
+        shape: 0.0,
+        period: 0.25,
+        shift: 0.0,
+        amount: 0.5,
+        base: 0.0,
+        attack: 0.0,
+        decay: 0.0,
+        seed: 1,
+    };
+    a.expression = Some(Shared::new(NoteExpression {
+        pitch: vec![ExpressionPoint::new(0.0, 0.0), ExpressionPoint::new(1.0, 2.0)],
+        lfos: vec![suhina_engine::model::NoteLfo::new(ExpressionKind::Pitch, (0.0, 2.0), lfo)],
+        ..NoteExpression::default()
+    }));
+    mpe_app_with(vec![a, Note::new(0.5, 1.0, 62, 0.8)])
+}
+
+fn kept(h: &Harness<'static, App>) -> suhina_engine::model::NoteLfo {
+    notes(h)[0].expression().unwrap().lfos[0]
+}
+
+#[test]
+fn a_picked_lfos_panel_over_it_edits_it_at_once() {
+    let mut h = kept_app();
+    assert!(h.query_by_label("LFO wave: Sine").is_none(), "no panel before the LFO is picked");
+    h.get_by_label("LFO").click();
+    h.run();
+    // The panel stands over the bar, with the LFO's own settings.
+    let bar = rect(&h, "LFO");
+    let wave = rect(&h, "LFO wave: Sine");
+    assert!(wave.bottom() < bar.top(), "the panel is over the bar: {wave:?} {bar:?}");
+    h.get_by_label("LFO wave: Sine").click();
+    h.run();
+    h.get_by_label("Square").click();
+    h.run();
+    assert_eq!(kept(&h).lfo.wave, suhina_engine::model::LfoWave::Square, "picked, sent at once");
+    // A drag of the amount's whole place sends while it moves, and is one undo step.
+    let amount = rect(&h, "LFO amount: 0.5 st").center();
+    let to = amount - vec2(0.0, 40.0);
+    h.hover_at(amount);
+    h.step();
+    button(&mut h, amount, true);
+    let mut seen = Vec::new();
+    for step in 1..=4 {
+        h.hover_at(amount + (to - amount) * (step as f32 / 4.0));
+        h.step();
+        seen.push(kept(&h).lfo.amount);
+    }
+    button(&mut h, to, false);
+    h.run();
+    let after = kept(&h).lfo.amount;
+    assert!(after > 2.0, "the amount went up by whole semitones: {after} ({seen:?})");
+    assert!(seen.iter().take(3).any(|a| *a > 0.5), "it changed while dragged, before the button was let go: {seen:?}");
+    assert_eq!(after.fract(), 0.5, "the whole place moved, the half stayed: {after}");
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+    h.run();
+    assert_eq!(kept(&h).lfo.amount, 0.5, "the drag was one undo step");
+    assert_eq!(kept(&h).lfo.wave, suhina_engine::model::LfoWave::Square);
+}
+
+#[test]
+fn the_side_panel_stays_the_settings_a_new_lfo_starts_from() {
+    let mut h = kept_app();
+    let before = h.state().piano_roll().tools.lfo_amount;
+    h.get_by_label("LFO").click();
+    h.run();
+    assert_eq!(h.state().piano_roll().tools.lfo_amount, before, "picking an LFO leaves the side panel");
+}

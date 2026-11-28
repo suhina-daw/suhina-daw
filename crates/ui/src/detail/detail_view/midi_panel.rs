@@ -9,7 +9,7 @@
 
 use super::clip_panel::{
     CLIP_PART, Change, FIELD, Field, GAP, NAME, TOGGLE, Text, bar_of, clip_part, drop_down, name_over, number_field,
-    plain_number, push_button, set_button, small_button, toggle, whole,
+    plain_number, push_button, set_button, small_button, toggle, value_places, whole,
 };
 use super::*;
 use crate::detail::midi_tools::{LfoMode, Tools, ToolsTab, Transform, tools_width};
@@ -373,7 +373,8 @@ fn setting_field(
 ) -> Option<f64> {
     let field = Field { range, per_point: 0.25, per_tick: 1.0, snap: whole, align: Align2::RIGHT_CENTER, dim: false };
     let parse = |t: &str| plain_number(t);
-    let text = Text { shown, parse: &parse, places: None };
+    // Each place of the number is dragged on its own, as the tempo's are (› Value fields).
+    let text = Text { shown, parse: &parse, places: Some(&value_places) };
     let id = Id::unique(("midi-tools-field", name));
     number_field(ui, painter, rect, id, name, value, text, field).map(|Change { value, .. }| value)
 }
@@ -837,14 +838,12 @@ fn transform_tab(
         return;
     }
     // A kept LFO picked in the piano roll: Apply updates it with the settings shown (› MPE LFO).
-    let kept = state.mpe.kept.filter(|_| chosen == Transform::MpeLfo);
     let apply_text = match chosen {
-        Transform::MpeLfo if kept.is_some() => "Update the picked LFO".to_owned(),
         Transform::MpeLfo if !lfo_where.is_empty() => format!("{} {}, {lfo_where}", chosen.verb(), tools.target()),
         _ => format!("{} {}", chosen.verb(), tools.target()),
     };
     let apply = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(body.width(), s.toggle));
-    let enabled = kept.is_some() || tools.count() > 0;
+    let enabled = tools.count() > 0;
     // A push button, `:disabled` while there are no notes to change.
     let id = Id::unique("midi-tools-apply");
     let response = push_button(ui, painter, apply, id, (&apply_text, &apply_text), enabled, theme::TEXT_SMALL)
@@ -859,18 +858,7 @@ fn transform_tab(
             Transform::RampVelocity => "note.rampVelocity",
             Transform::MpeLfo => "note.lfoExpression",
         };
-        match kept {
-            Some((note, lfo)) => {
-                let mut update = tools.address.clone();
-                update["note"] = json!({ "id": note.0 });
-                update["lfo"] = json!(lfo);
-                for key in ["wave", "shape", "period", "shift", "amount", "attack", "decay", "seed"] {
-                    update[key] = params[key].clone();
-                }
-                actions.push(Action::new("note.setLfo", update));
-            }
-            None => actions.push(Action::new(id, params)),
-        }
+        actions.push(Action::new(id, params));
     }
 }
 
