@@ -55,6 +55,37 @@ fn shift_click_takes_the_rectangle_from_the_anchor_across_tracks() {
     assert_eq!(state.selected.len(), 4, "from bar 1 to bar 9 on both tracks");
 }
 
+/// In a stack of overlapping clips, a Shift-click from a clip of the lower row to another of it
+/// takes that row only, not the clips above them; across lanes, the rows between as drawn.
+#[test]
+fn shift_click_in_a_stacks_lower_row_keeps_to_that_row() {
+    // Track 1 stacked: a long clip on its top row, three short ones under it; track 2 below.
+    let spot = |track: u32, clip: u32, lane: usize, stacked: usize, start: f64, length: f64| ClipSpot {
+        key: (TrackId(track), ClipId(clip)),
+        row: spot_row(lane, stacked),
+        start,
+        end: start + length,
+    };
+    let order = [
+        spot(1, 1, 0, 0, 0.0, 16.0),
+        spot(1, 2, 0, 1, 4.0, 2.0),
+        spot(1, 3, 0, 1, 6.0, 2.0),
+        spot(1, 4, 0, 1, 8.0, 2.0),
+        spot(2, 5, 1, 0, 4.0, 4.0),
+    ];
+    let mut state = ArrangementViewState::default();
+    state.pick_clip((TrackId(1), ClipId(2)), false, false, &order);
+    state.pick_clip((TrackId(1), ClipId(4)), true, false, &order);
+    let picked: Vec<u32> = state.selected.iter().map(|(_, c)| c.0).collect();
+    assert_eq!(picked, [2, 3, 4], "the lower row only, not the long clip above");
+    // From the lower row down to the next track: that row and the track below, still not the
+    // top row.
+    state.pick_clip((TrackId(2), ClipId(5)), true, false, &order);
+    let mut picked: Vec<u32> = state.selected.iter().map(|(_, c)| c.0).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, [2, 3, 5]);
+}
+
 #[test]
 fn zoom_reaches_ten_times_further_in_than_before_and_stops() {
     let mut width = DEFAULT_BEAT_WIDTH;

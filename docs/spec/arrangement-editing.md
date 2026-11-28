@@ -174,8 +174,9 @@ lines; only the arithmetic is shared.
 
 A click on a clip selects it alone; **Ctrl** (Cmd) adds a clip to the selection or takes it out,
 and **Shift** takes the rectangle from the clip clicked last to this one: the lanes between them,
-as the view draws them, by the time from the earlier start to the later end, every clip that
-touches it (#694). Ctrl+A selects every clip
+as the view draws them, a stacked lane's rows of overlapping clips each counted as a row of its
+own (so a rectangle between two clips of a stack's lower row takes that row, not the clips above
+them), by the time from the earlier start to the later end, every clip that touches it (#694). Ctrl+A selects every clip
 in the arrangement and the time from the first clip's start to the last clip's end over all the tracks; with a track header clicked last (the headers have the keys), it selects every track instead, the return tracks left out, in the Launcher view too, and the view does not scroll. Pressing a clip that is part of the selection keeps the selection, so a drag can
 start there; pressing one that is not selects that clip alone. A dragged clip keeps its exact start until it has moved half a grid step sideways, so one off the grid keeps its place going to another track; from there on it lands on the grid (Alt: free). Dragging a clip of the selection
 moves all of it by the same beats, at once (`clip.moveMany {clips, beats, toTrack?, tracksBy?,
@@ -332,7 +333,9 @@ Let go, it is
   later passes, its left edge back into earlier ones (to the song's start). Its repeats are
   drawn as the clip itself, in its color, one color all along; where each pass starts it has a
   small notch at its top edge and a continuous vertical line in the leading edge's shade, so the repeats read as
-  blocks even in an empty clip (#700). A MIDI clip's notes are drawn in every pass.
+  blocks even in an empty clip (#700). A MIDI clip's notes, and an audio clip's waveform, are drawn in
+  every pass, also while an edge is dragged: the passes a left edge is dragged back over show as
+  the clip will play them, their notes, waveform and pass marks, before the button is let go.
 - On a lane too low for a name bar (under 36 px), a clip shows its name in its body, the track's
   name when the clip has none, and neither notes nor a waveform: the strip is too thin for them to
   read. On a taller lane the name stays in its bar, and a MIDI clip's notes, a row per pitch the clip

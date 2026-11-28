@@ -1326,7 +1326,7 @@ fn show_lanes(
         let Some(clips_lane) = timeline.lanes.get(shown.clips) else { continue };
         clip_order.extend(clips_lane.clips.iter().map(|clip| ClipSpot {
             key: (clips_lane.track, clip.id),
-            row,
+            row: spot_row(row, clip.row),
             start: clip.start,
             end: clip.start + clip.length,
         }));

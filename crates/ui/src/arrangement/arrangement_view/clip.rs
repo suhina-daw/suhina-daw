@@ -1401,8 +1401,19 @@ pub(super) fn saturated(color: Color32) -> Color32 {
     hsva.into()
 }
 
-/// A clip as a Shift-click's rectangle finds it: its key, the row its lane is drawn in, and
-/// its span in beats.
+/// The row a clip is in for a Shift-click's rectangle: its lane's place in the view, then its own
+/// row in the lane's stack (overlapping clips each on a row of their own), so a rectangle between
+/// two clips of a stack's lower row takes that row only, and one across lanes takes the rows
+/// between them as they are drawn.
+pub(crate) fn spot_row(lane: usize, stacked: usize) -> usize {
+    lane.saturating_mul(STACK_ROWS).saturating_add(stacked.min(STACK_ROWS - 1))
+}
+
+/// More rows than a lane's stack has.
+const STACK_ROWS: usize = 1024;
+
+/// A clip as a Shift-click's rectangle finds it: its key, its row ([`spot_row`]), and its span
+/// in beats.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ClipSpot {
     pub(super) key: (TrackId, ClipId),
@@ -1753,13 +1764,23 @@ pub(super) fn paint_clip(
         content_hidden = pitch_rows_crowded(keys.len(), marks.height());
         let note_ink = content_ink;
         if !content_hidden {
+            // Cut to the clip's edges as drawn: the passes before its start (a looping clip's,
+            // there for a drag of its left edge) show only once that edge has gone back over them.
+            let right = x_of(start + span_end);
             for note in clip.notes.iter().filter(in_view) {
                 let x = x_of(start + note.start);
-                let right = x_of(start + span_end);
-                let width = (note.length as f32 * beat_width - 1.0).max(1.0).min(right - x);
+                let end = (x + (note.length as f32 * beat_width - 1.0).max(1.0)).min(right);
+                let left = x.max(rect.left());
+                if end <= left {
+                    continue;
+                }
                 let row = keys.binary_search(&note.key).unwrap_or(0) as f32;
                 let y = marks.bottom() - (row + 0.5) / rows * marks.height();
-                painter.rect_filled(Rect::from_min_size(Pos2::new(x, y - 1.0), Vec2::new(width, 2.0)), 0.0, note_ink);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(left, y - 1.0), Vec2::new(end - left, 2.0)),
+                    0.0,
+                    note_ink,
+                );
             }
         }
     }
@@ -1807,7 +1828,15 @@ pub(super) fn paint_clip(
     let span = f64::from((rect.right() - x_of(start)) / beat_width);
     let preview_seams = (span > clip.length + 1e-6)
         .then(|| crate::arrangement::timeline::loop_seams_for_span(clip.loop_range, clip.offset, span));
-    let seams = preview_seams.as_deref().unwrap_or(&clip.seams);
+    // The left edge dragged back over earlier passes: their seams too, before the start.
+    let before = f64::from((x_of(start) - rect.left()) / beat_width);
+    let earlier = if before > 1e-6 {
+        crate::arrangement::timeline::loop_seams_before(clip.loop_range, clip.offset, before)
+    } else {
+        Vec::new()
+    };
+    let seams: Vec<f64> =
+        earlier.into_iter().chain(preview_seams.as_deref().unwrap_or(&clip.seams).iter().copied()).collect();
     let pass_width = clip.loop_range.map_or(0.0, |range| (range.end - range.start) as f32 * beat_width);
     for seam in seams {
         let x = x_of(start + seam).round() + 0.5;
