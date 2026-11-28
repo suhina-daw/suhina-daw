@@ -539,7 +539,8 @@ loaded: its executable's header (Mach-O, PE or ELF, `suhina_plugins::arch`) says
 any load, and it is listed apart as `incompatible` with the processors it is built for.
 The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it is read
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
-and a file settled as `incompatible` before the 32-bit host was there is read again.
+and a file settled as `incompatible` before the 32-bit host was there is read again (and one
+read through it, once it is gone).
 The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
@@ -583,17 +584,22 @@ same protocol over the same shared memory, whose words are fixed-width (`u32` at
   ones (`%CommonProgramFiles(x86)%\CLAP`, `VST3`, `VST2` and `VSTPlugins`,
   `%ProgramFiles(x86)%\VSTPlugins` and `Steinberg\VSTPlugins`).
 - **Two copies of one plug-in.** A 64-bit and a 32-bit file of the same plug-in share their
-  ids. A project's plug-in found by id (VST2 id, VST3 class id, CLAP id) takes the copy that
-  runs natively, so installing the 32-bit host never moves a project to the 32-bit copy,
-  and a VST2 id two copies share is not taken as two plug-ins (which would leave it
-  unresolved).
+  ids. Wherever a project's plug-in is looked for (by id, by a declared replacement, by the
+  VST2 id convention, by name or newer version) and both copies would do, the copy that runs
+  natively is taken, so installing the 32-bit host never moves a project to the 32-bit copy.
+  A VST2 id is checked for two different plug-ins among the native copies only: a 32-bit
+  copy of another version never leaves the 64-bit one unresolved, and two different native
+  plug-ins with one id stay unresolved, as without the 32-bit host.
 - **Shipped and checked.** The Windows packages carry `suhina-plugin-host-32.exe` (built with
   the static C runtime, like the rest). CI checks the 32-bit host with clippy and runs
   `crates/plugin-host/tests/bridge.rs` with `SUHINA_TEST_BRIDGE_HOST` naming it: the 64-bit
   side drives the test plug-ins of every format in the 32-bit host, with audio, a note,
   parameters and a state round trip; a package build scans `test:vst2` with it.
 - **Without it.** With no `suhina-plugin-host-32.exe` beside the host, a 32-bit file is
-  listed as `incompatible`, as before; a project that uses one loads it as missing.
+  listed as `incompatible`, as before, and one read through the 32-bit host before is read
+  again and settled so. The 32-bit programs' folders are no longer standard folders then, so
+  the plug-ins found only there leave the list (a folder added by hand stays). A project that
+  uses a 32-bit plug-in loads it as missing.
 - **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
   their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
   which binds no document. States read and write the same in both hosts

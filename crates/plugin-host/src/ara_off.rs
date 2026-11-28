@@ -16,6 +16,11 @@ pub(crate) use crate::ara_state::{unwrap_state, wrap_state};
 /// Why a document cannot be bound here.
 const NO_ARA: &str = "ARA is not available in the 32-bit plug-in host";
 
+/// Whether this host binds ARA documents: not this one, so a scan here marks no plug-in as
+/// ARA, and the engine never sends a document with its `load` (which would fail): a VST3
+/// module with an ARA factory runs as an ordinary VST3 plug-in.
+pub(crate) const AVAILABLE: bool = false;
+
 /// Whether the component offers ARA: never here.
 pub(crate) fn supported(_component: &ComPtr<IComponent>) -> bool {
     false

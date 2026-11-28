@@ -248,3 +248,60 @@ fn of_a_64_bit_and_a_32_bit_copy_the_native_one_is_found() {
     assert_eq!(path(catalog.match_clap("com.example.thing", "Thing")), Some(new.join("Thing.clap")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A 32-bit copy the bridge admitted changes no match a project had: a 32-bit VST2 copy of
+/// another version leaves the 64-bit one found (not ambiguous), a 32-bit VST3 that declares it
+/// replaces the saved plug-in loses to a 64-bit one that declares the same, and two different
+/// 64-bit products sharing a VST2 id stay ambiguous.
+#[test]
+fn a_32_bit_copy_changes_no_match() {
+    if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("suhina-matching-bridge-tiers-{}", std::process::id()));
+    let (old, new) = (dir.join("a-x86"), dir.join("b-x64"));
+    for folder in [&old, &new] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (id, name) = (0x5370_4C74_u32, "Splitter");
+    let saved_vst3 = "44444444444444444444444444444401";
+    let declared = vst2_class_id(0x4465_436C, "Declared");
+    let entry = |folder: &PathBuf, file: &str, machine: u16, plugin: serde_json::Value| {
+        std::fs::write(folder.join(file), pe(machine)).unwrap();
+        json!({ "path": folder.join(file).display().to_string(), "modified": 1, "size": 1, "plugins": [plugin] })
+    };
+    let vst2 = |version: &str| json!({ "id": format!("{id:08X}"), "name": name, "vendor": "S", "version": version, "features": [], "replaces": [] });
+    // The 32-bit copies are listed first, as `Program Files (x86)` sorts before `Program Files`.
+    let entries = vec![
+        entry(&old, "Splitter.dll", 0x014C, vst2("1")),
+        entry(&new, "Splitter.dll", 0x8664, vst2("2")),
+        entry(
+            &old,
+            "Next.vst3",
+            0x014C,
+            vst3("55555555555555555555555555555501", "Next", "N", &[saved_vst3, &declared]),
+        ),
+        entry(
+            &new,
+            "Next.vst3",
+            0x8664,
+            vst3("55555555555555555555555555555502", "Next", "N", &[saved_vst3, &declared]),
+        ),
+    ];
+    let catalog = Catalog::from_json(&json!({ "version": 2, "entries": entries }).to_string());
+    let path = |m: Option<Match<'_>>| m.map(|m| (m.plugin.path.clone(), m.how));
+    assert_eq!(path(catalog.match_vst2(id, name)), Some((new.join("Splitter.dll"), How::Itself)));
+    assert_eq!(path(catalog.match_vst3(saved_vst3, "Old")), Some((new.join("Next.vst3"), How::Declared)));
+    assert_eq!(path(catalog.match_vst2(0x4465_436C, "Declared")), Some((new.join("Next.vst3"), How::Declared)));
+
+    // Two different 64-bit products with one id are ambiguous whatever 32-bit copy is there.
+    let other = json!({ "id": format!("{id:08X}"), "name": "Other", "vendor": "O", "version": "1", "features": [], "replaces": [] });
+    let entries = vec![
+        entry(&old, "Splitter.dll", 0x014C, vst2("1")),
+        entry(&new, "Splitter.dll", 0x8664, vst2("2")),
+        entry(&new, "Other.dll", 0x8664, other),
+    ];
+    let catalog = Catalog::from_json(&json!({ "version": 2, "entries": entries }).to_string());
+    assert_eq!(path(catalog.match_vst2(id, name)), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8,8 +8,8 @@
 //! reads them as a 64-bit one does). Instances in it are grouped apart from the 64-bit
 //! host's, since a group is keyed by its host ([`crate::Launch::group`]).
 //!
-//! Without the 32-bit host beside the 64-bit one, nothing changes: such a file is listed as
-//! built for another processor, as before.
+//! Without the 32-bit host beside the 64-bit one, such a file is listed as built for another
+//! processor, as before; one read through the 32-bit host earlier is read again and settled so.
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,12 @@ pub fn host_beside(host: &Path) -> PathBuf {
 /// Windows program and a plug-in with no 64-bit code but 32-bit x86 code.
 pub fn bridges(archs: &[Arch], here: Option<Arch>, windows: bool) -> bool {
     windows && here == Some(Arch::X86_64) && !archs.contains(&Arch::X86_64) && archs.contains(&Arch::X86)
+}
+
+/// Whether this program would bridge 32-bit plug-ins (64-bit Windows) but there is no 32-bit
+/// host beside `host`: files read through it before can no longer be loaded.
+pub fn missing(host: &Path) -> bool {
+    cfg!(windows) && Arch::this_program() == Some(Arch::X86_64) && !host_beside(host).is_file()
 }
 
 /// The 32-bit host beside `host`, when it is there and the plug-in `file` needs it; `None`

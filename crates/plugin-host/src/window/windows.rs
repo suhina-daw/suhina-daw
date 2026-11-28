@@ -123,7 +123,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     }
 }
 
-/// Registers the window class once; whether it is registered.
 /// A window handle the engine sent, as this process holds one. Windows keeps window handles to
 /// 32 significant bits so 32-bit and 64-bit processes can pass them to each other: a 64-bit
 /// handle may be sign-extended, and the 32-bit host (the bridge) takes its low half.
@@ -131,6 +130,7 @@ fn handle(value: u64) -> Option<usize> {
     if cfg!(target_pointer_width = "32") { usize::try_from(value as u32).ok() } else { usize::try_from(value).ok() }
 }
 
+/// Registers the window class once; whether it is registered.
 fn register() -> bool {
     static REGISTERED: OnceLock<bool> = OnceLock::new();
     *REGISTERED.get_or_init(|| {

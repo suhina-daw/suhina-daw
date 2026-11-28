@@ -491,8 +491,17 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
     if let Some(list) = module.compatibility() {
         suhina_plugins::scan::apply_compatibility_text(&mut plugins, &list);
     }
-    suhina_plugins::scan::pair_ara(&mut plugins, &module.ara_classes());
+    pair_ara(&mut plugins, &module.ara_classes());
     Ok(plugins)
+}
+
+/// Marks the classes the module's ARA factories pair with ([`suhina_plugins::scan::pair_ara`]),
+/// when this host binds ARA documents ([`crate::ara::AVAILABLE`]); the 32-bit host marks none,
+/// so the engine loads such a plug-in without a document, as an ordinary VST3 plug-in.
+fn pair_ara(plugins: &mut [PluginInfo], ara_classes: &[String]) {
+    if crate::ara::AVAILABLE {
+        suhina_plugins::scan::pair_ara(plugins, ara_classes);
+    }
 }
 
 // ---- What the host gives the plug-in -------------------------------------------------------

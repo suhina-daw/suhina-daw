@@ -233,9 +233,6 @@ jobs:
         run: |
           rustc --test third_party/cpal/src/host/asio/callback_cycle.rs -o callback-cycle-tests.exe
           ./callback-cycle-tests.exe
-      # The ASIO host (the patched cpal backend and the output's driver code) builds only with
-      # the `asio` feature, which the workspace steps above leave off: without this step a
-      # change there is first compiled by a Windows package build.
       # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins: it builds without ARA
       # (ara_off.rs), which the steps above never compile.
       - name: 32-bit plug-in host
@@ -243,6 +240,9 @@ jobs:
         run: |
           rustup target add i686-pc-windows-msvc
           cargo clippy -p suhina-plugin-host --target i686-pc-windows-msvc -- -D warnings
+      # The ASIO host (the patched cpal backend and the output's driver code) builds only with
+      # the `asio` feature, which the workspace steps above leave off: without this step a
+      # change there is first compiled by a Windows package build.
       - name: ASIO host code
         if: runner.os == 'Windows'
         env:

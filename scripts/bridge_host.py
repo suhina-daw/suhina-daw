@@ -30,6 +30,10 @@ def main() -> int:
     parser.add_argument("--release", action="store_true", help="build with the release profile")
     parser.add_argument("--to", type=pathlib.Path, help="the folder to copy it into")
     args = parser.parse_args()
+    # The last line is the host's path, read by CI as `$(… | tail -n 1)`: Python on Windows ends
+    # lines with CRLF, and a shell's command substitution strips the LF only, leaving a CR on the
+    # path.
+    sys.stdout.reconfigure(newline="\n")
 
     root = pathlib.Path(__file__).resolve().parent.parent
     profile = "release" if args.release else "debug"

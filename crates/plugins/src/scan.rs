@@ -658,7 +658,8 @@ impl Catalog {
     /// Unchanged files that failed in an earlier scan are read again too, since the reason may
     /// have passed; one that hung, at most once per [`HANG_RETRY`]. An unchanged file that holds
     /// no plug-ins is not, nor one built for another processor; a file built for another
-    /// processor is not loaded at all.
+    /// processor is not loaded at all. When the 32-bit host ([`crate::bridge`]) comes or goes,
+    /// the 32-bit files it reads (or read) are read again.
     pub fn scan(&mut self, host: &Path, folders: &[PathBuf], timeout: Duration) -> Report {
         let folders: Vec<(PathBuf, FolderFormat)> = folders.iter().map(|f| (f.clone(), FolderFormat::Any)).collect();
         self.scan_folders(host, &folders, timeout)
@@ -677,15 +678,20 @@ impl Catalog {
             keep
         });
         let mut to_read: Vec<(PathBuf, u64, u64)> = Vec::new();
+        let bridge_missing = crate::bridge::missing(host);
         for file in files {
             let Some((modified, size)) = stamp(&file) else { continue };
             let same = self.entries.iter().find(|e| e.path == file && e.modified == modified && e.size == size);
-            // A file settled as built for another processor is read again once the 32-bit
-            // host is there to load it.
-            let bridged_now = |e: &Entry| {
-                matches!(e.scanned, Scanned::Incompatible(_)) && crate::bridge::bridge_for_file(host, &e.path).is_some()
+            // The 32-bit host came or went ([`crate::bridge`]): a file settled as built for
+            // another processor is read again once it is there to load it, and one read
+            // through it is read again once it is gone (and settled as built for another
+            // processor), so no 32-bit plug-in is left for the 64-bit host to fail on.
+            let bridge_changed = |e: &Entry| match e.scanned {
+                Scanned::Incompatible(_) => crate::bridge::bridge_for_file(host, &e.path).is_some(),
+                Scanned::Plugins(_) => bridge_missing && crate::arch::incompatible(&e.path).is_some(),
+                _ => false,
             };
-            if same.is_some_and(|e| !e.retry_due(now) && !bridged_now(e)) {
+            if same.is_some_and(|e| !e.retry_due(now) && !bridge_changed(e)) {
                 report.unchanged += 1;
                 continue;
             }
@@ -866,6 +872,45 @@ fn load_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 32-bit plug-in read through the 32-bit host, unchanged since, is read again once that
+    /// host is gone and settled as built for another processor, so the 64-bit host is never
+    /// asked to load it.
+    #[test]
+    fn a_bridged_file_is_settled_as_incompatible_once_the_32_bit_host_is_gone() {
+        if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("suhina-scan-unbridged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pe = vec![0u8; 0x100];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0x014C_u16.to_le_bytes());
+        let file = dir.join("Old.dll");
+        std::fs::write(&file, &pe).unwrap();
+        let (modified, size) = stamp(&file).unwrap();
+        let mut catalog = Catalog::new();
+        let read = PluginInfo { path: file.clone(), ..plugin("4F6C6431") };
+        catalog.entries.push(Entry {
+            path: file.clone(),
+            modified,
+            size,
+            scanned: Scanned::Plugins(vec![read]),
+            tried: 1,
+        });
+        // No `suhina-plugin-host-32.exe` beside this host.
+        let host = dir.join(format!("suhina-plugin-host{}", std::env::consts::EXE_SUFFIX));
+        let report = catalog.scan(&host, std::slice::from_ref(&dir), Duration::from_secs(5));
+        assert_eq!((report.unchanged, report.read.as_slice()), (0, std::slice::from_ref(&file)));
+        assert!(matches!(catalog.entries()[0].scanned, Scanned::Incompatible(_)), "{:?}", catalog.entries());
+        assert_eq!(catalog.plugins().count(), 0);
+        // Settled: the next scan leaves it as it is.
+        assert_eq!(catalog.scan(&host, std::slice::from_ref(&dir), Duration::from_secs(5)).unchanged, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
