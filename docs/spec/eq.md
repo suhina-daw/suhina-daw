@@ -313,10 +313,10 @@ Measurements in canvas px, `[x, y, w, h]`:
   display's range (6, 12, 15 or 30 dB; 15 at first), a dB line at the range's steps, the decades
   and the lines between them, labels at 50 … 10k. The range button on its top right steps through
   the ranges, and a gain dragged or set past the range widens it. The curves:
-  - the stereo bands' summed response in the accent colour;
+  - the main curve, the stereo bands' summed response, the one strong line, in the accent colour;
   - for each placement with a band that is heard, the curve that side hears (the stereo bands and
-    its own) in the placement's colour: Left blue, Right pink, Mid yellow, Side violet; the
-    selected band's placement's curve is drawn stronger;
+    its own), thin and faint under the main curve, in the placement's colour: Left blue, Right
+    pink, Mid yellow, Side violet; the selected band's placement's curve is a little stronger;
   - the selected band's own response, filled faintly from 0 dB.
 
   Every curve is the device's own filter sections (`band_sections`, `spectral_parts`) evaluated
@@ -342,7 +342,7 @@ Measurements in canvas px, `[x, y, w, h]`:
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
   making a Static band Dynamic. Hovering or dragging a dot shows its values beside it: frequency,
   the nearest note, gain and Q (in the strip also the cents and the placement). A Dynamic or
-  Spectral band's reach, live curve and handle are drawn in the band's colour.
+  Spectral band's reach and handle are drawn in the band's colour.
 - **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
   adds it to the selection or takes it out. A drag on the background draws a box, and the bands
   whose dots it holds become the selection (with Ctrl or Shift they join it). Dragging a selected
@@ -364,9 +364,10 @@ Measurements in canvas px, `[x, y, w, h]`:
   stay. Further bands take free slots, and with none left they are not made. Shift held as the
   stroke ends adds its bands and replaces nothing. The whole stroke is one undo step, and the bands
   it made are selected. It is meant for a fast rough start, tuned afterwards.
-- **The live curve.** While sound plays through a Dynamic or Spectral band, a curve in the band's
-  colour draws its side with the bands as they are at that moment, from the device's readouts —
-  drawn all the while, so it never blinks in and out: a Dynamic band at its gain plus its change;
+- **The curve moves.** While sound plays through a Dynamic or Spectral band, the curves (the main
+  one and its placement's) draw the bands as they are at that moment, from the device's readouts,
+  in place of their set responses: one curve that moves, not a second one over it. A Dynamic band
+  at its gain plus its change;
   the first Spectral band that runs with its live cut at every frequency (the readouts after the
   bands'); another Spectral band with its deepest cut across the frequencies it weighs.
 - **The range handle.** A small arrow where a Dynamic or Spectral band's range ends (no line to

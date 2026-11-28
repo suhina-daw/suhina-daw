@@ -2074,55 +2074,40 @@ fn draw_display(
         fill_between(&curves, &a, &b, tint.gamma_multiply(0.07));
         curves.add(egui::Shape::line(b, Stroke::new(1.0, tint.gamma_multiply(0.4))));
     }
-    // A curve for each placement in use, what that side hears: the stereo bands and its own.
+    // The bands as they are now: while a Dynamic or Spectral band moves, its live gain change
+    // (the first heard Spectral band every part's cut, another its deepest part's) in place of its
+    // set response (docs/spec/eq.md › Dynamic and Spectral bands). The curves below draw these, so
+    // the EQ shows one curve that moves, not a set curve and a live one over it.
+    let mut now = responses.clone();
+    if let Some(live) = panel.live {
+        let first_spectral = panel.bands.iter().position(|b| b.heard() && b.mode == 2);
+        for (slot, band) in panel.bands.iter().enumerate() {
+            if band.heard()
+                && band.mode > 0
+                && let (Some(value), Some(cell)) = (live.get(slot), now.get_mut(slot))
+            {
+                let points = (Some(slot) == first_spectral).then_some(panel.live_parts).flatten();
+                *cell = Some(live_db(band, *value, points.as_ref().map(|p| &p[..]), &frequencies, scale, adaptive));
+            }
+        }
+    }
+    // A thin curve for each placement in use, what that side hears (the stereo bands and its own),
+    // in the placement's colour, under the main curve.
     let selected_place = panel.selected().map(|(_, band)| band.place);
     for place in 1..PLACE_NAMES.len() {
         if !panel.bands.iter().any(|band| band.heard() && band.place == place) {
             continue;
         }
-        let points = to_points(&summed(&responses, &panel.bands, |band| band.place == 0 || band.place == place));
+        let points = to_points(&summed(&now, &panel.bands, |band| band.place == 0 || band.place == place));
         let active = selected_place == Some(place);
-        let color = place_color(place, &colors).gamma_multiply(if active { 0.95 } else { 0.65 });
-        curves.add(egui::Shape::line(points, Stroke::new(if active { 1.65 } else { 1.25 }, color)));
+        let color = place_color(place, &colors).gamma_multiply(if active { 0.8 } else { 0.45 });
+        curves.add(egui::Shape::line(points, Stroke::new(if active { 1.2 } else { 1.0 }, color)));
     }
+    // The main curve: the stereo bands, in one colour.
     curves.add(egui::Shape::line(
-        to_points(&summed(&responses, &panel.bands, |band| band.place == 0)),
+        to_points(&summed(&now, &panel.bands, |band| band.place == 0)),
         Stroke::new(if big { 1.9 } else { 1.55 }, colors.accent),
     ));
-    // The live curve: each side as it is now, with every Dynamic band's gain change and every
-    // Spectral band's deepest part, while one moves (docs/spec/eq.md › Dynamic and Spectral bands).
-    if let Some(live) = panel.live {
-        let moving: Vec<bool> = panel.bands.iter().zip(live).map(|(band, _)| band.heard() && band.mode > 0).collect();
-        if moving.iter().any(|m| *m) {
-            let mut now = responses.clone();
-            // The first heard Spectral band shows every part's cut; another its deepest part's.
-            let first_spectral = panel.bands.iter().position(|b| b.heard() && b.mode == 2);
-            for (slot, band) in panel.bands.iter().enumerate() {
-                if moving.get(slot).copied().unwrap_or(false)
-                    && let (Some(value), Some(cell)) = (live.get(slot), now.get_mut(slot))
-                {
-                    let points = (Some(slot) == first_spectral).then_some(panel.live_parts).flatten();
-                    *cell = Some(live_db(band, *value, points.as_ref().map(|p| &p[..]), &frequencies, scale, adaptive));
-                }
-            }
-            for place in 0..PLACE_NAMES.len() {
-                if !panel.bands.iter().zip(&moving).any(|(b, m)| *m && b.place == place) {
-                    continue;
-                }
-                let side = |b: &Band| b.place == 0 || b.place == place;
-                let tint = panel
-                    .bands
-                    .iter()
-                    .zip(&moving)
-                    .position(|(b, m)| *m && b.place == place)
-                    .map_or(colors.accent, band_color);
-                curves.add(egui::Shape::line(
-                    to_points(&summed(&now, &panel.bands, side)),
-                    Stroke::new(1.4, tint.gamma_multiply(0.9)),
-                ));
-            }
-        }
-    }
 
     // A double click on the background makes a band there; a click clears the selection; the
     // pointer over it previews the band a double click would make.
