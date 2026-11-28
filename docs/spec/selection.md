@@ -7,7 +7,10 @@ last_verified: 2026-11-28
 covers:
   - crates/session/src/selection.rs
   - crates/session/src/commands/selection.rs
+  - crates/session/src/commands/device.rs
+  - crates/session/src/devices.rs
   - crates/session/src/commands.rs
+  - crates/device-registry/src/lib.rs
   - crates/ui/src/app.rs
   - crates/ui/src/app/actions.rs
 ---
@@ -76,12 +79,35 @@ agent attached to the app may run them (the selection is project state, not sett
   `choice`) — the registry held them, and the `.sd` devices' branch of the reading already
   emitted its own `control` — so a controller's knob can take the continuous dials and leave the
   switches to the panel, scale onto the unit and draw the position. A built-in also carries
-  `dials`: the parameter ids its knobs can turn, in the order its compact panel reads them —
-  left to right and top to bottom, then the dials the generated list places under the canvas in
-  parameter order — so a controller's knobs follow the device's layout, not its parameter
-  order. A plug-in's parameters are its stored values, and `device.pluginParams` is the way to
-  its full list.
+  `dials`: the parameter ids its knobs can turn — the page the panel shows, its dials left to
+  right and top to bottom, then the dials that stay on every page in the panel's section order,
+  then the other pages' dials in the panel's order, then every continuous or whole-number
+  parameter the panel does not place except its own page and operator, in parameter order — so a
+  controller's knobs follow the device's layout, not its parameter order, and Bank pages through
+  them. Every continuous parameter is reachable, including a panel that mixes native dials with
+  number fields or envelopes. A dial also carries `normalized`:
+  the position its panel's dial shows, 0 to 1, beside `value`. A plug-in's parameters are its
+  stored values, and `device.pluginParams` is the way to its full list.
 - With nothing selected, both are nothing and the parameters are empty.
+
+### A controller's dials
+
+A controller's knob takes a dial from `dials` and sends `device.setParam` with `normalized`
+(0 to 1) — the position its panel's dial shows — instead of `value`. The parameter's own scale
+(linear, logarithmic or a gain law) turns it into the unit, and the reading carries the same
+`normalized` for the ring, so a logarithmic time or frequency moves smoothly instead of jumping
+between the ends of a linear value range. A controller writes a dial's ring only when the dial
+changes or the value comes from elsewhere: an absolute encoder's ring write resets its own value,
+and writing it during a turn makes the next report jump. A controller maps the page the panel
+shows, and a page or operator change in the window moves its dials with it because the reading
+carries the page.
+
+The FM Synth is the first such panel: its page 0, operator 1 envelope dials (attack, decay,
+sustain, release, initial, peak, by vel and by key) come first, then the always-visible LFO rate
+and amount, filter frequency and resonance, Spread, Volume and Random amount dials; banks page
+through the rest. The LFO's Rate dial computes its hertz from the stored position, and a
+controller's ring uses the same normalized position either way
+([FM Synth](fm-synth.md#panel), #1718).
 
 ## The window follows
 
@@ -103,7 +129,8 @@ agent attached to the app may run them (the selection is project state, not sett
 - The commands and the reading: select, step, read back; the selected track's first device;
   the already-selected track changing nothing; the ends, the empty chain and no selected track
   doing nothing and not erroring; a named bad device or track refused with its reason; the
-  built-in parameters carrying `name`, `min`, `max` and `unit`.
+  built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
+  dials in panel order and a page change moving them.
 - A removal clearing the selection before a later read, and undo not restoring it. Stepping
   through a folder into its child and back; Main staying selected.
 - The window: a command-set selection showing (the highlight and the chain), a click changing

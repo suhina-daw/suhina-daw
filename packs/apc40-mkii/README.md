@@ -44,15 +44,20 @@ each), the master fader (`mixer.setMainVolume`) and the pan encoders (`track.set
 gesture each) with their rings.
 
 The device control section follows the selection the window, commands and agents share
-(`project.selection`, #1679): the eight knobs turn the selected device's dials — its continuous
-parameters, in the order its panel reads them: left to right, top to bottom — in banks of eight
-(`device.setParam`, one gesture each), Device left/right step
-along the chain (`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or
-previous eight dials, and Device On/Off switches the device (`device.setEnabled`). Switches and
-choices stay on the device's panel. Each knob's ring shows its dial's position, the bank arrows
-light where there is another page, the device arrows while a device is selected, and the track
-select buttons light for the selected track. Quitting Suhina turns every LED off before the MIDI
-output closes, so the controller is dark when the app is gone.
+(`project.selection`, #1679): the eight knobs turn the selected device's dials — the page its
+panel shows, left to right and top to bottom, then the dials that stay on every page, then the
+other pages', then the continuous parameters the panel leaves unplaced — in banks of eight
+(`device.setParam`, one gesture each), Device left/right step along the chain
+(`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or previous eight
+dials, and Device On/Off switches the device (`device.setEnabled`). A knob sends its dial's
+normalized position, so a logarithmic time or frequency moves with the panel's dial, and a page
+or operator change in the window moves the bank with it. While a knob turns, the script leaves
+its ring to the knob: a host ring write resets the encoder's own value, and the next report would
+jump. The ring goes to the dial's position when the bank or device changes, or when a value comes
+from elsewhere. Switches and choices stay on the device's panel. The bank arrows light where
+there is another page, the device arrows while a device is selected, and the track select buttons
+light for the selected track. Quitting Suhina turns every LED off before the MIDI output closes,
+so the controller is dark when the app is gone.
 
 Not yet: the sends, user mode, crossfader, Device Lock, the Clip/Dev and Detail View buttons,
 the tempo encoder, nudge, tap tempo, session record and shift; blinking queued pads; and the

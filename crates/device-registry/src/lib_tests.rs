@@ -326,23 +326,35 @@ fn every_layout_loads_and_names_only_its_devices_parameters() {
 #[test]
 fn a_devices_layout_is_parsed_once_for_its_dials() {
     let cache = LayoutCache::new();
-    let first = dials_in(&cache, "fm-synth");
-    let second = dials_in(&cache, "fm-synth");
+    let first = dials_in(&cache, "fm-synth", &[]);
+    let second = dials_in(&cache, "fm-synth", &[]);
     assert_eq!(first, second, "the same dials on every read");
     assert_eq!(cache.parses(), 1, "the layout was parsed more than once");
-    assert_eq!(cache.computes(), 1, "the dial order was computed more than once");
+    assert_eq!(cache.computes(), 1, "the dial plan was worked out more than once");
 }
 
-/// A row's threshold is its first control's height, not a fixed number: two tall dials a short
-/// distance apart share a row, where a fixed 24 px threshold would split them.
+/// A panel that mixes native dials with number fields and envelopes gives a controller both:
+/// the Sampler's envelope times follow its cutoff and resonance instead of being out of reach
+/// (#1719 review).
 #[test]
-fn dial_rows_group_by_the_first_controls_height() {
-    let mut tall = [(0.0, 40.0, 50.0, "right"), (30.0, 40.0, 10.0, "left")];
-    assert_eq!(in_reading_order(&mut tall), vec!["left", "right"]);
-    // Short controls do not take one another in from 20 px away the way a fixed 24 px row did:
-    // reading by rows puts `a` first, where one fixed row would sort `b` before it by x.
-    let mut short = [(0.0, 10.0, 100.0, "a"), (20.0, 10.0, 0.0, "b")];
-    assert_eq!(in_reading_order(&mut short), vec!["a", "b"]);
+fn a_partly_native_panel_keeps_its_unplaced_continuous_parameters() {
+    let sampler = dials("sampler");
+    let at =
+        |id: &str| sampler.iter().position(|dial| dial == id).unwrap_or_else(|| panic!("the dial {id}: {sampler:?}"));
+    assert!(at("cutoff") < at("attack"), "the native dials come first: {sampler:?}");
+    assert!(sampler.iter().any(|id| id == "filter_attack"), "{sampler:?}");
+    assert!(!sampler.iter().any(|id| id == "mode"), "a choice is not a dial: {sampler:?}");
+}
+
+/// A dial whose visibility reads the page or the selected operator is the page's own, even when
+/// it is shown on both pages the old fixed probes happened to test (#1719 review).
+#[test]
+fn a_dial_that_reads_the_panel_state_is_the_pages_own() {
+    assert!(reads_panel_state(&UiValue::parameter("panel.page", false)));
+    assert!(reads_panel_state(&UiValue::parameter("panel.op", false)));
+    assert!(!reads_panel_state(&UiValue::parameter("op1.envMode", false)));
+    assert!(reads_panel_state(&(UiValue::parameter("panel.page", false) + 1f32.into())));
+    assert!(reads_panel_state(&(UiValue::from(2.) * UiValue::parameter("panel.op", false))));
 }
 
 #[test]
@@ -615,4 +627,85 @@ fn the_panel_dials_follow_their_control_positions() {
         ["gain", "balance", "width", "midSide", "bassMonoFrequency"],
         "the generated list's continuous parameters, in order"
     );
+    // A compact panel with no native dial yet keeps its continuous parameters, in order.
+    let band = dials("multiband");
+    assert!(band.contains(&"lowCrossover".to_string()), "{band:?}");
+    assert!(!band.iter().any(|id| id == "peak"), "a toggle is not a dial: {band:?}");
+}
+
+/// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
+/// model gives the eight envelope dials first, then the always-visible dials; the Rates model
+/// gives its four rates and four levels first. The operator table's fields are not dials.
+#[test]
+fn the_fm_synths_envelope_dials_follow_the_chosen_model() {
+    let time = dials_with("fm-synth", &[("op1.envMode".to_string(), 1.0)]);
+    assert_eq!(
+        &time[..8],
+        [
+            "op1.env.attack",
+            "op1.env.decay",
+            "op1.env.sustain",
+            "op1.env.release",
+            "op1.env.initial",
+            "op1.env.peak",
+            "op1.env.timeByVel",
+            "op1.env.timeByKey",
+        ],
+        "{time:?}"
+    );
+    assert_eq!(
+        &time[8..15],
+        ["lfo2Rate", "lfo2Amount", "filterFreq", "filterRes", "spread", "volume", "random.amount"],
+        "the always-visible dials follow the page's: {time:?}"
+    );
+    assert!(!time.iter().any(|id| id == "panel.op"), "the page's operator is not a dial: {time:?}");
+    assert!(time.iter().any(|id| id == "op1.coarse"), "a number field the panel leaves unplaced follows: {time:?}");
+    assert!(time.len() > 15, "Bank pages on through the rest: {time:?}");
+    assert!(time.iter().any(|id| id == "op1.rate1"), "the page's other model follows: {time:?}");
+
+    let rates = dials_with("fm-synth", &[("op1.envMode".to_string(), 0.0)]);
+    assert_eq!(
+        &rates[..8],
+        ["op1.rate1", "op1.rate2", "op1.rate3", "op1.rate4", "op1.level1", "op1.level2", "op1.level3", "op1.level4"],
+        "{rates:?}"
+    );
+}
+
+/// Every dial on the FM Synth's panel is the SDK's native widget, with no hand-drawn dial: the
+/// envelope's first eight dials draw from the theme and carry no drawing of their own (#1718).
+#[test]
+fn the_fm_synths_dials_are_native_widgets() {
+    let panel = panel("fm-synth").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    for id in [
+        "op1.env.attack_time",
+        "op1.env.decay_time",
+        "op1.env.sustain_time",
+        "op1.env.release_time",
+        "op1.env.initial_time",
+        "op1.env.peak_time",
+        "op1.env.timeByVel_time",
+        "op1.env.timeByKey_time",
+        "lfo2Rate_main_low",
+        "lfo2Rate_main_high",
+        "lfo2Amount_main",
+        "filterFreq_main",
+        "filterRes_main",
+        "spread",
+        "volume",
+        "random.amount",
+    ] {
+        let control = canvas.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("the dial {id}"));
+        assert!(matches!(control.widget, Some(Widget::Dial { .. })), "{id}: {:?}", control.widget);
+        assert!(control.drawing.is_empty(), "{id} draws no dial by hand");
+    }
+}
+
+/// The Random page's own Amount dial is also one that stays on every page: the controller's list
+/// carries it once, in the page's place, not twice (#1718).
+#[test]
+fn the_fm_synths_random_amount_is_a_dial_once() {
+    let page = dials_with("fm-synth", &[("panel.page".to_string(), 8.0)]);
+    assert_eq!(&page[..2], ["random.amount", "random.seed"], "{page:?}");
+    assert_eq!(page.iter().filter(|id| *id == "random.amount").count(), 1, "{page:?}");
 }
