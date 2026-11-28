@@ -1600,7 +1600,9 @@ the last, the one under the pointer and the selected ones.
   the drag to the axis it first moved along, and a vertical drag with Shift moves a tenth as far,
   for fine values. A point taken up or down off a flat stretch (the point before it has its value)
   gets a hold point a grid step before it at the value it had, so the bend is local and a grid step
-  long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out.
+  long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out. Of
+  points close together a press takes the one nearest it, and a point on the grid's left edge
+  is the point's, not the keys'.
 - **A drag on a line** curves the segment, as an automation segment's does: up bulges it toward
   higher values, down toward lower ones. **Alt and a double-click on a line** makes it straight
   again. A flat segment does not curve.

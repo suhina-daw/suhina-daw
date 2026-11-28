@@ -25,7 +25,10 @@ pub(super) fn key_column(
     if keys.height() <= 1.0 {
         return;
     }
-    let response = ui.interact(*keys, Id::unique("piano-roll-keys"), Sense::click_and_drag());
+    // Short of the grid's left edge: a curve point on that edge is the point's, not the keys'
+    // (the keys are made after the MPE handles, and egui gives a tie to the later widget).
+    let pressed_rect = keys.with_max_x(keys.right() - 0.5);
+    let response = ui.interact(pressed_rect, Id::unique("piano-roll-keys"), Sense::click_and_drag());
     // The key under the pointer along the keys and the grid: the strip names it and the keys light
     // it. Over the strip itself the pointer is zooming, not reading a row.
     let rows = keys.union(layout.grid);

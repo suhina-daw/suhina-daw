@@ -1242,7 +1242,8 @@ fn handle_note(
     let active_point = state.expression_drag.as_ref().filter(|d| d.of(id, kind)).map(|d| d.index);
     let selection = &state.mpe.selection;
     let chosen = |p: usize| selection.note == id && selection.kind == Some(kind) && selection.points.contains(&p);
-    for (point, pos) in sparse(at, hover, |p| chosen(p) || active_point == Some(p)) {
+    let shown = sparse(at, hover, |p| chosen(p) || active_point == Some(p));
+    for (point, pos) in shown.iter().copied() {
         let dragged = state
             .expression_drag
             .as_ref()
@@ -1250,7 +1251,7 @@ fn handle_note(
         if !area.contains(pos) && !dragged {
             continue;
         }
-        let rect = Rect::from_center_size(pos, Vec2::splat(HANDLE * 2.0));
+        let rect = point_rect(pos, &shown).intersect(area);
         let response =
             cx.ui.interact(rect, Id::unique(("piano-mpe-point", kind.name(), id, point)), Sense::click_and_drag());
         if response.hovered() || response.dragged() {
@@ -1262,6 +1263,18 @@ fn handle_note(
         }
     }
     false
+}
+
+/// Where a point handle at `pos` is pressed: a square [`HANDLE`] each way, but no further than
+/// halfway to the nearest other handle in `shown`, so handles close together never overlap and a
+/// press goes to the one nearest it, not to whichever was made last.
+pub(super) fn point_rect(pos: Pos2, shown: &[(usize, Pos2)]) -> Rect {
+    let nearest = shown
+        .iter()
+        .map(|(_, other)| (other.x - pos.x).abs().max((other.y - pos.y).abs()))
+        .filter(|d| *d > 0.0)
+        .fold(f32::INFINITY, f32::min);
+    Rect::from_center_size(pos, Vec2::splat((HANDLE * 2.0).min(nearest)))
 }
 
 /// The shortest stretch a kept LFO is dragged to, in beats.

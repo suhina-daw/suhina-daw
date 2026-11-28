@@ -263,3 +263,55 @@ fn a_kept_lfos_end_is_dragged_and_its_bar_picks_it() {
     assert_eq!(kept[0].from, 0.0);
     assert_eq!(h.state().piano_roll().mpe_kept(), Some(0), "the drag picked it");
 }
+
+/// [`mpe_app_with`] note A (key 60, 2 beats from the clip's start, at the grid's left edge) flat
+/// with pitch points at `offsets`, and note B as in [`bent_app`].
+fn flat_app(offsets: &[f64]) -> Harness<'static, App> {
+    let mut a = Note::new(0.0, 2.0, 60, 0.8);
+    a.expression = Some(Shared::new(NoteExpression {
+        pitch: offsets.iter().map(|o| ExpressionPoint::new(*o, 0.0)).collect(),
+        ..NoteExpression::default()
+    }));
+    mpe_app_with(vec![a, Note::new(0.5, 1.0, 62, 0.8)])
+}
+
+/// Drags note A's pitch point at `beat` (on A's row) two rows up.
+fn bend_up(h: &mut Harness<'static, App>, beat: f32) {
+    let row = row_b(h).height();
+    let y = rect(h, &format!("Note {} at beat 0", key_name(60))).center().y;
+    let x = beat_x(h, beat);
+    drag(h, pos2(x, y), pos2(x, y - 2.0 * row));
+}
+
+fn value_at(h: &Harness<'static, App>, offset: f64) -> Option<f64> {
+    curve(h, ExpressionKind::Pitch).iter().find(|p| (p.offset - offset).abs() < 1e-6).map(|p| p.value)
+}
+
+#[test]
+fn a_point_taken_off_a_flat_curve_bends_from_a_grid_step_before_it() {
+    let mut h = flat_app(&[0.0, 1.5]);
+    bend_up(&mut h, 1.5);
+    assert_eq!(value_at(&h, 1.5), Some(2.0), "{:?}", curve(&h, ExpressionKind::Pitch));
+    assert_eq!(value_at(&h, 1.0), Some(0.0), "a hold point a grid step before it");
+    // And the hold point bends in turn.
+    bend_up(&mut h, 1.0);
+    assert_eq!(value_at(&h, 1.0), Some(2.0), "{:?}", curve(&h, ExpressionKind::Pitch));
+}
+
+#[test]
+fn a_point_on_the_grids_left_edge_is_dragged() {
+    // Note A starts at the clip's start, which is the grid's left edge: its first point's
+    // handle is half over the keys.
+    let mut h = flat_app(&[0.0, 1.0]);
+    bend_up(&mut h, 0.0);
+    assert_eq!(value_at(&h, 0.0), Some(2.0), "{:?}", curve(&h, ExpressionKind::Pitch));
+}
+
+#[test]
+fn of_two_points_close_together_the_one_pressed_is_dragged() {
+    // The points at beats 1 and 1.02 are a few points apart: their handles would overlap.
+    let mut h = flat_app(&[0.0, 1.0, 1.02]);
+    bend_up(&mut h, 1.0);
+    assert_eq!(value_at(&h, 1.0), Some(2.0), "{:?}", curve(&h, ExpressionKind::Pitch));
+    assert_eq!(value_at(&h, 1.02), Some(0.0), "the later point stayed");
+}
