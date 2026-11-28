@@ -3070,44 +3070,124 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             }
         }
     }
-    // The hovered or dragged band's values beside its dot.
-    if let Some((slot, at)) = hovered
-        && let Some(band) = panel.bands.get(slot).copied()
-    {
-        let color = band_color(slot);
-        let gain = if band.gain_editable() { format!("{}  ", gain_text(band.gain)) } else { String::new() };
-        let text = if big {
-            format!(
-                "{}  {}\n{}Q {:.2} · {}",
-                frequency_text(band.frequency),
-                note_text(band.frequency),
-                gain,
-                band.q,
-                PLACE_NAMES[band.place]
-            )
-        } else {
-            let note = note_text(band.frequency);
-            format!(
-                "{} ({})  {}Q {:.2}",
-                frequency_text(band.frequency),
-                note.split(' ').next().unwrap_or_default(),
-                gain,
-                band.q
-            )
-        };
-        let galley = painter.layout(text, theme::mono_font(8.5), colors.text_primary, f32::INFINITY);
-        let size = galley.size() + Vec2::new(10.0, 4.0);
-        let mut min = Pos2::new(at.x - size.x / 2.0, at.y - radius - size.y - 5.0);
-        if min.y < display.top() + 4.0 {
-            min.y = at.y + radius + 5.0;
+    // The hovered or dragged band's card beside its dot. It stays while the pointer is on it (or
+    // on the way to it) or one of its menus is open, so its buttons can be reached.
+    let card_id = panel.address.ids.with("eq-card");
+    let scale = value(panel.parameters, "scale");
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let card_for = |slot: usize| {
+        panel
+            .bands
+            .get(slot)
+            .filter(|band| band.in_use)
+            .map(|band| card_rect(dot_position(band, scale, display, plot, range), radius, display))
+    };
+    let kept = ui.ctx().data(|d| d.get_temp::<usize>(card_id)).filter(|&slot| {
+        card_for(slot).is_some_and(|card| {
+            egui::Popup::is_any_open(ui.ctx()) || pointer.is_some_and(|p| card.expand(8.0).contains(p))
+        })
+    });
+    let shown = hovered.map(|(slot, _)| slot).or(kept);
+    match shown.and_then(|slot| card_for(slot).map(|card| (slot, card))) {
+        Some((slot, card)) => {
+            ui.ctx().data_mut(|d| d.insert_temp(card_id, slot));
+            band_card(ui, panel, slot, card, big);
         }
-        min.x = min.x.clamp(display.left() + 4.0, (display.right() - size.x - 4.0).max(display.left() + 4.0));
-        let pill = Rect::from_min_size(min.round(), size);
-        painter.rect_filled(pill, 3.0, colors.panel_background.gamma_multiply(0.94));
-        painter.rect_stroke(pill, 3.0, Stroke::new(1.0, color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
-        painter.galley(pill.min + Vec2::new(5.0, 2.0), galley, colors.text_primary);
+        None => ui.ctx().data_mut(|d| d.remove::<usize>(card_id)),
     }
-    hovered.is_some()
+    hovered.is_some() || shown.is_some()
+}
+
+/// The size of a band's card.
+const CARD: Vec2 = Vec2::new(124.0, 64.0);
+
+/// Where the card of a band whose dot is at `at` goes: over the dot, under it where there is no
+/// room above, kept inside the display.
+fn card_rect(at: Pos2, radius: f32, display: Rect) -> Rect {
+    let mut min = Pos2::new(at.x - CARD.x / 2.0, at.y - radius - CARD.y - 6.0);
+    if min.y < display.top() + 2.0 {
+        min.y = at.y + radius + 6.0;
+    }
+    min.x = min.x.clamp(display.left() + 4.0, (display.right() - CARD.x - 4.0).max(display.left() + 4.0));
+    Rect::from_min_size(min.round(), CARD)
+}
+
+/// A band's card (docs/spec/eq.md › The panel › Dots): its on/off switch in the band's colour, its
+/// frequency, the nearest note and cents, its gain (or its type), its shape button (the shape menu)
+/// and Q with its placement, a listen button that plays the band alone while it is held, and
+/// delete.
+fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, big: bool) {
+    let Some(band) = panel.bands.get(slot).copied() else { return };
+    let colors = super::device_canvas::colors();
+    let color = band_color(slot);
+    let ids = panel.address.ids.with(("eq-card", slot));
+    // The card takes the pointer over it, so a press on it never starts a box on the display.
+    let _ = ui.interact(card, ids.with("body"), Sense::click_and_drag());
+    let painter = ui.painter_at(card.expand(1.0));
+    painter.rect_filled(card, 4.0, colors.panel_background.gamma_multiply(0.96));
+    painter.rect_stroke(card, 4.0, Stroke::new(1.0, color.gamma_multiply(0.75)), egui::StrokeKind::Inside);
+    let button = |x: f32, y: f32| Rect::from_min_size(card.min + Vec2::new(x, y), Vec2::splat(16.0));
+    let number = slot + 1;
+    let power = small_button(
+        ui,
+        button(4.0, 4.0),
+        ids.with("on"),
+        &format!("Band {number} on or off"),
+        band.on.then_some(color),
+        |p, r, c| icon(p, r, Icon::Power, c),
+    );
+    if power.clicked() && once(ui, ids.with("once-on")) {
+        panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
+    }
+    if panel.can_listen {
+        let listen = small_button(
+            ui,
+            button(CARD.x - 40.0, 4.0),
+            ids.with("listen"),
+            &format!("Hold to hear band {number} alone"),
+            (panel.listen == Some(slot)).then_some(colors.accent),
+            |p, r, c| icon(p, r, Icon::Phones, c),
+        );
+        if listen.is_pointer_button_down_on() {
+            panel.listen = Some(slot);
+        }
+    }
+    let delete = small_button(
+        ui,
+        button(CARD.x - 20.0, 4.0),
+        ids.with("delete"),
+        &format!("Delete band {number}"),
+        None,
+        |p, r, c| icon(p, r, Icon::Delete, c),
+    );
+    if delete.clicked() && once(ui, ids.with("once-delete")) {
+        panel.delete(slot);
+        return;
+    }
+    let shape = small_button(
+        ui,
+        button(4.0, CARD.y - 20.0),
+        ids.with("shape"),
+        &format!("Band {number} shape: {}", TYPE_NAMES.get(band.kind).copied().unwrap_or_default()),
+        None,
+        |p, r, c| glyph(p, r.shrink(2.0), band.kind, c),
+    );
+    shape_menu(panel, &shape, slot, band);
+    let font = theme::mono_font(if big { 9.5 } else { 9.0 });
+    let line = |row: f32, text: String, ink: Color32| {
+        let at = Pos2::new(card.left() + 26.0, card.top() + 11.0 + row * 14.0);
+        painter.text(at, Align2::LEFT_CENTER, text, font.clone(), ink);
+    };
+    line(0.0, frequency_text(band.frequency), colors.text_primary);
+    line(1.0, note_text(band.frequency), colors.text_secondary);
+    let gain = if band.gain_editable() {
+        gain_text(band.gain)
+    } else {
+        TYPE_NAMES.get(band.kind).copied().unwrap_or_default().to_string()
+    };
+    line(2.0, gain, colors.text_primary);
+    let place = PLACE_NAMES.get(band.place).copied().unwrap_or_default();
+    line(3.0, format!("Q {:.2}  {place}", band.q), colors.text_primary);
 }
 
 /// The output meter: the peak of the device's output from the analyser's ring, green to red at

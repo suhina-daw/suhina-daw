@@ -340,8 +340,12 @@ Measurements in canvas px, `[x, y, w, h]`:
   dragging a band that is off turns it on. A click or a drag start selects the band; a
   double-click switches it on or off; the wheel over it sets its Q (12 % a step, 3 % with Shift);
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
-  making a Static band Dynamic. Hovering or dragging a dot shows its values beside it: frequency,
-  the nearest note, gain and Q (in the strip also the cents and the placement). A Dynamic or
+  making a Static band Dynamic. Hovering or dragging a dot shows the band's card over it (under it
+  where there is no room), 124 × 64: an on/off switch lit in the band's colour, the frequency, the
+  nearest note and cents, the gain (the type's name for a type without gain), a shape button that
+  opens the shape menu, Q and the placement, a listen button that plays the band alone while it is
+  held, and delete. The card stays while the pointer is on it or a menu it opened is open, so its
+  buttons can be reached; it covers the dots under it until the pointer leaves. A Dynamic or
   Spectral band's reach and handle are drawn in the band's colour.
 - **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
   adds it to the selection or takes it out. A drag on the background draws a box, and the bands

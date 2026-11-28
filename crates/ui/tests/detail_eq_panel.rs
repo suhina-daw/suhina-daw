@@ -474,6 +474,23 @@ fn render_the_panel() {
 }
 
 #[test]
+fn a_dots_card_switches_its_band_and_deletes_it() {
+    let mut harness = window();
+    let was = parameter(&harness, "a3On");
+    harness.get_by_label_contains("Band 3: ").hover();
+    harness.run();
+    assert!(harness.query_by_label_contains("Band 3 shape: ").is_some(), "the card shows the band's shape");
+    // The pointer moves from the dot onto the card, and the card stays to be clicked.
+    harness.get_by_label("Band 3 on or off").click();
+    harness.run();
+    assert_ne!(parameter(&harness, "a3On") >= 0.5, was >= 0.5, "the card's switch turns the band on or off");
+    harness.get_by_label("Delete band 3").click();
+    harness.run();
+    assert!(parameter(&harness, "a3InUse") < 0.5, "the card's delete frees the band's slot");
+    assert!(parameter(&harness, "a4InUse") >= 0.5, "the others stay");
+}
+
+#[test]
 fn a_click_where_two_dots_meet_picks_the_band_that_is_on() {
     // A new EQ's band 4 (on) and band 7 (off) both sit at 5 kHz and 0 dB.
     let mut harness = window();
