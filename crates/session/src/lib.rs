@@ -81,6 +81,7 @@ mod relink;
 mod scales;
 mod selection;
 mod sends;
+pub mod shipped_scripts;
 mod soundmap;
 mod swing;
 mod take_carry;
