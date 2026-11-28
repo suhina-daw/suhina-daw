@@ -2298,7 +2298,7 @@
       ],
       "sourceFingerprint": "084522999fd344fe454bf037e440bffef7687a10458b17a3e3640282e6c9e941",
       "helpStatus": "reviewed",
-      "description": "With Pitch bends drawn as set to Bent notes, a note whose pitch bends is drawn as a band along its curve. This sets how much of a row's height the band takes.\n\nA thinner band leaves the rows around it, and the notes in them, easier to see while a note bends across them; a full one reads most like a note. The band is pressed as the note at any thickness: a thin one is still easy to grab.",
+      "description": "With Pitch bends drawn as set to Bent notes, a note whose pitch bends is drawn as a band along its curve. This sets how much of a row's height the band takes, up to a set width, so on rows zoomed very tall it stays a line you can read rather than a block.\n\nA thinner band leaves the rows around it, and the notes in them, easier to see while a note bends across them; a full one reads most like a note. The band is pressed as the note at any thickness: a thin one is still easy to grab.",
       "options": [
         {
           "name": "Thin",

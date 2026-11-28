@@ -1574,7 +1574,9 @@ row the band takes: Thin (30 %), Medium (50 %, the default) or Full row. The rig
 choice while MPE is on (**Draw bends as lines** / **Draw bends as bent notes**). The curve is the
 same either way: the two are two ways of working on it.
 
-- **Drawn:** the note is a band along its pitch curve, its thickness's share of a row, in the
+- **Drawn:** the note is a band along its pitch curve, its thickness's share of a row but
+  no more than 14 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
+  readable on rows zoomed tall, in the
   note's own fill (selected, muted and faded as a note is), with its name at its start. The
   row it starts in stays faint behind it, so the pitch the bend starts from is seen. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.

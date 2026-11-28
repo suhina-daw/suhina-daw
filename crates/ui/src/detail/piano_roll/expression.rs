@@ -861,10 +861,16 @@ fn near_line(layout: &Layout, note: &Note, kind: ExpressionKind, line: &[Pos2], 
         || line.windows(2).any(|w| distance_to_segment(p, w[0], w[1]) <= HANDLE * 1.5)
 }
 
+/// The widest a Medium bent note's band is drawn, in points: zoomed in on tall rows, a band its
+/// share of the row would hide its bend and its LFO's wave under a block of colour.
+const MAX_BAND: f32 = 14.0;
+
 /// How wide a bent note's band is drawn: its share of the row (Settings › Clip editor › MPE ›
-/// Bent note thickness), at most the row less the gap between rows.
+/// Bent note thickness), at most the row less the gap between rows, and at most [`MAX_BAND`]
+/// scaled by that share against Medium's, so the thicknesses keep their order on tall rows.
 pub(super) fn band_width(layout: &Layout) -> f32 {
-    ((layout.key_height - 2.0) * layout.bent_width.clamp(0.1, 1.0)).max(2.0)
+    let share = layout.bent_width.clamp(0.1, 1.0);
+    ((layout.key_height - 2.0) * share).min(MAX_BAND * share / 0.5).max(2.0)
 }
 
 /// The middle line of `note`'s band while pitch bends are drawn as bent notes and its curve is

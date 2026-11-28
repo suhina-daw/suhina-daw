@@ -226,3 +226,19 @@ fn no_hold_point_after_a_slope_without_a_change_or_without_room() {
     let moved = moved_points(&close, &BTreeSet::new(), 1, delta, 1.0, ExpressionKind::Pitch, true);
     assert!(with_hold(&close, 1, &moved, (delta, 1.0, 0.25)).is_none());
 }
+
+#[test]
+fn a_bent_notes_band_stays_thin_on_tall_rows() {
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![Note::new(0.0, 1.0, 60, 0.8)]);
+    let mut layout = layout(&clip, &PianoRollState::default());
+    layout.bent = true;
+    layout.bent_width = 0.5;
+    layout.key_height = 18.0;
+    assert_eq!(band_width(&layout), 8.0, "on ordinary rows, its share of the row");
+    layout.key_height = 120.0;
+    assert_eq!(band_width(&layout), MAX_BAND, "zoomed in, no wider than the cap");
+    layout.bent_width = 1.0;
+    assert_eq!(band_width(&layout), MAX_BAND * 2.0, "Full row stays wider than Medium");
+    layout.bent_width = 0.3;
+    assert!((band_width(&layout) - MAX_BAND * 0.6).abs() < 1e-4, "Thin stays thinner");
+}
