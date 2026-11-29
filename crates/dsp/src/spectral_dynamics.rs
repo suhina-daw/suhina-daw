@@ -12,6 +12,10 @@
 //! is spread over the bins next to it and follows the band's attack and release, faster in the
 //! highs than in the lows.
 //!
+//! The bands' analysis of a transform is spread over the hop that follows it, one band at a time,
+//! so no audio buffer carries every band's work at once; a band's cut is applied from the next
+//! transform on, a hop (about 5 ms at 2048 frames) after what it answers.
+//!
 //! The cuts are made one of three ways ([`Way`]): **Linear Phase** applies each bin's gain in the
 //! transform and overlap-adds the result, so the output is the input delayed by the frame where
 //! nothing moves; **Look-ahead** and **Low Latency** fit up to [`BELLS`] bells to each band's cut
@@ -220,9 +224,19 @@ impl Default for Settings {
 struct Band {
     settings: Settings,
     gains: Vec<f32>,
+    /// The gains as factors, worked out with them in the band's analysis, so the transform's own
+    /// buffer only multiplies.
+    factors: Vec<f32>,
     average: f64,
     sustain: f64,
     bells: [Bell; BELLS],
+    /// How many times its bells were fitted: the device sets its filters again when it moves.
+    fitted: u32,
+    /// Each bin's attack and release step for one hop, worked out for the times at 1 kHz they
+    /// hold (`times`) and again only when those change.
+    attack: Vec<f32>,
+    release: Vec<f32>,
+    times: (f64, f64),
 }
 
 /// The block: up to [`BANDS`] spectral bands over one stereo signal.
@@ -254,6 +268,19 @@ pub struct SpectralDynamics {
     delta_now: [f64; 2],
     /// The overlap-added output of each side, read a frame later (Linear Phase).
     output: [Vec<f32>; 2],
+    /// The last transform's spectra as they came in, and the key's, for the bands' analysis
+    /// spread over the hop; whether the key's were made; the bands still to analyse (a bit each),
+    /// how many frames apart and the frame of the hop the next is due at.
+    analysis: [Vec<Complex<f32>>; 2],
+    analysis_key: [Vec<Complex<f32>>; 2],
+    analysis_keyed: bool,
+    pending: u32,
+    spacing: usize,
+    next_due: usize,
+    /// Each bin's tilt (the power weight of 3 dB per octave around 1 kHz) and its times' scale,
+    /// `(1 kHz / f)^0.5` (held below 40 Hz).
+    tilts: Vec<f64>,
+    time_scales: Vec<f64>,
     at: usize,
     since_hop: usize,
     spectra: [Vec<Complex<f32>>; 2],
@@ -289,8 +316,9 @@ impl SpectralDynamics {
             .map(|n| (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / frame as f64).cos()).sqrt() as f32)
             .collect();
         let window_sum = window.iter().map(|w| f64::from(*w)).sum();
-        let zeros = || vec![0.0f32; frame];
-        let spectrum = || vec![Complex::new(0.0f32, 0.0); frame];
+        let zeros = || touched(frame, 0.0f32, 1.0);
+        let spectrum = || touched(frame, Complex::new(0.0f32, 0.0), Complex::new(1.0, 0.0));
+        let frequencies: Vec<f64> = (0..bins).map(|k| k as f64 * sample_rate / frame as f64).collect();
         Self {
             sample_rate,
             frame,
@@ -298,7 +326,7 @@ impl SpectralDynamics {
             bins,
             way,
             hops: 0,
-            left: vec![0.0; bins],
+            left: touched(bins, 0.0, 1.0),
             forward,
             inverse,
             scratch: vec![Complex::new(0.0, 0.0); scratch_len],
@@ -311,24 +339,37 @@ impl SpectralDynamics {
             input: [zeros(), zeros()],
             key: [zeros(), zeros()],
             output: [zeros(), zeros()],
+            analysis: [spectrum(), spectrum()],
+            analysis_key: [spectrum(), spectrum()],
+            analysis_keyed: false,
+            pending: 0,
+            spacing: 1,
+            next_due: 0,
+            tilts: frequencies.iter().map(|f| (f.max(1.0) / 1000.0).powf(TILT_POWER)).collect(),
+            time_scales: frequencies.iter().map(|f| (1000.0 / f.max(40.0)).powf(TIME_EXPONENT)).collect(),
             at: 0,
             since_hop: 0,
             spectra: [spectrum(), spectrum()],
             key_spectra: [spectrum(), spectrum()],
-            levels: vec![0.0; bins],
-            sums: vec![0.0; bins + 1],
-            cuts: vec![0.0; bins],
-            cut_sums: vec![0.0; bins + 1],
+            levels: touched(bins, 0.0, 1.0),
+            sums: touched(bins + 1, 0.0, 1.0),
+            cuts: touched(bins, 0.0, 1.0),
+            cut_sums: touched(bins + 1, 0.0, 1.0),
             bands: (0..BANDS)
                 .map(|_| Band {
                     settings: Settings::default(),
-                    gains: vec![0.0; bins],
+                    gains: touched(bins, 0.0, 1.0),
+                    factors: touched(bins, 1.0, 0.0),
                     average: 0.0,
                     sustain: 0.0,
                     bells: [Bell::default(); BELLS],
+                    fitted: 0,
+                    attack: touched(bins, 0.0, 1.0),
+                    release: touched(bins, 0.0, 1.0),
+                    times: (f64::NAN, f64::NAN),
                 })
                 .collect(),
-            frequencies: (0..bins).map(|k| k as f64 * sample_rate / frame as f64).collect(),
+            frequencies,
             live_bins: std::array::from_fn(|i| {
                 let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(i as f64 / (LIVE_POINTS - 1) as f64);
                 ((f * frame as f64 / sample_rate).round() as usize).min(bins - 1)
@@ -400,6 +441,11 @@ impl SpectralDynamics {
         self.delta_now
     }
 
+    /// How many times band `band`'s bells have been fitted: they change only when this moves.
+    pub fn fitted(&self, band: usize) -> u32 {
+        self.bands.get(band).map_or(0, |b| b.fitted)
+    }
+
     /// The bells fitted to band `band`'s cut in the filter ways (a bell with no gain is none).
     pub fn bells(&self, band: usize) -> [Bell; BELLS] {
         self.bands.get(band).map_or([Bell::default(); BELLS], |b| b.bells)
@@ -410,6 +456,7 @@ impl SpectralDynamics {
         if let Some(b) = self.bands.get_mut(band) {
             if !settings.on && b.settings.on {
                 b.gains.iter_mut().for_each(|g| *g = 0.0);
+                b.factors.iter_mut().for_each(|f| *f = 1.0);
                 b.average = 0.0;
                 b.sustain = 0.0;
                 b.bells = [Bell::default(); BELLS];
@@ -432,12 +479,15 @@ impl SpectralDynamics {
         self.delta_now = [0.0; 2];
         for band in &mut self.bands {
             band.gains.iter_mut().for_each(|g| *g = 0.0);
+            band.factors.iter_mut().for_each(|f| *f = 1.0);
             band.average = 0.0;
             band.sustain = 0.0;
             band.bells = [Bell::default(); BELLS];
         }
         self.at = 0;
         self.since_hop = 0;
+        self.pending = 0;
+        self.next_due = 0;
     }
 
     /// Band `band`'s gain change now at each of the [`LIVE_POINTS`] frequencies, in dB.
@@ -477,12 +527,22 @@ impl SpectralDynamics {
             self.since_hop = 0;
             self.transform(key.is_some());
         }
+        // The last transform's bands, one at a time, spread over the hop.
+        if self.pending != 0 && self.since_hop >= self.next_due {
+            self.next_due += self.spacing;
+            self.analyse_next();
+        }
         if self.way == Way::LinearPhase { out } else { input }
     }
 
-    /// One transform: analyse the last frame and move each band's bins; then write the frame back
-    /// (Linear Phase) or fit each band's bells (the filter ways).
+    /// One transform of the last frame: its spectra kept for the bands' analysis over the coming
+    /// hop, and in the Linear Phase way each band's cut applied and the frame written back.
     fn transform(&mut self, keyed: bool) {
+        // A band the last hop left unanalysed is done first (none, as the bands keep to their
+        // slots).
+        while self.pending != 0 {
+            self.analyse_next();
+        }
         let start = self.at;
         let frame = self.frame;
         for side in 0..2 {
@@ -504,19 +564,26 @@ impl SpectralDynamics {
             }
         }
         self.hops = self.hops.wrapping_add(1);
-        let hop_seconds = self.hop as f64 / self.sample_rate;
-        // Every band decides from the input as it came in, then all are applied.
-        for index in 0..self.bands.len() {
-            let Some(settings) = self.bands.get(index).map(|b| b.settings) else { continue };
-            if !settings.on || settings.range.abs() < 1e-6 {
-                continue;
+        // Every band decides from the input as it came in: the spectra kept, and the bands on
+        // analysed one by one over the hop, the first a frame from now.
+        for (kept, spectrum) in self.analysis.iter_mut().zip(&self.spectra) {
+            for (cell, bin) in kept.iter_mut().zip(spectrum) {
+                *cell = *bin;
             }
-            self.detect(index, settings, keyed, hop_seconds);
         }
-        if self.way != Way::LinearPhase {
-            for index in 0..self.bands.len() {
-                self.fit(index);
+        if keyed {
+            for (kept, spectrum) in self.analysis_key.iter_mut().zip(&self.key_spectra) {
+                for (cell, bin) in kept.iter_mut().zip(spectrum) {
+                    *cell = *bin;
+                }
             }
+        }
+        self.analysis_keyed = keyed;
+        self.pending =
+            self.bands.iter().enumerate().filter(|(_, b)| b.settings.on).fold(0u32, |mask, (i, _)| mask | (1 << i));
+        self.spacing = (self.hop / (self.pending.count_ones() as usize).max(1)).max(1);
+        self.next_due = 1;
+        if self.way != Way::LinearPhase {
             return;
         }
         let delta = self.delta_band.filter(|&band| self.bands.get(band).is_some_and(|b| b.settings.on));
@@ -549,6 +616,48 @@ impl SpectralDynamics {
                 }
             }
         }
+    }
+
+    /// Analyses the next band of the last transform, and in the filter ways fits its bells. A band
+    /// with no range moves nothing, and what it moved lets go at once.
+    fn analyse_next(&mut self) {
+        if self.pending == 0 {
+            return;
+        }
+        let index = self.pending.trailing_zeros() as usize;
+        self.pending &= !(1u32 << index);
+        let Some(settings) = self.bands.get(index).map(|b| b.settings) else { return };
+        if settings.range.abs() < 1e-6 {
+            if let Some(band) = self.bands.get_mut(index) {
+                band.gains.iter_mut().for_each(|g| *g = 0.0);
+                band.factors.iter_mut().for_each(|f| *f = 1.0);
+            }
+        } else {
+            let hop_seconds = self.hop as f64 / self.sample_rate;
+            self.detect(index, settings, self.analysis_keyed, hop_seconds);
+        }
+        if self.way != Way::LinearPhase {
+            self.fit(index);
+        }
+    }
+
+    /// The bins a band's shape holds at least a hundredth of, first and last: its cuts are asked
+    /// for there alone.
+    fn region(&self, settings: Settings) -> (usize, usize) {
+        let to_bin = |f: f64| ((f * self.frame as f64 / self.sample_rate).max(0.0) as usize).min(self.bins - 1);
+        let center = settings.frequency.max(1.0);
+        // A band pass's power is a hundredth where q·(r − 1/r) is √99; a shelf's where r⁴ is 99.
+        let shelf = 99f64.powf(0.25);
+        let (low, high) = match settings.shape {
+            Shape::Bell => {
+                let y = 99f64.sqrt() / settings.q.max(0.1);
+                let r = (y + (y * y + 4.0).sqrt()) / 2.0;
+                (center / r, center * r)
+            }
+            Shape::LowShelf => (0.0, center * shelf),
+            Shape::HighShelf => (center / shelf, f64::MAX),
+        };
+        (to_bin(low).max(1), (to_bin(high) + 1).min(self.bins - 1))
     }
 
     /// Fits up to [`BELLS`] bells to band `index`'s cut: the deepest point left, its Q from the
@@ -646,52 +755,53 @@ impl SpectralDynamics {
             }
         }
         band.bells = bells;
+        band.fitted = band.fitted.wrapping_add(1);
     }
 
-    /// One band's gains: each bin's level (of the band's part of the signal, or of the key), held
+    /// One band's gains: each bin's power (of the band's part of the signal, or of the key), held
     /// at the frame's floor; its reference from the neighbourhood on each side; the soft-knee cut
     /// of how far it rises past the reference, while the band's own level passes its threshold;
     /// spread over its neighbours, weighted by the band's shape and smoothed in time and across
-    /// bins.
+    /// bins. The levels stay powers, as a sine's squared amplitude: a dB is worked out only where
+    /// a bin's rise over its reference is, inside the band.
     fn detect(&mut self, index: usize, settings: Settings, keyed: bool, hop_seconds: f64) {
         let (frame, bins) = (self.frame, self.bins);
-        let sources = if settings.keyed && keyed { &self.key_spectra } else { &self.spectra };
-        let window_sum = self.window_sum;
-        let mut loudest = f64::MIN;
-        // The band's own level: the power of its bins, each weighed by how much of it the band
-        // holds, as a sine's amplitude (a sine of amplitude A through the window gives one-sided
-        // powers summing to A² · frame² / 8).
-        let mut power = 0.0;
+        let sources = if settings.keyed && keyed { &self.analysis_key } else { &self.analysis };
+        // A bin's power as a sine's squared amplitude, (2·|X| / the window's sum)².
+        let to_power = 4.0 / (self.window_sum * self.window_sum);
+        // The band's own level: the power of its bins, each weighed by how much of it the band (or
+        // its free range) holds and by the tilt, as a sine's amplitude (a sine of amplitude A
+        // through the window gives one-sided powers summing to A² · frame² / 8); and the loudest.
+        let mut band_power = 0.0;
+        let mut loudest = 0.0f64;
         for k in 0..bins {
             let (l, r) =
                 (sources[0].get(k).copied().unwrap_or_default(), sources[1].get(k).copied().unwrap_or_default());
-            let magnitude = match settings.place {
-                Place::Stereo => l.norm().max(r.norm()),
-                Place::Left => l.norm(),
-                Place::Right => r.norm(),
-                Place::Mid => ((l + r) * 0.5).norm(),
-                Place::Side => ((l - r) * 0.5).norm(),
-            };
-            let f = self.frequencies.get(k).copied().unwrap_or(1.0).max(1.0);
+            let squared = f64::from(match settings.place {
+                Place::Stereo => l.norm_sqr().max(r.norm_sqr()),
+                Place::Left => l.norm_sqr(),
+                Place::Right => r.norm_sqr(),
+                Place::Mid => ((l + r) * 0.5).norm_sqr(),
+                Place::Side => ((l - r) * 0.5).norm_sqr(),
+            });
             if k > 0 {
+                let f = self.frequencies.get(k).copied().unwrap_or(1.0).max(1.0);
                 let heard = match settings.detect {
                     Some((low, high)) => free_weight(f, low, high),
                     None => shape_weight(settings.shape, f, settings.frequency, settings.q),
                 };
                 // The tilt weighs the detector: 3 dB per octave around 1 kHz.
-                let tilt = if settings.tilt { (f / 1000.0).powf(TILT_POWER) } else { 1.0 };
-                power += heard * tilt * f64::from(magnitude).powi(2);
-            }
-            let level = 20.0 * (2.0 * f64::from(magnitude) / window_sum).max(1e-9).log10();
-            if k > 0 {
-                loudest = loudest.max(level);
+                let tilt = if settings.tilt { self.tilts.get(k).copied().unwrap_or(1.0) } else { 1.0 };
+                band_power += heard * tilt * squared;
+                loudest = loudest.max(squared);
             }
             if let Some(cell) = self.levels.get_mut(k) {
-                *cell = level;
+                *cell = squared * to_power;
             }
         }
-        let floor = loudest - FLOOR_DB;
-        let band_db = 10.0 * (8.0 * power / (frame * frame) as f64).max(1e-18).log10();
+        // Bins more than FLOOR_DB below the frame's loudest count as being at that floor.
+        let floor = (loudest * to_power * 10f64.powf(-FLOOR_DB / 10.0)).max(1e-30);
+        let band_db = 10.0 * (8.0 * band_power / (frame * frame) as f64).max(1e-18).log10();
         // The band's own level averaged as a sine's mean square (half its squared amplitude), for
         // the automatic threshold.
         let mean_square = 0.5 * 10f64.powf(band_db / 10.0);
@@ -703,10 +813,10 @@ impl SpectralDynamics {
         }
         let threshold = if settings.auto_threshold { auto_threshold(average) } else { settings.threshold };
         let open = if settings.soft { opening(band_db - SOFT_FLOOR_DB) } else { opening(band_db - threshold) };
-        // Running sums of the floored levels' powers, so a neighbourhood's mean is one
-        // subtraction. The mean is of the powers, not of the dB: dips between close tones (a
-        // dense mix, a rich harmonic series) would pull a mean of dB far down and make every
-        // tone over them look as if it stood out.
+        // Running sums of the floored powers, so a neighbourhood's mean is one subtraction. The
+        // mean is of the powers, not of the dB: dips between close tones (a dense mix, a rich
+        // harmonic series) would pull a mean of dB far down and make every tone over them look as
+        // if it stood out.
         let mut total = 0.0;
         if let Some(first) = self.sums.get_mut(0) {
             *first = 0.0;
@@ -714,7 +824,7 @@ impl SpectralDynamics {
         for k in 0..bins {
             if let Some(level) = self.levels.get_mut(k) {
                 *level = level.max(floor);
-                total += 10f64.powf(*level / 10.0);
+                total += *level;
             }
             if let Some(cell) = self.sums.get_mut(k + 1) {
                 *cell = total;
@@ -726,37 +836,40 @@ impl SpectralDynamics {
         let octaves = |(base, halving): (f64, f64)| base * 2f64.powf(-density * 10.0 / halving);
         let reach = 2f64.powf(octaves(NEIGHBORHOOD_OCTAVES) / 2.0);
         let spread = 2f64.powf(octaves(SPREAD_OCTAVES) / 2.0);
-        // The cut each bin asks for now, before spreading.
-        for k in 0..bins {
+        // The cut each bin of the band asks for now, before spreading.
+        let (first, last) = self.region(settings);
+        let cliff = 10f64.powf(-CLIFF_DB / 10.0);
+        self.cuts.iter_mut().for_each(|cut| *cut = 0.0);
+        for k in first..=last {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);
+            if shape_weight(settings.shape, f, settings.frequency, settings.q) < 0.01 {
+                continue;
+            }
             let level = self.levels.get(k).copied().unwrap_or(floor);
-            let cut = if k == 0 || shape_weight(settings.shape, f, settings.frequency, settings.q) < 0.01 {
-                0.0
+            let below_lo = ((k as f64 / reach).floor() as usize).min(k);
+            let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS));
+            let above_hi = ((k as f64 * reach).ceil() as usize).min(bins);
+            let above = mean(&self.sums, (k + GAP_BINS + 1).min(bins), above_hi);
+            // The mean of the two sides in dB (their powers' geometric mean), or where they differ
+            // by more than CLIFF_DB the louder side less it, so a slope never reads as a peak.
+            let reference = match (below, above) {
+                (Some(b), Some(a)) => (a * b).sqrt().max(a.max(b) * cliff),
+                (Some(one), None) | (None, Some(one)) => one,
+                (None, None) => level,
+            };
+            // How much the bin stands out, 0 to 1, times how far it moves: Hard, as a Dynamic
+            // band moves, by how far its level (the band's, tilted, raised by how much the bin
+            // rises over its neighbours) is over the threshold, the whole range 12 dB over it;
+            // Soft, the whole range, so how far it stands out alone decides, the tilt lowering
+            // the step in the highs by half its weight.
+            let rise = 10.0 * (level / reference.max(1e-30)).log10();
+            let cut = if settings.soft {
+                let tilt = if settings.tilt { 3.0 * (f.max(1.0) / 1000.0).log2() } else { 0.0 };
+                open * stands_out(rise + tilt / 2.0) * settings.range.abs()
             } else {
-                let below_lo = ((k as f64 / reach).floor() as usize).min(k);
-                let db = |power: f64| 10.0 * power.max(1e-30).log10();
-                let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS)).map(db);
-                let above_hi = ((k as f64 * reach).ceil() as usize).min(bins);
-                let above = mean(&self.sums, (k + GAP_BINS + 1).min(bins), above_hi).map(db);
-                let reference = match (below, above) {
-                    (Some(b), Some(a)) => (0.5 * (a + b)).max(a.max(b) - CLIFF_DB),
-                    (Some(one), None) | (None, Some(one)) => one,
-                    (None, None) => level,
-                };
-                // How much the bin stands out, 0 to 1, times how far it moves: Hard, as a Dynamic
-                // band moves, by how far its level (the band's, tilted, raised by how much the bin
-                // rises over its neighbours) is over the threshold, the whole range 12 dB over it;
-                // Soft, the whole range, so how far it stands out alone decides, the tilt lowering
-                // the step in the highs by half its weight.
-                let rise = level - reference;
-                if settings.soft {
-                    let tilt = if settings.tilt { 3.0 * (f.max(1.0) / 1000.0).log2() } else { 0.0 };
-                    open * stands_out(rise + tilt / 2.0) * settings.range.abs()
-                } else {
-                    let over = band_db + rise.max(0.0) - threshold;
-                    let depth = (softened(over) / FULL_RANGE_OVER_DB).clamp(0.0, 1.0) * settings.range.abs();
-                    open * stands_out(rise) * depth
-                }
+                let over = band_db + rise.max(0.0) - threshold;
+                let depth = (softened(over) / FULL_RANGE_OVER_DB).clamp(0.0, 1.0) * settings.range.abs();
+                open * stands_out(rise) * depth
             };
             if let Some(cell) = self.cuts.get_mut(k) {
                 *cell = cut;
@@ -775,31 +888,50 @@ impl SpectralDynamics {
         }
         let sign = settings.range.signum();
         let most = settings.range.abs();
+        // The bins a spread cut of the band can reach.
+        let reached = ((first as f64 / spread).floor() as usize).max(1)..=((last as f64 * spread).ceil() as usize + 1);
         let Some(band) = self.bands.get_mut(index) else { return };
-        // The automatic times: short at 1 kHz, the release stretched while the band keeps cutting.
+        // The automatic times: short at 1 kHz, the release stretched while the band keeps cutting
+        // (in eighths, so each bin's steps are worked out again only when the stretch moves).
         let (attack_1k, release_1k) = if settings.auto_times {
-            (AUTO_ATTACK_SECONDS, AUTO_RELEASE_SECONDS * (1.0 + AUTO_SUSTAIN_STRETCH * band.sustain))
+            let sustain = (band.sustain * 8.0).round() / 8.0;
+            (AUTO_ATTACK_SECONDS, AUTO_RELEASE_SECONDS * (1.0 + AUTO_SUSTAIN_STRETCH * sustain))
         } else {
             (settings.attack, settings.release)
         };
+        if band.times != (attack_1k, release_1k) {
+            band.times = (attack_1k, release_1k);
+            for ((attack, release), scale) in band.attack.iter_mut().zip(band.release.iter_mut()).zip(&self.time_scales)
+            {
+                *attack = (-hop_seconds / (attack_1k * scale).max(1e-4)).exp() as f32;
+                *release = (-hop_seconds / (release_1k * scale).max(1e-3)).exp() as f32;
+            }
+        }
         let mut asked = 0.0f64;
         for k in 1..bins {
-            let f = self.frequencies.get(k).copied().unwrap_or(0.0);
-            let weight = shape_weight(settings.shape, f, settings.frequency, settings.q);
-            let lo = ((k as f64 / spread).floor() as usize).min(k - 1);
-            let hi = ((k as f64 * spread).ceil() as usize + 1).clamp(k + 1, bins);
-            let spread_cut =
-                mean(&self.cut_sums, lo, hi).map_or(0.0, |m| m.max(0.0).powf(1.0 / f64::from(SPREAD_POWER)));
-            let target = (sign * spread_cut.min(most) * weight) as f32;
+            let target = if reached.contains(&k) {
+                let f = self.frequencies.get(k).copied().unwrap_or(0.0);
+                let weight = shape_weight(settings.shape, f, settings.frequency, settings.q);
+                let lo = ((k as f64 / spread).floor() as usize).min(k - 1);
+                let hi = ((k as f64 * spread).ceil() as usize + 1).clamp(k + 1, bins);
+                // The power mean's root, the eighth, as three square roots.
+                let spread_cut = mean(&self.cut_sums, lo, hi).map_or(0.0, |m| m.max(0.0).sqrt().sqrt().sqrt());
+                (sign * spread_cut.min(most) * weight) as f32
+            } else {
+                0.0
+            };
             asked = asked.max(f64::from(target.abs()));
-            let attack = (-hop_seconds / bin_time(attack_1k, f).max(1e-4)).exp() as f32;
-            let release = (-hop_seconds / bin_time(release_1k, f).max(1e-3)).exp() as f32;
+            let (attack, release) =
+                (band.attack.get(k).copied().unwrap_or(0.0), band.release.get(k).copied().unwrap_or(0.0));
             if let Some(gain) = band.gains.get_mut(k) {
                 let keep = if target.abs() > gain.abs() { attack } else { release };
                 *gain = target + (*gain - target) * keep;
             }
         }
         smooth_across(&mut band.gains);
+        for (factor, gain) in band.factors.iter_mut().zip(&band.gains) {
+            *factor = if gain.abs() < 1e-3 { 1.0 } else { 10f32.powf(gain / 20.0) };
+        }
         // The band keeps cutting while it asks for a cut, not while a cut it no longer asks for
         // lets go.
         let cutting = if asked > f64::from(CUTTING_DB) { 1.0 } else { 0.0 };
@@ -818,8 +950,7 @@ impl SpectralDynamics {
             let (l, r) = (left.get(k).copied().unwrap_or_default(), right.get(k).copied().unwrap_or_default());
             // The upper half mirrors the lower: its gain is its mirror's.
             let bin = if k > frame / 2 { frame - k } else { k };
-            let gain = b.gains.get(bin).copied().unwrap_or(0.0);
-            let gone = 1.0 - 10f32.powf(gain / 20.0);
+            let gone = 1.0 - b.factors.get(bin).copied().unwrap_or(1.0);
             let (dl, dr) = match place {
                 Place::Stereo => (l * gone, r * gone),
                 Place::Left => (l * gone, Complex::new(0.0, 0.0)),
@@ -845,39 +976,38 @@ impl SpectralDynamics {
     /// Every band's gains on the spectra: the left/right bands first, then the mid/side ones.
     fn apply(&mut self) {
         let frame = self.frame;
-        let gain = |db: f32| 10f32.powf(db / 20.0);
         let [left, right] = &mut self.spectra;
         for band in self.bands.iter().filter(|b| b.settings.on) {
             match band.settings.place {
                 Place::Stereo | Place::Left | Place::Right => {
-                    for (k, g) in band.gains.iter().enumerate() {
-                        if g.abs() < 1e-3 {
+                    let (to_left, to_right) = match band.settings.place {
+                        Place::Left => (true, false),
+                        Place::Right => (false, true),
+                        _ => (true, true),
+                    };
+                    for (k, &factor) in band.factors.iter().enumerate() {
+                        if factor == 1.0 {
                             continue;
                         }
-                        let (to_left, to_right) = match band.settings.place {
-                            Place::Left => (true, false),
-                            Place::Right => (false, true),
-                            _ => (true, true),
-                        };
                         if to_left && let Some(c) = left.get_mut(k) {
-                            *c *= gain(*g);
+                            *c *= factor;
                         }
                         if to_right && let Some(c) = right.get_mut(k) {
-                            *c *= gain(*g);
+                            *c *= factor;
                         }
                     }
                 }
                 Place::Mid | Place::Side => {
-                    for (k, g) in band.gains.iter().enumerate() {
-                        if g.abs() < 1e-3 {
+                    for (k, &factor) in band.factors.iter().enumerate() {
+                        if factor == 1.0 {
                             continue;
                         }
                         let (Some(l), Some(r)) = (left.get(k).copied(), right.get(k).copied()) else { continue };
                         let (mut m, mut s) = ((l + r) * 0.5, (l - r) * 0.5);
                         if band.settings.place == Place::Mid {
-                            m *= gain(*g);
+                            m *= factor;
                         } else {
-                            s *= gain(*g);
+                            s *= factor;
                         }
                         if let Some(c) = left.get_mut(k) {
                             *c = m + s;
@@ -918,9 +1048,19 @@ fn opening(over: f64) -> f64 {
 }
 
 /// A bin's attack or release at `f`, from the band's time at 1 kHz: faster in the highs, slower in
-/// the lows (below 40 Hz it stays at 40 Hz's).
+/// the lows (below 40 Hz it stays at 40 Hz's). The block keeps each bin's scale (`time_scales`).
+#[cfg(test)]
 fn bin_time(seconds: f64, f: f64) -> f64 {
     seconds * (1000.0 / f.max(40.0)).powf(TIME_EXPONENT)
+}
+
+/// `len` copies of `zero`, every page of it written once now (with `one`, then `zero`), so the
+/// audio thread never takes the first touch of memory a block was made with.
+fn touched<T: Copy>(len: usize, zero: T, one: T) -> Vec<T> {
+    let mut cells = vec![one; len];
+    std::hint::black_box(&mut cells);
+    cells.iter_mut().for_each(|cell| *cell = zero);
+    cells
 }
 
 /// The mean of the values whose running sums are `sums`, over `lo..hi`; none for an empty range.

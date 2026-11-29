@@ -22,6 +22,17 @@ splits its block):
   the bands moved to the mid while playing.
 - `tilts-and-placements`: a tilt shelf, a flat tilt, a bell on the left and one on the side in
   slots past the eighth, and a boost in a slot not in use, which is not heard, at 44.1 kHz.
+- `dynamic-bell-burst`: band 3's bell at 1 kHz made Dynamic (−12 dB over −24 dB, 5 ms attack,
+  80 ms release) turning a 1 kHz tone burst down (0.4, 100 ms on and 100 ms off over noise at
+  0.02), 0.6 s at 48 kHz.
+- `spectral-resonance-linear-phase`, `-look-ahead`, `-low-latency`: a wide Spectral bell at 2 kHz
+  (−12 dB, far over a −60 dB threshold, Detail 90 %) cutting a resonance at 2.2 kHz (0.2) out of
+  noise at 0.05, in each of the three ways, 0.5 s at 48 kHz; `spectral-resonance-soft` the same in
+  the Linear Phase way, Soft, its threshold at 0 dB, so how far the resonance stands out decides
+  alone.
+
+`the_dynamics_scenarios_do_what_they_show` checks these five before their files are trusted: the
+burst's end is turned down by more than 6 dB, and each resonance is cut by more than 6 dB.
 
 Scenarios are at 16 kHz unless the list says otherwise. Each file is little-endian 32-bit floats,
 left and right interleaved, every n-th frame as the scenario says, so that no file is over 32 KB.

@@ -1034,6 +1034,8 @@ const STOCK_FILES: &[(&str, &str)] = &[
     ("eq/bass-room", include_str!("../../../presets/eq/Bass Room.eq.preset.suhina")),
     ("eq/mid-side-widening", include_str!("../../../presets/eq/Mid-Side Widening.eq.preset.suhina")),
     ("eq/gentle-master-tilt", include_str!("../../../presets/eq/Gentle Master Tilt.eq.preset.suhina")),
+    ("eq/de-esser", include_str!("../../../presets/eq/De-Esser.eq.preset.suhina")),
+    ("eq/resonance-tamer", include_str!("../../../presets/eq/Resonance Tamer.eq.preset.suhina")),
     ("eq/telephone", include_str!("../../../presets/eq/Telephone.eq.preset.suhina")),
     ("fm-synth/warm-fm-bass", include_str!("../../../presets/fm-synth/Warm FM Bass.fm-synth.preset.suhina")),
     ("fm-synth/drawbar-organ", include_str!("../../../presets/fm-synth/Drawbar Organ.fm-synth.preset.suhina")),

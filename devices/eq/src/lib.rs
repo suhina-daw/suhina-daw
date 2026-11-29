@@ -812,7 +812,7 @@ pub struct Eq {
     /// and the transform's hop they were set from.
     bells: [[[Svf; BELLS]; 2]; BANDS],
     bell_mask: [u8; BANDS],
-    bells_hop: u64,
+    bells_fitted: [u32; BANDS],
     /// The values the automation lanes of the bands' In Use, Type and Mode reach, by parameter
     /// index ([`Device::reachable`]): a band one of them can make Spectral needs the transform from
     /// the start, as the delay is decided when the device is built (#1747).
@@ -860,7 +860,7 @@ impl Eq {
             spectral_on: false,
             bells: [[[Svf::default(); BELLS]; 2]; BANDS],
             bell_mask: [0; BANDS],
-            bells_hop: 0,
+            bells_fitted: [0; BANDS],
             reached: Vec::new(),
         };
         eq.rebuild();
@@ -912,19 +912,28 @@ impl Eq {
         self.spectral.as_ref().filter(|_| self.spectral_on).map(|block| block.way())
     }
 
-    /// Sets each Spectral band's bells from the transform's newest fit, once a hop: a bell that
-    /// starts to sound starts from silence, one that falls silent stops.
+    /// Sets each Spectral band's bells from the transform's newest fit of it (once a hop, each at
+    /// its own frame of the hop): a bell that starts to sound starts from silence, one that falls
+    /// silent stops. A band no longer Spectral sounds none.
     fn follow_bells(&mut self) {
         let sr = self.sample_rate;
         let Some(block) = self.spectral.as_ref() else { return };
-        if block.hops() == self.bells_hop {
-            return;
-        }
-        self.bells_hop = block.hops();
         for band in 0..BANDS {
             let spectral = self.bands.get(band).is_some_and(|b| b.active && b.mode == Mode::Spectral);
-            let fitted = if spectral { block.bells(band) } else { [spectral_dynamics::Bell::default(); BELLS] };
-            let (Some(bells), Some(mask)) = (self.bells.get_mut(band), self.bell_mask.get_mut(band)) else { continue };
+            let (Some(bells), Some(mask), Some(seen)) =
+                (self.bells.get_mut(band), self.bell_mask.get_mut(band), self.bells_fitted.get_mut(band))
+            else {
+                continue;
+            };
+            if !spectral {
+                *mask = 0;
+                continue;
+            }
+            if block.fitted(band) == *seen {
+                continue;
+            }
+            *seen = block.fitted(band);
+            let fitted = block.bells(band);
             let mut sounding = 0u8;
             for (slot, bell) in fitted.iter().enumerate() {
                 if bell.gain_db.abs() < 1e-6 {
@@ -1252,7 +1261,7 @@ impl Eq {
         }
         self.bells = [[[Svf::default(); BELLS]; 2]; BANDS];
         self.bell_mask = [0; BANDS];
-        self.bells_hop = 0;
+        self.bells_fitted = [0; BANDS];
         self.audition_delay.clear();
         self.key_delay.clear();
         self.delta_delay.clear();

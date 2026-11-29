@@ -293,7 +293,15 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   - *Smoothing.* The gains are smoothed (1, 2, 1) / 4 across bins, so a notch has no hard edges.
 
   Every band decides from the input as it came in; the left/right bands are applied, then the
-  mid/side ones. Scale multiplies the range.
+  mid/side ones. Scale multiplies the range. A transform's spectra are kept, and its bands are
+  analysed one at a time over the hop that follows, evenly apart (the first a frame after the
+  transform), so no audio buffer carries every band's analysis at once; a band's new cut is applied
+  from the next transform on, a hop (256 frames, about 5 ms, at 2048) after what it answers. The
+  levels stay powers (a sine's squared amplitude) until a bin's rise over its reference, worked out
+  only for the bins the band's shape holds at least a hundredth of; each bin's attack and release
+  step is kept with the band and worked out again only when its times change (the automatic
+  release's stretch in eighths), and its gains as factors, so the transform's own buffer only
+  multiplies.
 - **The ways** (`spectralWay`, one for the whole EQ, since a device has one delay) make the cuts
   from that analysis, at a resolution (`spectralResolution`, the transform's length: 1024, 2048,
   4096 or 8192 frames; a longer one resolves narrower resonances and adds more delay; the hop is
@@ -654,12 +662,13 @@ Measurements in canvas px, `[x, y, w, h]`:
 - **Scale and Output** take typing as every value of a device's panel does, in the unit they show:
   50 typed into Scale is 50 %, −6 into Output −6 dB (`device_canvas`, `typed_in_shown_unit`: a
   percentage or a balance is typed in hundredths, seconds shown as milliseconds in milliseconds).
-- **Stock presets.** Six starting points ship in `presets/eq/` (CC0, ADR 0014), added with
+- **Stock presets.** Eight starting points ship in `presets/eq/` (CC0, ADR 0014), added with
   `device.add {stock}` and listed under the browser's stock presets: Vocal Clean-Up, Kick Punch,
-  Bass Room, Mid-Side Widening, Gentle Master Tilt and Telephone. Each names every parameter, the
+  Bass Room, Mid-Side Widening, Gentle Master Tilt, Telephone, De-Esser (a Dynamic bell at 6.5 kHz,
+  Q 2, −8 dB over −30 dB, automatic times) and Resonance Tamer (a wide Soft Spectral bell at
+  2.5 kHz, −6 dB, Detail 70 %, automatic times). Each names every parameter, the
   bands it does not use out of use, and each has a golden render (`preset-<name>.f32` in
   `devices/eq/tests/golden`).
-- **Not yet** (#1746): the Dynamic and Spectral bands' remaining settings listed above.
 
 ### Mouse and keys
 
@@ -834,12 +843,31 @@ a fit, so a Q between the measured ones is interpolated.
 
 ## Cost
 
-Measured on the two-curve EQ, before the band slots (a baseline, not measured again yet): one
-instance at its defaults (four bands on, none with gain): 0.36 % of one core at 48 kHz (60 s
-rendered in 0.22 s, release build, Apple M-series), inside the 1 % budget. Sixteen 48 dB cuts in
-the two-curve EQ's Left/Right (64 sections): 3.6 %; the `cost` test now runs 24 bands of 48 dB
-cuts, half of them on the mid and side (96 sections), not measured again yet. Run `cargo test --release -p suhina-device-eq cost -- --ignored
---nocapture` to measure it.
+Measured with the `cost` test, release build, at 48 kHz, on an AMD Ryzen 5 5600X under Windows 11
+(a desktop with other programs running, so the very worst buffer is the system's as much as the
+EQ's: the 99.9th percentile is given beside it). Run `cargo test --release -p suhina-device-eq cost
+-- --ignored --nocapture` to measure it again.
+
+| What runs | Mean, of one core | 64-frame buffers (1333 µs): 99.9 % within | The worst |
+|---|---|---|---|
+| The defaults (four bands on, none with gain), 256-frame buffers | 0.5 % | | |
+| 24 bands of 48 dB cuts, half on the mid and side (96 sections), 256-frame buffers | 6.1 % | | |
+| 24 Dynamic bells | 5.6 % | 222 µs (17 %) | 576 µs |
+| 1 Spectral bell, Linear Phase | 1.1 % | 109 µs (8 %) | 298 µs |
+| 8 Spectral bells, Linear Phase | 3.4 % | 155 µs (12 %) | 261 µs |
+| 24 Spectral bells, Linear Phase | 15.7 % | 599 µs (45 %) | 1155 µs |
+| 1 Spectral bell, Look-ahead | 1.1 % | 55 µs (4 %) | 319 µs |
+| 8 Spectral bells, Look-ahead | 3.4 % | 136 µs (10 %) | 358 µs |
+| 24 Spectral bells, Look-ahead | 17.5 % | 636 µs (48 %) | 946 µs |
+| 24 Spectral bells, Low Latency | 21.1 % | 728 µs (55 %) | 801 µs |
+
+The Spectral bands at 2048 frames, far over a −60 dB threshold, so every band works every hop.
+Before the bands' analysis was spread over the hop, a transform did every band's work in one
+buffer: 8 Spectral bands took 2.8 ms and 24 took 4.5 ms in the buffer that held it (two to three
+times the 64-frame buffer's 1333 µs, a dropout every 256 frames) at 12.7 % and 41 % of a core on
+average; the powers kept as powers, the band's own bins only and the steps and factors kept with
+the band took the mean to a third. The filter ways cost a little more than Linear Phase for many
+bands: up to eight bells on each side of each band run every frame.
 
 ## Tests
 
@@ -849,8 +877,12 @@ measured half-gain points, shelves untouched; Scale; the defaults and every band
 sound; each placement where it says; a slot not in use silent, and a new EQ using the first eight;
 the tilts' shapes; thirteen changes while playing without a click; the same bell at four
 sample rates; every band at its extremes stable, silence in, silence out.
-`devices/eq/src/golden_tests.rs`: golden renders of seven scenarios, compared within 1e-6 with the
-files in `devices/eq/tests/golden`, whose README lists them. `crates/dsp/src/svf.rs` tests the
+`devices/eq/src/golden_tests.rs`: golden renders of twelve scenarios, a Dynamic bell turning a
+tone burst down and a Spectral band cutting a resonance in each way and Soft among them, compared
+within 1e-6 with the files in `devices/eq/tests/golden`, whose README lists them, and a render of
+each stock preset. `crates/dsp/src/band_dynamics.rs` and `spectral_dynamics_tests.rs` test the
+detector, the automatic threshold and times, the free range, Soft, the tilt, the ways' delays,
+the bells fitted to a cut and a band's Delta. `crates/dsp/src/svf.rs` tests the
 filter against the cookbook biquads and under fast modulation; `crates/als/src/devices_tests.rs`
 tests the import, and `crates/model/src/eq_slots.rs` the move of a two-curve EQ onto the slots.
 `devices/eq/src/panel.rs` tests the layout and the strip; `crates/ui/tests/detail_eq_panel.rs` the

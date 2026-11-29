@@ -435,6 +435,65 @@ fn cost() {
         let seconds = start.elapsed().as_secs_f64();
         println!("{what}: 60 s rendered in {seconds:.3} s, {:.2} % of one core", seconds / 60.0 * 100.0);
     }
+    // Dynamic and Spectral bands, 64-frame buffers, 20 s at 48 kHz: the mean and the worst
+    // buffer, since a Spectral band does a whole transform's work in one buffer every 256 frames
+    // (docs/spec/eq.md › Cost).
+    let moving_bands = |count: usize, mode: f64, way: f64| -> Vec<(usize, f64)> {
+        let mut settings = all_off();
+        settings.push((param::SPECTRAL_WAY, way));
+        for n in 1..=count {
+            settings.extend([
+                a(n, param::IN_USE, 1.0),
+                a(n, param::ON, 1.0),
+                a(n, param::TYPE, 2.0),
+                a(n, param::FREQUENCY, 60.0 * 1.25f64.powi(n as i32)),
+                a(n, param::Q, 2.0),
+                a(n, param::MODE, mode),
+                a(n, param::THRESHOLD, -60.0),
+            ]);
+        }
+        settings
+    };
+    let budget = 64.0 / 48_000.0;
+    let runs = [
+        ("24 Dynamic bands", moving_bands(24, 1.0, 2.0)),
+        ("1 Spectral band, Linear Phase", moving_bands(1, 2.0, 2.0)),
+        ("8 Spectral bands, Linear Phase", moving_bands(8, 2.0, 2.0)),
+        ("24 Spectral bands, Linear Phase", moving_bands(24, 2.0, 2.0)),
+        ("1 Spectral band, Look-ahead", moving_bands(1, 2.0, 1.0)),
+        ("8 Spectral bands, Look-ahead", moving_bands(8, 2.0, 1.0)),
+        ("24 Spectral bands, Look-ahead", moving_bands(24, 2.0, 1.0)),
+        ("24 Spectral bands, Low Latency", moving_bands(24, 2.0, 0.0)),
+    ];
+    for (what, settings) in runs {
+        let mut e = eq(&settings);
+        let _ = e.prepare(48_000.0);
+        let mut block = test_signal(64);
+        let buffers = 20 * 48_000 / 64;
+        let mut took = Vec::with_capacity(buffers);
+        let start = std::time::Instant::now();
+        for _ in 0..buffers {
+            let one = std::time::Instant::now();
+            e.process(&ProcessContext::default(), &mut block);
+            took.push(one.elapsed().as_secs_f64());
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        // The worst buffers but the very worst, which the system's own interruptions decide: the
+        // 99.9th percentile beside the worst.
+        let first = took.iter().take(48_000 / 64).copied().fold(0.0, f64::max);
+        took.sort_by(f64::total_cmp);
+        let rare = took.get(took.len() * 999 / 1000).copied().unwrap_or(0.0);
+        let worst = took.last().copied().unwrap_or(0.0);
+        println!(
+            "{what}: {:.2} % of one core on average; 64-frame buffers ({:.0} µs): 99.9 % within {:.0} µs ({:.1} %), the worst {:.0} µs, in the first second {:.0} µs",
+            seconds / 20.0 * 100.0,
+            budget * 1e6,
+            rare * 1e6,
+            rare / budget * 100.0,
+            worst * 1e6,
+            first * 1e6
+        );
+    }
 }
 
 #[test]

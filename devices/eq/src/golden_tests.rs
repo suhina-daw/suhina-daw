@@ -48,6 +48,64 @@ const RIGHT: f64 = 2.0;
 const MID: f64 = 3.0;
 const SIDE: f64 = 4.0;
 
+/// Band 3, the defaults' bell at 1 kHz, Dynamic: −12 dB over a −24 dB threshold, quick.
+const DYNAMIC_BELL: [(usize, f64); 10] = [
+    QUIET[0],
+    QUIET[1],
+    QUIET[2],
+    QUIET[3],
+    at(3, param::ON, 1.0),
+    at(3, param::MODE, 1.0),
+    at(3, param::RANGE, -12.0),
+    at(3, param::THRESHOLD, -24.0),
+    at(3, param::ATTACK, 0.005),
+    at(3, param::RELEASE, 0.08),
+];
+
+/// Band 3, a wide Spectral bell at 2 kHz cutting what stands out by up to 12 dB, far over a low
+/// threshold, in the way `way` (`WAY_NAMES`).
+const fn spectral_band(way: f64) -> [(usize, f64); 12] {
+    [
+        QUIET[0],
+        QUIET[1],
+        QUIET[2],
+        QUIET[3],
+        at(3, param::ON, 1.0),
+        at(3, param::FREQUENCY, 2_000.0),
+        at(3, param::Q, 0.5),
+        at(3, param::MODE, 2.0),
+        at(3, param::RANGE, -12.0),
+        at(3, param::THRESHOLD, -60.0),
+        at(3, param::DETAIL, 0.9),
+        (param::SPECTRAL_WAY, way),
+    ]
+}
+
+const SPECTRAL_LINEAR: [(usize, f64); 12] = spectral_band(2.0);
+const SPECTRAL_LOOK_AHEAD: [(usize, f64); 12] = spectral_band(1.0);
+const SPECTRAL_LOW_LATENCY: [(usize, f64); 12] = spectral_band(0.0);
+/// The Linear Phase band Soft, its threshold out of reach: how far the resonance stands out
+/// decides alone.
+const SPECTRAL_SOFT: [(usize, f64); 14] = {
+    let band = spectral_band(2.0);
+    [
+        band[0],
+        band[1],
+        band[2],
+        band[3],
+        band[4],
+        band[5],
+        band[6],
+        band[7],
+        band[8],
+        band[9],
+        band[10],
+        band[11],
+        at(3, param::THRESHOLD, 0.0),
+        at(3, param::SOFT, 1.0),
+    ]
+};
+
 const SCENARIOS: &[Scenario] = &[
     // Every control at its default: four bands on, none with gain, so the noise passes.
     Scenario {
@@ -193,7 +251,72 @@ const SCENARIOS: &[Scenario] = &[
         split: None,
         changes: &[],
     },
+    // A Dynamic bell turning a 1 kHz tone burst down: 100 ms on, 100 ms off, over a quiet bed.
+    Scenario {
+        name: "dynamic-bell-burst",
+        sample_rate: 48_000.0,
+        seconds: 0.6,
+        keep: 9,
+        input: tone_burst,
+        settings: &DYNAMIC_BELL,
+        split: None,
+        changes: &[],
+    },
+    // A Spectral band cutting a resonance at 2.2 kHz out of a quiet bed, each way, and Soft.
+    Scenario {
+        name: "spectral-resonance-linear-phase",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LINEAR,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-look-ahead",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LOOK_AHEAD,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-low-latency",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LOW_LATENCY,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-soft",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_SOFT,
+        split: None,
+        changes: &[],
+    },
 ];
+
+/// A 1 kHz tone at 0.4 for 100 ms, then 100 ms of rest, again, over noise at 0.02.
+fn tone_burst(sample_rate: f64, frame: usize) -> [f32; 2] {
+    let on = ((frame as f64 / sample_rate * 5.0) as usize).is_multiple_of(2);
+    let tone = if on { 0.4 * (std::f64::consts::TAU * 1_000.0 * frame as f64 / sample_rate).sin() } else { 0.0 };
+    [tone as f32 + 0.02 * noise(frame, 1), tone as f32 + 0.02 * noise(frame, 2)]
+}
+
+/// Noise at 0.05 with a resonance at 2.2 kHz, at 0.2.
+fn resonant_bed(sample_rate: f64, frame: usize) -> [f32; 2] {
+    let tone = (0.2 * (std::f64::consts::TAU * 2_200.0 * frame as f64 / sample_rate).sin()) as f32;
+    [tone + 0.05 * noise(frame, 1), tone + 0.05 * noise(frame, 2)]
+}
 
 /// Repeatable white noise from -1.0 to 1.0 (xorshift on the frame and side), the same on every
 /// platform.
@@ -285,6 +408,44 @@ fn renders_like_the_golden_files() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The amplitude of `hz` on the left of a render kept every `keep`-th frame at `rate`, over its kept
+/// frames `from` to `to`.
+fn kept_level(render: &[f32], hz: f64, rate: f64, keep: usize, from: usize, to: usize) -> f64 {
+    let frames = render.as_chunks::<2>().0;
+    let span = frames.get(from..to.min(frames.len())).unwrap_or_default();
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, frame) in span.iter().enumerate() {
+        let w = std::f64::consts::TAU * hz * ((from + i) * keep) as f64 / rate;
+        re += f64::from(frame[0]) * w.cos();
+        im += f64::from(frame[0]) * w.sin();
+    }
+    2.0 * re.hypot(im) / span.len().max(1) as f64
+}
+
+/// The dynamics' scenarios do what their names say before their files are trusted: the Dynamic
+/// bell turns the tone burst down by most of its range, and each Spectral scenario cuts the
+/// resonance by 6 dB or more (#1746).
+#[test]
+fn the_dynamics_scenarios_do_what_they_show() {
+    let scenario = |name: &str| SCENARIOS.iter().find(|s| s.name == name).unwrap();
+    let kept = |s: &Scenario, seconds: f64| (seconds * s.sample_rate) as usize / s.keep;
+    let burst = scenario("dynamic-bell-burst");
+    let out = render(burst);
+    let level = kept_level(&out, 1_000.0, burst.sample_rate, burst.keep, kept(burst, 0.45), kept(burst, 0.5));
+    assert!(level < 0.4 * 0.5, "the burst's end is turned down: {level} of 0.4");
+    for name in [
+        "spectral-resonance-linear-phase",
+        "spectral-resonance-look-ahead",
+        "spectral-resonance-low-latency",
+        "spectral-resonance-soft",
+    ] {
+        let s = scenario(name);
+        let out = render(s);
+        let level = kept_level(&out, 2_200.0, s.sample_rate, s.keep, kept(s, 0.3), kept(s, 0.5));
+        assert!(level < 0.2 * 0.5, "{name}: the resonance is cut: {level} of 0.2");
+    }
 }
 
 #[test]
