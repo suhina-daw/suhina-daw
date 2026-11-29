@@ -634,12 +634,15 @@ reading, which has no per-parameter path yet), a rack chain's volume, pan or swi
 (`PluginFloatParameter/ParameterValue`, a later pull request). An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
 all there or lie outside what `automation::Curve` keeps is straight. At most 100 000 events are
-read from one envelope and 65 536 points kept in one lane.
+read from one envelope, 1 000 000 from all of one track's envelopes together (the rest are left
+out with a warning), and 65 536 points kept in one lane.
 
 Each point of a device's lane goes through the same reading as the device's own value
 (`devices::automated` reads the device again with that one stored value in place), so a lane and
-its device's value never disagree, and a parameter that drives none of the device's parameters
-(Utility's Mid/Side value while its mode is off) is named in the warning.
+its device's value never disagree. Which Suhina parameter an envelope drives is found the same way,
+with fixed test values rather than the envelope's own (a constant envelope at a limit converts
+alike), and a parameter that drives none of the device's parameters (Utility's Mid/Side value
+while its mode is off) is named in the warning.
 
 Still open: clip envelopes (series 7, `320`–`323`), a MIDI clip's controller envelopes, an
 automated group or return track, and an automated main pan or mute.

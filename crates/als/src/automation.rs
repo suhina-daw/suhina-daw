@@ -17,6 +17,11 @@ use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, parse_number, path, va
 /// The time of an envelope's default event, before everything.
 const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 
+/// Most points read from all of one track's envelopes together (each envelope also keeps to
+/// [`MAX_ENVELOPE_EVENTS`]): a million is about 64 MB while they wait to become lanes, and far more
+/// than a song holds.
+pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
+
 /// One point of an envelope.
 pub(crate) struct Event {
     beat: f64,
@@ -73,6 +78,7 @@ impl Reader {
         self.envelopes.clear();
         let Some(list) = path(track, &["AutomationEnvelopes", "Envelopes"]) else { return };
         let mut unreadable = 0usize;
+        let (mut staged, mut over) = (0usize, 0usize);
         for envelope in list.children().filter(|n| n.has_tag_name("AutomationEnvelope")) {
             let Some(id) = value(envelope, &["EnvelopeTarget", "PointeeId"]) else { continue };
             let Some(events) = path(envelope, &["Automation", "Events"]) else { continue };
@@ -82,6 +88,12 @@ impl Reader {
                 if node.attribute("Time").and_then(parse_number).is_some_and(|t| t <= BEFORE_EVERYTHING) {
                     continue;
                 }
+                // Many envelopes on one track must not add up past what an import holds in memory.
+                if staged >= MAX_TRACK_EVENTS {
+                    over += 1;
+                    continue;
+                }
+                staged += 1;
                 match event(node) {
                     Some(event) => points.push(event),
                     None => unreadable += 1,
@@ -95,6 +107,11 @@ impl Reader {
         }
         if unreadable > 0 {
             self.warn(format!("{who}: {unreadable} automation points could not be read; left out"));
+        }
+        if over > 0 {
+            self.warn(format!(
+                "{who}: more than {MAX_TRACK_EVENTS} automation points on one track; the last {over} are left out"
+            ));
         }
     }
 

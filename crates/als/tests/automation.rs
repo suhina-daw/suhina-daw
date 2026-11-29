@@ -280,3 +280,44 @@ fn an_imported_volume_lane_plays_in_an_offline_render() {
     assert!(level(&fading, 2) < 0.5 * level(&steady, 2), "half-way down the fader is quieter");
     assert_eq!(level(&fading, 5), 0.0, "the bottom of the fader is silence");
 }
+
+/// Which parameter an envelope drives does not depend on its values: one that stays at a limit
+/// the whole time (Amount held at its top) still imports, and so does one whose first values
+/// convert alike (Gain below the bottom, then up to 0 dB).
+#[test]
+fn an_envelope_that_converts_alike_still_finds_its_parameter() {
+    let devices = format!(
+        r#"<MultibandDynamics Id="0"><On><Manual Value="true"/></On>{}</MultibandDynamics>
+           <StereoGain Id="1"><On><Manual Value="true"/></On>{}</StereoGain>"#,
+        param("GlobalAmount", "0", 500),
+        param("Gain", "1", 501)
+    );
+    let envelopes = [
+        envelope(500, &[float("0", "1.5"), float("8", "2")].concat()),
+        envelope(501, &[float("0", "0"), float("4", "0.0001"), float("8", "1")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&devices, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let audio = channel(&p, "Audio");
+    assert_eq!(points(lane(&audio.devices[0].automation, "amount")), [(0.0, 1.0), (8.0, 1.0)]);
+    assert_eq!(points(lane(&audio.devices[1].automation, "gain")), [(0.0, -70.0), (4.0, -70.0), (8.0, 0.0)]);
+}
+
+/// All of one track's envelopes together are read up to a million points; the rest are left out
+/// with a warning, and a track within the limit keeps every point.
+#[test]
+fn a_track_keeps_at_most_a_million_automation_points() {
+    let many: String = (0..100_000).map(|i| float(&i.to_string(), "1")).collect();
+    // Eleven envelopes of 99 999 points each after their default event (each keeps to 100 000 events).
+    let mut envelopes: String = (0..11).map(|k| envelope(1_000 + k, &many)).collect();
+    envelopes.push_str(&envelope(52174, &[float("0", "-1"), float("8", "1")].concat()));
+    let (p, warnings) = import(&set("", &envelopes, ""));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("more than 1000000 automation points") && w.contains("the last 99991 are left out")),
+        "{warnings:?}"
+    );
+    assert!(channel(&p, "Audio").lane("pan").is_none());
+}

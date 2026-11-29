@@ -29,6 +29,22 @@ thread_local! {
     static PROBE: Cell<Option<(NodeId, Stored)>> = const { Cell::new(None) };
 }
 
+/// Stored numbers that tell a parameter apart: across every range a mapped device stores (0 to 1,
+/// −1 to 1, choices from 0, decibels, milliseconds, hertz), at least two of them convert to
+/// different values.
+const PROBE_NUMBERS: [Stored; 10] = [
+    Stored::Number(0.0),
+    Stored::Number(1.0),
+    Stored::Number(0.5),
+    Stored::Number(-1.0),
+    Stored::Number(2.0),
+    Stored::Number(3.0),
+    Stored::Number(-12.0),
+    Stored::Number(100.0),
+    Stored::Number(1_000.0),
+    Stored::Number(10_000.0),
+];
+
 /// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
 /// element being probed.
 fn probed(node: Node, name: &str) -> Option<Stored> {
@@ -48,16 +64,22 @@ pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option
         PROBE.with(|p| p.set(None));
         params
     };
-    // Two different stored values tell which parameter this one drives: the one that changes.
-    let first = *values.first()?;
-    let other = values.iter().copied().find(|v| *v != first).unwrap_or(match first {
-        Stored::Number(v) => Stored::Number(v + 1.0),
-        Stored::Flag(on) => Stored::Flag(!on),
-    });
-    let (a, b) = (read(first)?, read(other)?);
+    // Which parameter this one drives is the one that changes between fixed test values, never
+    // the envelope's own: those can all convert alike (a constant envelope at a limit).
+    let probes: &[Stored] = match values.first()? {
+        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
+        Stored::Number(_) => &PROBE_NUMBERS,
+    };
     let differs =
         |p: &DeviceParam, other: &[DeviceParam]| other.iter().find(|q| q.id == p.id).is_none_or(|q| q.value != p.value);
-    let id = a.iter().find(|p| differs(p, &b)).or_else(|| b.iter().find(|p| differs(p, &a)))?.id.clone();
+    let base = read(*probes.first()?)?;
+    let id = probes.iter().skip(1).find_map(|probe| {
+        let other = read(*probe)?;
+        base.iter()
+            .find(|p| differs(p, &other))
+            .or_else(|| other.iter().find(|p| differs(p, &base)))
+            .map(|p| p.id.clone())
+    })?;
     let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
     let converted = values.iter().map(|v| lookup(read(*v))).collect();
     Some((id, converted))
