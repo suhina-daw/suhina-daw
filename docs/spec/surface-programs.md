@@ -86,7 +86,7 @@ Runner → Suhina:
 | `quit_reset` | `messages` | The program's own quit reset: raw bytes (hex) written on its claimed outputs, in order, when the app quits. At most 4096 messages and 64 KiB, bounded like a send-back burst. A program that does not send one gets a device-safe reset instead. |
 | `command` | `token`, `id`, `params`, `gesture` | Run the command `id` with the parameters object, the same command the window, CLI and MCP dispatch, undo included. `gesture`, when present, groups the stream into one undo step (ADR 0019 › Amendment: one gesture), ended by the command `history.endGesture` like any caller's. While the runner's wait queue already holds a storm, the runner answers `command`s at once as accepted and does not wait: their real answers arrive to no one, and the session coalesces the storm to its newest value per look, so a fader's drag drains in a look or two instead of one round trip each. The coalescing is a stream's own: only commands whose calls replace each other — the ones that take the `gesture` parameter — on the same target (the parameters but the gesture and the values they set) collapse to their newest; an adjust adds to the step, and a drag on another track is another stream, so nothing a caller meant is dropped. |
 | `read` | `token`, `id`, `params` | Run a reading command and answer its value. A command that is not a read — an edit, a history move, transport — is refused with its reason: the edits go through `command`, and a subscription cannot make one happen on every look. |
-| `subscribe` | `token`, `id`, `params` | Watch a reading command's result: the first `state` answers with the value now, then one comes each time the result changes from the last one sent. A command that is not a read is refused the same way. |
+| `subscribe` | `token`, `id`, `params` | Watch a reading command's result: the first `state` answers with the value now, then one comes each time the result changes from the last one sent. A command that is not a read is refused the same way. An active-project change — a tab switch or opening another project — forgets the last values, so every subscription pushes the new project's value, even one identical to the old project's. |
 | `unsubscribe` | `token` | Stop watching; never answered. |
 | `script_error` | `handler`, `message` | The error boundary's one report: which handler or the chunk failed, and the Lua error. |
 | `pong` | `id` | The answer to a `ping`. |
@@ -174,9 +174,9 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   program's ports on their profiles; `extensions.restart` starts the program again.
 - **A crash or a hang is the process's.** The runner process ending, or five seconds passing
   with nothing heard from it (Suhina pings a running program at the plug-in host's health
-  rhythm, every 250 ms, and any message from it counts — a ping's answer, a send-back, a
-  command or a read: a runner streaming megabytes of send-backs is alive even while its pong
-  sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
+  rhythm, every 250 ms, and any byte from it counts — a ping's answer, a send-back, a command
+  or a read, whole or still arriving: a runner streaming megabytes of send-backs is alive even
+  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
   their profiles meanwhile. A handler that runs longer than the deadline is such a hang — the
   amendment's price for a script whose stopping nobody can know in advance.
 - **The process's end, not the socket's silence, is the crash signal.** The host's reads take
@@ -196,8 +196,15 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   parked lines hold the send-backs' own caps ([Caps](#caps)): a line past them is still read
   — the peer must be unjammed — and let go, counted the way the queue's own drops are, so a
   peer streaming while it never reads cannot grow the host's memory with its lines. A runner
-  that stops taking the host's messages for two seconds is ended the way a hung one is: no
-  wait of the script's outlives the answer it waits on, and a restart takes over.
+  that for two seconds neither takes a byte of the waiting message nor sends one of its own is
+  ended the way a hung one is: no wait of the script's outlives the answer it waits on, and a
+  restart takes over. The two seconds count from that last progress, not from the write's
+  start: the runner reads only between its handlers, so one working through a burst of port
+  messages it already read — a send-back going out for each — takes nothing of the next
+  message for as long as the burst lasts, and it is healthy all along (#1670's big-send storm
+  on Windows' small pipes, where it was ended and its presses lost). A waiting write judges the
+  runner only when nothing more is readable: what is readable is progress, never a sign the
+  runner stopped.
 
 ## Caps
 
@@ -240,7 +247,13 @@ Each part lands with tests, by what it is:
   boundary, `quit`.
 
 No test depends on timing (AGENTS.md rule 7): the harness reads answers by blocking on the
-socket, and nothing waits a wall-clock while.
+socket, and nothing waits a wall-clock while. The supervisor's end-to-end tests start their
+programs with no deadlines (`Projects::test_extensions_deadlines` with `Deadlines::NEVER`), so
+a loaded machine never has a healthy runner taken for hung there, and a crash fails the test at
+once with its reason. The deadlines' own rules are tested with instants set by hand, a waiting
+write's caps with a zero timeout (the wait reads first, so it ends right after the peer's lines),
+the jam with no timeout, and the quit's reset with no deadline (`Projects::close_all` takes
+`Duration::MAX` as none): no test waits on a clock, sleeps or is ended by one.
 
 ## Open
 

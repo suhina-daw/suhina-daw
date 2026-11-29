@@ -210,6 +210,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.read",
+        label: "Read one device on a track: the entry project.selection gives the selected device — its parameters, dials and a running plug-in's generated panel — for a controller locked to it; null when the track or device is gone",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::READ,
+        run: devices::read_device,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "device.rename",
         label: "Rename a device: the name its panel, the menus and its editor's window show; a plug-in is still found by its own name",
         params: &[
@@ -361,6 +369,32 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::set_param,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setParams",
+        label: "Set several parameters of one device at once, as device.setParam sets each, in one undo step; a playing engine hears them from the next block",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("ids", ParamType::Texts, "parameter ids, as device.setParam takes them; at most 512"),
+            param("values", ParamType::Numbers, "one value for each id, in the same order"),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_params,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.audition",
+        label: "Listen to one band of an EQ on a track's own chain alone, the range it works on without its boost or cut, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("band", ParamType::Number, "the band to hear, 1 to 24, or 0 to hear the whole EQ again"),
+        ],
+        kind: CommandKind::TRANSPORT,
+        run: devices::audition,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

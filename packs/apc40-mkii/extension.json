@@ -16,7 +16,7 @@
   "programs": [
     {
       "path": "script.lua",
-      "sha256": "7eb9257c86e4c04aa33099052420da61aeff6d2ee441e9df6c75eeb650fcc371"
+      "sha256": "27eee3aac3837b38fc6509c071dda145b86e9dca730c04dc537ebaf6236b1724"
     }
   ],
   "ports": [
@@ -25,6 +25,7 @@
   "runner": "lua",
   "permissions": [
     "project.read",
-    "project.write"
+    "project.write",
+    "audio.read"
   ]
 }

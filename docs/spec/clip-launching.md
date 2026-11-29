@@ -3,7 +3,7 @@ description: How launching clips and scenes behaves: quantisation, stop buttons,
 read_when: clip launching, scenes, launch quantisation, stop, launcher view, launcher commands, fades on launched clips, follow actions, launch modes, gate, toggle, repeat, legato, per-clip quantisation, launch keys, MIDI notes, mappings, mapping.add
 type: spec
 status: current
-last_verified: 2026-11-07
+last_verified: 2026-11-29
 covers:
   - crates/engine/src/launcher.rs
   - crates/engine/src/follow.rs
@@ -321,9 +321,9 @@ keeps them in `controller_mappings` ([Suhina format](suhina-format.md)).
   keep following the map.
 - **Commands.** Every action is a command (`clip.launch`, `clip.release`, `scene.launch`, `track.stop`,
   `launcher.stopAll`, `launcher.setQuantization`, `launcher.backToArrangement`,
-  `transport.play`, `transport.stop`, `transport.setPosition`, `transport.setMetronome`,
-  `launcher.state`), sent to the audio thread through a lock-free queue and applied at the start
-  of the next audio block. `launcher.state` reports the time signature playing and the position
+  `transport.play`, `transport.stop`, `transport.setPosition`, `transport.setMetronome`), sent
+  to the audio thread through a lock-free queue and applied at the start of the next audio
+  block. `launcher.state` reads what it reports: the time signature playing and the position
   counted in it. **Suhina:**
   `launcher.state` also reports the browser's preview (`preview`: playing, seconds), which plays
   beside the launcher and never changes it ([ADR 0011](../decisions/0011-preview-and-added-audio.md)),

@@ -29,7 +29,8 @@ pub const PROTOCOL: u64 = surface::VERSION;
 pub const MAX_PORT_NAME: usize = surface::MAX_NAME;
 /// Most live subscriptions a program may keep; the runner refuses a subscribe past it.
 pub use suhina_plugins::surface::MAX_SUBSCRIPTIONS;
-/// Pings go at the plug-in host's health rhythm; five seconds without an answer is a hang.
+/// Pings go at the plug-in host's health rhythm; five seconds with nothing heard from the
+/// runner is a hang.
 const HEALTH_EVERY: Duration = Duration::from_millis(250);
 const HUNG_AFTER: Duration = Duration::from_secs(5);
 /// A start is done when the connection and the handshake are through.
@@ -41,15 +42,52 @@ const POLL: Duration = Duration::from_millis(5);
 /// How long a stop waits for the runner to answer its quit before killing it: a wedged
 /// runner must not hold the session's thread, which joins this one on stop.
 const STOP_WAIT: Duration = Duration::from_secs(1);
-/// How long a send to the runner may take before the process is ended: the socket is
-/// nonblocking for the reads' sake, and its buffer is small (Windows named pipes default
-/// to 512 bytes), so a line goes out in the drabs the runner's reads make room for. A
-/// runner that stops reading for this long is wedged, and no wait of its script's may
-/// outlive the answer it waits on.
+/// How long a send to the runner may wait with the runner making no progress before the
+/// process is ended: the socket is nonblocking for the reads' sake, and its buffer is small
+/// (Windows named pipes default to 512 bytes), so a line goes out in the drabs the runner's
+/// reads make room for. A runner that for this long neither takes a byte of the line nor
+/// sends one of its own is wedged, and no wait of its script's may outlive the answer it
+/// waits on. One that is still working through what it already read — sending as it goes —
+/// is not: it reads again once its own queue is out.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a program may die before the restarts stop and `extensions.restart` is the way.
 const CRASHES_ALLOWED: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
+
+/// The supervisor's deadlines: how long a runner may take to connect and load its script,
+/// how long a write may wait with the runner making no progress, and how long a running
+/// runner may say nothing. Production's are [`Deadlines::PRODUCTION`] (the default). A test
+/// whose result must not turn on a loaded machine's scheduling (AGENTS.md rule 7) gives
+/// [`Deadlines::NEVER`]: only the process's own end, or a write that fails, ends the program
+/// then, and an end it did not ask for is a failure it can say at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deadlines {
+    /// The runner's connection and its script's load.
+    pub start: Duration,
+    /// A write that waits for room, counted from the runner's last progress.
+    pub write: Duration,
+    /// A running runner heard from by nothing, not a byte.
+    pub hung: Duration,
+}
+
+impl Deadlines {
+    /// What a user's program runs with.
+    pub const PRODUCTION: Self = Self { start: START_TIMEOUT, write: WRITE_TIMEOUT, hung: HUNG_AFTER };
+    /// No deadline: a span past what the clock can count never passes.
+    pub const NEVER: Self = Self { start: Duration::MAX, write: Duration::MAX, hung: Duration::MAX };
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self::PRODUCTION
+    }
+}
+
+/// Whether `span` has passed since `from`, at `now`. A span the clock cannot add never passes,
+/// so [`Deadlines::NEVER`] is a deadline that does not come, not an overflow.
+fn passed(from: Instant, span: Duration, now: Instant) -> bool {
+    from.checked_add(span).is_some_and(|deadline| now >= deadline)
+}
 
 /// What the session does to a running program.
 pub(crate) enum ToProgram {
@@ -323,13 +361,15 @@ pub fn runner_path() -> PathBuf {
 /// Starts `extension`'s script (`script`, in its store `folder`) in the shipped runner, on a
 /// thread of its own. The handshake is the thread's; the handle hears `Running` when it is
 /// through, and everything after. A program starts with no ports open; the MIDI router sends
-/// the real ones with [`Handle::set_ports`] when it opens them.
+/// the real ones with [`Handle::set_ports`] when it opens them. `deadlines` are the
+/// supervisor's ([`Deadlines::PRODUCTION`] for a user's program).
 pub fn start(
     id: &str,
     runner: &str,
     folder: &Path,
     script: &str,
     initial_ports: (Vec<String>, Vec<String>),
+    deadlines: Deadlines,
 ) -> Result<Handle, CommandError> {
     if runner != "lua" {
         return Err(format!("the runner {runner:?} is not one Suhina ships").into());
@@ -357,7 +397,9 @@ pub fn start(
     let token = next_token();
     let thread = std::thread::Builder::new()
         .name("suhina-surface".into())
-        .spawn(move || run(&id, &runner, &script_path, from, &thread_events, &thread_pid, &thread_reset, initial_ports))
+        .spawn(move || {
+            run(&id, &runner, &script_path, from, &thread_events, &thread_pid, &thread_reset, initial_ports, deadlines)
+        })
         .map_err(|e| crate::CommandError::new(format!("the program's thread cannot be started: {e}")))?;
     Ok(Handle { to, events, thread: Some(thread), pid, token, quit_reset })
 }
@@ -377,6 +419,7 @@ fn run(
     pid: &std::sync::atomic::AtomicU32,
     quit_reset: &QuitReset,
     initial_ports: (Vec<String>, Vec<String>),
+    deadlines: Deadlines,
 ) {
     let mut crashes: Vec<Instant> = Vec::new();
     let mut ports: (Vec<String>, Vec<String>) = initial_ports;
@@ -393,7 +436,7 @@ fn run(
             give_up(events, &reason);
             return;
         }
-        match watch(runner, script, &from, events, pid, quit_reset, &mut ports, &mut pending) {
+        match watch(runner, script, &from, events, pid, quit_reset, &mut ports, &mut pending, deadlines) {
             Ok(()) => {
                 suhina_plugins::trace!("surface {id} stopped cleanly");
                 give_up(events, "the program stopped");
@@ -638,6 +681,7 @@ fn watch(
     quit_reset: &QuitReset,
     ports: &mut (Vec<String>, Vec<String>),
     pending: &mut Pending,
+    deadlines: Deadlines,
 ) -> Result<(), String> {
     pending.clear();
     let (address, name) = control_name().map_err(|e| format!("the control socket's name cannot be made: {e}"))?;
@@ -670,7 +714,7 @@ fn watch(
         .map_err(|e| format!("the runner cannot be started: {e}"))?;
     pid.store(child.id(), std::sync::atomic::Ordering::Relaxed);
     let mut child = Child { child };
-    let deadline = Instant::now() + START_TIMEOUT;
+    let started = Instant::now();
     let stream = loop {
         // A stop while the child is still connecting: there is no link to send a quit on,
         // so the process is ended and reaped — the watch is over the `Ok` way, not a
@@ -698,13 +742,14 @@ fn watch(
             let reason = child.wait().map(|s| s.to_string()).unwrap_or_else(|_| "it exited".into());
             return Err(format!("the runner exited while starting: {reason}"));
         }
-        if Instant::now() >= deadline {
-            return Err(child.end("the runner did not connect in 30 s".into()));
+        if passed(started, deadlines.start, Instant::now()) {
+            return Err(child.end(format!("the runner did not connect in {} s", deadlines.start.as_secs())));
         }
         std::thread::sleep(POLL);
     };
     stream.set_nonblocking(true).map_err(|e| child.end(format!("the runner's connection cannot be used: {e}")))?;
     let mut link = Link::new(stream).map_err(|reason| child.end(reason))?;
+    link.write_timeout = deadlines.write;
 
     // The handshake: hello each way, then the ports the session last sent — empty at a fresh
     // start, the running set at a restart — then the script's load. The socket stays
@@ -795,8 +840,8 @@ fn watch(
             let reason = child.wait().map(|s| s.to_string()).unwrap_or_else(|_| "it exited".into());
             return Err(format!("the runner exited while starting: {reason}"));
         }
-        if Instant::now() >= deadline {
-            return Err(child.end("the script did not load in 30 s".into()));
+        if passed(started, deadlines.start, Instant::now()) {
+            return Err(child.end(format!("the script did not load in {} s", deadlines.start.as_secs())));
         }
         std::thread::sleep(POLL);
     }
@@ -816,8 +861,9 @@ fn watch(
     }
 
     // Running: pings out at the health rhythm, everything the script says taken down. A script
-    // stopped at its boundary keeps its process, so this loop keeps watching it too.
-    let mut last_heard = Instant::now();
+    // stopped at its boundary keeps its process, so this loop keeps watching it too. The hang
+    // deadline counts from the later of this moment and the last byte the link read.
+    let running = Instant::now();
     let mut last_ping = Instant::now();
     let mut ping = 0u64;
     let mut dropped = 0usize;
@@ -855,10 +901,10 @@ fn watch(
         loop {
             match link.read() {
                 Ok(Some(line)) => {
-                    // Any word from the runner is liveness, not only the ping's own answer: a
-                    // pong can sit behind megabytes of send-backs while a loaded machine
-                    // drains them, and the runner streaming them is the opposite of a hang.
-                    last_heard = Instant::now();
+                    // Any word from the runner is liveness, not only the ping's own answer
+                    // ([`Link::heard`], taken below): a pong can sit behind megabytes of
+                    // send-backs while a loaded machine drains them, and the runner streaming
+                    // them is the opposite of a hang.
                     match Message::decode(&line) {
                         Some(Message::Pong { .. }) => {}
                         Some(Message::Send { port, bytes }) => {
@@ -892,8 +938,8 @@ fn watch(
             let reason = child.wait().map(|s| s.to_string()).unwrap_or_else(|_| "it exited".into());
             return Err(child.end(format!("the runner exited: {reason}")));
         }
-        if last_heard.elapsed() >= HUNG_AFTER {
-            return Err(child.end("the runner said nothing for 5 s".into()));
+        if passed(running.max(link.heard), deadlines.hung, Instant::now()) {
+            return Err(child.end(format!("the runner said nothing for {} s", deadlines.hung.as_secs())));
         }
         if last_ping.elapsed() >= HEALTH_EVERY {
             ping += 1;
@@ -969,9 +1015,14 @@ struct Link {
     /// Lines read to unjam a waiting write that did not fit the parked caps, for the watch
     /// loops to say the caps' way (the first and every 64th, [`note_dropped`]).
     parked_dropped: usize,
-    /// How long a write that must wait gives the runner before the wait is over: production's
-    /// [`WRITE_TIMEOUT`]; a test may let the dance take the scheduling it gets.
+    /// How long a write that must wait gives the runner with no progress before the wait is
+    /// over: production's [`WRITE_TIMEOUT`]; a test may let the dance take the scheduling it
+    /// gets.
     write_timeout: Duration,
+    /// When the link last read a byte from the runner — a whole line or part of one, in the
+    /// watch loop's reads or a waiting write's. It is the runner's liveness for both
+    /// deadlines: a runner writing to the host is working, not hung.
+    heard: Instant,
     /// A write that did not complete: the line is on the wire unfinished, and anything
     /// appended to it would be read as part of it. No further writes go out; the caller
     /// ends the process and the restart takes over.
@@ -995,6 +1046,7 @@ impl Link {
             parked_bytes_max: SEND_BACKS_BYTES,
             parked_dropped: 0,
             write_timeout: WRITE_TIMEOUT,
+            heard: Instant::now(),
             dead: false,
         })
     }
@@ -1008,17 +1060,22 @@ impl Link {
     /// parked ([`Link::wait_for_room`]): a full duplex pair whose buffers both run small
     /// jams — the peer blocked on a write that needs our reads, our write blocked on its
     /// reads — and retrying without reading wedged both for the whole deadline and killed
-    /// a healthy runner (#1670; Windows' pipes are a few KiB). Past the write timeout
-    /// ([`WRITE_TIMEOUT`] in production) the runner has stopped reading: the error ends the
-    /// process, so no wait of the script's outlives the answer it waits on, and the link is
-    /// marked dead — a line left unfinished on the wire must not have the next one appended
-    /// to it.
+    /// a healthy runner (#1670; Windows' pipes are a few KiB). The write timeout
+    /// ([`WRITE_TIMEOUT`] in production) counts from the runner's last progress — a byte of
+    /// this line it took, or a byte of its own the wait read — not from the write's start:
+    /// the runner reads only between its handlers, so one working through a burst it already
+    /// buffered, sending a send-back for each, takes nothing for as long as the burst lasts
+    /// and is healthy all along. Past it the runner has stopped: the error ends the process,
+    /// so no wait of the script's outlives the answer it waits on, and the link is marked
+    /// dead — a line left unfinished on the wire must not have the next one appended to it.
     fn send(&mut self, message: &Message) -> Result<(), String> {
         if self.dead {
             return Err("the link is dead: a write did not complete".into());
         }
         let line = format!("{}\n", message.encode());
-        let deadline = Instant::now() + self.write_timeout;
+        // The runner's last progress on this line: the write's start, then every write that
+        // took bytes. What the waits read moves `heard`, the other half of it.
+        let mut moved = Instant::now();
         let mut written = 0;
         let started = Instant::now();
         let mut waited = false;
@@ -1030,7 +1087,7 @@ impl Link {
                     // than WouldBlock, and a peer that is gone errors instead. The deadline
                     // is the judge, as it is for WouldBlock.
                     waited = true;
-                    match self.wait_for_room(deadline) {
+                    match self.wait_for_room(moved) {
                         Ok(true) => {}
                         Ok(false) => {
                             self.dead = true;
@@ -1042,10 +1099,13 @@ impl Link {
                         }
                     }
                 }
-                Ok(n) => written += n,
+                Ok(n) => {
+                    written += n;
+                    moved = Instant::now();
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     waited = true;
-                    match self.wait_for_room(deadline) {
+                    match self.wait_for_room(moved) {
                         Ok(true) => {}
                         Ok(false) => {
                             self.dead = true;
@@ -1073,17 +1133,16 @@ impl Link {
     }
 
     /// One wait for room to write: a readable line goes to `parked` — that read is what
-    /// lets a peer blocked on its own write finish — and with nothing to read the poll
-    /// breathes. A line past the parked caps is still read (the peer must be unjammed) and
-    /// let go, counted in [`Link::parked_dropped`] for the watch loops to say. `Ok(false)`
-    /// when the deadline passed before waiting again: the runner has stopped reading. A read
-    /// that fails fails the write too, the way the main loop's own read would.
-    fn wait_for_room(&mut self, deadline: Instant) -> Result<bool, String> {
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        match self.read_socket() {
-            Ok(Some(line)) => {
+    /// lets a peer blocked on its own write finish — and a line past the parked caps is still
+    /// read (the peer must be unjammed) and let go, counted in [`Link::parked_dropped`] for
+    /// the watch loops to say. Only with nothing more to read is the runner judged: `Ok(false)`
+    /// when it has stopped ([`Link::stalled`]), else the poll breathes. Reading comes first
+    /// because what is readable is the runner's progress, never a sign it stopped — and so a
+    /// test whose peer stops after its lines judges the wait after them, whatever the
+    /// timeout. A read that fails fails the write too, the way the main loop's own read would.
+    fn wait_for_room(&mut self, moved: Instant) -> Result<bool, String> {
+        match self.read_socket()? {
+            Some(line) => {
                 if self.parked.len() < self.parked_max && self.parked_bytes + line.len() <= self.parked_bytes_max {
                     self.parked_bytes += line.len();
                     self.parked.push_back(line);
@@ -1091,10 +1150,22 @@ impl Link {
                     self.parked_dropped += 1;
                 }
             }
-            Ok(None) => std::thread::sleep(POLL),
-            Err(reason) => return Err(reason),
+            None => {
+                if self.stalled(moved, Instant::now()) {
+                    return Ok(false);
+                }
+                std::thread::sleep(POLL);
+            }
         }
         Ok(true)
+    }
+
+    /// Whether a waiting write is over at `now`: the write timeout has passed since the
+    /// runner's last progress — `moved`, the write's own (its start, or the last write that
+    /// took bytes), or [`Link::heard`], whichever is later. `now` is the caller's, so the
+    /// rule is tested with instants set by hand.
+    fn stalled(&self, moved: Instant, now: Instant) -> bool {
+        passed(moved.max(self.heard), self.write_timeout, now)
     }
 
     /// The lines a waiting write let go, taken: the watch loops count them the queue's way
@@ -1135,6 +1206,7 @@ impl Link {
                     if available.is_empty() {
                         return Ok(None);
                     }
+                    self.heard = Instant::now();
                     if let Some(end) = available.iter().position(|b| *b == b'\n') {
                         let mut line = std::mem::take(&mut self.partial);
                         line.extend_from_slice(&available[..end]);

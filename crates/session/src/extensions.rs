@@ -354,6 +354,9 @@ pub struct Extensions {
     /// The extensions a scan's auto-start failed for, so the scan does not try the same
     /// start every two seconds; cleared when the store re-reads.
     auto_blocked: std::collections::BTreeSet<String>,
+    /// The deadlines every program this store starts is supervised with: production's, unless
+    /// a test gave others ([`crate::Projects::test_extensions_deadlines`]).
+    pub(crate) deadlines: programs::Deadlines,
 }
 
 /// A live subscription: the program that made it, its token, the reading command and its
@@ -387,6 +390,7 @@ impl Extensions {
             claims_epoch: 1,
             subs: Vec::new(),
             auto_blocked: std::collections::BTreeSet::new(),
+            deadlines: programs::Deadlines::PRODUCTION,
         };
         extensions.reload();
         extensions
@@ -602,6 +606,31 @@ impl Extensions {
         self.subs.iter().map(|sub| (sub.program.clone(), sub.token, sub.cmd.clone(), sub.params.clone())).collect()
     }
 
+    /// Forgets every subscription's last value, so the next look pushes each one again even
+    /// when the new project's reading is the same as the old one's.
+    pub(crate) fn forget_subscription_values(&mut self) {
+        for sub in &mut self.subs {
+            sub.last = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remember_subscription_value(&mut self, program: &str, token: u64, value: Value) {
+        self.subs.push(Sub {
+            program: program.to_string(),
+            token,
+            handle: 0,
+            cmd: "project.info".into(),
+            params: Value::Null,
+            last: Some(value),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscription_value_is_remembered(&self, program: &str, token: u64) -> bool {
+        self.subs.iter().any(|sub| sub.program == program && sub.token == token && sub.last.is_some())
+    }
+
     /// Takes the reads' results in, and says what to push: a `state` for every subscription
     /// whose value changed from the last one sent — the first read after a subscribe always
     /// has. A refused read pushes nothing; the next look reads again.
@@ -774,6 +803,7 @@ impl Extensions {
                 &candidate.folder,
                 &candidate.script,
                 candidate.ports,
+                self.deadlines,
             ) {
                 Ok(handle) => {
                     if let Some(known) = self.known.iter_mut().find(|known| known.id == candidate.id) {
@@ -813,6 +843,18 @@ impl Extensions {
         }
         self.subs.retain(|sub| sub.program != id);
         self.claims_epoch += 1;
+    }
+
+    /// The ids of the surface programs whose scripts are running, for the windows only they
+    /// may keep.
+    pub(crate) fn running_programs(&self) -> Vec<String> {
+        self.known
+            .iter()
+            .filter(|extension| {
+                extension.state == State::Running && !extension.script_stopped && extension.program.is_some()
+            })
+            .map(|extension| extension.id.clone())
+            .collect()
     }
 
     /// What each running program claims, for the MIDI router: the extension's id, its
@@ -1013,7 +1055,8 @@ fn restart(projects: &mut Projects, params: &Value) -> Result<Value, CommandErro
     // where it was a moment ago, and the router opens the same ports for the new handle at
     // its next look.
     let ports = projects.program_ports(id);
-    let handle = match programs::start(id, runner, &folder, script, ports) {
+    let deadlines = projects.extensions.deadlines;
+    let handle = match programs::start(id, runner, &folder, script, ports, deadlines) {
         Ok(handle) => handle,
         Err(reason) => {
             // The old process is already gone: the store says so with the reason, its

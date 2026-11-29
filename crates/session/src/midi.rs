@@ -221,9 +221,11 @@ impl OutputQueue {
         self.ready.notify_all();
     }
 
-    /// Whether every write has left the queue and the driver, within `timeout`.
+    /// Whether every write has left the queue and the driver, within `timeout`. A timeout the
+    /// clock cannot add (`Duration::MAX`) is no deadline: the wait ends on the queue's signal
+    /// alone, never on an overflow.
     fn wait_empty(&self, timeout: std::time::Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now().checked_add(timeout);
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if state.writes.is_empty() && state.in_flight == 0 {
@@ -232,6 +234,10 @@ impl OutputQueue {
             if state.closed {
                 return false;
             }
+            let Some(deadline) = deadline else {
+                state = self.ready.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            };
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 return false;
@@ -570,11 +576,15 @@ impl MidiInputs {
     /// Sends each program's quit reset on its outputs, then waits until `deadline` for the
     /// workers to write them: quitting must leave a controller dark, not lit by its last frame.
     /// The same deadline bounds the close that follows, so quit is not given two full waits.
-    pub(crate) fn reset_outputs(&self, deadline: std::time::Instant) {
+    /// `None` is no deadline: each wait ends on its worker's signal.
+    pub(crate) fn reset_outputs(&self, deadline: Option<std::time::Instant>) {
+        // What is left of the deadline now; `Duration::MAX`, no deadline, when there is none.
+        let remaining =
+            || deadline.map_or(std::time::Duration::MAX, |d| d.saturating_duration_since(std::time::Instant::now()));
         // The last frame's writes go first, so the reset is not pushed out by them; then the
         // offs, then their writes, before the app closes the ports.
         for (_, _, _, out) in &self.outs {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = remaining();
             if left.is_zero() || !out.wait_empty(left) {
                 break;
             }
@@ -583,7 +593,7 @@ impl MidiInputs {
             out.all_off();
         }
         for (_, _, _, out) in &self.outs {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = remaining();
             if left.is_zero() || !out.wait_empty(left) {
                 break;
             }

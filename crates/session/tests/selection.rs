@@ -47,10 +47,32 @@ fn selecting_a_track_selects_its_first_device_with_its_parameters() {
         let param = params.iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("dial {id} in {picked}"));
         assert!(matches!(param["kind"].as_str(), Some("continuous" | "integer")), "a dial, not a switch: {param}");
     }
-    // The reading agrees with the command's answer.
+    // The reading agrees with the command's answer, and one device reads the same directly.
     let read = selection(&mut session);
     assert_eq!(read["device"]["device_id"], picked["device"]["device_id"], "{read}");
     assert_eq!(read["track"], track.0);
+    let one = run(&mut session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    assert_eq!(one, picked["device"], "device.read answers the selection's entry");
+    // A device or track that is gone reads as nothing, so a live lock can release.
+    let gone = run(&mut session, "device.read", json!({ "track": track.0, "device": 99 })).unwrap();
+    assert_eq!(gone, Value::Null);
+    let gone = run(&mut session, "device.read", json!({ "track": 999, "device": 0 })).unwrap();
+    assert_eq!(gone, Value::Null);
+}
+
+/// A name several tracks share is still an ambiguity, not a device that is gone: only a name
+/// no track has reads as nothing, so a controller's lock releases for a real removal.
+#[test]
+fn device_read_keeps_an_ambiguous_track_name_as_an_error() {
+    let mut session = Session::new(blank_project());
+    let [first, second] = [session.project().tracks[0].id, session.project().tracks[1].id];
+    for track in [first, second] {
+        run(&mut session, "device.add", json!({ "track": track.0, "id": "utility" })).unwrap();
+    }
+    let error = run(&mut session, "device.read", json!({ "track": "# MIDI", "device": 0 })).unwrap_err();
+    assert!(error.contains("several tracks are named"), "{error}");
+    let gone = run(&mut session, "device.read", json!({ "track": "No such track", "device": 0 })).unwrap();
+    assert_eq!(gone, Value::Null);
 }
 
 /// Stepping: the project's track order for tracks (nothing at either end; the first or last

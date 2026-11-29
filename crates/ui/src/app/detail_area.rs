@@ -1003,11 +1003,18 @@ impl App {
         if let Some(showing) = picked.inner.showing {
             self.detail_showing = showing;
         }
+        // A band pressed in an EQ picks the EQ, as a click on its panel does.
+        let band_picked = crate::detail::eq_curve::take_picked(ui.ctx());
         if let Some((track, at)) = picked.inner.clicked.or(side_clicked) {
             let (add, run) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             self.pick_device(track, at, add, run);
             // A fresh pick says where the user is now: a removal's undo or redo no longer
             // moves the selection for them.
+            self.pending_device_remove = None;
+        } else if let Some((track, at)) = band_picked
+            && self.selected_device.as_ref() != Some(&(track, at.clone()))
+        {
+            self.pick_device(track, at, false, false);
             self.pending_device_remove = None;
         }
         self.place_editors(&places);

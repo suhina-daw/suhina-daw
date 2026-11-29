@@ -3,7 +3,7 @@ description: How versions are numbered, how release builds, the nightly and test
 read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-11-29
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
@@ -474,12 +474,13 @@ locally `cargo test --workspace` runs the same tests, and so does `cargo nextest
 once nextest is installed (`cargo install cargo-nextest --locked`).
 
 **The theme layouts.** Each layout-changing built-in theme and the see-through test theme has
-its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`. Each test drives every
-scene, on its own test thread; nextest can distribute the four themes over the three partitions
-instead of assigning their combined test to one runner. The built-in theme list and those tests
-come from the same table. The color-only guard still rejects an unlisted theme with layout
-properties or artwork, and the other bundled themes still drive the launcher. This changes
-scheduling, not the scenes, assertions or drawing recordings.
+its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`, so nextest can
+distribute them across partitions. `see_through` drives every scene, while each built-in layout
+theme (whose remaining scenes `painted::themes` already drives under `Platform::Linux`) drives
+`about-dialog` and the scenes whose controls or shortcuts differ by host platform. The built-in
+theme list and those tests come from the same table, checked against `painted::TESTED_THEMES`. The
+color-only guard still rejects an unlisted theme with layout properties or artwork, and the other
+bundled themes still drive the launcher.
 
 **The pack's tests.** The shipped pack's tests (`crates/device-registry/tests/pack.rs`) render NAM
 models, and NAM ran at two to four times real time in a test build until `nam-rs` was built at
@@ -683,7 +684,7 @@ policy; without that it never runs. A workflow that needs no write token and no 
 | Package | Built on | Contents |
 |---|---|---|
 | `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`; needs `libasound2` |
-| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`; no Visual C++ redistributable needed |
+| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe` and `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins); no Visual C++ redistributable needed |
 | `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli` and `suhina-plugin-host` in `Contents/MacOS`) and a `suhina-cli` link into it; macOS 11 or later |
 
 The nightly's packages are named `suhina-nightly-<platform>` instead. `suhina` is the desktop app,

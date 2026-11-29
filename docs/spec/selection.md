@@ -85,9 +85,24 @@ agent attached to the app may run them (the selection is project state, not sett
   parameter the panel does not place except its own page and operator, in parameter order — so a
   controller's knobs follow the device's layout, not its parameter order, and Bank pages through
   them. Every continuous parameter is reachable, including a panel that mixes native dials with
-  number fields or envelopes. A dial also carries `normalized`:
-  the position its panel's dial shows, 0 to 1, beside `value`. A plug-in's parameters are its
-  stored values, and `device.pluginParams` is the way to its full list.
+  number fields or envelopes. A built-in's dial also carries
+  `normalized`: the position its panel's dial shows, 0 to 1, beside `value`. A running plug-in's parameters
+  are the ones its generated panel draws, in the panel's order: `name`, `group`, `min`, `max`,
+  `default`, `value`, `text`, `steps`, `list` and `automatable`, with `kind` `continuous` for a
+  slider and `toggle` for a switch, and with `dials` naming the sliders so a controller's knobs
+  turn them in the same order. The value is the project's where it keeps one and the plug-in's
+  otherwise; where a project or preset names one parameter id twice, the last value is the one
+  the engine plays and the one the reading carries. The list is refreshed in the background as
+  the panel's is, and a plug-in that is not running, or has not listed yet, shows the stored
+  values. `device.pluginParams` is the fuller report for an agent or a command: it leaves out
+  hidden parameters only, while the generated panel also leaves out read-only and
+  non-increasing-range parameters and stops at `MAX_PARAMETERS`; a controller follows the
+  panel's filtered `params` and `dials`. `device.read { track, device }` answers one device's
+  same entry, or nothing when the track or
+  device has gone: a controller's Device Lock reads its device live while the selection moves
+  elsewhere, and releases the lock when that reading becomes nothing. A track name several tracks
+  share is still refused as ambiguous, not reported as gone; only a name no track has, or an id
+  with no track, is nothing.
 - With nothing selected, both are nothing and the parameters are empty.
 
 ### A controller's dials
@@ -130,7 +145,9 @@ controller's ring uses the same normalized position either way
   the already-selected track changing nothing; the ends, the empty chain and no selected track
   doing nothing and not erroring; a named bad device or track refused with its reason; the
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
-  dials in panel order and a page change moving them.
+  dials in panel order and a page change moving them; a plug-in's generated panel listing its
+  sliders as dials, with a switch between them left out and its project's value winning over
+  the plug-in's.
 - A removal clearing the selection before a later read, and undo not restoring it. Stepping
   through a folder into its child and back; Main staying selected.
 - The window: a command-set selection showing (the highlight and the chain), a click changing

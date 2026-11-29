@@ -1,20 +1,29 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The scenes find the controls they drive whatever the theme: every bundled theme that lays out,
-//! and the see-through test theme, is drawn in every scene, and every other bundled theme, which
-//! sets only colors, in one. Headless: the renders themselves need a GPU and are in `render.rs`.
+//! The scenes find the controls they drive whatever the theme: the see-through test theme is drawn
+//! in every scene, each bundled theme that lays out (already drawn in every scene except the About
+//! dialog under Linux in `painted.rs`) is drawn in the About dialog and the host platform's scenes,
+//! and every other bundled theme, which sets only colors, in the launcher. Headless: the renders
+//! themselves need a GPU and are in `render.rs`.
 
 use std::path::Path;
 
 use super::see_through;
 use suhina_theme_render::{Subject, headless, scenes};
 
+/// The scenes a bundled layout theme drives here, on the host platform: `about-dialog` (which
+/// `painted.rs` leaves out because it shows the build's commit) and the scenes whose controls or
+/// shortcuts differ by platform (`painted.rs` forces `Platform::Linux`). Every other scene is
+/// already driven for each [`LAYOUT_THEMES`] entry in `painted::themes`.
+const HOST_LAYOUT_SCENES: [&str; 6] =
+    ["about-dialog", "launcher", "menu", "settings", "settings-plug-ins", "quick-add"];
+
 /// The bundled themes whose sheets size or place what they style, or draw it with artwork of their
 /// own: their rules can move or hide a control a scene drives. The others set colors alone, which
 /// cannot, and driving them through all 50 scenes too took 550 windows and two minutes of a test
-/// run (2026-11-18). `the_other_bundled_themes_set_only_colors` keeps the list true. The list
-/// and its tests come from one table, so adding a layout theme also adds its full scene check.
+/// run (2026-11-18). `the_other_bundled_themes_set_only_colors` keeps the list true and checks that
+/// every theme here is also in `painted::TESTED_THEMES`.
 macro_rules! layout_themes {
     ($($name:ident => $id:literal),+ $(,)?) => {
         const LAYOUT_THEMES: &[&str] = &[$($id),+];
@@ -27,7 +36,7 @@ macro_rules! layout_themes {
                 fn $name() {
                     let theme = Subject::built_in($id)
                         .unwrap_or_else(|| panic!("{} is a built-in theme", $id));
-                    drive_every_scene(&theme);
+                    drive_host_layout_scenes(&theme);
                 }
             )+
 
@@ -84,6 +93,10 @@ fn the_other_bundled_themes_set_only_colors() {
     let ids: Vec<String> = Subject::built_ins().into_iter().map(|theme| theme.id).collect();
     for &id in LAYOUT_THEMES {
         assert!(ids.iter().any(|built_in| built_in == id), "{id} is a built-in theme");
+        assert!(
+            super::painted::TESTED_THEMES.contains(&id),
+            "{id} is in LAYOUT_THEMES, so painted::TESTED_THEMES must cover its remaining scenes"
+        );
     }
     for id in ids.iter().filter(|id| !LAYOUT_THEMES.contains(&id.as_str())) {
         let sheet = std::fs::read_to_string(folder.join(id).join("theme.css")).unwrap();
@@ -101,6 +114,16 @@ fn the_other_bundled_themes_set_only_colors() {
 /// style engine stay isolated; nextest can schedule the themes on different partitions.
 fn drive_every_scene(theme: &Subject) {
     let failed = drive_scenes(theme, &scenes::scenes());
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Opens and drives [`HOST_LAYOUT_SCENES`] on the host platform for a bundled layout theme whose
+/// remaining scenes `painted::themes` already drives.
+fn drive_host_layout_scenes(theme: &Subject) {
+    let selected: Vec<_> =
+        scenes::scenes().into_iter().filter(|scene| HOST_LAYOUT_SCENES.contains(&scene.name.as_str())).collect();
+    assert_eq!(selected.len(), HOST_LAYOUT_SCENES.len(), "every host layout scene exists");
+    let failed = drive_scenes(theme, &selected);
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
