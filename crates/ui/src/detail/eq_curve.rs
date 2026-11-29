@@ -293,6 +293,23 @@ impl Address {
     }
 }
 
+/// Whether the EQ at `at` on `track` has a band selected, as its panel was drawn in this frame or
+/// the last: Delete then deletes the band, not the EQ ([`ask_to_delete_band`]).
+pub(crate) fn has_selected_band(ctx: &egui::Context, track: TrackId, at: &DeviceAt) -> bool {
+    let address = Address::new(track, at);
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<KeptState>(address.ids.with("state")))
+        .is_some_and(|kept| kept.frame + 1 >= frame && kept.state.selected.is_some())
+}
+
+/// Asks the panel of the EQ at `at` on `track` to delete its selected bands when it is next drawn,
+/// as Delete over it does: the window's keys run before the panels are drawn.
+pub(crate) fn ask_to_delete_band(ctx: &egui::Context, track: TrackId, at: &DeviceAt) {
+    let address = Address::new(track, at);
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(address.ids.with("delete-asked"), frame));
+}
+
 /// What a frame of the panel works with: the parameters, the bands they make, the state and the
 /// edits it collects.
 struct Panel<'a> {
@@ -493,11 +510,18 @@ pub(crate) fn show(
         draw_meter(ui, rect(METER), analyser.as_ref().map(|a| a.1));
     }
     // Delete removes the selected band while the pointer is over the panel and no text field
-    // takes the keys.
-    if let Some((slot, _)) = panel.selected()
-        && ui.rect_contains_pointer(bounds)
+    // takes the keys, or when the window asked for it: the EQ is the selected device and Delete
+    // was pressed elsewhere ([`ask_to_delete_band`]). Once a frame, whichever came.
+    let asked = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<u64>(panel.address.ids.with("delete-asked")))
+        .is_some_and(|at| at + 1 >= frame);
+    let pressed = ui.rect_contains_pointer(bounds)
         && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input(|i| i.key_pressed(egui::Key::Delete))
+        && ui.input(|i| i.key_pressed(egui::Key::Delete));
+    if let Some((slot, _)) = panel.selected()
+        && (asked || pressed)
+        && once(ui, panel.address.ids.with("once-delete-key"))
     {
         panel.delete(slot);
     }
@@ -1926,9 +1950,10 @@ fn draw_display(
             (display.bottom() - piano - if big { 18.0 } else { 12.0 } - lane).max(display.top() + 40.0),
         ),
     );
+    // In draw mode the pointer is the piano roll's pencil, drawn over the display (below).
     let background = ui
         .interact(display, panel.address.ids.with("eq-display"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::Crosshair);
+        .on_hover_cursor(if panel.state.draw { egui::CursorIcon::None } else { egui::CursorIcon::Crosshair });
     background.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "EQ response display"));
     // A press on the background itself (not on a dot or a button over it) starts a box or a drawn
     // stroke; both follow the pointer's own state, so the background stays a click target and
@@ -2127,7 +2152,9 @@ fn draw_display(
     // pointer over it previews the band a double click would make.
     let hovering_dot = draw_dots(ui, panel, display, plot, big);
     if let Some(pointer) = background.hover_pos().filter(|_| !hovering_dot) {
-        painter.circle_stroke(pointer, 4.5, Stroke::new(1.0, colors.text_secondary.gamma_multiply(0.5)));
+        if !panel.state.draw {
+            painter.circle_stroke(pointer, 4.5, Stroke::new(1.0, colors.text_secondary.gamma_multiply(0.5)));
+        }
         if big {
             let hud = Rect::from_min_size(Pos2::new(display.left() + 8.0, plot.bottom() - 46.0), Vec2::new(78.0, 38.0));
             painter.rect_filled(hud, 4.0, colors.panel_background.gamma_multiply(0.92));
@@ -2167,6 +2194,12 @@ fn draw_display(
     // follow it (docs/spec/eq.md › The panel › Draw mode).
     if panel.state.draw {
         draw_stroke(ui, panel, pressed_here, &painter, display, plot);
+        let drawing = ui.ctx().data(|d| d.get_temp::<Vec<Pos2>>(panel.address.ids.with("eq-stroke"))).is_some();
+        if let Some(pointer) =
+            ui.input(|i| i.pointer.latest_pos()).filter(|_| (background.hovered() && !hovering_dot) || drawing)
+        {
+            super::piano_roll::draw_pencil_pointer(&painter, pointer, if big { 18.0 } else { 15.0 });
+        }
     }
     // Otherwise a drag on the background draws a box; the bands whose dots it holds become the
     // selection (with Ctrl or Shift, they join it).
@@ -2563,7 +2596,15 @@ fn column_frequency(column: usize) -> f64 {
     FREQUENCY.0 * (FREQUENCY.1 / FREQUENCY.0).powf((column as f64 + 0.5) / STROKE_COLUMNS as f64)
 }
 
+/// The most pointer positions one stroke keeps.
+const STROKE_POINTS: usize = 8192;
+/// How much a stroke is smoothed, 0 (none) to under 1: each point moves this much less of the way
+/// from the last one, the stroke's ends kept where the pointer was.
+const STROKE_SMOOTHING: f32 = 0.5;
+
 /// The draw mode's stroke: kept per device while the drag lasts; on release it becomes bands.
+/// Every position the pointer passed is kept, not one a frame, so a fast stroke keeps its shape;
+/// the path is smoothed and drawn a column a pixel, so the line runs where the pointer went.
 fn draw_stroke(
     ui: &mut egui::Ui,
     panel: &mut Panel<'_>,
@@ -2575,39 +2616,44 @@ fn draw_stroke(
     let stroke_id = panel.address.ids.with("eq-stroke");
     let range = panel.state.db_range;
     if started {
-        ui.ctx().data_mut(|d| d.insert_temp(stroke_id, vec![None::<f64>; STROKE_COLUMNS]));
+        ui.ctx().data_mut(|d| d.insert_temp(stroke_id, Vec::<Pos2>::new()));
     }
-    let Some(mut columns) = ui.ctx().data(|d| d.get_temp::<Vec<Option<f64>>>(stroke_id)) else { return };
+    let Some(mut path) = ui.ctx().data(|d| d.get_temp::<Vec<Pos2>>(stroke_id)) else { return };
     let down = ui.input(|i| i.pointer.primary_down());
-    if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()).filter(|_| down) {
-        let along = ((pointer.x - display.left()) / display.width()).clamp(0.0, 0.999);
-        let column = (along * STROKE_COLUMNS as f32) as usize;
-        let gain = y_db(pointer.y, plot, range);
-        // A fast drag skips columns between frames: every column from the last one to this one
-        // takes the line between their gains.
-        let last_id = stroke_id.with("last");
-        let last = ui.ctx().data(|d| d.get_temp::<(usize, f64)>(last_id)).filter(|_| !started);
-        let (from, from_gain) = last.unwrap_or((column, gain));
-        let (low, high) = (from.min(column), from.max(column));
-        for c in low..=high {
-            let t = if high == low { 1.0 } else { (c as f64 - from as f64) / (column as f64 - from as f64) };
-            if let Some(cell) = columns.get_mut(c) {
-                *cell = Some(from_gain + (gain - from_gain) * t.clamp(0.0, 1.0));
+    if down || started {
+        let passed: Vec<Pos2> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::PointerMoved(at) => Some(*at),
+                    egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+                    _ => None,
+                })
+                .chain(i.pointer.interact_pos())
+                .collect()
+        });
+        for at in passed {
+            if path.len() < STROKE_POINTS && path.last() != Some(&at) {
+                path.push(at);
             }
         }
-        ui.ctx().data_mut(|d| d.insert_temp(last_id, (column, gain)));
-        ui.ctx().data_mut(|d| d.insert_temp(stroke_id, columns.clone()));
+        ui.ctx().data_mut(|d| d.insert_temp(stroke_id, path.clone()));
     }
-    let points: Vec<Pos2> = columns
+    let fine = (display.width().round() as usize).clamp(1, 4096);
+    let mut columns_fine = vec![None; fine];
+    fill_columns(&mut columns_fine, &smooth_path(&path, STROKE_SMOOTHING), display, plot, range);
+    let points: Vec<Pos2> = columns_fine
         .iter()
         .enumerate()
-        .filter_map(|(column, gain)| {
-            gain.map(|g| Pos2::new(frequency_x(column_frequency(column), display), db_y(g, plot, range)))
+        .filter_map(|(i, gain)| {
+            let x = display.left() + (i as f32 + 0.5) * display.width() / fine as f32;
+            gain.map(|g| Pos2::new(x, db_y(g, plot, range)))
         })
         .collect();
     painter.add(egui::Shape::line(points, Stroke::new(1.5, Color32::from_rgb(0xF2, 0xA6, 0x5A))));
+    let columns = coarse_columns(&columns_fine);
     if !down {
-        ui.ctx().data_mut(|d| d.remove::<Vec<Option<f64>>>(stroke_id));
+        ui.ctx().data_mut(|d| d.remove::<Vec<Pos2>>(stroke_id));
         let Some(span) = stroke_span(&columns) else { return };
         // The stroke is drawn where the curve is drawn, after Scale: each band's own gain is
         // what lands its curve there.
@@ -2644,6 +2690,70 @@ fn draw_stroke(
         panel.state.group = made.iter().fold(0, |m, s| m | (1 << s));
         panel.state.selected = made.first().copied();
     }
+}
+
+/// `points` smoothed: each moves `amount` less of the way from the smoothed point before it (an
+/// exponential moving average), the first and last kept where they were, so the stroke starts
+/// where it was pressed and reaches the pointer.
+fn smooth_path(points: &[Pos2], amount: f32) -> Vec<Pos2> {
+    let follow = 1.0 - amount.clamp(0.0, 0.95);
+    let mut out: Vec<Pos2> = Vec::with_capacity(points.len());
+    for &point in points {
+        let next = out.last().map_or(point, |&last| last + (point - last) * follow);
+        out.push(next);
+    }
+    if let (Some(last), Some(&end)) = (out.last_mut(), points.last()) {
+        *last = end;
+    }
+    out
+}
+
+/// Fills `columns`, spread evenly across the display, with the gain `path` passes through in each:
+/// every segment fills the columns between its ends with the line between their gains, a later
+/// segment over an earlier one, so moving back within a stroke redraws what it crosses.
+fn fill_columns(columns: &mut [Option<f64>], path: &[Pos2], display: Rect, plot: Rect, range: f64) {
+    let count = columns.len();
+    if count == 0 {
+        return;
+    }
+    let column_of = |x: f32| {
+        let along = ((x - display.left()) / display.width()).clamp(0.0, 0.9999);
+        ((along * count as f32) as usize).min(count - 1)
+    };
+    let mut put = |from: Pos2, to: Pos2| {
+        let (a, b) = (column_of(from.x), column_of(to.x));
+        let (ga, gb) = (y_db(from.y, plot, range), y_db(to.y, plot, range));
+        for c in a.min(b)..=a.max(b) {
+            let t = if a == b { 1.0 } else { (c as f64 - a as f64) / (b as f64 - a as f64) };
+            if let Some(cell) = columns.get_mut(c) {
+                *cell = Some(ga + (gb - ga) * t);
+            }
+        }
+    };
+    match path {
+        [] => {}
+        [only] => put(*only, *only),
+        _ => {
+            for pair in path.windows(2) {
+                if let [from, to] = pair {
+                    put(*from, *to);
+                }
+            }
+        }
+    }
+}
+
+/// Fine columns gathered into the [`STROKE_COLUMNS`] the bands are made from: each the mean of
+/// the fine columns in it that the stroke reached.
+fn coarse_columns(fine: &[Option<f64>]) -> Vec<Option<f64>> {
+    (0..STROKE_COLUMNS)
+        .map(|c| {
+            let from = c * fine.len() / STROKE_COLUMNS;
+            let to = ((c + 1) * fine.len() / STROKE_COLUMNS).max(from + 1).min(fine.len());
+            let reached: Vec<f64> = fine.get(from..to).unwrap_or_default().iter().flatten().copied().collect();
+            (!reached.is_empty()).then(|| reached.iter().sum::<f64>() / reached.len() as f64)
+        })
+        .collect()
 }
 
 /// The frequencies a drawn curve covers: from its first column to its last, out to the display's
@@ -3134,20 +3244,70 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             .filter(|band| band.in_use)
             .map(|band| card_rect(dot_position(band, scale, display, plot, range), radius, display))
     };
+    // A drag from the card's listen button keeps it too, wherever the pointer goes.
+    let dragging = |slot: usize| {
+        let grab = panel.address.ids.with(("eq-card-listen-drag", slot));
+        ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)).is_some()
+    };
     let kept = ui.ctx().data(|d| d.get_temp::<usize>(card_id)).filter(|&slot| {
         card_for(slot).is_some_and(|card| {
-            egui::Popup::is_any_open(ui.ctx()) || pointer.is_some_and(|p| card.expand(8.0).contains(p))
+            egui::Popup::is_any_open(ui.ctx())
+                || dragging(slot)
+                || pointer.is_some_and(|p| card.expand(8.0).contains(p))
         })
     });
     let shown = hovered.map(|(slot, _)| slot).or(kept);
     match shown.and_then(|slot| card_for(slot).map(|card| (slot, card))) {
         Some((slot, card)) => {
             ui.ctx().data_mut(|d| d.insert_temp(card_id, slot));
-            band_card(ui, panel, slot, card, big);
+            band_card(ui, panel, slot, card, (display, plot), big);
         }
         None => ui.ctx().data_mut(|d| d.remove::<usize>(card_id)),
     }
     hovered.is_some() || shown.is_some()
+}
+
+/// A drag that starts on a band's held listen button moves the band as a drag of its dot does
+/// (its frequency, and its gain where its type has one, Shift for precision) while the band plays
+/// alone: the card follows its dot, so the button stays under the pointer. One undo step.
+fn drag_from_listen(
+    ui: &egui::Ui,
+    panel: &mut Panel<'_>,
+    slot: usize,
+    band: Band,
+    listen: &Response,
+    (display, plot): (Rect, Rect),
+) {
+    let grab = panel.address.ids.with(("eq-card-listen-drag", slot));
+    if listen.drag_started() {
+        let per_point = 2.0 * panel.state.db_range / f64::from(plot.height()) / gain_divisor(panel.parameters);
+        ui.ctx().data_mut(|d| d.insert_temp(grab, [band.frequency, band.gain, per_point]));
+    }
+    let Some([frequency, gain, per_point]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
+    if listen.dragged() {
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.25 } else { 1.0 };
+        let total = listen.total_drag_delta().unwrap_or_default() * fine;
+        let mut edits = vec![(slot, "Frequency", x_frequency(frequency_x(frequency, display) + total.x, display))];
+        if band.gain_editable() {
+            let gain = (gain - f64::from(total.y) * per_point).clamp(-30.0, 30.0);
+            panel.widen_for(gain);
+            edits.push((slot, "Gain", gain));
+        }
+        if !band.on {
+            edits.insert(0, (slot, "On", 1.0));
+        }
+        panel.edit(&edits, "eq-curve-dot");
+    } else if listen.drag_stopped() {
+        // The release closes the gesture with the values as they are.
+        let mut edits = vec![(slot, "Frequency", band.frequency)];
+        if band.gain_editable() {
+            edits.push((slot, "Gain", band.gain));
+        }
+        panel.edit(&edits, "eq-curve-dot");
+        ui.ctx().data_mut(|d| d.remove::<[f64; 3]>(grab));
+    } else if !listen.is_pointer_button_down_on() {
+        ui.ctx().data_mut(|d| d.remove::<[f64; 3]>(grab));
+    }
 }
 
 /// The size of a band's card.
@@ -3168,7 +3328,7 @@ fn card_rect(at: Pos2, radius: f32, display: Rect) -> Rect {
 /// frequency, the nearest note and cents, its gain (or its type), its shape button (the shape menu)
 /// and Q with its placement, a listen button that plays the band alone while it is held, and
 /// delete.
-fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, big: bool) {
+fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, area: (Rect, Rect), big: bool) {
     let Some(band) = panel.bands.get(slot).copied() else { return };
     let colors = super::device_canvas::colors();
     let color = band_color(slot);
@@ -3196,13 +3356,15 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
             ui,
             button(CARD.x - 40.0, 4.0),
             ids.with("listen"),
-            &format!("Hold to hear band {number} alone"),
+            &format!("Hold to hear band {number} alone; drag to move it while it plays"),
             (panel.listen == Some(slot)).then_some(colors.accent),
             |p, r, c| icon(p, r, Icon::Phones, c),
-        );
-        if listen.is_pointer_button_down_on() {
+        )
+        .interact(Sense::drag());
+        if listen.is_pointer_button_down_on() || listen.dragged() {
             panel.listen = Some(slot);
         }
+        drag_from_listen(ui, panel, slot, band, &listen, area);
     }
     let delete = small_button(
         ui,

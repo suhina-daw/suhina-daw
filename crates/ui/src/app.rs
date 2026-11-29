@@ -495,6 +495,9 @@ pub struct App {
     /// timeline is built again only when the count of the others moved, and takes the values
     /// of the tracks in `value_tracks` (all of them for `None`) instead.
     value_bumps: u64,
+    /// The window's context in the frame being drawn, for actions that ask a panel drawn later
+    /// in the frame (an EQ's Delete of its selected band).
+    frame_ctx: Option<egui::Context>,
     value_tracks: Vec<Option<TrackId>>,
     /// The Arrangement view's data, the revision it was built from and the folds it was built
     /// with: folding a group changes what the lanes are, without changing the project.
@@ -854,6 +857,7 @@ impl App {
             open_request: None,
             revision: 0,
             value_bumps: 0,
+            frame_ctx: None,
             value_tracks: Vec::new(),
             timeline: None,
             lane_preview: None,
@@ -3286,6 +3290,7 @@ impl App {
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
+        self.frame_ctx = Some(ui.ctx().clone());
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);

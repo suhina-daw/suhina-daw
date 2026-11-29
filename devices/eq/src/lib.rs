@@ -270,6 +270,11 @@ static PARAMS: [ParamInfo; param::COUNT] = params![
 
 pub static INFO: DeviceInfo = DeviceInfo::new("eq", "EQ", Role::Effect, &PARAMS);
 
+/// What a new EQ starts with beside the defaults: Adaptive Q off, so a band's width is the Q it
+/// shows at every gain. The default stays on, which an old project without the value relies on
+/// (projects keep only the values that differ from the defaults).
+pub const NEW_DEVICE: [(&str, f64); 1] = [("adaptiveQ", 0.0)];
+
 /// One of the band types of [`TYPE_NAMES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {

@@ -487,6 +487,15 @@ impl App {
                             .is_some_and(|ch| suhina_engine::model::device_at(&ch.devices, &at.0).is_some())
                     })
                 {
+                    // An EQ with a band selected deletes the band, not itself: its panel does,
+                    // when it is drawn later in this frame.
+                    if self.device_picks().len() < 2
+                        && let Some(ctx) = self.frame_ctx.clone()
+                        && crate::detail::eq_curve::has_selected_band(&ctx, track, &at)
+                    {
+                        crate::detail::eq_curve::ask_to_delete_band(&ctx, track, &at);
+                        return;
+                    }
                     let picks = self.device_picks();
                     let devices = self.picked_devices();
                     self.selected_device = None;

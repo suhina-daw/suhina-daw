@@ -74,7 +74,9 @@ and only `device.audition` sets it, through the engine (*Audition* below).
 
 The gain's range is twice EQ Eight's ±15 dB, so a band can boost or cut as far as the panel's
 widest range shows; everything EQ Eight stores is inside it. Gain 0 dB, Q 0.71 and Stereo
-everywhere, Adaptive Q on. Bands 1–8 are in use in a new EQ, with EQ Eight's defaults (its factory
+everywhere, Adaptive Q on as the parameter's default, which a project saved without the value
+keeps; a new EQ (`device.add`) starts with it off, so a band's width is the Q it shows at every
+gain. Bands 1–8 are in use in a new EQ, with EQ Eight's defaults (its factory
 preset, its curve A); bands 9–16 are not in use and hold EQ Eight's curve B defaults, so a project
 saved with two curves renders the same once curve B lands there; bands 17–24 are not in use, on,
 Bell, 1 kHz:
@@ -348,8 +350,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   where there is no room), 124 × 64: an on/off switch lit in the band's colour, the frequency, the
   nearest note and cents, the gain (the type's name for a type without gain), a shape button that
   opens the shape menu, Q and the placement, a listen button that plays the band alone while it is
-  held, and delete. The card stays while the pointer is on it or a menu it opened is open, so its
-  buttons can be reached; it covers the dots under it until the pointer leaves. A Dynamic or
+  held (dragged, it moves the band as a drag of its dot does, the card following, one undo step),
+  and delete. The card stays while the pointer is on it, a menu it opened is open or its listen
+  button is dragged, so its buttons can be reached; it covers the dots under it until the pointer leaves. A Dynamic or
   Spectral band's reach and handle are drawn in the band's colour.
 - **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
   adds it to the selection or takes it out. A drag on the background draws a box, and the bands
@@ -358,9 +361,12 @@ Measurements in canvas px, `[x, y, w, h]`:
   removes them together. The column, the floating panel and the list follow the band clicked
   last.
 - **Draw mode.** The pencil switch on the display makes a drag on its background draw a curve
-  instead of a box. The curve is kept in 128 columns across the display, each holding the gain
-  the stroke last passed through it, so moving back within a stroke redraws what it crosses. On
-  release each stretch of the curve more than 1 dB from 0 dB (one sign) becomes a band in a free
+  instead of a box, and the pointer over the display is the piano roll's pencil. Every position
+  the pointer passes is kept, not one a frame, and the path is smoothed (each point moves half as
+  far from the one before, the ends kept where the pointer was); it is drawn in a column a pixel,
+  each holding the gain the stroke last passed through it, so the line runs where the pointer went
+  and moving back within a stroke redraws what it crosses. On release those columns are gathered
+  into 128 across the display (each the mean of its pixels the stroke reached), and each stretch of the curve more than 1 dB from 0 dB (one sign) becomes a band in a free
   slot, finished where the curve comes back to 0 dB: in the middle a bell at the stretch's peak,
   its Q from the width between its half-gain points; from the curve's start near the left edge (the
   first 15 %) a low shelf at its half-gain point, or a 48 dB low cut once it falls past −18 dB; the
@@ -385,8 +391,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   in the first slot not in use: at the far left (the first 6 %) a Low Cut 48, at the far right a
   High Cut 48, elsewhere a bell at the pointer's gain, on, Q 0.71, Stereo; the new band is
   selected. With all 24 slots in use nothing is made. The pointer over the background shows a
-  ring where the band would go. The column's delete button, or Delete while the pointer is over
-  the panel, frees the selected band's slot (its In Use goes off; the other bands keep their
+  ring where the band would go. The column's delete button, Delete while the pointer is over
+  the panel, or Delete anywhere while the EQ is the selected device and has a band selected (the
+  band goes, not the EQ), frees the selected band's slot (its In Use goes off; the other bands keep their
   numbers, so automation stays with its band), and the selection moves to the next band. A click
   on the background clears the selection.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the

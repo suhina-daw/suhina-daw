@@ -491,6 +491,39 @@ fn a_dots_card_switches_its_band_and_deletes_it() {
 }
 
 #[test]
+fn delete_with_a_band_selected_deletes_the_band_not_the_eq() {
+    let mut harness = window();
+    // The EQ is the selected device (a click on its panel's header), then its band 3.
+    let panel = harness.get_by_label("Device EQ").rect();
+    let header = egui::pos2(panel.left() + panel.width() / 2.0, panel.top() + 8.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    harness.drop_at(header);
+    harness.run();
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    // The pointer leaves the panel: Delete reaches the window's keys, which would take the EQ.
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    let devices = &harness.state().session().unwrap().project().channels[0].devices;
+    assert_eq!(devices.len(), 1, "the EQ stays");
+    assert!(parameter(&harness, "a3InUse") < 0.5, "its selected band is gone");
+    assert!(parameter(&harness, "a4InUse") >= 0.5, "the others stay");
+}
+
+#[test]
+fn a_new_eq_starts_with_adaptive_q_off() {
+    assert_eq!(suhina_device_registry::new_device_params("eq"), &[("adaptiveQ", 0.0)]);
+    let info = suhina_device_registry::info("eq").unwrap();
+    let default = info.params.iter().find(|p| p.id == "adaptiveQ").map(|p| p.default);
+    assert_eq!(default, Some(1.0), "a project without the value keeps the sound it had");
+}
+
+#[test]
 fn a_click_where_two_dots_meet_picks_the_band_that_is_on() {
     // A new EQ's band 4 (on) and band 7 (off) both sit at 5 kHz and 0 dB.
     let mut harness = window();

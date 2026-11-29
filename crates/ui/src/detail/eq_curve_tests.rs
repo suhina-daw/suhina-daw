@@ -321,3 +321,34 @@ fn the_analysers_range_and_tilt_move_its_line() {
     assert!((tilted(-30.0, 2000.0, 4.5) + 25.5).abs() < 1.0e-9, "an octave up, 4.5 dB higher");
     assert!((tilted(-30.0, 500.0, 3.0) + 33.0).abs() < 1.0e-9, "an octave down, 3 dB lower");
 }
+
+#[test]
+fn a_stroke_is_smoothed_and_keeps_its_ends() {
+    let zigzag: Vec<Pos2> = (0..20).map(|i| Pos2::new(i as f32 * 5.0, if i % 2 == 0 { 0.0 } else { 10.0 })).collect();
+    let smooth = smooth_path(&zigzag, 0.5);
+    assert_eq!(smooth.len(), zigzag.len());
+    assert_eq!(smooth.first(), zigzag.first(), "it starts where it was pressed");
+    assert_eq!(smooth.last(), zigzag.last(), "it reaches the pointer");
+    let swing = |p: &[Pos2]| p.windows(2).map(|w| (w[1].y - w[0].y).abs()).sum::<f32>();
+    assert!(swing(&smooth[..19]) < swing(&zigzag[..19]) / 2.0, "the zigzag is calmer");
+    assert_eq!(smooth_path(&zigzag, 0.0), zigzag, "no smoothing leaves it as it is");
+    assert!(smooth_path(&[], 0.5).is_empty());
+}
+
+#[test]
+fn a_stroke_fills_the_columns_it_passes_and_redraws_what_it_crosses_again() {
+    let display = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+    let mut columns = vec![None; 100];
+    // From +range at the left to −range at x 50, then back to x 25 at 0 dB.
+    let path = [Pos2::new(0.0, 0.0), Pos2::new(50.0, 100.0), Pos2::new(25.0, 50.0)];
+    fill_columns(&mut columns, &path, display, display, 12.0);
+    assert_eq!(columns[0], Some(12.0));
+    assert!(columns[60].is_none(), "past the stroke nothing is drawn");
+    assert!(columns[10].is_some_and(|g| g > 6.0), "the first pass is kept where it was not crossed again");
+    assert!(columns[40].is_some_and(|g| g < -4.0), "the way back crosses x 25 – 50 again");
+    // The pointer's gain at a column: the line runs where the pointer went, not a column away.
+    assert!(columns[25].is_some_and(|g| g.abs() < 0.5));
+    let coarse = coarse_columns(&columns);
+    assert_eq!(coarse.len(), STROKE_COLUMNS);
+    assert!(coarse[0].is_some() && coarse[STROKE_COLUMNS - 1].is_none());
+}

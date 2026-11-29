@@ -259,6 +259,8 @@ pub fn layout_files() -> impl Iterator<Item = (&'static str, &'static str)> {
 pub fn new_device_params(id: &str) -> &'static [(&'static str, f64)] {
     if id == suhina_device_fm_synth::INFO.id {
         &suhina_device_fm_synth::params::NEW_DEVICE
+    } else if id == suhina_device_eq::INFO.id {
+        &suhina_device_eq::NEW_DEVICE
     } else if id == suhina_device_instrument::INFO.id {
         &[("model_revision", suhina_device_instrument::MODEL_REVISION as f64)]
     } else {
