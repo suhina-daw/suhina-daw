@@ -979,6 +979,29 @@ fn changing_an_encoders_mode_forgets_its_old_echoes() {
     );
 }
 
+/// A settled send turn forgets its reports, as a pan's does: a later change back to an old
+/// position still writes the ring.
+#[test]
+fn a_settled_send_turn_forgets_its_reports() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips_mixer(&[(7, false, &[-6.0])]);
+    fake.press(88);
+    fake.encoder(0, 127);
+    fake.encoder(0, 64);
+    for _ in 0..12 {
+        fake.strips_mixer(&[(7, false, &[-30.0])]);
+    }
+    let settled = fake.sends.borrow().len();
+    // The window restores the send to 0 dB, the position the encoder reported first.
+    fake.strips_mixer(&[(7, false, &[0.0])]);
+    assert!(
+        fake.sends.borrow()[settled..].iter().any(|(_, bytes)| bytes.as_slice() == [0xB0, 48, 127].as_slice()),
+        "the settled send turn's old report does not swallow a later change: {:?}",
+        &fake.sends.borrow()[settled..]
+    );
+}
+
 /// The Record button records the arrangement and lights while it does; Session Record arms
 /// empty pads on armed tracks to record and lights while it is armed or a slot take runs.
 #[test]

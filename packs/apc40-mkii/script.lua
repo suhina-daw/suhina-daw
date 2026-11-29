@@ -951,8 +951,17 @@ local function refresh()
             if send ~= nil then
                 led_cc(56 + track, 2)
                 local position = send_position(send.level_db)
-                if not knob_saw(48 + track, position) then
-                    led_cc(48 + track, position)
+                -- The send's ring has the pan's echo guard: leave it to the encoder while it
+                -- turns, then forget the reports so a later change still writes.
+                local controller = 48 + track
+                local turning = knob_turn[controller] or 0
+                if turning > 0 then
+                    if turning == 1 then
+                        knob_recent[controller] = nil
+                    end
+                    knob_turn[controller] = turning - 1
+                elseif not knob_saw(controller, position) then
+                    led_cc(controller, position)
                 end
             else
                 led_cc(56 + track, 0)
@@ -1243,6 +1252,7 @@ local function cc_received(channel, controller, value)
                 "apc40-mkii send " .. id
             )
             knob_reported(controller, value)
+            knob_turn[controller] = KNOB_SETTLE
         end
         -- User mode leaves the encoders to the user: the script sends nothing for them.
     elseif controller == TEMPO and channel == 0 then

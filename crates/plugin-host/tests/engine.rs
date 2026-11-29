@@ -555,9 +555,11 @@ fn a_parameter_stays_in_step_between_the_session_and_the_editors() {
 #[test]
 fn the_selection_reading_gives_a_plugins_generated_sliders_to_a_controller() {
     let p = project(8.0, false, vec![plugin_device("vst3")]);
-    let (mut session, mut renderer) = session(p, false);
+    let (mut session, _renderer) = session(p, false);
     session.execute("transport.play", &json!({})).unwrap();
-    until(&mut session, &mut renderer, "starting", |s| s["status"] == "running");
+    // The session's host-ready wait: the start, and its first parameter list, are answered
+    // before it returns; no polling on a wall clock here.
+    session.wait_for_plugins(PATIENT);
     let selected = session.execute("track.select", &json!({ "track": 1 })).unwrap();
     let params = selected["device"]["params"].as_array().unwrap();
     let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();

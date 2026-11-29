@@ -72,8 +72,9 @@ stepped or listed slider snaps to the step its panel draws. The bank arrows ligh
 another page, the device arrows while a device is selected, and the track select buttons light
 for the selected track. Device Lock (`device.read`) holds the device section on its device while
 the selection moves elsewhere, and lets go when the device is removed or replaced, or its reading
-is gone; Bank Lock holds the parameter bank across devices, and a replacement at the same path
-still starts its own bank. The Clip/Dev and Detail View buttons queue the
+is gone; Bank Lock holds the parameter bank across devices. With it off, a replacement at the
+same path starts its own bank; with it on, the old bank is kept, clamped to the replacement's
+last. The Clip/Dev and Detail View buttons queue the
 window's own actions (`view.devices`, `view.detail`), and Shift makes the Bank Select arrows jump
 five scenes or eight tracks. Relative tempo and cue clicks read the engine's current value before
 stepping, so delayed feedback or an edit elsewhere cannot add the wrong step. Quitting Suhina

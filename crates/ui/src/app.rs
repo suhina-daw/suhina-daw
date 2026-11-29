@@ -3442,13 +3442,17 @@ impl App {
         self.poll_plugins(ui.ctx());
         self.frame_trace.mark("plug-ins");
         // A surface program's View buttons reach the window as commands; run their window
-        // actions now (the commands only queue them).
-        let mut view_actions = Vec::new();
-        for (id, _) in self.projects.take_view_actions() {
-            self.do_action(&id, &mut view_actions);
-        }
-        for action in view_actions {
-            self.run(&action);
+        // actions now (the commands only queue them). A dialog holds the window's actions, as
+        // it holds the menu's and the keys': the queued view actions are passed over.
+        let view_actions = self.projects.take_view_actions();
+        if !self.dialog_holds_actions() {
+            let mut actions = Vec::new();
+            for (id, _) in view_actions {
+                self.do_action(&id, &mut actions);
+            }
+            for action in actions {
+                self.run(&action);
+            }
         }
         self.tick_backups(ui.ctx());
         self.frame_trace.mark("backups");

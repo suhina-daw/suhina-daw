@@ -33,7 +33,8 @@ covers:
   feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
   arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window,
   the device section locks its device (releasing it when the device is gone or replaced) and
-  holds its bank (a replacement at the same path starts its own bank), a stepped or listed
+  holds its bank (with Bank Lock off a replacement at the same path starts its own bank; with
+  it on the old bank is kept, clamped to the replacement's last), a stepped or listed
   plug-in parameter snaps to its panel's step, and Clip/Dev View and Detail View queue the
   window's actions. The whole script's run through the real supervisor — the mode message,
   clip stop, activator, solo and record arm, and their LEDs — is covered in
