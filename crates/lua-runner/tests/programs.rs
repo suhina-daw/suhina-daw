@@ -180,6 +180,10 @@ impl Fixture {
         });
         let system: Arc<dyn MidiSystem> = midi.clone();
         let mut projects = Projects::default().with_extensions_root(&root);
+        // No clock ends a runner here: on a loaded machine a healthy one would be taken for
+        // hung, and a test would ride out restarts it never asked for (AGENTS.md rule 7). A
+        // crash is the process's own end then, a fault every test sees at once.
+        projects.test_extensions_deadlines(programs::Deadlines::NEVER);
         projects.set_midi_system(system);
         // An open session, so the scripts' commands and reads run on a project.
         projects.add(Session::new(blank_project()), None).expect("the session opens");
@@ -486,9 +490,9 @@ fn quitting_turns_the_claimed_controllers_lights_off() {
     let mode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41];
     fixture.pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.starts_with(&mode)), "the mode message");
     let before = fixture.midi.written_for("APC out").len();
-    // The bound is generous and not judged on: what the test checks is the reset the workers
-    // wrote, not how long a loaded machine took to close (AGENTS.md rule 7).
-    let _ = fixture.projects.close_all(std::time::Duration::from_secs(30));
+    // No deadline: the quit waits for the workers' signal that the reset is written, so what
+    // the test checks is the reset, never how long a loaded machine took (AGENTS.md rule 7).
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
     let written = fixture.midi.written_for("APC out");
     let reset = &written[before..];
     assert!(reset.iter().any(|m| m.as_slice() == [0x90, 50, 0]), "the activator's LED is off: {reset:?}");
@@ -505,7 +509,7 @@ fn a_program_without_its_own_reset_gets_a_safe_one() {
     fixture.expect(|e| *e == programs::Event::Running, "running");
     fixture.projects.poll_plugins();
     let before = fixture.midi.written_for("APC out").len();
-    let _ = fixture.projects.close_all(std::time::Duration::from_secs(30));
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
     let written = fixture.midi.written_for("APC out");
     let reset = &written[before..];
     for expected in [[0xB0, 123, 0], [0xB0, 120, 0], [0xB0, 121, 0]] {
@@ -971,29 +975,17 @@ fn the_send_back_queue_holds_at_most_eight_mib() {
     fixture.expect(|e| *e == programs::Event::Running, "running");
     fixture.projects.poll_plugins();
     // Twenty one-MiB sends with no drain between them: the eighth queues, and the ninth's
-    // enqueue — the first past the byte budget — is the drop the wait is on. A runner that
-    // went silent long enough to be restarted (a starved process on a loaded machine) takes
-    // the presses it never read with it; a crash is not the drop, so the storm is pressed
-    // again once it is back. The wait takes either answer on the queue's signal, never a clock.
-    loop {
-        for _ in 0..20 {
-            fixture.midi.play("APC in", 1, &[0x90, 0x3C, 0x7F]);
-        }
-        let answered = fixture
-            .projects
-            .test_extensions_wait_for(|e| matches!(e, programs::Event::Dropped(_) | programs::Event::Crashed(_)))
-            .unwrap_or_else(|reason| panic!("the program ended without the byte budget's drop: {reason}"));
-        if matches!(answered, programs::Event::Dropped(_)) {
-            break;
-        }
-        // The crash's presses went with the dead process: wait for the fresh one and the
-        // stand-in's port it claims, then press again.
-        fixture.projects.poll_plugins();
-        fixture.expect(|e| *e == programs::Event::Running, "running after the crash");
-        fixture.pump_until(|f| f.midi.raw_open("APC in"), "the port after the restart");
-        // The dead storm's send-backs are drained and written above; the cap is judged on the
-        // storm that produced the drop.
-        fixture.midi.forget_written();
+    // enqueue — the first past the byte budget — is the drop the wait is on. The fixture's
+    // supervisor has no deadlines, so nothing but a fault ends the runner: a crash fails the
+    // test with its reason at once, and its lost presses are never waited for (#1670's
+    // Windows hang). The wait takes either answer on the queue's signal, never a clock.
+    for _ in 0..20 {
+        fixture.midi.play("APC in", 1, &[0x90, 0x3C, 0x7F]);
+    }
+    let answered = fixture
+        .expect(|e| matches!(e, programs::Event::Dropped(_) | programs::Event::Crashed(_)), "the byte budget's drop");
+    if let programs::Event::Crashed(reason) = answered {
+        panic!("the runner crashed instead of the byte budget's drop: {reason}");
     }
     fixture.projects.poll_plugins();
     let written = fixture.midi.written_for("APC out");
@@ -1346,11 +1338,6 @@ impl Midi {
 
     fn written_for(&self, port: &str) -> Vec<Vec<u8>> {
         self.written.lock().unwrap().iter().filter(|(name, _)| name == port).map(|(_, bytes)| bytes.clone()).collect()
-    }
-
-    /// Forgets the writes so far: a storm judged after a restart counts only the fresh one.
-    fn forget_written(&self) {
-        self.written.lock().unwrap().clear();
     }
 
     /// Waits for the output port's write count to reach `count`, on the writes' signal —

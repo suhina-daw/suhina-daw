@@ -21,6 +21,7 @@ fn a_stop_before_the_process_exists_starts_nothing() {
         &QuitReset::default(),
         &mut ports,
         &mut Pending::default(),
+        Deadlines::NEVER,
     );
     assert_eq!(watch_result, Ok(()));
     assert_eq!(pid.load(std::sync::atomic::Ordering::Relaxed), 0, "no process was started");
@@ -41,13 +42,20 @@ fn a_stop_while_the_runner_connects_ends_the_start_without_a_crash() {
     ));
     std::fs::create_dir_all(&dir).expect("the folder is made");
     // The fake runner says it is alive by opening the fifo — the test's blocking open is
-    // the explicit signal that the child is past its spawn — then sleeps, never
-    // connecting to the control socket.
+    // the explicit signal that the child is past its spawn — then blocks opening a second
+    // fifo nobody ever writes, never connecting to the control socket: it is alive until the
+    // stop kills it, however long the test thread takes to send the stop, and no clock of
+    // its own ends it first.
     let fifo = dir.join("started.fifo");
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().map(|s| s.success()).unwrap_or(false));
-    let runner = dir.join("sleeper.sh");
-    std::fs::write(&runner, format!("#!/bin/sh\necho started > '{}'\nsleep 5\n", fifo.display()))
-        .expect("the runner is written");
+    let hold = dir.join("hold.fifo");
+    assert!(std::process::Command::new("mkfifo").arg(&hold).status().map(|s| s.success()).unwrap_or(false));
+    let runner = dir.join("waiter.sh");
+    std::fs::write(
+        &runner,
+        format!("#!/bin/sh\necho started > '{}'\nread line < '{}'\n", fifo.display(), hold.display()),
+    )
+    .expect("the runner is written");
     let mut permissions = std::fs::metadata(&runner).expect("the runner is there").permissions();
     use std::os::unix::fs::PermissionsExt;
     permissions.set_mode(0o755);
@@ -75,6 +83,7 @@ fn a_stop_while_the_runner_connects_ends_the_start_without_a_crash() {
                 &QuitReset::default(),
                 &mut ports,
                 &mut Pending::default(),
+                Deadlines::NEVER,
             ));
         });
         done_rx
@@ -99,7 +108,8 @@ fn a_stop_while_the_runner_connects_ends_the_start_without_a_crash() {
 /// has gone answer `None` alike — on Windows they cannot be told apart, a nonblocking
 /// pipe with no data answering with the same zero-byte read a close gives — and what
 /// ends a program whose process is over is the watch's `try_wait`, not the read. What a
-/// live peer sends still comes back whole.
+/// live peer sends still comes back whole. The reads are repeated back to back: each one's
+/// answer is the socket's state at that call, so no breath between them changes it.
 #[test]
 fn an_empty_read_is_nothing_now_and_never_a_close() {
     let (address, name) = control_name().expect("the socket's name");
@@ -121,7 +131,6 @@ fn an_empty_read_is_nothing_now_and_never_a_close() {
     link.reader.get_mut().set_nonblocking(true).expect("the socket is nonblocking");
     for _ in 0..10 {
         assert_eq!(link.read().expect("an idle read"), None);
-        std::thread::sleep(POLL);
     }
     // The peer goes: the reads answer the same, never a "closed" error — the process's
     // own end is the signal the watch runs on.
@@ -129,7 +138,6 @@ fn an_empty_read_is_nothing_now_and_never_a_close() {
     peer.join().expect("the peer ends");
     for _ in 0..10 {
         assert_eq!(link.read().expect("a closed read"), None);
-        std::thread::sleep(POLL);
     }
 }
 
@@ -139,8 +147,9 @@ fn an_empty_read_is_nothing_now_and_never_a_close() {
 /// whole deadline and killed a healthy runner (#1670; Windows' pipes are a few KiB, and
 /// CI caught it there). What waits parks the peer's lines, the peer's write drains, room
 /// opens both ways, and the parked lines come back first, whole and in their order. The
-/// test's timeout is not production's two seconds: the dance is two threads' scheduling,
-/// and what this test is about must not turn on a loaded machine's (AGENTS.md rule 7).
+/// write has no deadline here: the dance is two threads' scheduling, and what this test is
+/// about must not turn on a loaded machine's (AGENTS.md rule 7). The parking is what ends
+/// it; without the parking the jam never clears.
 #[test]
 fn a_write_that_waits_keeps_reading_and_parks_the_peers_lines() {
     let (address, name) = control_name().expect("the socket's name");
@@ -166,7 +175,7 @@ fn a_write_that_waits_keeps_reading_and_parks_the_peers_lines() {
     let stream = listener.accept().expect("the peer connects");
     stream.set_nonblocking(true).expect("the socket is nonblocking");
     let mut link = Link::new(stream).expect("the link is made");
-    link.write_timeout = Duration::from_secs(30);
+    link.write_timeout = Duration::MAX;
     // A message past any socket buffer: the send cannot finish until the peer reads.
     let big = Message::Send { port: "APC out".into(), bytes: vec![b'a'; 1024 * 1024] };
     link.send(&big).expect("the send completes while the peer is jammed");
@@ -185,14 +194,16 @@ fn a_write_that_waits_keeps_reading_and_parks_the_peers_lines() {
 /// The parked lines hold the send-backs' own caps: a peer streaming while it never reads
 /// cannot grow the host's memory. A line past the caps is still read — the peer must be
 /// unjammed — and let go, counted for the watch loops to say like the queue's, and the
-/// parked lines still come back first and in their order.
+/// parked lines still come back first and in their order. The write's timeout is zero: a
+/// wait reads everything readable before it judges the runner, so the four lines are read
+/// and the write ends the moment nothing more comes — no clock is waited on, and the
+/// machine's load cannot end the wait before the reads.
 #[test]
 fn parked_lines_hold_the_send_backs_caps_and_the_excess_is_counted() {
     let (address, name) = control_name().expect("the socket's name");
     let listener = ListenerOptions::new().name(name).create_sync().expect("the listener");
-    // The lines are in the socket before the write starts — so four quick reads find them
-    // whatever the machine's load — and the peer reads nothing until the test lets it, so
-    // the write's wait is the deadline's, which is what the caps are exercised under.
+    // The lines are in the socket before the write starts, and the peer reads nothing until
+    // the test lets it, so the write's wait ends on the stop the caps are exercised under.
     let (written_ok, written) = channel::<()>();
     let (may_read, read_ok) = channel::<()>();
     let peer = std::thread::spawn(move || {
@@ -210,6 +221,7 @@ fn parked_lines_hold_the_send_backs_caps_and_the_excess_is_counted() {
     let mut link = Link::new(stream).expect("the link is made");
     // Two lines park; the lines past them go, counted. The message is past any socket
     // buffer, and the peer not reading is what ends the wait.
+    link.write_timeout = Duration::ZERO;
     link.parked_max = 2;
     link.parked_bytes_max = 1024 * 1024;
     written.recv().expect("the peer wrote first");
@@ -228,8 +240,8 @@ fn parked_lines_hold_the_send_backs_caps_and_the_excess_is_counted() {
 /// A drop noted outside the send-back queue — the parked lines' — wakes a waiter like the
 /// queue's own does: the event is pushed and the signal notified. Windows' small pipes make
 /// the parked path the one a storm takes, and a drop with no wake hung the end-to-end test
-/// there (#1670). The wait's bound is a liveness check, not a timing one: a notify arrives
-/// at once, and only its absence reaches the bound.
+/// there (#1670). The wait has no bound: the waiter looks at the queue under its lock
+/// before it sleeps, so a drop pushed first is seen at once and one pushed later wakes it.
 #[test]
 fn a_parked_drop_wakes_a_waiter() {
     let events: Shared = Arc::new(Queue::default());
@@ -237,22 +249,17 @@ fn a_parked_drop_wakes_a_waiter() {
         let events = Arc::clone(&events);
         std::thread::spawn(move || {
             let queue = events.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (queue, waited) = events
+            let queue = events
                 .signal
-                .wait_timeout_while(queue, Duration::from_secs(10), |queue| {
-                    !queue.iter().any(|event| matches!(event, Event::Dropped(_)))
-                })
+                .wait_while(queue, |queue| !queue.iter().any(|event| matches!(event, Event::Dropped(_))))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let found = queue.iter().any(|event| matches!(event, Event::Dropped(_)));
-            drop(queue);
-            (found, waited)
+            queue.iter().any(|event| matches!(event, Event::Dropped(_)))
         })
     };
     let mut dropped = 0;
     note_dropped(&events, &mut dropped);
-    let (found, waited) = waiter.join().expect("the waiter ends");
+    let found = waiter.join().expect("the waiter ends");
     assert!(found, "the drop's event is in the queue");
-    assert!(!waited.timed_out(), "the drop woke the waiter");
     assert_eq!(dropped, 1);
 }
 
@@ -269,4 +276,68 @@ fn a_queued_send_back_wakes_the_tests_pump() {
     assert!(wake.try_recv().is_ok(), "the send-back did not wake the pump");
     let queue = events.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(matches!(queue.front(), Some(Event::SendBack { .. })), "{queue:?}");
+}
+
+/// A deadline passes its span after the moment it counts from, not before, and
+/// [`Deadlines::NEVER`]'s span — past what the clock can add — never passes rather than
+/// overflowing. The instants are made by hand, so nothing turns on the machine's clock.
+#[test]
+fn a_deadline_passes_after_its_span_and_never_never_does() {
+    let from = Instant::now();
+    let span = Duration::from_secs(2);
+    assert!(!passed(from, span, from + Duration::from_millis(1999)));
+    assert!(passed(from, span, from + span));
+    assert!(!passed(from, Duration::MAX, from + Duration::from_secs(24 * 3600)));
+    assert_eq!(Deadlines::default(), Deadlines::PRODUCTION);
+}
+
+/// A waiting write's deadline counts from the runner's last progress, and every byte the
+/// link reads is progress — part of a line too. The runner reads only between its handlers:
+/// one working through a burst of presses it had already read, sending a MiB for each, took
+/// none of the host's next port message for longer than the write timeout and was ended
+/// healthy, its storm lost (the big-send test's Windows hang, #1670). Production's timeout
+/// is judged at instants set by hand — the write's start, the last byte heard and the moment
+/// of the judgement — so nothing is waited on and nothing turns on how long the test thread
+/// is paused.
+#[test]
+fn a_waiting_writes_deadline_counts_from_the_last_byte_heard() {
+    let (address, name) = control_name().expect("the socket's name");
+    let listener = ListenerOptions::new().name(name).create_sync().expect("the listener");
+    // The peer writes part of a line — a big send-back's first bytes — and holds the
+    // connection until the test lets it go.
+    let (written_ok, written) = channel::<()>();
+    let (may_close, close_ok) = channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let mut stream = suhina_plugins::connect(&address).expect("the peer connects");
+        stream.write_all(b"par").expect("part of the line goes");
+        stream.flush().expect("the writer flushes");
+        written_ok.send(()).expect("the part is in");
+        close_ok.recv().expect("the test allows the close");
+    });
+    let stream = listener.accept().expect("the peer connects");
+    stream.set_nonblocking(true).expect("the socket is nonblocking");
+    let mut link = Link::new(stream).expect("the link is made");
+    assert_eq!(link.write_timeout, WRITE_TIMEOUT);
+    let just_short = WRITE_TIMEOUT - Duration::from_millis(1);
+    let now = Instant::now();
+    let began = now.checked_sub(Duration::from_secs(600)).expect("the clock reaches ten minutes back");
+    // The write began ten minutes ago and nothing has been heard since: the runner stopped.
+    link.heard = began;
+    assert!(link.stalled(began, now));
+    // A byte heard, though its line is not whole: the read moves `heard`.
+    written.recv().expect("the peer wrote first");
+    assert_eq!(link.read().expect("a read"), None, "the line is not whole yet");
+    assert!(link.heard >= now, "the partial line is heard");
+    // The same write, judged from the byte heard however long ago it began: going on until
+    // the timeout has passed since that byte, over once it has.
+    let heard = link.heard;
+    assert!(!link.stalled(began, heard + just_short));
+    assert!(link.stalled(began, heard + WRITE_TIMEOUT));
+    // The write's own progress counts the same way: a write that took bytes a moment ago is
+    // not over, whatever was heard.
+    link.heard = began;
+    assert!(!link.stalled(now, now + just_short));
+    assert!(link.stalled(now, now + WRITE_TIMEOUT));
+    may_close.send(()).expect("the close is allowed");
+    peer.join().expect("the peer ends");
 }

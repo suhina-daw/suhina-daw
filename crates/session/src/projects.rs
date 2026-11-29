@@ -940,12 +940,13 @@ impl Projects {
 
     /// [`Projects::let_go_all`], then waits up to `timeout` for them. Returns whether every one
     /// was let go in time: a plug-in still busy then is left to its host, which ends when this
-    /// process does.
+    /// process does. A timeout the clock cannot add (`Duration::MAX`) is no deadline, not an
+    /// overflow: the quit waits for the reset and the projects however long they take.
     pub fn close_all(&mut self, timeout: std::time::Duration) -> bool {
         // A controller keeps its last lights after the app closes its output: turn every claimed
         // controller dark before the projects, and the app, go. The reset and the wait share
         // one deadline, so quit is bounded by `timeout`, not by twice it.
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now().checked_add(timeout);
         self.devices.midi.reset_outputs(deadline);
         let started = std::time::Instant::now();
         let going = self.let_go_all();
@@ -953,7 +954,7 @@ impl Projects {
             return true;
         }
         while going.iter().any(|(_, g)| !g.is_finished()) {
-            if std::time::Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                 suhina_plugins::trace!("quit: projects not let go after {timeout:?}; their plug-ins end with the app");
                 return false;
             }
@@ -1028,6 +1029,15 @@ impl Projects {
         which: impl Fn(&crate::extensions::programs::Event) -> bool,
     ) -> Result<(), String> {
         self.extensions.peek_for_event(which)
+    }
+
+    /// The deadlines the programs started from now on are supervised with. The end-to-end
+    /// tests give [`crate::extensions::programs::Deadlines::NEVER`]: a runner on a loaded
+    /// machine is never ended by a clock there, so a crash is a failure the test says at once
+    /// instead of a restart it must ride out (AGENTS.md rule 7). Not `cfg(test)`: the
+    /// integration tests in other crates call it.
+    pub fn test_extensions_deadlines(&mut self, deadlines: crate::extensions::programs::Deadlines) {
+        self.extensions.deadlines = deadlines;
     }
 
     /// Why the running program's supervisor is over, for the tests' pump: `None` while it can
