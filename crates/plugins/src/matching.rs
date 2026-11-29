@@ -157,6 +157,31 @@ fn major_version(version: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Whether this program loads `plugin` in its own host, not the 32-bit bridge.
+fn native(plugin: &PluginInfo) -> bool {
+    crate::arch::incompatible(&plugin.path).is_none()
+}
+
+/// The first of `candidates`, or where there are several (a 64-bit and a 32-bit copy of one
+/// plug-in, the second loaded through the bridge), the first that runs natively. The files'
+/// headers are read only when there are several.
+fn native_first<'a>(candidates: impl Iterator<Item = &'a PluginInfo>) -> Option<&'a PluginInfo> {
+    natives(candidates).first().copied()
+}
+
+/// `candidates` that run natively, or all of them when none does (or there is only one, whose
+/// header is then not read). A 64-bit and a 32-bit copy of one plug-in are told apart this way
+/// before anything else is compared, so a 32-bit copy the bridge admitted never changes which
+/// installed plug-in a project finds.
+fn natives<'a>(candidates: impl Iterator<Item = &'a PluginInfo>) -> Vec<&'a PluginInfo> {
+    let all: Vec<&PluginInfo> = candidates.collect();
+    if all.len() < 2 {
+        return all;
+    }
+    let native: Vec<&PluginInfo> = all.iter().copied().filter(|p| native(p)).collect();
+    if native.is_empty() { all } else { native }
+}
+
 impl Catalog {
     fn vst3_plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.plugins().filter(|p| p.format() == "vst3")
@@ -165,10 +190,12 @@ impl Catalog {
     /// The installed plug-in for a VST3 device with class id `id`, saved under `name`.
     pub fn match_vst3(&self, id: &str, name: &str) -> Option<Match<'_>> {
         let found = |how, plugin| Some(Match { plugin, how });
-        if let Some(plugin) = self.vst3_plugins().find(|p| p.id.eq_ignore_ascii_case(id)) {
+        if let Some(plugin) = native_first(self.vst3_plugins().filter(|p| p.id.eq_ignore_ascii_case(id))) {
             return found(How::Same, plugin);
         }
-        if let Some(plugin) = self.vst3_plugins().find(|p| p.replaces.iter().any(|r| r.eq_ignore_ascii_case(id))) {
+        if let Some(plugin) =
+            native_first(self.vst3_plugins().filter(|p| p.replaces.iter().any(|r| r.eq_ignore_ascii_case(id))))
+        {
             return found(How::Declared, plugin);
         }
         self.match_name(name)
@@ -177,7 +204,9 @@ impl Catalog {
     /// The installed plug-in for a VST2 device with id `id`, saved under `name`.
     pub fn match_vst2(&self, id: u32, name: &str) -> Option<Match<'_>> {
         let found = |how, plugin| Some(Match { plugin, how });
-        if let Some(plugin) = self.vst3_plugins().find(|p| p.replaces.iter().any(|r| derived_from(r, id))) {
+        if let Some(plugin) =
+            native_first(self.vst3_plugins().filter(|p| p.replaces.iter().any(|r| derived_from(r, id))))
+        {
             return found(How::Declared, plugin);
         }
         // The original itself, when it is installed, before a VST3 whose class id only follows
@@ -186,26 +215,26 @@ impl Catalog {
         // VST2 itself first). Identical product metadata at multiple paths is one installed
         // product; distinct products sharing an id remain ambiguous.
         let wanted = format!("{id:08X}");
-        let mut itself = self.plugins().filter(|p| p.format() == "vst2" && p.id == wanted);
-        if let Some(first) = itself.next() {
-            let mut chosen = first;
-            let mut same_product = true;
-            for other in itself {
-                same_product &= other.name == first.name
+        // Of a 64-bit and a 32-bit copy (the bridge loads the second) only the ones that run
+        // natively are compared, so installing the bridge never moves a project to the 32-bit
+        // copy, nor makes a native copy ambiguous because a 32-bit one has another version.
+        let itself = natives(self.plugins().filter(|p| p.format() == "vst2" && p.id == wanted));
+        if let Some(first) = itself.first() {
+            let same_product = itself.iter().all(|other| {
+                other.name == first.name
                     && other.vendor == first.vendor
                     && other.version == first.version
-                    && other.features == first.features;
-                if other.path < chosen.path {
-                    chosen = other;
-                }
-            }
+                    && other.features == first.features
+            });
             if same_product {
-                return found(How::Itself, chosen);
+                return found(How::Itself, first);
             }
         }
         let exact = vst2_class_id(id, name);
         let derived = || self.vst3_plugins().filter(|p| derived_from(&p.id, id));
-        if let Some(plugin) = derived().find(|p| p.id.eq_ignore_ascii_case(&exact)).or_else(|| derived().next()) {
+        if let Some(plugin) =
+            native_first(derived().filter(|p| p.id.eq_ignore_ascii_case(&exact))).or_else(|| native_first(derived()))
+        {
             return found(How::Vst2Id, plugin);
         }
         self.match_name(name)
@@ -213,7 +242,7 @@ impl Catalog {
 
     /// The installed plug-in for a CLAP device with id `id`, saved under `name`.
     pub fn match_clap(&self, id: &str, name: &str) -> Option<Match<'_>> {
-        match self.plugins().find(|p| p.format() == "clap" && p.id == id) {
+        match native_first(self.plugins().filter(|p| p.format() == "clap" && p.id == id)) {
             Some(plugin) => Some(Match { plugin, how: How::Same }),
             None => self.match_name(name),
         }
@@ -227,7 +256,7 @@ impl Catalog {
         // The saved name may itself start with the vendor ("Vendor Product 2"), so each
         // installed plug-in's vendor is taken off both sides.
         let same = |p: &PluginInfo| product_words(name, &p.vendor) == product_words(&p.name, &p.vendor);
-        if let Some(plugin) = self.vst3_plugins().find(|p| same(p)) {
+        if let Some(plugin) = native_first(self.vst3_plugins().filter(|p| same(p))) {
             return Some(Match { plugin, how: How::SameName });
         }
         // The number in the saved name is the installed one's version: `Synth 5` is `Synth`
@@ -239,17 +268,20 @@ impl Catalog {
                 && base == product_words(&p.name, &p.vendor)
                 && major_version(&p.version) == Some(number)
         };
-        if let Some(plugin) = self.vst3_plugins().find(|p| numbered(p)) {
+        if let Some(plugin) = native_first(self.vst3_plugins().filter(|p| numbered(p))) {
             return Some(Match { plugin, how: How::SameName });
         }
-        self.vst3_plugins()
+        let newer: Vec<(u32, &PluginInfo)> = self
+            .vst3_plugins()
             .filter_map(|p| {
                 let (base, old) = versioned(&product_words(name, &p.vendor));
                 let (installed, new) = versioned(&product_words(&p.name, &p.vendor));
                 (!base.is_empty() && base == installed && new > old).then_some((new, p))
             })
-            .min_by_key(|(version, _)| *version)
-            .map(|(_, plugin)| Match { plugin, how: How::NewerVersion })
+            .collect();
+        let nearest = newer.iter().map(|(version, _)| *version).min()?;
+        native_first(newer.iter().filter(|(version, _)| *version == nearest).map(|(_, p)| *p))
+            .map(|plugin| Match { plugin, how: How::NewerVersion })
     }
 }
 
