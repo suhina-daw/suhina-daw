@@ -2142,17 +2142,17 @@ fn malformed_kept_lfos_are_refused() {
     assert!(error.contains("LFOs, more than"), "{error}");
 }
 
-/// A project without curves writes byte for byte what version 16 wrote, apart from the version,
+/// A project without curves writes byte for byte what version 17 wrote, apart from the version,
 /// and an empty curve list writes nothing.
 #[test]
-fn a_project_without_curves_writes_what_version_16_wrote() {
+fn a_project_without_curves_writes_what_version_17_wrote() {
     let mut project = every_feature();
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 16", 1);
-    let v16 = std::fs::read_to_string(version_file(16)).unwrap().replace("\r\n", "\n");
-    assert!(written == v16, "a project without curves writes something else than version 16 did");
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 17", 1);
+    let v17 = std::fs::read_to_string(version_file(17)).unwrap().replace("\r\n", "\n");
+    assert!(written == v17, "a project without curves writes something else than version 17 did");
     assert!(!written.contains("expression"));
 }
 
