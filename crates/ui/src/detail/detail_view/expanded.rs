@@ -79,6 +79,10 @@ pub fn give_host_values(
     live
 }
 
+/// The least a strip is tall, in points, while the main area has the room: its header and a
+/// display tall enough to read and drag on (#1745).
+pub(crate) const STRIP_LEAST: f32 = ROW + PAD + 200.0 + PAD * 2.0;
+
 /// Draws `device`'s expanded panel over `area` (the main area), on top of the views: a title row
 /// with its name and a close button, then its canvas, centered and scrolled when the area is
 /// smaller. A canvas marked `strip` opens instead as a strip at the bottom of `area`, over the
@@ -101,12 +105,13 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
     // a half times its own size), the strip as tall as the scaled canvas; the views stay above.
     // The strip's height: its canvas's at the strip's width unless the header was dragged; kept
-    // per device while the app runs.
+    // per device while the app runs. Never lower than `STRIP_LEAST` while the area has the room.
     let height_id = Id::unique(("device-expanded-height", track.0, &device.at));
     let fitted = ROW + PAD + size.y * ((area.width() - PAD * 2.0) / size.x).clamp(0.5, 2.5) + PAD * 2.0;
-    let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted);
+    let least = STRIP_LEAST.min(area.height());
+    let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(STRIP_LEAST));
     let slice = if canvas.strip {
-        let height = wanted.clamp(80.0_f32.min(area.height()), area.height().max(1.0));
+        let height = wanted.clamp(least, area.height().max(least).max(1.0));
         Rect::from_min_max(Pos2::new(area.left(), area.bottom() - height), area.max)
     } else {
         area
@@ -141,7 +146,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 if drag.double_clicked() {
                     ui.ctx().data_mut(|d| d.remove::<f32>(height_id));
                 } else if drag.dragged() {
-                    let height = (slice.height() - drag.drag_delta().y).clamp(80.0, area.height().max(80.0));
+                    let height = (slice.height() - drag.drag_delta().y).clamp(least, area.height().max(least));
                     ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                 }
             }
