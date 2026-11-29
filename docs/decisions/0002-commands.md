@@ -111,7 +111,14 @@ UI, CLI, control channel and MCP server all dispatch commands by id. We take the
    whose graph does not fit (its queue is full, or the stretch thread is busy) is not an error:
    the project keeps the value, and `Session::catch_up_player`, which the window calls every
    frame, sends it again until the engine has it. Any other failure, such as a project the engine
-   cannot build, is the call's error, in a gesture or not, and is not tried again.
+   cannot build, is the call's error, in a gesture or not, and is not tried again. A call that
+   joins its gesture and only sets a device's values (`suhina_session::VALUE_EDITS`:
+   `device.setParam` and `device.setParams`) keeps and compares that device's values and lanes instead of a snapshot of
+   the whole project, and is not checked against the project again: the gesture's first call made
+   the undo step, and values are nothing the check looks at. In a large project the snapshot,
+   check and comparison cost 15 – 21 ms a call, so a drag ran at half the display's rate; the
+   window likewise keeps the Arrangement view's timeline after such a call and takes only the
+   values into its lanes (`Params::follow_values`) instead of building it again.
 10. **Lists count from 0.** A position in a list a command reports or takes counts from 0:
     scenes, tempo changes, markers, automation points, notes, devices, clips by index and a take's
     pieces ([#763](https://github.com/suhina-daw/suhina-daw/issues/763) › 1). Scenes, tempo

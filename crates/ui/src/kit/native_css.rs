@@ -581,11 +581,11 @@ pub(super) fn device_sheet(node: usize, source: &str) {
             return;
         }
         if !engine.device_sheets.contains_key(&key) {
-            let Ok(sheet) = suhina_style::sheet::Sheet::parse(source) else { return };
+            let Some(sheet) = native::parsed_sheet(source) else { return };
             if engine.device_sheets.len() >= MAX_DEVICE_SHEETS {
                 engine.device_sheets.clear();
             }
-            engine.device_sheets.insert(key, Arc::new(sheet));
+            engine.device_sheets.insert(key, sheet);
         }
         if let Some(node) = engine.nodes.get_mut(node) {
             node.sheet = key;
@@ -1221,7 +1221,10 @@ fn snapshot(engine: &mut Engine, opacity: f32, own: &[(&'static str, Color32)]) 
     }
     let rule = (!rule.is_empty()).then(|| format!("window {{{rule} }}"));
     if engine.window_rule.as_ref().map(|(text, _)| text) != rule.as_ref() {
-        engine.window_rule = rule.and_then(|text| Some((text.clone(), Arc::new(Sheet::parse(&text).ok()?))));
+        engine.window_rule = rule.and_then(|text| {
+            let sheet = native::parsed_sheet(&text)?;
+            Some((text, sheet))
+        });
         let window = engine.window_rule.as_ref().map(|(_, sheet)| Arc::clone(sheet));
         let (base, colors) = (engine.base_inputs.as_ref().is_none_or(|(base, _)| *base), engine.colors.clone());
         if let Some(paint) = engine.native.as_mut() {
@@ -1272,8 +1275,10 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
         }
         if engine.seen.1 != variant {
             engine.seen.1.clone_from(&variant);
-            engine.variant = variant
-                .and_then(|text| Some((Arc::clone(&text), Arc::new(suhina_style::sheet::Sheet::parse(&text).ok()?))));
+            engine.variant = variant.and_then(|text| {
+                let sheet = native::parsed_sheet(&text)?;
+                Some((text, sheet))
+            });
             engine.styles_changed = true;
             engine.reset_styles();
         }
@@ -1282,8 +1287,8 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
             // A user sheet that does not parse keeps the last working one.
             match user {
                 Some(text) => {
-                    if let Ok(sheet) = suhina_style::sheet::Sheet::parse(&text) {
-                        engine.user = Some((text, Arc::new(sheet)));
+                    if let Some(sheet) = native::parsed_sheet(&text) {
+                        engine.user = Some((text, sheet));
                     }
                 }
                 None => engine.user = None,
@@ -1340,7 +1345,7 @@ fn sync_sheets(engine: &mut Engine, size: Option<[u32; 2]>) {
         }
         let inputs = (skin.base, colors);
         if engine.base_inputs.as_ref() != Some(&inputs) {
-            engine.colors = inputs.1.as_deref().and_then(|text| Some(Arc::new(Sheet::parse(text).ok()?)));
+            engine.colors = inputs.1.as_deref().and_then(native::parsed_sheet);
             let window = engine.window_rule.as_ref().map(|(_, sheet)| Arc::clone(sheet));
             let colors = engine.colors.clone();
             if let Some(paint) = engine.native.as_mut() {

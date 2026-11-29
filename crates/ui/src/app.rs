@@ -491,6 +491,14 @@ pub struct App {
     open_request: Option<(PathBuf, OpenAs)>,
     /// Counts changes to the project, so views derived from it are rebuilt only when it changed.
     revision: u64,
+    /// How many of those changes only set a device's values (`suhina_session::VALUE_EDITS`): the
+    /// timeline is built again only when the count of the others moved, and takes the values
+    /// of the tracks in `value_tracks` (all of them for `None`) instead.
+    value_bumps: u64,
+    /// The window's context in the frame being drawn, for actions that ask a panel drawn later
+    /// in the frame (an EQ's Delete of its selected band).
+    frame_ctx: Option<egui::Context>,
+    value_tracks: Vec<Option<TrackId>>,
     /// The Arrangement view's data, the revision it was built from and the folds it was built
     /// with: folding a group changes what the lanes are, without changing the project.
     timeline: Option<(u64, Folds, Timeline)>,
@@ -856,6 +864,9 @@ impl App {
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
             revision: 0,
+            value_bumps: 0,
+            frame_ctx: None,
+            value_tracks: Vec::new(),
             timeline: None,
             lane_preview: None,
             touched_lanes: Vec::new(),
@@ -1430,6 +1441,12 @@ impl App {
     /// The slot selected in the Launcher view: its track and scene (from 0).
     pub fn selected_slot(&self) -> Option<(TrackId, usize)> {
         self.view.selected_slot
+    }
+
+    /// The device picked in the chain or a strip's list: its track and where it is, for the
+    /// window's tests and the keys.
+    pub fn picked_device(&self) -> Option<(TrackId, detail_view::DeviceAt)> {
+        self.selected_device.clone()
     }
 
     /// The Arrangement view's state: what is selected, how far it is scrolled and which groups are
@@ -3284,6 +3301,15 @@ impl App {
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
+                    if suhina_session::VALUE_EDITS.contains(&action.id) {
+                        self.value_bumps += 1;
+                        let track = action.params["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId);
+                        if self.value_tracks.len() < 64 {
+                            self.value_tracks.push(track);
+                        } else {
+                            self.value_tracks = vec![None];
+                        }
+                    }
                 }
                 self.fold_new_groups(&result);
                 // The status line names a track by its name, read from the project as it is now.
@@ -3360,6 +3386,7 @@ impl App {
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
+        self.frame_ctx = Some(ui.ctx().clone());
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);
@@ -3380,6 +3407,18 @@ impl App {
         );
         // egui's widgets follow the sheet: the root's `Visuals` the frame's setup rebuilt.
         theme::follow_root_visuals(ui);
+        // Restore the active project's view before the selection follows it or the frame's
+        // snapshot is taken, so a device a command set on the newly active project is neither
+        // overwritten by the previous project's pick nor mistaken for this frame's click.
+        self.follow_active(ui.ctx());
+        self.frame_trace.mark("follow project");
+        // A selection a command from the CLI, MCP or a surface program made moves the window:
+        // the track highlight and the device picked in the chain follow
+        // (docs/spec/selection.md › The window follows).
+        self.follow_session_selection();
+        // What the window points at after following the session: only a change from this, made
+        // in this frame, is a click or a key the frame's end publishes.
+        let selection_before = self.window_selection();
         // The layout settings, as the window's grid reads them (#1370), so a theme's rules for
         // them paint as they lay out.
         let (detail_place, browser_side) = self.window_place(self.session().is_some());
@@ -3504,14 +3543,25 @@ impl App {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
-        self.follow_active(ui.ctx());
-        self.frame_trace.mark("follow project");
         self.poll_scan(ui.ctx());
         self.frame_trace.mark("plug-in scan");
         self.poll_export(ui.ctx());
         self.frame_trace.mark("export");
         self.poll_plugins(ui.ctx());
         self.frame_trace.mark("plug-ins");
+        // A surface program's View buttons reach the window as commands; run their window
+        // actions now (the commands only queue them). A dialog holds the window's actions, as
+        // it holds the menu's and the keys': the queued view actions are passed over.
+        let view_actions = self.projects.take_view_actions();
+        if !self.dialog_holds_actions() {
+            let mut actions = Vec::new();
+            for (id, _) in view_actions {
+                self.do_action(&id, &mut actions);
+            }
+            for action in actions {
+                self.run(&action);
+            }
+        }
         self.tick_backups(ui.ctx());
         self.frame_trace.mark("backups");
         // The sample map's analysis goes on in the background; take in what it finished.
@@ -3563,6 +3613,7 @@ impl App {
             grid.click_route = s.click_route();
             grid.input_channels =
                 s.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
+            grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
                 column.recording = s.recording_slot(column.track);
@@ -4049,11 +4100,18 @@ impl App {
                             // playhead is read every frame.
                             self.frame_trace.mark("view setup");
                             let mut rebuilt = false;
+                            // A drag of a device's values changes no lane, clip or note: the
+                            // timeline stays and takes the values alone.
+                            let layout = self.revision.wrapping_sub(self.value_bumps);
+                            let values = std::mem::take(&mut self.value_tracks);
                             let timeline = match self.timeline.take() {
                                 Some((revision, folds, mut timeline))
-                                    if revision == self.revision && folds == self.arrangement.folds =>
+                                    if revision == layout && folds == self.arrangement.folds =>
                                 {
                                     timeline.follow(monitor);
+                                    for track in values {
+                                        timeline.automation.follow_values(session.project(), track);
+                                    }
                                     timeline
                                 }
                                 before => {
@@ -4191,7 +4249,7 @@ impl App {
                                 self.clips_before = picked.to_vec();
                             }
                             self.devices_asked();
-                            self.timeline = Some((self.revision, self.arrangement.folds.clone(), timeline));
+                            self.timeline = Some((layout, self.arrangement.folds.clone(), timeline));
                             // The headers can be moved from the view itself; that is the setting too.
                             // Moved there by hand: the user's side from now on, not the theme's.
                             if self.arrangement.headers_left != headers_left(self.settings.track_headers) {
@@ -4359,7 +4417,14 @@ impl App {
                 && let Some(now) = self.device_count(track)
             {
                 if now == count {
-                    self.selected_device = Some((track, detail_view::DeviceAt::at(selected)));
+                    // Undo brings the chain back, not the selection: a removed device stays
+                    // unselected. A device after it keeps the id the session still holds.
+                    if selected == index {
+                        self.selected_device = None;
+                        self.device_picks.clear();
+                    } else {
+                        self.selected_device = Some((track, detail_view::DeviceAt::at(selected)));
+                    }
                 } else if now.checked_add(1) == Some(count) {
                     self.selected_device = (selected != index).then(|| {
                         (track, detail_view::DeviceAt::at(if selected > index { selected - 1 } else { selected }))
@@ -4377,6 +4442,9 @@ impl App {
         }
         // A selection this frame's commands or clicks made arms its track.
         self.follow_selection_with_arm();
+        // A click that selected a track or picked a device sets the same selection the CLI, MCP
+        // and surface programs read (docs/spec/selection.md › The window follows).
+        self.publish_session_selection(selection_before);
         self.end_gesture_on_release(ui.ctx());
         self.frame_trace.mark("commands");
         self.frame_trace.note(|| format!("{ran} commands"));
@@ -4718,3 +4786,7 @@ enum CopiedLast {
 #[cfg(test)]
 #[path = "app/instrument_editor_tests.rs"]
 mod instrument_editor_tests;
+
+#[cfg(test)]
+#[path = "app/selection_tests.rs"]
+mod selection_tests;

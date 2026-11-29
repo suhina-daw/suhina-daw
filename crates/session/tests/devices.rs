@@ -101,6 +101,116 @@ fn continuous_parameter_updates_share_one_undo_step() {
     assert!(session.project().channels[0].devices.is_empty());
 }
 
+fn stored(session: &Session, id: &str) -> Option<f64> {
+    session.project().channels[0].devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+}
+
+#[test]
+fn several_parameters_are_set_in_one_call_and_one_undo_step() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+    let set = run(
+        &mut session,
+        "device.setParams",
+        json!({ "track": 1, "device": 0, "ids": ["a1Gain", "a1Frequency", "a2Gain"], "values": [99.0, 440.0, -3.0] }),
+    )
+    .unwrap();
+    assert_eq!(set["params"].as_array().map(Vec::len), Some(3), "each value's result: {set}");
+    assert!(stored(&session, "a1Gain").is_some_and(|v| v < 99.0), "limited to the range, as device.setParam does");
+    assert_eq!(stored(&session, "a1Frequency"), Some(440.0));
+    assert_eq!(stored(&session, "a2Gain"), Some(-3.0));
+    // A drag's calls share one step with the setParam calls of the same gesture.
+    for (gain, mode) in [(1.0, 1.0), (2.0, 2.0)] {
+        run(
+            &mut session,
+            "device.setParams",
+            json!({ "track": 1, "device": 0, "ids": ["a3Gain", "a3Mode"], "values": [gain, mode], "gesture": "drag" }),
+        )
+        .unwrap();
+    }
+    run(
+        &mut session,
+        "device.setParam",
+        json!({ "track": 1, "device": 0, "param": "a3Q", "value": 2.0, "gesture": "drag" }),
+    )
+    .unwrap();
+    assert_eq!((stored(&session, "a3Gain"), stored(&session, "a3Mode")), (Some(2.0), Some(2.0)));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_ne!(stored(&session, "a3Gain"), Some(2.0), "the drag is one step");
+    assert_ne!(stored(&session, "a3Q"), Some(2.0));
+    assert_eq!(stored(&session, "a2Gain"), Some(-3.0), "the first call is a step of its own");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_ne!(stored(&session, "a2Gain"), Some(-3.0), "the first call's three values go together");
+    assert_ne!(stored(&session, "a1Frequency"), Some(440.0));
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!((stored(&session, "a1Frequency"), stored(&session, "a2Gain")), (Some(440.0), Some(-3.0)));
+}
+
+#[test]
+fn set_params_refuses_malformed_lists_and_changes_nothing() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "eq" })).unwrap();
+    let before = session.project().clone();
+    let call = |ids: Value, values: Value| json!({ "track": 1, "device": 0, "ids": ids, "values": values });
+    for (ids, values) in [
+        (json!([]), json!([])),
+        (json!(["a1Gain", "a2Gain"]), json!([1.0])),
+        (json!("a1Gain"), json!([1.0])),
+        (json!(["a1Gain"]), json!(["loud"])),
+        (json!([1]), json!([1.0])),
+        (json!(vec!["a1Gain"; 513]), json!(vec![1.0; 513])),
+    ] {
+        assert!(run(&mut session, "device.setParams", call(ids.clone(), values)).is_err(), "{ids} is refused");
+    }
+    // An unknown id among good ones: none of the values is kept.
+    let unknown = run(&mut session, "device.setParams", call(json!(["a1Gain", "nothing"]), json!([3.0, 1.0])));
+    assert!(unknown.unwrap_err().contains("nothing"));
+    assert_eq!(session.project(), &before);
+    assert!(
+        run(&mut session, "device.setParams", json!({ "track": 1, "device": 5, "ids": ["a1Gain"], "values": [1.0] }))
+            .is_err()
+    );
+    assert!(run(&mut session, "device.setParams", json!({ "track": 1, "device": 0, "values": [1.0] })).is_err());
+}
+
+/// A drag's later calls take the light path (only the device's values kept and compared): the
+/// drag is still one undo step back to where it began, a value that does not move is no change,
+/// and a call that fails changes nothing.
+#[test]
+fn a_drags_later_value_calls_are_one_step_and_change_only_what_moved() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();
+    run(&mut session, "device.setParam", json!({ "track": 1, "device": 0, "param": "gain", "value": -2.0 })).unwrap();
+    let before = session.project().clone();
+    let path = std::env::temp_dir().join(format!("suhina-light-values-{}.suhina", std::process::id()));
+    let set = |session: &mut Session, value: f64| {
+        run(
+            session,
+            "device.setParam",
+            json!({ "track": 1, "device": 0, "param": "gain", "value": value, "gesture": "drag" }),
+        )
+    };
+    set(&mut session, 1.0).unwrap();
+    set(&mut session, 2.0).unwrap();
+    run(&mut session, "project.save", json!({ "path": path })).unwrap();
+    set(&mut session, 2.0).unwrap();
+    assert!(!session.has_unsaved_changes(), "a value that does not move changes nothing");
+    let refused = run(
+        &mut session,
+        "device.setParam",
+        json!({ "track": 1, "device": 0, "param": "nothing", "value": 1.0, "gesture": "drag" }),
+    );
+    assert!(refused.is_err());
+    assert_eq!(session.project().channels[0].devices[0].params[0].value, 2.0, "a refused call changes nothing");
+    set(&mut session, 3.0).unwrap();
+    assert!(session.has_unsaved_changes());
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &before, "the whole drag is one step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project().channels[0].devices[0].params[0].value, 3.0);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn saving_during_a_parameter_gesture_keeps_later_updates_dirty() {
     let mut session = Session::new(project());
@@ -1565,4 +1675,35 @@ fn a_device_is_renamed_and_a_renamed_plug_in_is_still_found() {
     // Saved and opened again, it keeps both.
     let saved = suhina_project_file::from_json(&suhina_project_file::to_json(session.project())).unwrap();
     assert_eq!(saved.channel(keys).unwrap().devices[0].plugin_name(), "Verb");
+}
+
+/// `device.audition` reaches only the engine: the project keeps no audition value, so nothing is
+/// saved or undone; `device.setParam` cannot store one either (docs/spec/eq.md › Audition).
+#[test]
+fn an_eqs_audition_is_never_stored() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    let err = run(&mut session, "device.audition", json!({ "track": "Keys", "device": 0, "band": 3 })).unwrap_err();
+    assert!(err.contains("no audio engine"), "without a player it is refused, as every transport command: {err}");
+    let devices = run(&mut session, "track.devices", json!({ "track": "Keys" })).unwrap();
+    let audition =
+        devices[0]["params"].as_array().unwrap().iter().find(|p| p["id"] == "audition").map(|p| p["value"].clone());
+    assert!(audition.is_none() || audition == Some(json!(0.0)), "the project holds no audition: {audition:?}");
+    assert!(
+        run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "audition", "value": 3 }))
+            .is_err()
+    );
+    assert!(
+        run(
+            &mut session,
+            "device.setAutomation",
+            json!({ "track": "Keys", "device": 0, "param": "audition", "points": [[0, 3], [4, 0]] })
+        )
+        .is_err(),
+        "audition has no lane"
+    );
+    assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 0, "band": 25 })).is_err());
+    assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 0, "band": 1.5 })).is_err());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 1, "band": 1 })).is_err());
 }

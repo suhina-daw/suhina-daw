@@ -1280,11 +1280,37 @@ pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<Str
     value_keys_at(ui, response, response.rect)
 }
 
+/// What a typed number may hold: digits, a minus sign and a decimal point or comma.
+fn number_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
+}
+
+/// [`value_keys`] for a value that is typed with more than a number's characters: `accept` says
+/// which characters a typed text may hold (a frequency also takes a note name, "A4" or "D#5 +13",
+/// and "k" notation, "6k3").
+pub(crate) fn value_keys_accepting(
+    ui: &Ui,
+    response: &Response,
+    accept: fn(char) -> bool,
+) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, response.rect, accept)
+}
+
 /// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
 /// fader's value text): the ring still marks the whole control while it takes the keys, and what
 /// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
 /// sight.
 pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, typed_at, number_char)
+}
+
+/// The keys of [`value_keys`], what is typed shown over `typed_at` and made of what `accept` lets in.
+fn value_keys_with(
+    ui: &Ui,
+    response: &Response,
+    typed_at: Rect,
+    accept: fn(char) -> bool,
+) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
     // A caller that gives no place of its own takes the one its control's painting keeps.
     let typed_at = if typed_at == response.rect {
@@ -1343,7 +1369,7 @@ pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i3
                 typed.pop();
                 false
             }
-            egui::Event::Text(text) if text.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',')) => {
+            egui::Event::Text(text) if text.chars().all(accept) => {
                 typed.push_str(text);
                 false
             }
@@ -1872,6 +1898,18 @@ pub fn formatted_value(el: &Entered, text: &str) -> String {
         out.push_str(&unit);
     }
     out
+}
+
+/// A crossfader's value as the ends and the share between them: A, B, or the percentage toward
+/// B (`docs/spec/crossfader.md`).
+pub fn format_crossfader(value: f64) -> String {
+    if value <= 0.005 {
+        "A".into()
+    } else if value >= 0.995 {
+        "B".into()
+    } else {
+        format!("{}", (value * 100.0).round())
+    }
 }
 
 /// A pan position as the mixer shows it: 50L … C … 50R.

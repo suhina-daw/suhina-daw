@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-11-20
+last_verified: 2026-11-27
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -106,6 +106,14 @@ An instrument that works in fixed internal blocks (the FM synth renders 64 frame
 applies an event at its next internal block boundary on a grid counted from `reset`, which
 keeps the output independent of the host's block sizes at the cost of up to one internal
 block of timing.
+
+Identified live notes use `NoteEvent::Instance` and the opt-in `NoteInstanceDevice` endpoint
+([ADR 0039](../decisions/0039-per-note-expression.md), [MPE](mpe.md)). The chain preserves exact
+event frames through the same split-span path. It selects native expression only when each
+preceding MIDI effect preserves identity and the instrument advertises the endpoint; otherwise
+the whole occurrence uses ordinary-note compatibility. Per-chain recipient tracking is bounded,
+and changing monitoring or its input filter chokes only occurrences that track received.
+Device completion is drained after spans; it frees admission storage without recycling IDs.
 
 An importer can explicitly identify an unavailable instrument by setting a Foreign device's
 `instrument` field (#1416; the `suhina/missing-instrument` extension before version 15). This
@@ -252,7 +260,11 @@ nothing changes: the main volume scales every source as before.
 Devices are edited through commands: `device.list`, `track.devices`, `device.add` (an
 instrument always first, one per track, and only on a track that plays notes),
 `device.remove`, `device.setEnabled` and `device.setParam` (values stored limited to the
-parameter's range). `device.add {preset, voice?}` adds a device with a preset's values:
+parameter's range). `device.setParams {ids, values}` sets several parameters of one device as
+`device.setParam` sets each, in one call and one undo step (at most 512, an unknown id refuses
+the whole call): every edit command copies and checks the whole project, about 13 ms in a large
+one, so a drag that moves many values each frame sends them as one call. A playing engine takes
+them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values:
 `device-registry::preset` reads DX7 voice data for the FM synth and gives every parameter's
 value, which the project stores like any other (stock presets for the other devices:
 [ADR 0014](../decisions/0014-stock-presets.md), their loader is not built yet).

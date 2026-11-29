@@ -696,9 +696,6 @@
         "volume": 0.5
       }
     ],
-    "collapsed_devices": [
-      9
-    ],
     "contents": [
       {
         "extensions": [
@@ -780,6 +777,7 @@
         }
       }
     ],
+    "crossfader": 0.25,
     "extensions": [
       {
         "data": "AAEC/w==",
@@ -890,6 +888,7 @@
         },
         "channel": 4,
         "color": null,
+        "crossfade_assign": "b",
         "id": 1,
         "name": "Track 1",
         "notes": false,
