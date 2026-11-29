@@ -656,3 +656,16 @@ fn a_dials_ring_turns_with_its_pointer() {
     let down = dial_arc(center, 10.0, 0.75, 0.25);
     assert!(down[0].x > 50.0 && down[down.len() - 1].x < 50.0, "a cut runs back from the gain");
 }
+
+/// The drawn live cut follows the device's over `LIVE_GLIDE` instead of jumping to each hop's
+/// (#1746): none of the way at once, about two thirds of it in that time, all of it soon after.
+#[test]
+fn the_live_cut_glides_to_the_devices() {
+    let (shown, to) = ([0.0f32, -6.0], [-6.0f32, 0.0]);
+    assert_eq!(glide(&shown, &to, 0.0), shown.to_vec());
+    let partway = glide(&shown, &to, LIVE_GLIDE);
+    assert!((partway[0] + 6.0 * (1.0 - (-1.0f32).exp())).abs() < 1e-4, "{partway:?}");
+    assert!((partway[1] + 6.0 * (-1.0f32).exp()).abs() < 1e-4, "{partway:?}");
+    let settled = glide(&shown, &to, 1.0);
+    assert!(settled.iter().zip(to).all(|(a, b)| (a - b).abs() < 0.01), "{settled:?}");
+}

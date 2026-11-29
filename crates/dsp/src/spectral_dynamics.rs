@@ -4,7 +4,8 @@
 //! Spectral dynamics: an equaliser band that moves only the frequencies inside it that stand out
 //! (docs/spec/eq.md › Dynamic and Spectral bands › Spectral). The stereo signal runs through a
 //! short-time Fourier transform (a square-root Hann window, an eighth-frame hop, overlap-add). For
-//! each band whose own level passes its threshold, every bin's level is compared with a reference
+//! each band whose own level passes its threshold, every bin's level (averaged over a few hops,
+//! so beating partials do not read as resonances that come and go) is compared with a reference
 //! made of the spectrum around it (the mean level of a neighbourhood on each side, the bin itself
 //! left out): a bin that stands out from its neighbours moves as a Dynamic band would, by as much
 //! as it is over the threshold, up to the whole range (down, or up with a positive range), and the
@@ -67,6 +68,11 @@ const SOFT_FLOOR_DB: f64 = -90.0;
 /// frequency); the release stretches while the band keeps cutting, as a Dynamic band's does.
 const AUTO_ATTACK_SECONDS: f64 = 0.005;
 const AUTO_RELEASE_SECONDS: f64 = 0.08;
+/// How long a bin's level is averaged over before it is compared with its neighbours, in seconds
+/// at 1 kHz (scaled with frequency as the times are): partials that beat (a chord of detuned saws)
+/// rise and fall by several dB within a few hops, and a level read from one transform alone made
+/// their cuts jump with every beat.
+const LEVEL_SECONDS: f64 = 0.06;
 /// A band asking for a cut of more than this, in dB, somewhere, counts as cutting for its
 /// sustain.
 const CUTTING_DB: f32 = 1.0;
@@ -237,6 +243,8 @@ struct Band {
     attack: Vec<f32>,
     release: Vec<f32>,
     times: (f64, f64),
+    /// Each bin's level as the band's detector hears it, averaged over [`LEVEL_SECONDS`].
+    heard: Vec<f64>,
 }
 
 /// The block: up to [`BANDS`] spectral bands over one stereo signal.
@@ -281,6 +289,8 @@ pub struct SpectralDynamics {
     /// `(1 kHz / f)^0.5` (held below 40 Hz).
     tilts: Vec<f64>,
     time_scales: Vec<f64>,
+    /// Each bin's step for one hop of its level's average.
+    level_steps: Vec<f64>,
     at: usize,
     since_hop: usize,
     spectra: [Vec<Complex<f32>>; 2],
@@ -347,6 +357,13 @@ impl SpectralDynamics {
             next_due: 0,
             tilts: frequencies.iter().map(|f| (f.max(1.0) / 1000.0).powf(TILT_POWER)).collect(),
             time_scales: frequencies.iter().map(|f| (1000.0 / f.max(40.0)).powf(TIME_EXPONENT)).collect(),
+            level_steps: frequencies
+                .iter()
+                .map(|f| {
+                    let seconds = LEVEL_SECONDS * (1000.0 / f.max(40.0)).powf(TIME_EXPONENT);
+                    (-(frame as f64 / 8.0) / sample_rate / seconds).exp()
+                })
+                .collect(),
             at: 0,
             since_hop: 0,
             spectra: [spectrum(), spectrum()],
@@ -367,6 +384,7 @@ impl SpectralDynamics {
                     attack: touched(bins, 0.0, 1.0),
                     release: touched(bins, 0.0, 1.0),
                     times: (f64::NAN, f64::NAN),
+                    heard: touched(bins, 0.0, 1.0),
                 })
                 .collect(),
             frequencies,
@@ -457,6 +475,7 @@ impl SpectralDynamics {
             if !settings.on && b.settings.on {
                 b.gains.iter_mut().for_each(|g| *g = 0.0);
                 b.factors.iter_mut().for_each(|f| *f = 1.0);
+                b.heard.iter_mut().for_each(|h| *h = 0.0);
                 b.average = 0.0;
                 b.sustain = 0.0;
                 b.bells = [Bell::default(); BELLS];
@@ -480,6 +499,7 @@ impl SpectralDynamics {
         for band in &mut self.bands {
             band.gains.iter_mut().for_each(|g| *g = 0.0);
             band.factors.iter_mut().for_each(|f| *f = 1.0);
+            band.heard.iter_mut().for_each(|h| *h = 0.0);
             band.average = 0.0;
             band.sustain = 0.0;
             band.bells = [Bell::default(); BELLS];
@@ -774,6 +794,7 @@ impl SpectralDynamics {
         // through the window gives one-sided powers summing to A² · frame² / 8); and the loudest.
         let mut band_power = 0.0;
         let mut loudest = 0.0f64;
+        let Some(heard) = self.bands.get_mut(index).map(|b| &mut b.heard) else { return };
         for k in 0..bins {
             let (l, r) =
                 (sources[0].get(k).copied().unwrap_or_default(), sources[1].get(k).copied().unwrap_or_default());
@@ -786,21 +807,29 @@ impl SpectralDynamics {
             });
             if k > 0 {
                 let f = self.frequencies.get(k).copied().unwrap_or(1.0).max(1.0);
-                let heard = match settings.detect {
+                let weight = match settings.detect {
                     Some((low, high)) => free_weight(f, low, high),
                     None => shape_weight(settings.shape, f, settings.frequency, settings.q),
                 };
                 // The tilt weighs the detector: 3 dB per octave around 1 kHz.
                 let tilt = if settings.tilt { self.tilts.get(k).copied().unwrap_or(1.0) } else { 1.0 };
-                band_power += heard * tilt * squared;
-                loudest = loudest.max(squared);
+                band_power += weight * tilt * squared;
+            }
+            // The bin's level, averaged over LEVEL_SECONDS, is what it is compared by.
+            let step = self.level_steps.get(k).copied().unwrap_or(0.0);
+            let level = heard.get_mut(k).map_or(0.0, |h| {
+                *h = squared * to_power + (*h - squared * to_power) * step;
+                *h
+            });
+            if k > 0 {
+                loudest = loudest.max(level);
             }
             if let Some(cell) = self.levels.get_mut(k) {
-                *cell = squared * to_power;
+                *cell = level;
             }
         }
         // Bins more than FLOOR_DB below the frame's loudest count as being at that floor.
-        let floor = (loudest * to_power * 10f64.powf(-FLOOR_DB / 10.0)).max(1e-30);
+        let floor = (loudest * 10f64.powf(-FLOOR_DB / 10.0)).max(1e-30);
         let band_db = 10.0 * (8.0 * band_power / (frame * frame) as f64).max(1e-18).log10();
         // The band's own level averaged as a sine's mean square (half its squared amplitude), for
         // the automatic threshold.

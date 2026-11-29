@@ -93,6 +93,9 @@ const ANALYSER_DB: (f64, f64) = (0.0, -60.0);
 /// The strength of the analyser's filled area's gray, of the theme's secondary gray at its
 /// full value.
 const ANALYSER_FILL: f32 = 0.45;
+/// How long the drawn live cut takes to follow the device's, in seconds: the cuts move every
+/// hop (about 5 ms), and drawn as they come the curve would jump on every frame.
+const LIVE_GLIDE: f64 = 0.06;
 /// How long a band's shown level takes to rise to a louder reading, in seconds.
 const ANALYSER_ATTACK: f64 = 0.02;
 /// How long a band's shown level takes to fall after a quieter reading, in seconds: a slow fall
@@ -598,11 +601,13 @@ pub(crate) fn show(
         .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
         .and_then(|monitor| monitor.readouts(track, &at.0))
         .map(|values| std::array::from_fn(|i| values.get(BANDS + i).copied().unwrap_or(0.0)));
-    let live_response = watch_key(at).and_then(|device| {
-        ui.ctx()
-            .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
-            .and_then(|monitor| monitor.spectrum().response(track, device))
-    });
+    let live_response = watch_key(at)
+        .and_then(|device| {
+            ui.ctx()
+                .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
+                .and_then(|monitor| monitor.spectrum().response(track, device))
+        })
+        .map(|response| glide_live(ui, address.ids.with("live-glide"), response));
     let mut panel = Panel {
         parameters,
         listen: None,
@@ -1252,6 +1257,35 @@ fn tap_bands(
     }
     ui.ctx().data_mut(|d| d.insert_temp(shown_id, (owner, watch_generation, levels, now)));
     Some((levels, peak_db))
+}
+
+/// The live response as drawn: `response` approached over [`LIVE_GLIDE`] from what was drawn
+/// before (kept under `id`), stepped once per frame however many widgets ask (the compact panel
+/// and the strip). Asks for frames while it is still on its way.
+fn glide_live(ui: &egui::Ui, id: egui::Id, response: Vec<f32>) -> Vec<f32> {
+    let now = ui.input(|i| i.time);
+    let kept = ui.ctx().data(|d| d.get_temp::<(Arc<Vec<f32>>, f64)>(id));
+    let shown = match kept {
+        Some((shown, last)) if shown.len() == response.len() => {
+            if now > last {
+                Arc::new(glide(&shown, &response, now - last))
+            } else {
+                shown
+            }
+        }
+        _ => Arc::new(response.clone()),
+    };
+    if shown.iter().zip(&response).any(|(was, to)| (was - to).abs() > 0.01) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, (Arc::clone(&shown), now)));
+    shown.to_vec()
+}
+
+/// `shown` moved toward `to` for `seconds` (up to a second) over [`LIVE_GLIDE`].
+fn glide(shown: &[f32], to: &[f32], seconds: f64) -> Vec<f32> {
+    let step = (1.0 - (-seconds.clamp(0.0, 1.0) / LIVE_GLIDE).exp()) as f32;
+    shown.iter().zip(to).map(|(was, to)| was + (to - was) * step).collect()
 }
 
 /// A tap's last fold, kept in the frame's data: the ring's appended count it read, the watch's

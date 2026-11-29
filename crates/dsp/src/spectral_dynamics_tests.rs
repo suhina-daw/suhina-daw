@@ -377,3 +377,40 @@ fn a_bands_delta_is_what_it_removed() {
     run(&mut block, 4_096, mix);
     assert_eq!(block.delta(), [0.0, 0.0], "no band, no delta");
 }
+
+/// A chord of detuned saws: two notes of seven voices each, their partials beating against each
+/// other as a pad's do, and a band over its middle. Its cut moves with the chord, not with every
+/// beat: the bins' levels are averaged before they are compared, and read from one transform
+/// alone the cut moved a third again as much from hop to hop (#1746).
+#[test]
+fn a_detuned_chord_gets_a_steady_cut() {
+    let mut block = SpectralDynamics::new(RATE);
+    block.set(
+        0,
+        Settings { on: true, frequency: 1_000.0, q: 0.3, range: -12.0, threshold: -60.0, ..Settings::default() },
+    );
+    let voices = [-0.011, -0.006, -0.002, 0.0, 0.003, 0.007, 0.012];
+    let saw =
+        |hz: f64, amplitude: f64, n: usize| (1..30).map(|h| tone(hz * h as f64, amplitude / h as f64, n)).sum::<f64>();
+    let chord = |n: usize| {
+        voices.iter().map(|d| saw(220.0 * (1.0 + d), 0.02, n) + saw(329.6 * (1.0 - d), 0.015, n)).sum::<f64>()
+    };
+    let mut before: Option<[f32; LIVE_POINTS]> = None;
+    let (mut moved, mut depth, mut hops) = (0.0f64, 0.0f64, 0usize);
+    for n in 0..4 * 48_000 {
+        let x = chord(n);
+        block.process([x, x], None);
+        if n >= 48_000 && n % 256 == 0 {
+            let now = block.live(0);
+            if let Some(before) = before {
+                moved += before.iter().zip(&now).map(|(a, b)| f64::from((a - b).abs())).sum::<f64>();
+                depth += now.iter().map(|g| f64::from(g.abs())).sum::<f64>();
+                hops += 1;
+            }
+            before = Some(now);
+        }
+    }
+    let (moved, depth) = (moved / (hops * LIVE_POINTS) as f64, depth / (hops * LIVE_POINTS) as f64);
+    assert!(depth > 0.5, "the chord's peaks are cut: {depth} dB on average");
+    assert!(moved < 0.035 * depth, "the cut moves {moved} dB a hop at {depth} dB deep");
+}

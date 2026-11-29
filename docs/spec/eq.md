@@ -243,9 +243,12 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   frequencies inside the band that stand out move: a resonance is turned down (or up, with a
   positive range) and the rest of the band is left alone. What stands out is decided against the
   material around it, not a fixed level, so the threshold follows the sound. For each transform:
-  - *Level.* Each bin's level, of the band's placement or of the key. Bins more than 40 dB below
-    the frame's loudest count as being at that floor, so silence between tones never makes a quiet
-    tone stand out.
+  - *Level.* Each bin's level, of the band's placement or of the key, its power averaged over
+    60 ms at 1 kHz (scaled with frequency as the times are, so about 190 ms at 100 Hz and 19 ms at
+    10 kHz): partials that beat against each other (a chord of detuned saws) rise and fall by
+    several dB within a few hops, and read from one transform alone their cuts jumped with every
+    beat. Bins more than 40 dB below the frame's loudest (averaged) count as being at that floor,
+    so silence between tones never makes a quiet tone stand out.
   - *Reference.* The mean power (in dB) of a neighbourhood on each side of the bin, a mean of
     the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
     harmonic series) do not pull it down and make every tone over them stand out; the bin and
@@ -380,7 +383,7 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   asks a watched device for it after each block, on the row the panel's analyser claims
   (`crates/engine/src/spectrum.rs`, a table of atomics beside the rings: no allocation, and only
   while a panel watches), and the panel adds each part to the curves of the placements that hear
-  it. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
+  it, gliding to each new response over 60 ms rather than jumping to every hop's. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
   and the others' deepest cuts.
 
 ### Audition
