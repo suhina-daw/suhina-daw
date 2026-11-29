@@ -35,10 +35,12 @@ mod registry;
 mod returns;
 mod scene;
 mod selection;
+mod surface;
 pub(crate) mod take;
 mod tempo;
 mod time_signature;
 mod track;
+mod view;
 pub(crate) use track::parse_input_channels;
 mod transport;
 
@@ -711,6 +713,8 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     mapping::COMMANDS,
     scene::COMMANDS,
     selection::COMMANDS,
+    surface::COMMANDS,
+    view::COMMANDS,
     device::COMMANDS,
     instrument::COMMANDS,
     preview::COMMANDS,

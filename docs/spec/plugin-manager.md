@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-11-29
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -170,6 +170,10 @@ What a scan gives for a file is one of four (ADR 0006 › 9):
   It is never loaded and is settled: not read again until the file changes. Listed as *Wrong
   architecture* with the processors it is built for, apart from the failures
   (`plugin.list` › `incompatible`).
+  A 32-bit Windows plug-in is not one of them when the 32-bit host is installed beside
+  Suhina: it is scanned and loaded through that host, and one settled here before is read
+  again; once that host is gone, a file read through it is read again and settled here
+  ([plug-in hosting › 32-bit plug-ins on Windows](plugin-hosting.md#32-bit-plug-ins-on-windows)).
 - **No plug-ins**: the file loads and holds no audio plug-ins (a vendor's shell bundle with no
   classes). Settled and not in the table; `plugin.list` with `ignored: true` lists it.
 

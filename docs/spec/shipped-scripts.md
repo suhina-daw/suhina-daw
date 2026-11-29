@@ -24,10 +24,21 @@ covers:
   install, with its tests: the shipped content installs when the store does not hold it, a
   removal is remembered, and only a copy still carrying exactly the recorded content is
   updated. The script's device control section is tested against a stand-in Suhina
-  (`crates/lua-runner/tests/apc40.rs`): the dials, the bank pages, the switches left out and the
-  device arrows change the selected device (#1679). The whole script's run through the real
-  supervisor — the mode message, clip stop, activator, solo and record arm, and their LEDs — is
-  covered in `crates/lua-runner/tests/programs.rs`.
+  (`crates/lua-runner/tests/apc40.rs`): the dials, the bank pages, the switches left out, a
+  plug-in's sliders taking the knobs in its panel's order, and the device arrows change the
+  selected device (#1679); a clip pad takes the clip's colour, a scene launch button lights
+  green while its whole row plays and toggles between launching and stopping it, the top-right
+  controls switch the encoders, record the arrangement or a slot, set the tempo by tap, knob
+  or nudge (each relative click reads the engine's current value before stepping, so delayed
+  feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
+  arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window,
+  the device section locks its device (releasing it when the device is gone or replaced) and
+  holds its bank (with Bank Lock off a replacement at the same path starts its own bank; with
+  it on the old bank is kept, clamped to the replacement's last), a stepped or listed
+  plug-in parameter snaps to its panel's step, and Clip/Dev View and Detail View queue the
+  window's actions. The whole script's run through the real supervisor — the mode message,
+  clip stop, activator, solo and record arm, and their LEDs — is covered in
+  `crates/lua-runner/tests/programs.rs`.
 
 ## What ships
 

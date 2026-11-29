@@ -3464,6 +3464,19 @@ impl App {
         self.frame_trace.mark("export");
         self.poll_plugins(ui.ctx());
         self.frame_trace.mark("plug-ins");
+        // A surface program's View buttons reach the window as commands; run their window
+        // actions now (the commands only queue them). A dialog holds the window's actions, as
+        // it holds the menu's and the keys': the queued view actions are passed over.
+        let view_actions = self.projects.take_view_actions();
+        if !self.dialog_holds_actions() {
+            let mut actions = Vec::new();
+            for (id, _) in view_actions {
+                self.do_action(&id, &mut actions);
+            }
+            for action in actions {
+                self.run(&action);
+            }
+        }
         self.tick_backups(ui.ctx());
         self.frame_trace.mark("backups");
         // The sample map's analysis goes on in the background; take in what it finished.
@@ -3512,6 +3525,7 @@ impl App {
             grid.click_route = s.click_route();
             grid.input_channels =
                 s.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
+            grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
                 column.recording = s.recording_slot(column.track);

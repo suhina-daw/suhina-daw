@@ -220,3 +220,22 @@ fn a_non_utf8_folder_stays_the_null_arm() {
     assert_eq!(bundle_text(&folder), None);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A module with one audio class and one ARA factory: the 64-bit host marks the class as ARA,
+/// the 32-bit host (which binds no ARA document) leaves it an ordinary VST3 plug-in, so the
+/// engine never sends it a document its `load` would fail on.
+#[test]
+fn an_ara_factory_marks_its_class_only_where_ara_is_bound() {
+    let mut plugins = [PluginInfo {
+        path: "Tune.vst3".into(),
+        id: "ABCDEF019182FAEB49746D78426E6477".into(),
+        name: "Tune".into(),
+        vendor: "Maker".into(),
+        version: "1".into(),
+        features: Vec::new(),
+        replaces: Vec::new(),
+        ara: false,
+    }];
+    pair_ara(&mut plugins, &["Tune".into()]);
+    assert_eq!(plugins[0].ara, cfg!(target_pointer_width = "64"));
+}

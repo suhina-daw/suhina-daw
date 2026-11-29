@@ -301,6 +301,15 @@ pub fn standard_folders() -> Vec<PathBuf> {
         folders.extend(env("COMMONPROGRAMFILES").map(|p| p.join("VSTPlugins")));
         folders.extend(env("PROGRAMFILES").map(|p| p.join("Steinberg").join("VSTPlugins")));
         folders.extend(env("COMMONPROGRAMFILES").map(|p| p.join("Steinberg").join("Shared")));
+        // The 32-bit programs' folders, where 32-bit plug-ins are installed, once the 32-bit
+        // host is there to load them ([`crate::bridge`]).
+        if crate::bridge::host_beside(&crate::library::host_next_to_this_program()).is_file() {
+            for format in ["CLAP", "VST3", "VST2", "VSTPlugins"] {
+                folders.extend(env("COMMONPROGRAMFILES(X86)").map(|p| p.join(format)));
+            }
+            folders.extend(env("PROGRAMFILES(X86)").map(|p| p.join("VSTPlugins")));
+            folders.extend(env("PROGRAMFILES(X86)").map(|p| p.join("Steinberg").join("VSTPlugins")));
+        }
     } else if cfg!(target_os = "macos") {
         for format in ["CLAP", "VST3"] {
             folders.extend(env("HOME").map(|p| p.join("Library/Audio/Plug-Ins").join(format)));
@@ -377,7 +386,8 @@ fn stamp(path: &Path) -> Option<(u64, u64)> {
 /// Reads `file` in a `host --scan` process, waiting at most `timeout`. `file` may also be a
 /// `test:` name the host understands, for tests.
 pub fn scan_file(host: &Path, file: &str, timeout: Duration) -> Scanned {
-    let child = crate::host_command(host)
+    let host = crate::bridge::host_for_file(host, Path::new(file));
+    let child = crate::host_command(&host)
         .args(["--scan", file])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -663,7 +673,8 @@ impl Catalog {
     /// Unchanged files that failed in an earlier scan are read again too, since the reason may
     /// have passed; one that hung, at most once per [`HANG_RETRY`]. An unchanged file that holds
     /// no plug-ins is not, nor one built for another processor; a file built for another
-    /// processor is not loaded at all.
+    /// processor is not loaded at all. When the 32-bit host ([`crate::bridge`]) comes or goes,
+    /// the 32-bit files it reads (or read) are read again.
     pub fn scan(&mut self, host: &Path, folders: &[PathBuf], timeout: Duration) -> Report {
         let folders: Vec<(PathBuf, FolderFormat)> = folders.iter().map(|f| (f.clone(), FolderFormat::Any)).collect();
         self.scan_folders(host, &folders, timeout)
@@ -682,10 +693,20 @@ impl Catalog {
             keep
         });
         let mut to_read: Vec<(PathBuf, u64, u64)> = Vec::new();
+        let bridge_missing = crate::bridge::missing(host);
         for file in files {
             let Some((modified, size)) = stamp(&file) else { continue };
             let same = self.entries.iter().find(|e| e.path == file && e.modified == modified && e.size == size);
-            if same.is_some_and(|e| !e.retry_due(now)) {
+            // The 32-bit host came or went ([`crate::bridge`]): a file settled as built for
+            // another processor is read again once it is there to load it, and one read
+            // through it is read again once it is gone (and settled as built for another
+            // processor), so no 32-bit plug-in is left for the 64-bit host to fail on.
+            let bridge_changed = |e: &Entry| match e.scanned {
+                Scanned::Incompatible(_) => crate::bridge::bridge_for_file(host, &e.path).is_some(),
+                Scanned::Plugins(_) => bridge_missing && crate::arch::incompatible(&e.path).is_some(),
+                _ => false,
+            };
+            if same.is_some_and(|e| !e.retry_due(now) && !bridge_changed(e)) {
                 report.unchanged += 1;
                 continue;
             }
@@ -797,7 +818,9 @@ impl Catalog {
 
 /// Reads `files` (path, modification time, size): a file built for another processor is settled
 /// from its header, a VST3 bundle with a `moduleinfo.json` is read from it, and the rest are
-/// loaded by worker processes, the failures once more one at a time.
+/// loaded by worker processes, the failures once more one at a time. A 32-bit plug-in is loaded
+/// by the 32-bit host beside `host` when it is there ([`crate::bridge`]), and settled as built
+/// for another processor when it is not.
 fn read_files(
     host: &Path,
     files: Vec<(PathBuf, u64, u64)>,
@@ -805,151 +828,62 @@ fn read_files(
     now: u64,
     report: &mut Report,
 ) -> Vec<Entry> {
-    use crate::scan_pool::{default_workers, module_info, scan_files_retrying, timeout_for};
+    use crate::scan_pool::module_info;
     let mut fresh: Vec<Entry> = Vec::new();
-    let mut to_load: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut native: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut bridged: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut bridge_host: Option<PathBuf> = None;
     for (file, modified, size) in files {
         let scanned = match crate::arch::incompatible(&file) {
-            Some(archs) => Scanned::Incompatible(crate::arch::reason(&archs)),
+            Some(archs) => match crate::bridge::bridge_for_file(host, &file) {
+                Some(bridge) => {
+                    bridge_host = Some(bridge);
+                    bridged.push((file, modified, size));
+                    continue;
+                }
+                None => Scanned::Incompatible(crate::arch::reason(&archs)),
+            },
             None => match module_info(&file) {
                 Some(plugins) => Scanned::Plugins(plugins),
                 None => {
-                    to_load.push((file, modified, size));
+                    native.push((file, modified, size));
                     continue;
                 }
             },
         };
         fresh.push(Entry { path: file, modified, size, scanned, tried: now });
     }
+    load_files(host, native, timeout, now, report, &mut fresh);
+    if let Some(bridge) = bridge_host {
+        load_files(&bridge, bridged, timeout, now, report, &mut fresh);
+    }
+    fresh
+}
+
+/// Loads `to_load` in `host`'s worker processes ([`read_files`]), into `fresh`.
+fn load_files(
+    host: &Path,
+    to_load: Vec<(PathBuf, u64, u64)>,
+    timeout: Duration,
+    now: u64,
+    report: &mut Report,
+    fresh: &mut Vec<Entry>,
+) {
+    use crate::scan_pool::{default_workers, scan_files_retrying, timeout_for};
+    if to_load.is_empty() {
+        return;
+    }
     let names: Vec<String> = to_load.iter().map(|(f, _, _)| f.display().to_string()).collect();
     let (loaded, retried) = scan_files_retrying(host, &names, default_workers(), &|f| timeout_for(f, timeout));
-    report.retried = retried.iter().filter_map(|&i| to_load.get(i)).map(|(f, _, _)| f.clone()).collect();
+    report.retried.extend(retried.iter().filter_map(|&i| to_load.get(i)).map(|(f, _, _)| f.clone()));
     for ((file, modified, size), mut scanned) in to_load.into_iter().zip(loaded) {
         if let Scanned::Plugins(plugins) = &mut scanned {
             plugins.iter_mut().for_each(|p| p.path = file.clone());
         }
         fresh.push(Entry { path: file, modified, size, scanned, tried: now });
     }
-    fresh
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
-        for format in PluginFormat::ALL {
-            assert_eq!(PluginFormat::parse(format.name()), Some(format));
-            assert_eq!(format.label().to_ascii_lowercase(), format.name());
-        }
-        assert_eq!(PluginFormat::parse("au"), None);
-        let mut thing = plugin("x");
-        assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Vst3, "vst3"));
-        thing.path = PathBuf::from("/clap/Thing.clap");
-        assert_eq!(thing.plugin_format(), PluginFormat::Clap);
-        thing.path = PathBuf::from("test:vst2");
-        assert_eq!(thing.plugin_format(), PluginFormat::Vst2);
-    }
-
-    fn plugin(id: &str) -> PluginInfo {
-        PluginInfo {
-            path: PathBuf::from("/vst3/Thing.vst3"),
-            id: id.into(),
-            name: "Thing".into(),
-            vendor: "Maker".into(),
-            version: "1".into(),
-            features: Vec::new(),
-            replaces: Vec::new(),
-            ara: false,
-        }
-    }
-
-    #[test]
-    fn a_compatibility_list_is_read_as_plugins_write_it() {
-        let new = "ABCDEF019182FAEB49746D78426E6477";
-        let mut plugins = [plugin(new), plugin("00000000000000000000000000000001")];
-        // Lower-case ids, trailing commas and a trailing NUL, as some plug-ins write it; a
-        // malformed id and a duplicate are left out.
-        let text = format!(
-            "[ {{ \"New\": \"{}\", \"Old\": [ \"5653544761696e6761696e0000000000\", \"short\", \
-             \"5653544761696E6761696E0000000000\", ], }}, ]\0",
-            new.to_lowercase()
-        );
-        apply_compatibility_text(&mut plugins, &text);
-        assert_eq!(plugins[0].replaces, ["5653544761696E6761696E0000000000"]);
-        assert!(plugins[1].replaces.is_empty());
-        // Text that is not a list changes nothing.
-        apply_compatibility_text(&mut plugins, "{ broken");
-        assert_eq!(plugins[0].replaces.len(), 1);
-    }
-
-    fn named(name: &str) -> PluginInfo {
-        PluginInfo { name: name.into(), ..plugin("ABCDEF019182FAEB49746D78426E6477") }
-    }
-
-    #[test]
-    fn an_ara_factory_pairs_with_the_audio_class_of_its_name() {
-        // Two audio classes, one ARA factory named after the second (ARAVST3.h's pairing).
-        let mut plugins = [named("Tune"), named("Tune ARA")];
-        pair_ara(&mut plugins, &["Tune ARA".into()]);
-        assert_eq!(plugins.map(|p| p.ara), [false, true]);
-        // One of each pair whatever the names; none makes nothing ARA.
-        let mut one = [named("Tune")];
-        pair_ara(&mut one, &["Tune (ARA)".into()]);
-        assert!(one[0].ara);
-        let mut none = [named("Tune")];
-        pair_ara(&mut none, &[]);
-        assert!(!none[0].ara);
-        // Two factories, neither named after the class: not guessed.
-        let mut unpaired = [named("Tune"), named("Pitch")];
-        pair_ara(&mut unpaired, &["A".into(), "B".into()]);
-        assert_eq!(unpaired.map(|p| p.ara), [false, false]);
-    }
-
-    #[test]
-    fn a_component_edits_clips_only_beside_an_ara_factory_that_can_pair_with_it() {
-        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // A shell module of many plug-ins with no ARA factory: none of them, whatever their
-        // components answer (#1673).
-        let shell = names(&["Delay Stereo", "Delay Mono", "Compressor"]);
-        assert!(!may_edit_clips("Delay Stereo", &shell, &[]));
-        // A factory named after one class: that class only.
-        let mixed = names(&["Tune", "Delay Stereo"]);
-        assert!(may_edit_clips("Tune", &mixed, &names(&["Tune"])));
-        assert!(!may_edit_clips("Delay Stereo", &mixed, &names(&["Tune"])));
-        // A factory named after none of the classes: any may, as the scan cannot tell.
-        assert!(may_edit_clips("Delay Stereo", &mixed, &names(&["Tune (ARA)"])));
-        // One class and one factory pair whatever their names, as the scan pairs them.
-        assert!(may_edit_clips("Tune", &names(&["Tune"]), &names(&["Tune ARA"])));
-    }
-
-    #[test]
-    fn the_catalog_keeps_ara_and_reads_older_vst3_entries_again() {
-        let mut catalog = Catalog::new();
-        let ara = PluginInfo { ara: true, ..plugin("ABCDEF019182FAEB49746D78426E6477") };
-        catalog.insert(ara.path.clone(), vec![ara.clone()]);
-        let text = catalog.to_json();
-        assert!(text.contains("\"ara\":true"));
-        let read = Catalog::from_json(&text);
-        assert_eq!(read.plugins().next(), Some(&ara));
-        assert!(read.entries().iter().all(|e| e.modified == catalog.entries()[0].modified));
-
-        // A version 3 catalog: no flag, so ARA is false, and its VST3 file counts as changed so
-        // the next scan reads it again; a CLAP file and a failure are kept as they were.
-        let old = r#"{ "version": 3, "entries": [
-            { "path": "/vst3/Thing.vst3", "modified": 7, "size": 9, "tried": 5,
-              "plugins": [ { "id": "ABCDEF019182FAEB49746D78426E6477", "name": "Thing" } ] },
-            { "path": "/clap/Thing.clap", "modified": 7, "size": 9, "tried": 5,
-              "plugins": [ { "id": "com.example.thing", "name": "Thing" } ] },
-            { "path": "/vst3/Broken.vst3", "modified": 7, "size": 9, "tried": 5, "failed": "it crashed" } ] }"#;
-        let read = Catalog::from_json(old);
-        let modified: Vec<u64> = read.entries().iter().map(|e| e.modified).collect();
-        let paths: Vec<String> = read.entries().iter().map(|e| e.path.display().to_string()).collect();
-        let at = |name: &str| paths.iter().position(|p| p.ends_with(name)).map(|i| modified[i]);
-        assert_eq!((at("Thing.vst3"), at("Thing.clap"), at("Broken.vst3")), (Some(0), Some(7), Some(7)));
-        assert!(read.plugins().all(|p| !p.ara));
-        // An unknown version is still dropped.
-        assert!(Catalog::from_json(r#"{ "version": 9, "entries": [] }"#).entries().is_empty());
-    }
-}
+#[path = "scan_tests.rs"]
+mod tests;
