@@ -377,6 +377,42 @@ pub(crate) fn show(
     });
 }
 
+/// A fitted continuation waiting for acceptance: what was fitted in one line (the details in its
+/// tooltip), Accept and Discard.
+fn continuation_ready(
+    ui: &mut Ui,
+    look: &Look,
+    block: impl Fn(f32, f32) -> Rect,
+    fitted: suhina_session::ContinuationSummary,
+    view: &AnalysisView,
+    (track, device): (&serde_json::Value, &serde_json::Value),
+    actions: &mut Vec<Action>,
+) {
+    let mut summary = format!("Continuation: {} partials of {:.1} Hz", fitted.partials, fitted.f0);
+    if fitted.vibrato_hz > 0.0 {
+        summary.push_str(&format!(" · vibrato {:.1} Hz ±{:.0} cents", fitted.vibrato_hz, fitted.vibrato_cents));
+    }
+    summary.push_str(if fitted.stereo { " · stereo" } else { " · mono" });
+    summary.push_str(&format!(" · takes over at {:.2} s", fitted.join));
+    if fitted.release > 0.0 {
+        summary.push_str(&format!(" · own release at {:.2} s", fitted.release));
+    }
+    let short = format!("Continuation of {:.1} Hz, {} partials", fitted.f0, fitted.partials);
+    line_in(ui, look, block(26.0, 16.0), &short, 10.5, Some(&summary));
+    row(ui, look, block(74.0, 16.0), false, |ui| {
+        if button(ui, look, "Accept continuation", "Accept", true, true).on_hover_text(&summary).clicked() {
+            actions.push(Action::new(
+                "instrument.acceptContinuation",
+                json!({"track":track,"device":device,"job":view.job}),
+            ));
+        }
+        if button(ui, look, "Discard proposal", "Discard", false, true).clicked() {
+            actions
+                .push(Action::new("instrument.cancelAnalysis", json!({"track":track,"device":device,"job":view.job})));
+        }
+    });
+}
+
 /// A button on the fit card: its words say what it does, and while it is pointed at or has the
 /// keyboard's focus `explain` replaces the card's bottom line, so each choice tells what it does.
 #[allow(clippy::too_many_arguments)]

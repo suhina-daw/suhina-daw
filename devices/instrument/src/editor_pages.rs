@@ -71,9 +71,25 @@ pub(super) fn sample_page(ui: &mut Canvas) {
     // Playback, as dots before its three choices.
     ui.graphic("Playback caption", vec![caption([471.0, 114.0], "Playback")]);
     for (value, name, label, x, w, tooltip) in [
-        (0_u16, "Gate", "GATE", 589.0, 40.0, "Plays while the key is held"),
-        (1, "One shot", "ONE SHOT", 667.0, 78.0, "Plays to the end once struck"),
-        (2, "Loop", "LOOP", 783.0, 41.0, "Repeats the loop while the key is held"),
+        (0_u16, "Gate", "GATE", 440.0, 40.0, "Plays while the key is held"),
+        (1, "One shot", "ONE SHOT", 502.0, 78.0, "Plays to the end once struck"),
+        (2, "Loop", "LOOP", 602.0, 41.0, "Repeats the loop while the key is held"),
+        (
+            3,
+            "Sustain",
+            "SUSTAIN",
+            665.0,
+            64.0,
+            "Holds the sound's held part in segments of the loop while the key is held",
+        ),
+        (
+            4,
+            "Continue",
+            "CONTINUE",
+            751.0,
+            70.0,
+            "Plays to the loop's end, then the fitted continuation carries the note on while the key is held",
+        ),
     ] {
         ui.choice_labelled("playback", value, name, label, [x, 108.0, w, 20.0], tooltip);
         radio_dot(ui, "playback", value, [x - 10.0, 117.0]);
@@ -295,4 +311,78 @@ pub(super) fn keys_page(ui: &mut Canvas) {
         [56.0, 405.0, 120.0, 20.0],
         "Una corda for fitted models: quieter, darker strikes without beating, as with a soft pedal (CC 67) held down. Keys: C3 = 60; the pitch wheel bends ±2 semitones; the sustain pedal holds keys",
     );
+    // Any fitted sound can glide: a note played while another key is held slides from its pitch.
+    ui.toggle(
+        "glide",
+        "Legato glide",
+        [196.0, 405.0, 140.0, 20.0],
+        "Fitted models: a note played while another key is held glides from that key's pitch, with the recording's own glide shape when it has one",
+    );
+    ui.readout("glide_time", "Glide time", [572.0, 405.0, 56.0, 16.0], TextFormat::Seconds, 2);
+}
+
+/// The held note's continuation (page `HOLD`, from the sample layer): the width, the vibrato's
+/// depth and rate and the morph of the continuation Continue playback carries a held note on with.
+/// Done goes back to the sample layer.
+pub(super) fn hold_page(ui: &mut Canvas) {
+    ui.page(HOLD);
+    ui.graphic(
+        "Hold ground",
+        vec![Draw::rect([0.0, 160.0, 880.0, 272.0], GROUND), line([0.0, 160.5], [880.0, 160.5], HAIRLINE, 1.0)],
+    );
+    ui.text("Hold title", &spaced("Held note continuation"), [56.0, 190.0, 500.0, 20.0], 15.0, TextAlign::Left, INK);
+    ui.choice_labelled(PAGE_ID, SAMPLE, "Done", "DONE", [776.0, 190.0, 48.0, 20.0], "Back to the sample layer");
+    for (n, (id, name, caption, format, tooltip)) in [
+        (
+            "width",
+            "Width",
+            "Width",
+            TextFormat::Percent,
+            "Stereo width of the continuation and the recording around it; 0 is mono",
+        ),
+        (
+            "vibrato_depth",
+            "Vibrato depth",
+            "Vibrato",
+            TextFormat::Number,
+            "The vibrato's depth as a factor of the recorded; beyond 1 every partial follows it fully",
+        ),
+        (
+            "vibrato_rate",
+            "Vibrato rate",
+            "Rate",
+            TextFormat::Frequency,
+            "The vibrato's rate in Hz; 0 keeps the recorded rate",
+        ),
+        (
+            "continuation_morph",
+            "Hold morph",
+            "Morph",
+            TextFormat::Percent,
+            "Morph toward the second continuation set with instrument.setContinuationMorph; next note",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        knob_beside(ui, (id, name, caption), [56.0 + n as f32 * 190.0, 250.0], format, tooltip);
+    }
+    ui.text(
+        "Hold note",
+        "Sample playback Continue: the recording plays to the loop's end, then the fitted continuation carries the note on.",
+        [56.0, 320.0, 768.0, 16.0],
+        10.5,
+        TextAlign::Left,
+        MUTED,
+    );
+    ui.text(
+        "Hold fit",
+        "Fit hold, under the waveform, fits it from the loop region.",
+        [56.0, 342.0, 768.0, 16.0],
+        10.5,
+        TextAlign::Left,
+        MUTED,
+    );
+    // Faded with Modal, as the sample layer's own controls are.
+    ui.dim("Hold dimmed", &[[56.0, 244.0, 768.0, 112.0]], &sample_silent());
 }
