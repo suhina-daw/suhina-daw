@@ -2433,3 +2433,12 @@ fn without_the_base_sheet_pop_ups_and_tooltips_are_opaque() {
     }
     skin::configure(&skin::Skin::default());
 }
+
+#[test]
+fn parsed_sheet_shares_valid_sheets_across_threads_and_rejects_broken_syntax() {
+    let css = "button { background-color: #224466; border-radius: 3px; }";
+    let first = native::parsed_sheet(css).expect("valid sheet");
+    let second = std::thread::spawn(move || native::parsed_sheet(css).expect("cached sheet")).join().unwrap();
+    assert!(Arc::ptr_eq(&first, &second), "threads share the parsed Sheet");
+    assert!(native::parsed_sheet("button {").is_none());
+}

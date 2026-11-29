@@ -18,8 +18,38 @@ use suhina_style::{
 const BORDER_SIDES: [Property; 4] =
     [Property::BorderTopWidth, Property::BorderRightWidth, Property::BorderBottomWidth, Property::BorderLeftWidth];
 
+const MAX_PARSED_SHEETS: usize = 64;
+
+/// `source` parsed once per process while cached: scenes and threads share immutable `Sheet`s.
+pub(in crate::kit) fn parsed_sheet(source: &str) -> Option<Arc<Sheet>> {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Mutex, OnceLock};
+
+    type Cache = HashMap<(u64, usize), (Arc<str>, Arc<Sheet>)>;
+    static SHEETS: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let mut hasher = std::hash::DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = (hasher.finish(), source.len());
+    let cache = SHEETS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((stored, sheet)) = guard.get(&key)
+        && stored.as_ref() == source
+    {
+        return Some(Arc::clone(sheet));
+    }
+    let sheet = Arc::new(Sheet::parse(source).ok()?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_PARSED_SHEETS && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, (Arc::from(source), Arc::clone(&sheet)));
+    }
+    Some(sheet)
+}
+
 pub(super) struct Paint {
-    sheet: Sheet,
+    sheet: Arc<Sheet>,
     /// Whether the base sheet applies under the theme (`"base": "none"` turns it off).
     base: bool,
     /// The theme's color map as a `:root` rule ([`super::set_colors`]), in the base tier.
@@ -40,7 +70,7 @@ impl Paint {
     /// `None` when the sheet does not parse at all. Declarations the engine does not know are
     /// skipped with a notice, as CSS does, and the rest applies.
     pub fn new(source: &str, base: bool) -> Option<Self> {
-        let sheet = Sheet::parse(source).ok()?;
+        let sheet = parsed_sheet(source)?;
         Some(Self {
             sheet,
             base,
@@ -337,7 +367,7 @@ pub(super) fn explain(
 
 /// The theme's own sheet, which [`Paint`] styles the window with.
 pub(super) fn theme_sheet(engine: &Engine) -> Option<&Sheet> {
-    engine.native.as_ref().map(|paint| &paint.sheet)
+    engine.native.as_ref().map(|paint| paint.sheet.as_ref())
 }
 
 /// The device panels' sheets with the elements they are the roots of.

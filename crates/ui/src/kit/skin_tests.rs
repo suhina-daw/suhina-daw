@@ -386,3 +386,43 @@ fn a_legacy_skin_s_device_grid_lays_its_parameters_out_as_before() {
     configure(&Skin::default());
     assert_eq!(grid, (3, Some(48.0)));
 }
+
+#[test]
+fn shared_raster_cache_reuses_artwork_and_keeps_distinct_inks_apart() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect width="12" height="12" fill="currentColor"/></svg>"##;
+    let mut hasher = std::hash::DefaultHasher::new();
+    svg.hash(&mut hasher);
+    let hash = hasher.finish();
+    let red_a = raster_artwork_cached(svg, hash, Color32::from_rgb(220, 30, 30), 12, 12, false).unwrap();
+    let red_b = raster_artwork_cached(svg, hash, Color32::from_rgb(220, 30, 30), 12, 12, false).unwrap();
+    let blue = raster_artwork_cached(svg, hash, Color32::from_rgb(30, 60, 220), 12, 12, false).unwrap();
+    assert!(Arc::ptr_eq(&red_a, &red_b), "identical artwork rasters share one ColorImage");
+    assert!(!Arc::ptr_eq(&red_a, &blue), "different inks stay distinct");
+    assert_ne!(red_a.pixels[0], blue.pixels[0]);
+}
+
+#[test]
+fn many_distinct_control_sizes_keep_every_texture_alive_through_the_frame() {
+    let mut skin = Skin::default();
+    skin.assets.insert(
+        "fader.rail".into(),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 40"><rect width="6" height="40" fill="#336699"/></svg>"##
+            .into(),
+    );
+    configure(&skin);
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for height in 10..110 {
+            let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, height as f32));
+            assert!(paint(ui.painter(), rect, "fader.rail", State::Normal, Color32::WHITE, 0.0));
+        }
+    });
+    configure(&Skin::default());
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    for clipped in &output.shapes {
+        if let egui::Shape::Mesh(mesh) = &clipped.shape {
+            assert!(manager.meta(mesh.texture_id).is_some(), "no earlier control texture was evicted mid-frame");
+        }
+    }
+}
