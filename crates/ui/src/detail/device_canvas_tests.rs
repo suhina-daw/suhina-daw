@@ -2929,6 +2929,11 @@ fn a_themes_knob_artwork_never_replaces_a_dials_own_face() {
 /// under a theme whose button artwork is solid red: whether the red artwork was painted, and
 /// whether any shape was filled with `fill`.
 fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
+    button_drawn_with(style, on, fill, &[])
+}
+
+/// [`button_drawn`] with the theme's color variables (`accent`, `text-primary` …) set.
+fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&str, Color32)]) -> (bool, bool) {
     let canvas = Arc::new(DeviceUi {
         size: [40.0, 20.0],
         style: style.map(str::to_owned),
@@ -2952,6 +2957,7 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         ..Default::default()
     });
     let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &colors.iter().map(|(name, color)| ((*name).to_owned(), *color)).collect());
     let mut toggle = parameter("on", false);
     toggle.value = if on { 1.0 } else { 0.0 };
     let parameters = [toggle];
@@ -2969,16 +2975,22 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         )
     });
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
     let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
         egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
     });
     output.textures_delta.clear();
-    let filled = output.shapes.iter().any(|shape| match &shape.shape {
+    (artwork, filled(&output.shapes, fill))
+}
+
+/// Whether a shape was painted in `fill`.
+fn filled(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> bool {
+    shapes.iter().any(|shape| match &shape.shape {
         egui::Shape::Rect(rect) => rect.fill == fill,
-        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == fill),
+        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == fill),
+        egui::Shape::Path(path) => matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color == fill),
         _ => false,
-    });
-    (artwork, filled)
+    })
 }
 
 /// A button's label has its capitals centered in the button, whatever the font's line height,
@@ -3097,6 +3109,26 @@ fn the_nam_panels_sheets_parse_without_notices() {
         let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
         assert!(sheet.notices.is_empty(), "{id}: {:?}", sheet.notices);
     }
+}
+
+/// The Amp Modeler's black head and cream labels stay; its lit buttons and knobs' arcs take the
+/// theme's accent, so a blue theme gets blue there, not the device's old orange.
+#[test]
+fn the_amp_modelers_accent_is_the_themes() {
+    let panel = suhina_device_registry::panel("nam-amp-modeler").unwrap();
+    let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the amp's sheet");
+    assert!(!style.to_ascii_lowercase().contains("#ff7840"), "the old orange is gone");
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    assert_eq!(
+        button_drawn_with(Some(style), true, blue, &[("accent", blue)]),
+        (false, true),
+        "an on button is filled with the theme's accent"
+    );
+    let mut canvas = (*image_dial_canvas()).clone();
+    canvas.style = Some(style.to_owned());
+    let canvas = Arc::new(canvas);
+    let (shapes, _) = drawn_with(&canvas, crate::kit::skin::Skin::default(), &[("accent", blue)], Color32::TRANSPARENT);
+    assert!(filled(&shapes, blue), "the knob's value arc is the theme's accent");
 }
 
 /// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives
