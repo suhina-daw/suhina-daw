@@ -155,6 +155,7 @@ pub(super) fn canvas() -> DeviceUi {
         ui.only_revision(4);
     }
     ui.label("Modes per voice", [40.0, 456.0, 196.0, 20.0]);
+    ui.caption_of("quality");
     ui.menu(
         "quality",
         "Modes per voice",
@@ -171,6 +172,7 @@ pub(super) fn canvas() -> DeviceUi {
     ui.waveform([24.0, 144.0, 832.0, 140.0]);
     ui.number("root", "Root key", 24.0, 304.0, 130.0);
     ui.label("Playback", [182.0, 304.0, 148.0, 18.0]);
+    ui.caption_of("playback");
     ui.menu(
         "playback",
         "Sample playback",
