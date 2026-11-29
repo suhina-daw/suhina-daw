@@ -101,7 +101,8 @@ fn collected_folder_moves_with_profile_sample_hybrid_and_undo_exact_render() {
         );
         assert_eq!(render(&added, receiver.audio()), expected);
         receiver.execute("edit.undo", &json!({})).unwrap();
-        assert_eq!(receiver.project(), &before);
+        // Undo keeps the id counter, so an id is never given out twice.
+        assert_eq!(receiver.project(), &Project { next_id: receiver.project().next_id, ..before.clone() });
         receiver.execute("edit.redo", &json!({})).unwrap();
         assert_eq!(receiver.project(), &added);
         let song = moved.join("song.suhina");
