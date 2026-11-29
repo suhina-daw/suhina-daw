@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use suhina_model::*;
-use suhina_session::{CommandKind, Session, commands};
+use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, commands};
 
 use crate::support::run;
 use suhina_test_support::ProjectBuilder;
@@ -2033,11 +2033,31 @@ fn a_control_surface_reports_its_launcher_window() {
     let full = run(&mut session, "surface.setWindow", json!({ "id": "surface-17", "track": 0, "scene": 0 }));
     assert!(full.is_err(), "{full:?}");
     assert_eq!(session.control_surface_windows().len(), 16);
-    // The surface clears its window when its device leaves; another surface keeps its own.
-    let cleared = run(&mut session, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+}
+
+/// A surface's window is cleared in every open project: the physical controller is one, and
+/// an unplug while another tab is active must not leave an outline behind in the first.
+#[test]
+fn a_control_surface_clears_its_window_in_every_open_project() {
+    let window =
+        |id: &str| ControlSurfaceWindow { id: id.into(), name: id.into(), track: 0, scene: 0, tracks: 8, scenes: 5 };
+    let mut projects = Projects::new();
+    let mut first = Session::new(project());
+    first.set_control_surface_window(window("apc40-mkii")).unwrap();
+    first.set_control_surface_window(window("another-surface")).unwrap();
+    let first_id = projects.add(first, None).unwrap();
+    let mut second = Session::new(project());
+    second.set_control_surface_window(window("apc40-mkii")).unwrap();
+    let second_id = projects.add(second, None).unwrap();
+
+    let cleared = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
     assert_eq!(cleared["cleared"], true, "{cleared}");
-    assert_eq!(session.control_surface_windows().len(), 15);
-    assert!(!session.control_surface_windows().iter().any(|window| window.id == "apc40-mkii"));
-    let again = run(&mut session, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+    for id in [first_id, second_id] {
+        let windows = projects.get(id).expect("the project is open").control_surface_windows();
+        assert!(!windows.iter().any(|window| window.id == "apc40-mkii"), "{windows:?}");
+    }
+    let first = projects.get(first_id).expect("the project is open");
+    assert!(first.control_surface_windows().iter().any(|window| window.id == "another-surface"));
+    let again = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
     assert_eq!(again["cleared"], false, "clearing an absent window is harmless: {again}");
 }
