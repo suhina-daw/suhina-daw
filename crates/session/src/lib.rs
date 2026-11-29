@@ -86,6 +86,7 @@ pub use instrument_presets::{InstrumentPresetReference, instrument_preset_refere
 mod scales;
 mod selection;
 mod sends;
+pub mod shipped_scripts;
 mod soundmap;
 mod swing;
 mod take_carry;

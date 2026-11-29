@@ -241,7 +241,7 @@ impl Canvas {
         };
         self.add(
             name,
-            Widget::Dial { label: name.into(), decimals, format, image: None },
+            Widget::Dial { label: name.into(), decimals, format, image: None, readout: None },
             bounds,
             Some(id),
             UiGesture::Drag,

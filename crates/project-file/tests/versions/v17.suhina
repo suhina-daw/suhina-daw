@@ -777,6 +777,7 @@
         }
       }
     ],
+    "crossfader": 0.25,
     "extensions": [
       {
         "data": "AAEC/w==",
@@ -876,12 +877,6 @@
       ]
     },
     "next_id": 23,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
     "tracks": [
       {
         "audio": true,
@@ -893,6 +888,7 @@
         },
         "channel": 4,
         "color": null,
+        "crossfade_assign": "b",
         "id": 1,
         "name": "Track 1",
         "notes": false,
