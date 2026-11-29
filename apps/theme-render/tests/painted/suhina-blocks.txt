@@ -18,7 +18,7 @@ count-in-menu suhina-blocks f6c68d11fa0358c3
 cpu suhina-blocks b4569b75a883fdb6
 detail-beside suhina-blocks 74edbc98139a0ae5
 device-group suhina-blocks 37a90a91a7068ff7
-devices suhina-blocks 4fe372540a08ed60
+devices suhina-blocks f6e58a46af335a63
 empty-space-menu suhina-blocks cf9a12322d6d77ea
 expanded-delay suhina-blocks e1cec4e227f52e73
 expanded-fm-synth suhina-blocks ea2a908719bb63a2
@@ -52,7 +52,7 @@ settings-appearance suhina-blocks 4af33f3d5e94cc6f
 settings-audio suhina-blocks d016b451b01f9b9d
 settings-browser suhina-blocks 4e37059d124fadc0
 settings-devices suhina-blocks 4962728c87aa717c
-settings-keys suhina-blocks 569d7b337fa0a6ed
+settings-keys suhina-blocks b736ec4d2b153416
 settings-launcher suhina-blocks fe3ce78502186485
 settings-menu suhina-blocks db14baffd7d8eb2a
 settings-midi suhina-blocks b42577fc6932d49c
