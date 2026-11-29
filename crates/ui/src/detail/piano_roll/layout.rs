@@ -247,6 +247,14 @@ pub(super) fn grid_pointer(tool: Tool, menu_open: bool) -> (Option<(IconButton, 
     if menu_open { (None, None) } else { (tool_pointer(tool), cursor_for(tool)) }
 }
 
+/// The Draw tool's pencil in place of the hidden pointer at `pos`, `size` wide: the pointer other
+/// views that draw show as well (the EQ's draw mode), so drawing looks the same everywhere.
+pub(crate) fn draw_pencil_pointer(painter: &egui::Painter, pos: Pos2, size: f32) {
+    if let Some((icon, hotspot)) = tool_pointer(Tool::Draw) {
+        draw_tool_pointer(painter, icon, tool_pointer_rect(pos, hotspot, size));
+    }
+}
+
 /// The square a tool's icon is drawn in for a pointer at `pos`: `size` wide, its hotspot on `pos`.
 pub(super) fn tool_pointer_rect(pos: Pos2, hotspot: Vec2, size: f32) -> Rect {
     Rect::from_min_size(pos - hotspot * size, Vec2::splat(size))

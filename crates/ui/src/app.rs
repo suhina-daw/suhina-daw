@@ -491,6 +491,14 @@ pub struct App {
     open_request: Option<(PathBuf, OpenAs)>,
     /// Counts changes to the project, so views derived from it are rebuilt only when it changed.
     revision: u64,
+    /// How many of those changes only set a device's values (`suhina_session::VALUE_EDITS`): the
+    /// timeline is built again only when the count of the others moved, and takes the values
+    /// of the tracks in `value_tracks` (all of them for `None`) instead.
+    value_bumps: u64,
+    /// The window's context in the frame being drawn, for actions that ask a panel drawn later
+    /// in the frame (an EQ's Delete of its selected band).
+    frame_ctx: Option<egui::Context>,
+    value_tracks: Vec<Option<TrackId>>,
     /// The Arrangement view's data, the revision it was built from and the folds it was built
     /// with: folding a group changes what the lanes are, without changing the project.
     timeline: Option<(u64, Folds, Timeline)>,
@@ -848,6 +856,9 @@ impl App {
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
             revision: 0,
+            value_bumps: 0,
+            frame_ctx: None,
+            value_tracks: Vec::new(),
             timeline: None,
             lane_preview: None,
             touched_lanes: Vec::new(),
@@ -3214,6 +3225,15 @@ impl App {
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
+                    if suhina_session::VALUE_EDITS.contains(&action.id) {
+                        self.value_bumps += 1;
+                        let track = action.params["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId);
+                        if self.value_tracks.len() < 64 {
+                            self.value_tracks.push(track);
+                        } else {
+                            self.value_tracks = vec![None];
+                        }
+                    }
                 }
                 self.fold_new_groups(&result);
                 if let Some(done) = describe(action) {
@@ -3276,6 +3296,7 @@ impl App {
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
+        self.frame_ctx = Some(ui.ctx().clone());
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);
@@ -3981,11 +4002,18 @@ impl App {
                             // playhead is read every frame.
                             self.frame_trace.mark("view setup");
                             let mut rebuilt = false;
+                            // A drag of a device's values changes no lane, clip or note: the
+                            // timeline stays and takes the values alone.
+                            let layout = self.revision.wrapping_sub(self.value_bumps);
+                            let values = std::mem::take(&mut self.value_tracks);
                             let timeline = match self.timeline.take() {
                                 Some((revision, folds, mut timeline))
-                                    if revision == self.revision && folds == self.arrangement.folds =>
+                                    if revision == layout && folds == self.arrangement.folds =>
                                 {
                                     timeline.follow(monitor);
+                                    for track in values {
+                                        timeline.automation.follow_values(session.project(), track);
+                                    }
                                     timeline
                                 }
                                 before => {
@@ -4123,7 +4151,7 @@ impl App {
                                 self.clips_before = picked.to_vec();
                             }
                             self.devices_asked();
-                            self.timeline = Some((self.revision, self.arrangement.folds.clone(), timeline));
+                            self.timeline = Some((layout, self.arrangement.folds.clone(), timeline));
                             // The headers can be moved from the view itself; that is the setting too.
                             // Moved there by hand: the user's side from now on, not the theme's.
                             if self.arrangement.headers_left != headers_left(self.settings.track_headers) {

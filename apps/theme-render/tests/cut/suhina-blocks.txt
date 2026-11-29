@@ -2,8 +2,13 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-blocks devices: clipped "-60"
+suhina-blocks devices: clipped "0.00 ms"
 suhina-blocks detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 suhina-blocks devices: clipped "Analog Clip"
+suhina-blocks devices: clipped "Choose a cab file…"
+suhina-blocks devices: clipped "NAM Cab Loader"
+suhina-blocks devices: clipped "No IR"
+suhina-blocks devices: clipped "Output"
 suhina-blocks devices: clipped "Slope"
 suhina-blocks detail-beside: shortened "0.00 balance" as "0.00 bala…"
 suhina-blocks arrangement: shortened "10R" as "1…"
