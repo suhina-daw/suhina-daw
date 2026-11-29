@@ -18,9 +18,10 @@ count-in-menu suhina-blocks f6c68d11fa0358c3
 cpu suhina-blocks b4569b75a883fdb6
 detail-beside suhina-blocks 74edbc98139a0ae5
 device-group suhina-blocks 37a90a91a7068ff7
-devices suhina-blocks f6e58a46af335a63
+devices suhina-blocks 0e4d0d947866501a
 empty-space-menu suhina-blocks cf9a12322d6d77ea
 expanded-delay suhina-blocks e1cec4e227f52e73
+expanded-eq suhina-blocks 4a70b7265f243a78
 expanded-fm-synth suhina-blocks ea2a908719bb63a2
 expanded-instrument suhina-blocks 33ee21d9b768c493
 expanded-instrument-model suhina-blocks 37b2eb9c0a90525b

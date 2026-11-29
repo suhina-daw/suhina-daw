@@ -18,9 +18,10 @@ count-in-menu suhina-glass 33af761d49f00215
 cpu suhina-glass 94584147613303da
 detail-beside suhina-glass 108bc3dd2a951001
 device-group suhina-glass 8ec51d239a8a7be5
-devices suhina-glass 241ecb375bbebdb4
+devices suhina-glass f50bcafd9abbd46f
 empty-space-menu suhina-glass fb3796f116e74a10
 expanded-delay suhina-glass e27f6e239f6e376c
+expanded-eq suhina-glass 360207d75c17f205
 expanded-fm-synth suhina-glass b2a2227ec92c9bd8
 expanded-instrument suhina-glass 46eb1f13de305130
 expanded-instrument-model suhina-glass 907f176d1ebb90d6

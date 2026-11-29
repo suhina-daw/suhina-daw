@@ -18,9 +18,10 @@ count-in-menu suhina-meadow a149d6b120f8b854
 cpu suhina-meadow 785fc0717b5c89d7
 detail-beside suhina-meadow f9d6f458fb596b3f
 device-group suhina-meadow e60d5997996c9a57
-devices suhina-meadow a57e818f9d0a36b1
+devices suhina-meadow 1fc0ce508a7eed3b
 empty-space-menu suhina-meadow 3e28fb1fd770e268
 expanded-delay suhina-meadow d4465b5763b94bb8
+expanded-eq suhina-meadow 196b2da0df513202
 expanded-fm-synth suhina-meadow 29fb3bad0020902a
 expanded-instrument suhina-meadow 0810560e4a8dbec1
 expanded-instrument-model suhina-meadow b99aeea90f19811f

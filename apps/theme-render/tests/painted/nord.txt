@@ -18,9 +18,10 @@ count-in-menu nord 7e548a6a3c882798
 cpu nord 86bc002ce657e8b0
 detail-beside nord 7d54ee58a0b96070
 device-group nord f49ad866140f3dd7
-devices nord 772c9c7a89e1e61b
+devices nord 4dd89ab42d8bbaf5
 empty-space-menu nord df5e5c9085906346
 expanded-delay nord 4a65b90022609c25
+expanded-eq nord f9fbdc94dbb53cfa
 expanded-fm-synth nord 0df3caa2c07a7c3f
 expanded-instrument nord f9e286f6c35bbb59
 expanded-instrument-model nord 9e52ff1dbf3f6eed
