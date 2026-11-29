@@ -766,6 +766,109 @@ fn a_cuts_slope_follows_the_wheel_and_alt_shift_click() {
     assert!(harness.query_by_label_contains("Band 1: Low Cut 30").is_some(), "the dot names its slope");
 }
 
+/// The window with a player, the EQ's clip opened and its devices showing, so listening reaches
+/// an engine; and the engine's renderer, kept while the test runs.
+fn window_with_a_player() -> (Harness<'static, App>, suhina_engine::Renderer) {
+    let mut renderer = suhina_engine::Renderer::stopped(
+        &eq_project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .expect("a renderer");
+    let mut session = Session::new(eq_project());
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    crate::window::open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    (harness, renderer)
+}
+
+/// The strongest colour a circle outline painted around `at` has, to tell a dimmed dot.
+fn ring_alpha_at(harness: &Harness<'static, App>, at: egui::Pos2) -> u8 {
+    fn walk(shape: &egui::Shape, at: egui::Pos2, most: &mut u8) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, at, most)),
+            egui::Shape::Circle(circle) if circle.center.distance(at) < 1.0 => {
+                *most = (*most).max(circle.stroke.color.a()).max(circle.fill.a());
+            }
+            _ => {}
+        }
+    }
+    let mut most = 0;
+    harness.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, at, &mut most));
+    most
+}
+
+/// While a band is heard alone, the other bands' dots dim (#1745).
+#[test]
+fn the_other_bands_dim_while_one_is_heard() {
+    let (mut harness, _renderer) = window_with_a_player();
+    harness.get_by_label("Audition: while it is on, holding a band's dot plays that band alone").click();
+    harness.run();
+    let other = harness.get_by_label_contains("Band 2: ").rect().center();
+    let before = ring_alpha_at(&harness, other);
+    let held = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(held);
+    harness.run();
+    harness.drag_at(held);
+    harness.run();
+    let during = ring_alpha_at(&harness, other);
+    assert!(during < before, "band 2's dot dims while band 3 is heard: {during} against {before}");
+    harness.drop_at(held);
+    harness.run();
+    assert_eq!(ring_alpha_at(&harness, other), before, "let go, it is as it was");
+}
+
+/// Whether text `wanted` was painted in the last frame.
+fn painted_text(harness: &Harness<'static, App>, wanted: &str) -> bool {
+    fn walk(shape: &egui::Shape, wanted: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| walk(s, wanted)),
+            egui::Shape::Text(text) => text.galley.text() == wanted,
+            _ => false,
+        }
+    }
+    harness.output().shapes.iter().any(|clipped| walk(&clipped.shape, wanted))
+}
+
+/// Dragged up, a band's listen button raises the level the band is heard at, a tenth of a dB a
+/// point, shown at the top of the range heard; sideways it moves the band, not its gain (#1745).
+#[test]
+fn a_listen_drag_up_raises_the_listening_level() {
+    let (mut harness, _renderer) = window_with_a_player();
+    let gain = parameter(&harness, "a3Gain");
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    let listen = harness.get_by_label("Hold to hear band 3 alone; drag to move it while it plays").rect().center();
+    harness.hover_at(listen);
+    harness.run();
+    harness.drag_at(listen);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(listen - vec2(0.0, 10.0 * step as f32));
+        harness.run();
+    }
+    assert!(painted_text(&harness, "+6.0 dB"), "the level shows at the top of the range heard");
+    harness.drop_at(listen - vec2(0.0, 60.0));
+    harness.run();
+    assert!((parameter(&harness, "a3Gain") - gain).abs() < 1e-9, "the band's gain is left as it was");
+}
+
 #[test]
 fn delete_frees_the_bands_slot() {
     let mut harness = window();

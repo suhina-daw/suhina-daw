@@ -374,6 +374,7 @@
     "output": 0.0,
     "scale": 1.0,
     "adaptiveQ": 0.0,
-    "audition": 0.0
+    "audition": 0.0,
+    "auditionLevel": 0.0
   }
 }

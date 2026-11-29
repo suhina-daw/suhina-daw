@@ -453,6 +453,10 @@ fn audition_plays_only_the_range_the_band_works_on() {
     let mut cut = single(0, DEFAULT_Q, 0.0);
     cut.push((param::AUDITION, 3.0));
     assert!(at(&cut, 100.0) > -1.0 && at(&cut, 10_000.0) < -20.0);
+    // Heard at -6 dB, the band's range plays 6 dB down (#1745: the listening level).
+    let mut quieter = single(3, 2.0, 12.0);
+    quieter.extend([(param::AUDITION, 3.0), (param::AUDITION_LEVEL, -6.0)]);
+    assert!((at(&quieter, 1_000.0) + 6.0).abs() < 0.3, "{}", at(&quieter, 1_000.0));
     // A slot not in use cannot be auditioned: the EQ plays as it is.
     let mut unused = single(3, 2.0, 12.0);
     unused.push((param::AUDITION, 20.0));

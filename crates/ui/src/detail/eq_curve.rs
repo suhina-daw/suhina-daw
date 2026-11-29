@@ -57,6 +57,10 @@ const FLOATING: Vec2 = Vec2::new(428.0, 84.0);
 const FLOATING_DYNAMICS: f32 = 214.0;
 /// The lane under the strip's curve the floating panel sits in.
 const FLOATING_LANE: f32 = 100.0;
+/// How far a vertical drag on a listen button moves the listening level, in dB a point.
+const LISTEN_DB_PER_POINT: f64 = 0.1;
+/// How much of their strength the other bands' dots and the curves keep while a band is heard alone.
+const LISTENING_DIM: f32 = 0.35;
 /// The display's dB ranges, top to bottom ±this; a click on the range button steps through them,
 /// and a band dragged past the range widens it.
 const DB_RANGES: [f64; 5] = [3.0, 6.0, 12.0, 15.0, 30.0];
@@ -211,6 +215,10 @@ struct PanelState {
     audition: bool,
     /// The band the engine was last told to play alone, if any.
     listening: Option<usize>,
+    /// The level a band heard alone plays at, in dB (a vertical drag on a listen button sets it),
+    /// and the one the engine was last told.
+    listen_level: f64,
+    sent_level: f64,
     /// The band list's first row.
     list_scroll: usize,
     /// Whether the column shows the selected band's dynamics instead of its Frequency, Gain and Q.
@@ -236,6 +244,8 @@ impl Default for PanelState {
             draw: false,
             audition: false,
             listening: None,
+            listen_level: 0.0,
+            sent_level: 0.0,
             list_scroll: 0,
             dynamics: false,
             follow: false,
@@ -375,8 +385,6 @@ struct Panel<'a> {
     parameters: &'a [GraphParameter],
     /// The band held to listen to this frame, if any.
     listen: Option<usize>,
-    /// Whether this device can be auditioned: one on a track's own chain.
-    can_listen: bool,
     /// Each band's gain change now, from the device's readouts, while sound plays through it.
     live: Option<[f32; BANDS]>,
     /// The first heard Spectral band's parts' gain changes now, from the readouts after the bands'.
@@ -515,7 +523,6 @@ pub(crate) fn show(
         Some(kept) => (kept.state, kept.state),
         None => (PanelState::default(), PanelState::default()),
     };
-    let can_listen = watch_key(at).is_some();
     let live = ui
         .ctx()
         .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
@@ -529,7 +536,6 @@ pub(crate) fn show(
     let mut panel = Panel {
         parameters,
         listen: None,
-        can_listen,
         live,
         live_parts,
         bands: bands(parameters),
@@ -607,18 +613,20 @@ pub(crate) fn show(
     // sent: the command would fail on every press and release.
     let released = !ui.input(|i| i.pointer.primary_down());
     let playing = ui.ctx().data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum"))).is_some();
-    let wanted = panel.listen.filter(|_| panel.can_listen && playing);
+    let wanted = panel.listen.filter(|_| playing);
     if !playing {
         panel.state.listening = None;
     } else if wanted.is_some() && wanted != panel.state.listening
         || wanted.is_none() && released && panel.state.listening.is_some()
+        || wanted.is_some() && panel.state.listen_level != panel.state.sent_level
     {
         let band = wanted.map_or(0, |slot| slot + 1);
         panel.actions.push(Action::new(
             "device.audition",
-            json!({ "track": track.0, "device": panel.address.target, "band": band }),
+            json!({ "track": track.0, "device": panel.address.target, "band": band, "level": panel.state.listen_level }),
         ));
         panel.state.listening = wanted;
+        panel.state.sent_level = panel.state.listen_level;
     }
     // A band heard alone is let go by the window if this panel is not drawn in a frame (the track
     // changed by a key while the band was held): [`finish_listening`].
@@ -2157,11 +2165,7 @@ fn listen_button(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, id: egui:
     let colors = super::device_canvas::colors();
     let on = panel.state.audition;
     let lit = on.then_some(colors.accent);
-    let label = if panel.can_listen {
-        "Listen: while it is on, grabbing a band plays that band alone"
-    } else {
-        "A band of an EQ inside a group cannot be heard alone yet"
-    };
+    let label = "Listen: while it is on, grabbing a band plays that band alone";
     if small_button(ui, rect, id, label, lit, |p, r, c| icon(p, r, Icon::Phones, c)).clicked()
         && once(ui, panel.address.ids.with("once-listen"))
     {
@@ -2485,11 +2489,24 @@ fn draw_display(
         };
         let shade = Rect::from_x_y_ranges(frequency_x(low, display)..=frequency_x(high, display), display.y_range());
         painter.rect_filled(shade, 0.0, band_color(heard_slot).gamma_multiply(0.14));
+        // The level it is heard at, at the top of its range (a vertical drag on a listen button
+        // sets it).
+        painter.text(
+            Pos2::new(shade.center().x.clamp(display.left() + 24.0, display.right() - 24.0), display.top() + 8.0),
+            Align2::CENTER_CENTER,
+            format!("{:+.1} dB", panel.state.listen_level),
+            theme::mono_font(8.5),
+            band_color(heard_slot),
+        );
     }
     // The curves, from each heard band's response computed once this frame and summed, drawn
     // only inside the curve's area: a curve past the display's range leaves it, it is not
     // flattened onto its edge.
     let curves = painter.with_clip_rect(plot.expand2(Vec2::new(0.0, 1.0)).intersect(display));
+    // While a band is heard alone the curves dim, as the other bands' dots do, so the band heard
+    // and its shaded range stand out.
+    let listening = panel.state.listening.is_some();
+    let listening_dim = |color: Color32| if listening { color.gamma_multiply(LISTENING_DIM) } else { color };
     let frequencies = grid();
     let cache = panel.address.ids.with("eq-responses");
     let responses: Vec<Option<Vec<f64>>> = cached_responses(ui, cache, &panel.bands, &frequencies);
@@ -2546,12 +2563,12 @@ fn draw_display(
         let points = to_points(&summed(&now, &panel.bands, |band| band.place == 0 || band.place == place));
         let active = selected_place == Some(place);
         let color = place_color(place, &colors).gamma_multiply(if active { 0.8 } else { 0.45 });
-        curves.add(egui::Shape::line(points, Stroke::new(if active { 1.2 } else { 1.0 }, color)));
+        curves.add(egui::Shape::line(points, Stroke::new(if active { 1.2 } else { 1.0 }, listening_dim(color))));
     }
     // The main curve: the stereo bands, in one colour.
     curves.add(egui::Shape::line(
         to_points(&summed(&now, &panel.bands, |band| band.place == 0)),
-        Stroke::new(if big { 1.9 } else { 1.55 }, colors.accent),
+        Stroke::new(if big { 1.9 } else { 1.55 }, listening_dim(colors.accent)),
     ));
 
     // A double click on the background makes a band there; a click clears the selection; the
@@ -3592,6 +3609,12 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             (false, true) => (colors.panel_background, color, color),
             (false, false) => (colors.panel_background, colors.text_secondary, colors.text_secondary),
         };
+        // While a band is heard alone the other bands dim.
+        let (fill, ring, ink) = if panel.state.listening.is_some_and(|heard| heard != slot) {
+            (fill.gamma_multiply(LISTENING_DIM), ring.gamma_multiply(LISTENING_DIM), ink.gamma_multiply(LISTENING_DIM))
+        } else {
+            (fill, ring, ink)
+        };
         painter.circle_filled(at, radius, fill);
         if band.on {
             painter.circle_stroke(at, radius, Stroke::new(if selected { 2.0 } else { 1.5 }, ring));
@@ -3944,9 +3967,10 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
     hovered.is_some() || shown.is_some()
 }
 
-/// A drag that starts on a band's held listen button moves the band as a drag of its dot does
-/// (its frequency, and its gain where its type has one, Shift for precision) while the band plays
-/// alone: the card follows its dot, so the button stays under the pointer. One undo step.
+/// A drag that starts on a band's held listen button, while the band plays alone: sideways it
+/// moves the band's frequency as a drag of its dot does (one undo step; the card follows its dot,
+/// so the button stays under the pointer), up and down it sets the level the band is heard at,
+/// a tenth of a dB a point (Shift for precision).
 fn drag_from_listen(
     ui: &egui::Ui,
     panel: &mut Panel<'_>,
@@ -3956,31 +3980,29 @@ fn drag_from_listen(
     (display, plot): (Rect, Rect),
 ) {
     let grab = panel.address.ids.with(("eq-card-listen-drag", slot));
+    let _ = plot;
     if listen.drag_started() {
-        let per_point = 2.0 * panel.state.db_range / f64::from(plot.height()) / gain_divisor(panel.parameters);
-        ui.ctx().data_mut(|d| d.insert_temp(grab, [band.frequency, band.gain, per_point]));
+        ui.ctx().data_mut(|d| d.insert_temp(grab, [band.frequency, panel.state.listen_level, 0.0]));
     }
-    let Some([frequency, gain, per_point]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
+    let Some([frequency, level, _]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
     if listen.dragged() {
         let total = scaled_drag(ui, listen, 0.25);
-        let moved = x_frequency(frequency_x(frequency, display) + total.x, display);
-        let mut edits = vec![(slot, "Frequency", on_note(moved, panel.state.piano))];
-        if band.gain_editable() {
-            let gain = (gain - f64::from(total.y) * per_point).clamp(-30.0, 30.0);
-            panel.widen_for(gain);
-            edits.push((slot, "Gain", gain));
+        // Up louder, a tenth of a dB a point, within the level's range.
+        let (low, high) = suhina_device_eq::AUDITION_LEVEL_DB;
+        panel.state.listen_level = ((level - f64::from(total.y) * LISTEN_DB_PER_POINT) * 10.0).round() / 10.0;
+        panel.state.listen_level = panel.state.listen_level.clamp(low, high);
+        let moved = on_note(x_frequency(frequency_x(frequency, display) + total.x, display), panel.state.piano);
+        let mut edits = Vec::new();
+        if moved != band.frequency {
+            edits.push((slot, "Frequency", moved));
         }
-        if !band.on {
+        if !edits.is_empty() && !band.on {
             edits.insert(0, (slot, "On", 1.0));
         }
         panel.edit(&edits, "eq-curve-dot");
     } else if listen.drag_stopped() {
         // The release closes the gesture with the values as they are.
-        let mut edits = vec![(slot, "Frequency", band.frequency)];
-        if band.gain_editable() {
-            edits.push((slot, "Gain", band.gain));
-        }
-        panel.edit(&edits, "eq-curve-dot");
+        panel.edit(&[(slot, "Frequency", band.frequency)], "eq-curve-dot");
         ui.ctx().data_mut(|d| d.remove::<[f64; 3]>(grab));
     } else if !listen.is_pointer_button_down_on() {
         ui.ctx().data_mut(|d| d.remove::<[f64; 3]>(grab));
@@ -4057,21 +4079,21 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
     if power.clicked() && once(ui, ids.with("once-on")) {
         panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
     }
-    if panel.can_listen {
-        let listen = small_button(
-            ui,
-            button(CARD.x - 40.0, 4.0),
-            ids.with("listen"),
-            &format!("Hold to hear band {number} alone; drag to move it while it plays"),
-            (panel.listen == Some(slot)).then_some(colors.accent),
-            |p, r, c| icon(p, r, Icon::Phones, c),
-        )
-        .interact(Sense::drag());
-        if listen.is_pointer_button_down_on() || listen.dragged() {
-            panel.listen = Some(slot);
-        }
-        drag_from_listen(ui, panel, slot, band, &listen, area);
+    // A band is heard alone wherever the EQ is, inside a device group too.
+    let listen = small_button(
+        ui,
+        button(CARD.x - 40.0, 4.0),
+        ids.with("listen"),
+        &format!("Hold to hear band {number} alone; drag to move it while it plays"),
+        (panel.listen == Some(slot)).then_some(colors.accent),
+        |p, r, c| icon(p, r, Icon::Phones, c),
+    )
+    .interact(Sense::drag());
+    if listen.is_pointer_button_down_on() || listen.dragged() {
+        panel.listen = Some(slot);
     }
+    drag_from_listen(ui, panel, slot, band, &listen, area);
+
     let delete = small_button(
         ui,
         button(CARD.x - 20.0, 4.0),

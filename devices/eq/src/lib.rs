@@ -47,6 +47,8 @@ const SHELF_Q_SLOPE: f64 = 0.4281;
 const SHELF_Q_KNEE: f64 = 0.281;
 
 const FREQUENCY: (f64, f64) = (10.0, 22_000.0);
+/// The levels a band heard alone may play at, in dB.
+pub const AUDITION_LEVEL_DB: (f64, f64) = (-30.0, 12.0);
 const GAIN: (f64, f64) = (-30.0, 30.0);
 const Q_RANGE: (f64, f64) = (0.1, 18.0);
 
@@ -145,7 +147,10 @@ pub mod param {
     /// The band being auditioned (1 to 24), or 0. A project never stores it: only
     /// `device.audition` sets it, through the engine, while a band is held to listen.
     pub const AUDITION: usize = OUTPUT + 3;
-    pub(crate) const COUNT: usize = OUTPUT + 4;
+    /// The level a band heard alone plays at, in dB. Passing state as Audition is: only
+    /// `device.audition` sets it.
+    pub const AUDITION_LEVEL: usize = OUTPUT + 4;
+    pub(crate) const COUNT: usize = OUTPUT + 5;
 }
 
 /// The parameters of every band, then the globals. A band's ids are `a<n><Field>`: bands 1 to 8
@@ -264,6 +269,7 @@ macro_rules! params {
             ParamInfo::continuous("scale", "Scale", (-2.0, 2.0), 1.0, Unit::Percent, Scale::Linear),
             ParamInfo::toggle("adaptiveQ", "Adaptive Q", true),
             ParamInfo::integer("audition", "Audition", (0, BANDS as i32), 0, Unit::None),
+            ParamInfo::continuous("auditionLevel", "Audition Level", AUDITION_LEVEL_DB, 0.0, Unit::Decibels, Scale::Linear),
         ]
     };
 }
@@ -639,6 +645,8 @@ pub struct Eq {
     audition_band: Option<usize>,
     audition_filters: [Svf; 2],
     audition_mix: Smoother,
+    /// The level a band heard alone plays at, as a gain, gliding.
+    audition_level: Smoother,
     /// A band to listen to next: the output fades back to the whole EQ first, then over to it.
     audition_next: Option<usize>,
     /// The input as late as the transform makes the output ([`spectral_dynamics::FRAME`] frames),
@@ -686,6 +694,7 @@ impl Eq {
             audition_band: None,
             audition_filters: [Svf::default(); 2],
             audition_mix: Smoother::new(0.0, 1),
+            audition_level: Smoother::new(1.0, 1),
             audition_next: None,
             audition_delay: vec![[0.0; 2]; spectral_dynamics::FRAME],
             audition_at: 0,
@@ -941,6 +950,7 @@ impl Eq {
         self.audition_at = 0;
         self.audition_filters = [Svf::default(); 2];
         self.audition_mix = Smoother::new(if self.audition_band.is_some() { 1.0 } else { 0.0 }, fade);
+        self.audition_level = Smoother::new(db_to_gain(self.value(param::AUDITION_LEVEL) as f32), ramp);
         for band in 0..BANDS {
             let on = self.band_wanted(band);
             let kind = self.kind_of(band);
@@ -1134,6 +1144,9 @@ impl Device for Eq {
                     self.tune(band);
                 }
             }
+            param::AUDITION_LEVEL => {
+                self.audition_level.set_target(db_to_gain(self.value(param::AUDITION_LEVEL) as f32));
+            }
             param::AUDITION => {
                 // A new band to listen to starts its filter from silence and fades the output
                 // over to it; letting go fades back to the whole EQ.
@@ -1244,6 +1257,7 @@ impl Eq {
             }
             let level = f64::from(self.output.next_value());
             let mix = f64::from(self.audition_mix.next_value());
+            let heard_level = f64::from(self.audition_level.next_value());
             // While the transform runs the output is its delay late: the band heard alone comes
             // from the input as late, so it stays in time with the rest of the mix.
             let input = frame.map(f64::from);
@@ -1270,7 +1284,7 @@ impl Eq {
             {
                 let heard = self.audition(input, place);
                 for (o, h) in out.iter_mut().zip(heard) {
-                    *o += mix * (h - *o);
+                    *o += mix * (h * heard_level - *o);
                 }
             } else if self.audition_mix.is_settled() && mix == 0.0 {
                 match self.audition_next.take() {

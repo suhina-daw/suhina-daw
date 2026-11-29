@@ -71,9 +71,11 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 | 361 | `scale` | Scale | −200 – +200 % | 100 % | percent, linear |
 | 362 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
 | 363 | `audition` | Audition | 0 – 24 | 0 | whole number |
+| 364 | `auditionLevel` | Audition Level | −30 – +12 dB | 0 dB | decibels, linear |
 
-`audition` is never stored: `device.setParam` refuses it, a project and an import never hold it,
-and only `device.audition` sets it, through the engine (*Audition* below).
+`audition` and `auditionLevel` are never stored: `device.setParam` refuses them, a project and an
+import never hold them, and only `device.audition` sets them, through the engine (*Audition*
+below).
 
 The gain's range is twice EQ Eight's ±15 dB, so a band can boost or cut as far as the panel's
 widest range shows; everything EQ Eight stores is inside it. Gain 0 dB, Q 0.71 and Stereo
@@ -306,12 +308,17 @@ is on), the EQ plays only the range that band works on, without its boost or cut
 a bell's or notch's frequency and Q, at a shelf's or tilt's frequency with Q 0.71; for a low cut
 what it removes (a low pass at its frequency), for a high cut a high pass. It runs on the band's
 placement (a Left band's range on the left only, a Mid band's on the mid, and so on), fades in and
-out over 10 ms, and follows the band while it is dragged. While a band in use is Spectral, the range
+out over 10 ms, and follows the band while it is dragged. It plays at a listening level, 0 dB at
+first: `device.audition`'s optional `level` (−30 to +12 dB, kept until another is given) sets it,
+gliding, and a vertical drag on a listen button gives it (a tenth of a dB a point, up louder,
+shown at the top of the range heard). While a band is heard alone the other bands' dots and the
+curves dim to a third of their strength. While a band in use is Spectral, the range
 is read from the input as late as the transform makes the output (2048 frames), so the band heard
 alone stays in time with the other tracks. `device.audition` (track, device, band 1–24 or 0) sends
 the band to the playing engine as the device's `audition` parameter without touching the project:
-nothing is saved or undone, a new graph plays the whole EQ again, and an EQ inside a device group
-cannot be auditioned yet (the command says so). Without a player nothing is heard, and the panel
+nothing is saved or undone, and a new graph plays the whole EQ again. An EQ inside a device group
+is reached as a message to the device inside it (`MIXER_NESTED`: its group's number, its branch,
+its place there and the parameter), so it is heard alone as one on the track's own chain is. Without a player nothing is heard, and the panel
 sends nothing. A panel that stops being drawn while a band is held (the track changes by a key)
 lets the band go: the window sends band 0 that frame.
 
@@ -422,7 +429,8 @@ Measurements in canvas px, `[x, y, w, h]`:
   its left, the first of those that covers no dot: an on/off switch lit in the band's colour, the frequency, the
   nearest note and cents, the gain (the type's name for a type without gain), a shape button that
   opens the shape menu, Q and the placement, a listen button that plays the band alone while it is
-  held (dragged, it moves the band as a drag of its dot does, the card following, one undo step),
+  held (dragged sideways, it moves the band's frequency as a drag of its dot does, the card
+  following, one undo step; up or down, the level the band is heard at),
   and delete. The card's frequency, gain (for a type with gain) and Q take typing as every value
   does: a click makes one the active value, the arrows step it, Enter sets what is typed (a
   frequency also as a note or in "k" notation), and Tab sets it and goes on to the next, Frequency →
@@ -577,7 +585,7 @@ double-click time and distance, whatever was clicked just before, and a third st
 | Card, column, list | click on a value | it takes the keys: the arrows step it (Shift a tenth as far), digits and Enter set it (a frequency also as a note or "6k3"), Escape lets it go |
 | Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain (a cut's Slope) → Q |
 | Column, list | drag a value | sets it (Shift for precision); a double-click resets it |
-| Listen button | hold | plays the band alone; dragged, it moves the band |
+| Listen button | hold | plays the band alone; dragged sideways, it moves the band's frequency; up or down, the level it is heard at |
 | Keys | Delete, Backspace | removes the selected bands while the EQ is the picked device |
 | Keys | Ctrl+Z | undoes, as everywhere |
 
@@ -667,7 +675,7 @@ Each entry: what was chosen, what it costs, why.
    what is being equalised — shows the problem rather than the effect. The tap is the meters'
    pattern: the mono mixdown and the ring stores are the audio thread's whole cost, only while
    a panel watches, and the FFT runs on the UI thread. Audition is its own section above: it
-   works on an EQ on a track's own chain with a player, not yet inside a device group.
+   works on an EQ with a player, on a track's own chain or inside a device group.
 
 ## Known differences
 

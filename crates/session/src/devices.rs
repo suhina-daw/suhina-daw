@@ -1807,8 +1807,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
             let index = info
                 .param_index(param)
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
-            // The EQ's audition is passing state, never stored: device.audition sets it.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition and its level are passing state, never stored: device.audition
+            // sets them.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel") {
                 return Err("the EQ's audition is not saved: device.audition sets it while a band is held".into());
             }
             let spec = info.params.get(index).ok_or("the parameter is missing")?;
@@ -1949,6 +1950,11 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if !(0.0..=24.0).contains(&band) || band.fract() != 0.0 {
         return Err("band must be a whole number from 0 to 24".into());
     }
+    // The level the band plays at, when given: dB, held to the EQ's range.
+    let level = match params.get("level") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_f64().filter(|v| v.is_finite()).ok_or("level must be a number of dB")?),
+    };
     // Like every transport command, it is for a playing engine.
     session.player_mut()?;
     let track = track_or_main_id(&session.project, params)?;
@@ -1958,15 +1964,35 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if device.kind != DeviceKind::Builtin("eq".into()) {
         return Err("only an EQ has bands to audition".into());
     }
-    let [index] = path.as_slice() else {
-        return Err("an EQ inside a device group cannot be auditioned yet".into());
+    let info = suhina_device_registry::info("eq").ok_or("the EQ is missing")?;
+    let audition = info.param_index("audition").ok_or("the EQ has no audition")?;
+    let audition_level = info.param_index("auditionLevel").ok_or("the EQ has no audition level")?;
+    // An EQ on the chain's top level by its index; one inside a group through its group's number,
+    // its branch and its index there (`MIXER_NESTED`).
+    let edit = |param: usize, value: f64| -> Result<ParamEdit, CommandError> {
+        Ok(match path.as_slice() {
+            [index] => ParamEdit { track, device: *index, param, value },
+            [group @ .., branch, index] => {
+                let number = suhina_engine::group_number(&channel.devices, group).ok_or("the EQ's group is missing")?;
+                ParamEdit {
+                    track,
+                    device: suhina_engine::MIXER_NESTED,
+                    param: suhina_engine::nested_param(number, *branch, *index, param),
+                    value,
+                }
+            }
+            [] => return Err("the device is missing".into()),
+        })
     };
-    let index = *index;
-    let param = suhina_device_registry::info("eq")
-        .and_then(|info| info.param_index("audition"))
-        .ok_or("the EQ has no audition")?;
-    session.player_mut()?.set_device_param(ParamEdit { track, device: index, param, value: band })?;
-    Ok(json!({ "device": path_value(&path), "band": band }))
+    let level = level.map(|level| info.params.get(audition_level).map_or(level, |spec| spec.clamp(level)));
+    let level_edit = level.map(|level| edit(audition_level, level)).transpose()?;
+    let band_edit = edit(audition, band)?;
+    let player = session.player_mut()?;
+    if let Some(level_edit) = level_edit {
+        player.set_device_param(level_edit)?;
+    }
+    player.set_device_param(band_edit)?;
+    Ok(json!({ "device": path_value(&path), "band": band, "level": level }))
 }
 
 /// The commands whose every call changes only the parameter values and automation lanes of the
@@ -2283,8 +2309,9 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            // The EQ's audition is passing state: it has no lane, as it has no stored value.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition and its level are passing state: they have no lane, as they have
+            // no stored value.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel") {
                 return Err(
                     "the EQ's audition cannot be automated: device.audition sets it while a band is held".into()
                 );

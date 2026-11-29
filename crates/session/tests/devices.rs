@@ -1677,6 +1677,46 @@ fn a_device_is_renamed_and_a_renamed_plug_in_is_still_found() {
     assert_eq!(saved.channel(keys).unwrap().devices[0].plugin_name(), "Verb");
 }
 
+/// `device.audition` reaches an EQ inside a device group too, through its group's number, its
+/// branch and its place there (`MIXER_NESTED`), and the playing engine takes it (#1745).
+#[test]
+fn a_grouped_eq_is_auditioned() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    run(&mut session, "device.group", json!({ "track": "Keys", "device": 0 })).unwrap();
+    let mut renderer = suhina_engine::Renderer::stopped(
+        session.project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let heard = run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3 }));
+    assert_eq!(heard.unwrap()["band"], json!(3.0), "a grouped EQ is heard alone");
+    // A level comes with the band, held to the EQ's range.
+    let loud =
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": 40 }));
+    assert_eq!(loud.unwrap()["level"], json!(12.0), "held to +12 dB");
+    assert!(
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": "loud" }))
+            .is_err()
+    );
+    run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 0 })).unwrap();
+    assert!(
+        run(
+            &mut session,
+            "device.setParam",
+            json!({ "track": "Keys", "device": "0/0/0", "param": "auditionLevel", "value": 3 })
+        )
+        .is_err(),
+        "the level is never stored"
+    );
+    let mut block = [0.0f32; 2 * 256];
+    renderer.process(&mut block);
+    assert!(block.iter().all(|s| s.is_finite()));
+}
+
 /// `device.audition` reaches only the engine: the project keeps no audition value, so nothing is
 /// saved or undone; `device.setParam` cannot store one either (docs/spec/eq.md › Audition).
 #[test]

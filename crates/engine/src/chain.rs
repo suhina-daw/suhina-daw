@@ -1514,6 +1514,15 @@ impl Chain {
         }
     }
 
+    /// Sets parameter `param` of the device at index `device` in branch `branch` of the group
+    /// numbered `group` ([`crate::group_number`]), as a [`crate::MIXER_NESTED`] message does.
+    /// Never allocates.
+    pub(crate) fn set_nested_param(&mut self, group: usize, branch: usize, device: usize, param: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_device_param(branch, device, param, value);
+        }
+    }
+
     /// Sets parameter `param` of the device at `position` among the channel's devices, as a
     /// parameter message does (ADR 0005, amendment). Never allocates.
     /// For a plug-in, `param` is its parameter id, and the value goes at the start of the next

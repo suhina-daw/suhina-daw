@@ -430,6 +430,29 @@ impl GroupSlot {
         }
     }
 
+    /// Sets parameter `param` of the device at index `position` in branch `branch`, a built-in or a
+    /// plug-in (a group inside it has a number of its own, which its messages name): what the
+    /// branch keeps of its values follows. Ignored for a branch or a device it does not have.
+    /// Never allocates.
+    pub(crate) fn set_device_param(&mut self, branch: usize, position: usize, param: usize, value: f64) {
+        let Some(run) = self.branches.get_mut(branch) else { return };
+        let Some(index) = run.positions.iter().position(|&p| p == position) else { return };
+        match run.slots.get_mut(index) {
+            Some(DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device)) => {
+                device.set_param(param, value);
+                if let Some(slot) = run.values.get_mut(index).and_then(|values| values.get_mut(param)) {
+                    *slot = device.param(param).unwrap_or(value);
+                }
+            }
+            Some(DeviceSlot::Plugin(plugin)) => {
+                if let Ok(id) = u32::try_from(param) {
+                    plugin.params.set(id, value);
+                }
+            }
+            Some(DeviceSlot::Group(_)) | None => {}
+        }
+    }
+
     /// Sets its parameter `param` ([`GROUP_PARAMS`] order). Never allocates.
     pub(crate) fn set_param(&mut self, param: usize, value: f64) {
         let Some(&(_, min, max, _)) = GROUP_PARAMS.get(param) else { return };
