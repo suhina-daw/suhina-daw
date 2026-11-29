@@ -145,30 +145,39 @@ impl App {
         }
     }
 
-    /// How many devices `track`'s chain holds (Main's for [`TrackId::MAIN`]), if the track is in
-    /// the project.
+    /// Readies the pick for once `removed` (devices on `track`'s chain, by where they are before
+    /// the removal, the command's `devices`) are taken away: the device beside them, where it will
+    /// be after it, picked when the removal has run ([`App::pick_after_removal`]), so the panels
+    /// lose their pick as they go, not a frame before.
+    pub(super) fn pick_beside_after_removal(
+        &mut self,
+        track: TrackId,
+        removed: &[detail_view::DeviceAt],
+        devices: &[serde_json::Value],
+    ) {
+        let pick = self.beside_removal(track, removed);
+        self.after_removal = Some((track, devices.to_vec(), pick));
+    }
+
     /// The device to pick once `removed` (devices on `track`'s chain, by where they are before the
     /// removal) are taken away, where it will be after it: the first device after them or, when
     /// they were the last, the one before; nothing when none is left, or when one removed is inside
     /// a group. The channel's clip host, which its chain does not show, is never picked.
-    pub(super) fn pick_beside_removed(&mut self, track: TrackId, removed: &[detail_view::DeviceAt]) {
-        self.selected_device = None;
-        self.device_picks.clear();
+    fn beside_removal(&self, track: TrackId, removed: &[detail_view::DeviceAt]) -> Option<detail_view::DeviceAt> {
         let tops: Vec<usize> = removed.iter().filter_map(detail_view::DeviceAt::index).collect();
         if tops.is_empty() || tops.len() != removed.len() {
-            return;
+            return None;
         }
         let hosts: Vec<bool> = self
             .session()
             .and_then(|s| s.project().channel_of_track(track))
             .map(|c| c.devices.iter().map(|d| d.clip_host).collect())
             .unwrap_or_default();
-        let Some(pick) = beside_removed(&hosts, &tops) else { return };
-        let at = detail_view::DeviceAt::at(pick);
-        self.selected_device = Some((track, at.clone()));
-        self.device_picks = vec![(track, at)];
+        beside_removed(&hosts, &tops).map(detail_view::DeviceAt::at)
     }
 
+    /// How many devices `track`'s chain holds (Main's for [`TrackId::MAIN`]), if the track is in
+    /// the project.
     pub(super) fn device_count(&self, track: TrackId) -> Option<usize> {
         self.session().and_then(|s| s.project().channel_of_track(track).map(|ch| ch.devices.len()))
     }

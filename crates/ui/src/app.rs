@@ -547,6 +547,9 @@ pub struct App {
     /// The devices picked together (Ctrl or Shift clicks), on the selected device's track; the
     /// strips' lists and the chain light them, and Delete, copy and paste act on them.
     device_picks: Vec<(TrackId, detail_view::DeviceAt)>,
+    /// A cut or a Delete of several devices on its way: the track, the command's `devices` and the
+    /// device to pick beside them once it has run ([`App::pick_after_removal`]).
+    after_removal: Option<(TrackId, Vec<Value>, Option<detail_view::DeviceAt>)>,
     /// Actions picked outside the window (the macOS menu bar), run at the start of the next frame.
     queued: Vec<String>,
     /// Items picked from the system's menu bar, run with the next frame (`run_menu_item`).
@@ -874,6 +877,7 @@ impl App {
             selected_device: None,
             device_focus: false,
             device_picks: Vec::new(),
+            after_removal: None,
             queued: Vec::new(),
             queued_menu_items: Vec::new(),
             pending_device_remove: None,
@@ -2893,6 +2897,24 @@ impl App {
         }
     }
 
+    /// After `action` ran: a removal of several devices that a cut or Delete readied a pick for
+    /// moves the pick beside them now, in the frame the panels go, as a copy's pick waits for the
+    /// copy. Moved when the keys were pressed, the pick lit the device beside them for a frame while
+    /// the removed panels and the chain's scroll were still there. A removal that failed keeps the
+    /// picks where they were.
+    fn pick_after_removal(&mut self, action: &Action) {
+        if action.id != "device.removeMany" {
+            return;
+        }
+        let Some((track, devices, pick)) = self.after_removal.take() else { return };
+        let same = action.params["track"].as_u64() == Some(u64::from(track.0))
+            && action.params["devices"].as_array().is_some_and(|listed| *listed == devices);
+        if same && !matches!(self.status, Status::Error(_)) {
+            self.selected_device = pick.clone().map(|at| (track, at));
+            self.device_picks = pick.map(|at| vec![(track, at)]).unwrap_or_default();
+        }
+    }
+
     /// The picked devices as a device command's `devices` list: indices, or paths through groups.
     fn picked_devices(&self) -> Vec<Value> {
         self.device_picks().iter().map(|(_, at)| at.value()).collect()
@@ -4295,6 +4317,7 @@ impl App {
                 .flatten()
                 .and_then(|track| self.device_count(track).map(|count| (track, count)));
             self.run(action);
+            self.pick_after_removal(action);
             // A removed device takes its selection with it, whichever way it was removed — and
             // the devices after it move up an index, so a selection below the removal follows.
             if action.id == "device.remove"

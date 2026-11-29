@@ -77,8 +77,11 @@ it is wider than the area.
 
 Delete or Ctrl+X on the picked devices picks the one beside them: the first device after them,
 or, when they were the last, the one before them (never the channel's clip host, which the chain
-does not show), so Delete again takes that one and the chain scrolls to it. With none left,
-nothing is picked. An undo of a single device's removal picks that device again.
+does not show), so Delete again takes that one and the chain scrolls to it. The pick moves in
+the frame the removed panels go, once the removal has run, as a copy's pick waits for the copy:
+moved when the key was pressed, it lit the device beside them for a frame while the removed
+panels and the chain's scroll still stood. With none left, nothing is picked. An undo of a single
+device's removal picks that device again.
 
 ## Instruments and their notes
 

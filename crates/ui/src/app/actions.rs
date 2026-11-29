@@ -291,7 +291,7 @@ impl App {
                 if action == "selection.cut" {
                     let removed: Vec<detail_view::DeviceAt> =
                         self.device_picks().into_iter().map(|(_, at)| at).collect();
-                    self.pick_beside_removed(track, &removed);
+                    self.pick_beside_after_removal(track, &removed, &devices);
                     actions.push(Action::new("device.removeMany", json!({ "track": track.0, "devices": devices })));
                 }
             }
@@ -510,12 +510,13 @@ impl App {
                 {
                     let picks = self.device_picks();
                     let devices = self.picked_devices();
-                    self.device_picks.clear();
                     if picks.len() > 1 {
+                        // The picks stay on them until they are removed, and then go beside them.
                         let removed: Vec<detail_view::DeviceAt> = picks.into_iter().map(|(_, at)| at).collect();
-                        self.pick_beside_removed(track, &removed);
+                        self.pick_beside_after_removal(track, &removed, &devices);
                         actions.push(Action::new("device.removeMany", json!({ "track": track.0, "devices": devices })));
                     } else {
+                        self.device_picks.clear();
                         // The pick stays on it until it is removed: the removal's result moves it
                         // beside (`App::run`'s removal follow), and an undo brings it back to it.
                         actions.push(Action::new("device.remove", json!({ "track": track.0, "device": at.value() })));
