@@ -741,6 +741,10 @@ impl<const N: usize> ParamBank<N> {
 /// gain changes and its Spectral band's live cut at 100 frequencies (ADR 0032 › Amendment).
 pub const MAX_READOUTS: usize = 128;
 
+/// The most values a device's live response ([`Device::live_response`]) holds: room for an EQ's
+/// moving cuts at 256 frequencies on each of its five placements.
+pub const MAX_LIVE_RESPONSE: usize = 1280;
+
 /// A device that plays a sample: the host hands it decoded audio, manual slices and source
 /// corrections off the audio thread, and reads where its voices are. Only a sample instrument
 /// implements it ([`Device::samples`]), so every other device carries none of it (#764 › 9).
@@ -830,6 +834,16 @@ pub trait Device: Send {
     /// that shows none. Runs on the audio thread: no allocation.
     fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
         None
+    }
+
+    /// The device's live response across frequency for its panel (an EQ's moving cuts), read
+    /// after each block while a panel watches the device: up to [`MAX_LIVE_RESPONSE`] values
+    /// written into `out` (as long as that), in an order the device's panel knows. False, and
+    /// `out` left as it is, for a device that has none now. Runs on the audio thread: no
+    /// allocation.
+    fn live_response(&self, out: &mut [f32]) -> bool {
+        let _ = out;
+        false
     }
 
     /// The device as a sample player, when it is one; `None` by default.

@@ -432,6 +432,11 @@ struct Panel<'a> {
     live: Option<[f32; BANDS]>,
     /// The first heard Spectral band's parts' gain changes now, from the readouts after the bands'.
     live_parts: Option<[f32; suhina_device_eq::SPECTRAL_READOUTS]>,
+    /// Every Spectral band's cut now, summed by placement, from the watched device's live
+    /// response (`suhina_device_eq::LIVE_RESPONSE_POINTS` for each of `PLACE_NAMES`); none for a
+    /// device inside a group, which is not watched, whose first Spectral band's cut comes with
+    /// the readouts instead.
+    live_response: Option<Vec<f32>>,
     bands: Vec<Band>,
     state: PanelState,
     address: Address,
@@ -583,11 +588,17 @@ pub(crate) fn show(
         .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
         .and_then(|monitor| monitor.readouts(track, &at.0))
         .map(|values| std::array::from_fn(|i| values.get(BANDS + i).copied().unwrap_or(0.0)));
+    let live_response = watch_key(at).and_then(|device| {
+        ui.ctx()
+            .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
+            .and_then(|monitor| monitor.spectrum().response(track, device))
+    });
     let mut panel = Panel {
         parameters,
         listen: None,
         live,
         live_parts,
+        live_response,
         bands: bands(parameters),
         state,
         address,
@@ -610,11 +621,9 @@ pub(crate) fn show(
     // Freeze held down holds the analyser for as long as it is: its settings set it again in
     // every frame they see it held.
     let freeze_held = std::mem::take(&mut panel.state.freeze_held);
-    let spectra = if panel.state.analyser || !strip {
-        analyser_spectra(ui, track, at, panel.state, freeze_held, state_id)
-    } else {
-        Spectra::default()
-    };
+    // The watch is claimed whether the analyser shows or not: the meter and the Spectral bands'
+    // live cuts come through it too.
+    let spectra = analyser_spectra(ui, track, at, panel.state, freeze_held, state_id);
     // The compact panel's parts run down to its bottom: a taller panel (the area dragged taller)
     // gives a taller column, display, list and meter.
     let rect = |r: [f32; 4]| {
@@ -2950,14 +2959,20 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         fill_between(&curves, &a, &b, tint.gamma_multiply(0.07));
         curves.add(egui::Shape::line(b, Stroke::new(1.0, tint.gamma_multiply(0.4))));
     }
-    // The bands as they are now: while a Dynamic or Spectral band moves, its live gain change
-    // (the first heard Spectral band every part's cut, another its deepest part's) in place of its
-    // set response (docs/spec/eq.md › Dynamic and Spectral bands). The curves below draw these, so
-    // the EQ shows one curve that moves, not a set curve and a live one over it.
+    // The bands as they are now: while a Dynamic or Spectral band moves, its live gain change in
+    // place of its set response (docs/spec/eq.md › Dynamic and Spectral bands). The Spectral bands'
+    // cuts come from the device's live response, every part of every one, added by placement to
+    // the curves; a grouped EQ's, which is not watched, from the readouts: the first heard Spectral
+    // band every part's, another its deepest part's. The curves below draw these, so the EQ shows
+    // one curve that moves, not a set curve and a live one over it.
     let mut now = responses.clone();
     if let Some(live) = panel.live {
         let first_spectral = panel.bands.iter().position(|b| b.heard() && b.mode == 2);
         for (slot, band) in panel.bands.iter().enumerate() {
+            // With the device's live response, every Spectral band's cut is added by placement below.
+            if band.mode == 2 && panel.live_response.is_some() {
+                continue;
+            }
             if band.heard()
                 && band.mode > 0
                 && let (Some(value), Some(cell)) = (live.get(slot), now.get_mut(slot))
@@ -2967,6 +2982,7 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
             }
         }
     }
+    let live_places = panel.live_response.as_deref().map(|response| live_by_place(response, &frequencies));
     // A thin curve for each placement in use, what that side hears (the stereo bands and its own),
     // in the placement's colour, under the main curve.
     let selected_place = panel.selected().map(|(_, band)| band.place);
@@ -2974,14 +2990,18 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         if !panel.bands.iter().any(|band| band.heard() && band.place == place) {
             continue;
         }
-        let points = to_points(&summed(&now, &panel.bands, |band| band.place == 0 || band.place == place));
+        let mut curve = summed(&now, &panel.bands, |band| band.place == 0 || band.place == place);
+        add_live(&mut curve, live_places.as_ref(), &[0, place]);
+        let points = to_points(&curve);
         let active = selected_place == Some(place);
         let color = place_color(place, &colors).gamma_multiply(if active { 0.8 } else { 0.45 });
         curves.add(egui::Shape::line(points, Stroke::new(if active { 1.2 } else { 1.0 }, listening_dim(color))));
     }
     // The main curve: the stereo bands, in one colour.
+    let mut main = summed(&now, &panel.bands, |band| band.place == 0);
+    add_live(&mut main, live_places.as_ref(), &[0]);
     curves.add(egui::Shape::line(
-        to_points(&summed(&now, &panel.bands, |band| band.place == 0)),
+        to_points(&main),
         Stroke::new(if big { 1.9 } else { 1.55 }, listening_dim(colors.accent)),
     ));
 
@@ -3397,6 +3417,26 @@ fn reached(band: &Band, frequencies: &[f64], scale: f64, adaptive: bool) -> Vec<
         adaptive,
     );
     band_db(&moved, frequencies)
+}
+
+/// The live response's placements at `frequencies`: for each of `PLACE_NAMES`, its part of the
+/// response read between its points.
+fn live_by_place(response: &[f32], frequencies: &[f64]) -> Vec<Vec<f64>> {
+    response
+        .chunks(suhina_device_eq::LIVE_RESPONSE_POINTS)
+        .take(PLACE_NAMES.len())
+        .map(|points| frequencies.iter().map(|&f| live_at(points, f)).collect())
+        .collect()
+}
+
+/// Adds the live cuts of `places` (indices in `PLACE_NAMES`) to `curve`, in dB.
+fn add_live(curve: &mut [f64], live: Option<&Vec<Vec<f64>>>, places: &[usize]) {
+    let Some(live) = live else { return };
+    for part in places.iter().filter_map(|&place| live.get(place)) {
+        for (value, cut) in curve.iter_mut().zip(part) {
+            *value += cut;
+        }
+    }
 }
 
 /// The live cut read at `frequency` from the device's points over `LIVE_RANGE`, between the two

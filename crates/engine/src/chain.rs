@@ -859,6 +859,7 @@ impl Chain {
                     // the audio callback never panics (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     *stage += 1;
                 }
@@ -1368,6 +1369,7 @@ impl Chain {
                     // device itself still runs (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     index += 1;
                 }
@@ -1757,6 +1759,21 @@ impl Capture<'_> {
     /// row's ring, after `run_device` ran it. Never allocates.
     fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
         self.append_rows(position, buffer, from, to, false);
+    }
+
+    /// Stores the live response of the device at top-level `position`, after it ran, for the panel
+    /// that watches it on its own row (the EQ's moving cuts). Never allocates: the response is a
+    /// table on the stack.
+    fn respond(&self, position: usize, device: &dyn suhina_device_api::Device) {
+        let row = position % spectrum::ROWS;
+        let Some(watch) = self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|w| w.device == position)
+        else {
+            return;
+        };
+        let mut values = [0.0f32; suhina_device_api::MAX_LIVE_RESPONSE];
+        if device.live_response(&mut values) {
+            self.spectrum.respond(row, watch.generation, &values);
+        }
     }
 
     /// Appends the device at top-level `position`'s input span `from..to` of `buffer` to its rows'

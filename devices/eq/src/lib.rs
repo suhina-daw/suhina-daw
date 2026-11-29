@@ -112,6 +112,10 @@ pub const DETECT_RANGE: (f64, f64) = (20.0, 20_000.0);
 /// The readouts after the 24 bands' gain changes: the first Spectral band's live cut at
 /// [`spectral_dynamics::LIVE_POINTS`] frequencies (`spectral_dynamics::LIVE_RANGE`).
 pub const SPECTRAL_READOUTS: usize = spectral_dynamics::LIVE_POINTS;
+/// The points of each placement's part of the live response ([`Device::live_response`]): the
+/// Spectral bands' cuts summed by placement, spread over 10 Hz – 22 kHz.
+pub const LIVE_RESPONSE_POINTS: usize = 256;
+const _: () = assert!(PLACE_NAMES.len() * LIVE_RESPONSE_POINTS <= suhina_device_api::MAX_LIVE_RESPONSE);
 /// The placements' short names, as the panel's placement button reads them.
 pub const PLACE_LETTERS: [&str; 5] = ["St", "L", "R", "M", "S"];
 
@@ -587,6 +591,17 @@ impl Place {
             3 => Self::Mid,
             4 => Self::Side,
             _ => Self::Stereo,
+        }
+    }
+
+    /// Its index in `PLACE_NAMES`.
+    fn index(self) -> usize {
+        match self {
+            Self::Stereo => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::Mid => 3,
+            Self::Side => 4,
         }
     }
 
@@ -1305,6 +1320,27 @@ impl Device for Eq {
             None => changes.get(i).copied().unwrap_or(0.0),
             Some(point) => live.as_ref().and_then(|(_, l)| l.get(point).copied()).unwrap_or(0.0),
         }))
+    }
+
+    /// The Spectral bands' cuts now, summed by placement: for each of `PLACE_NAMES` in turn,
+    /// [`LIVE_RESPONSE_POINTS`] values over 10 Hz – 22 kHz. None while no band in use is Spectral.
+    fn live_response(&self, out: &mut [f32]) -> bool {
+        let Some(block) = self.spectral.as_ref().filter(|_| self.spectral_on) else { return false };
+        let mut any = false;
+        for (band, b) in self.bands.iter().enumerate() {
+            if !(b.active && b.mode == Mode::Spectral) {
+                continue;
+            }
+            if !any {
+                out.iter_mut().for_each(|v| *v = 0.0);
+                any = true;
+            }
+            let start = b.place.index() * LIVE_RESPONSE_POINTS;
+            if let Some(points) = out.get_mut(start..start + LIVE_RESPONSE_POINTS) {
+                block.add_live(band, points);
+            }
+        }
+        any
     }
 
     /// Keeps what a lane of a band's In Use, Type or Mode reaches, for [`Eq::may_be_spectral`].

@@ -620,3 +620,22 @@ fn every_top_level_eq_is_offered_as_an_external_spectrum() {
     let kept = ctx.data(|d| d.get_temp::<ExternalList>(egui::Id::unique(EXTERNALS))).map(|(_, l)| l.len());
     assert_eq!(kept, Some(0), "a new revision builds it again");
 }
+
+/// The device's live response is read by placement: each of the five parts, at any frequency
+/// between its points, and added to a curve for the placements it hears (#1746).
+#[test]
+fn the_live_response_is_read_by_placement() {
+    let points = suhina_device_eq::LIVE_RESPONSE_POINTS;
+    let mut response = vec![0.0f32; 5 * points];
+    response[points..2 * points].fill(-6.0);
+    response[3 * points + points / 2] = -9.0;
+    let frequencies = grid();
+    let places = live_by_place(&response, &frequencies);
+    assert_eq!(places.len(), 5);
+    assert!(places[0].iter().all(|v| *v == 0.0), "nothing on the stereo bands");
+    assert!(places[1].iter().all(|v| (*v + 6.0).abs() < 1e-9), "−6 dB on the left");
+    assert!(places[3].iter().any(|v| *v < -4.0), "the mid's narrow cut shows");
+    let mut curve = vec![1.0; frequencies.len()];
+    add_live(&mut curve, Some(&places), &[0, 1]);
+    assert!(curve.iter().all(|v| (*v + 5.0).abs() < 1e-9), "the left curve hears the stereo and the left");
+}

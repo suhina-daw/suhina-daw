@@ -363,6 +363,16 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   to the panel as the device's readouts (ADR 0032, 128 readouts since its amendment), one per band
   in band order; after them, the first Spectral band's live cut at 100 frequencies spread over
   10 Hz – 22 kHz (`SPECTRAL_READOUTS`).
+- **The live response.** Every Spectral band's cut now, at every frequency, goes to the panel as
+  the device's live response (`Device::live_response`, up to `MAX_LIVE_RESPONSE` values): the
+  bands' cuts summed by placement, 256 points spread over 10 Hz – 22 kHz for each of Stereo,
+  Left, Right, Mid and Side (`LIVE_RESPONSE_POINTS`), each point the deepest gain of the bins
+  between it and its neighbours, so a narrow notch between two points still shows. The engine
+  asks a watched device for it after each block, on the row the panel's analyser claims
+  (`crates/engine/src/spectrum.rs`, a table of atomics beside the rings: no allocation, and only
+  while a panel watches), and the panel adds each part to the curves of the placements that hear
+  it. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
+  and the others' deepest cuts.
 
 ### Audition
 

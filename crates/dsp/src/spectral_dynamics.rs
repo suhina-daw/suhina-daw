@@ -346,6 +346,32 @@ impl SpectralDynamics {
         self.hops
     }
 
+    /// Adds band `band`'s cut now to `points`, spread logarithmically over [`LIVE_RANGE`] (the
+    /// first at its low end, the last at its high end): each point the deepest gain of the bins
+    /// between it and its neighbours, so a narrow notch between two points still shows.
+    pub fn add_live(&self, band: usize, points: &mut [f32]) {
+        let Some(b) = self.bands.get(band) else { return };
+        let count = points.len();
+        if count < 2 {
+            return;
+        }
+        let bin_of = |at: f64| {
+            let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(at / (count - 1) as f64);
+            ((f * self.frame as f64 / self.sample_rate).round().max(0.0) as usize).min(self.bins - 1)
+        };
+        for (i, point) in points.iter_mut().enumerate() {
+            let (lo, hi) = (bin_of(i as f64 - 0.5), bin_of(i as f64 + 0.5));
+            let deepest = b
+                .gains
+                .get(lo..=hi.max(lo))
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .fold(0.0f32, |m, g| if g.abs() > m.abs() { g } else { m });
+            *point += deepest;
+        }
+    }
+
     /// The bells fitted to band `band`'s cut in the filter ways (a bell with no gain is none).
     pub fn bells(&self, band: usize) -> [Bell; BELLS] {
         self.bands.get(band).map_or([Bell::default(); BELLS], |b| b.bells)

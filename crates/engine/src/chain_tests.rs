@@ -517,6 +517,43 @@ fn a_watched_devices_input_ring_holds_what_went_in() {
     assert_eq!(still, valid, "asked no more, nothing more is appended");
 }
 
+/// A watched EQ's live response holds its Spectral band's cut, on the band's placement, for the
+/// panel to draw; an EQ nobody watches hands none (#1746).
+#[test]
+fn a_watched_eqs_live_response_holds_its_spectral_cut() {
+    let eq = device(
+        "eq",
+        &[
+            ("a3Mode", 2.0),
+            ("a3Frequency", 262.0),
+            ("a3Q", 0.5),
+            ("a3Range", -12.0),
+            ("a3Threshold", -60.0),
+            ("a3Detail", 0.9),
+        ],
+    );
+    let tone = project(vec![note(0.0, 8.0, 60)], 8.0, vec![eq]);
+    let mut renderer = Renderer::build(
+        &tone,
+        RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.controller().meter_monitor_arc();
+    let spectrum = monitor.spectrum();
+    blocks(&mut renderer, 10, 480);
+    assert!(spectrum.response(TrackId(1), 0).is_none(), "nobody watches it yet");
+    spectrum.watch(0, TrackId(1), 0);
+    blocks(&mut renderer, 60, 480);
+    let response = spectrum.response(TrackId(1), 0).expect("the watched EQ hands its live response");
+    // Each of the EQ's placements holds 256 points (`suhina_device_eq::LIVE_RESPONSE_POINTS`).
+    let points = 256;
+    let stereo = &response[..points];
+    assert!(stereo.iter().any(|g| *g < -3.0), "the tone's cut is in the stereo part");
+    assert!(response[points..].iter().all(|g| *g == 0.0), "no other placement");
+}
+
 #[test]
 fn a_skipped_device_keeps_the_watch_at_its_project_position() {
     // A disabled utility first: `build` omits it, so the chain's slot 0 is the enabled one

@@ -19,6 +19,14 @@ pub const ROWS: usize = 16;
 pub const EXTERNAL_ROW: usize = ROWS;
 /// Every row: the panels' own and the external one.
 pub(crate) const ALL_ROWS: usize = ROWS + 1;
+/// One row's live response: the watched device's newest ([`suhina_device_api::Device::live_response`]),
+/// as `f32` bits, and the watch generation it was written under (0 for none).
+#[derive(Debug)]
+struct Response {
+    generation: AtomicU32,
+    values: Box<[AtomicU32]>,
+}
+
 /// The ring's length in frames, mono: about 170 ms at 48 kHz, so the panel's transform resolves
 /// the low end (a bin is about 5.9 Hz at 48 kHz).
 pub const RING: usize = 8192;
@@ -64,6 +72,8 @@ pub struct Spectrum {
     rings: Box<[Ring]>,
     /// The watched devices' input, row by row, while a panel asks for it.
     inputs: Box<[Ring]>,
+    /// The watched devices' live responses, one for each of the panels' rows.
+    responses: Box<[Response]>,
     /// The rate the rings are filled at, as the engine's renderer was built with; 0 before it
     /// is set.
     rate: AtomicU32,
@@ -86,6 +96,14 @@ impl Spectrum {
             watches: (0..ALL_ROWS).map(|_| watch()).collect(),
             rings: (0..ALL_ROWS).map(|_| ring()).collect(),
             inputs: (0..ALL_ROWS).map(|_| ring()).collect(),
+            responses: (0..ROWS)
+                .map(|_| Response {
+                    generation: AtomicU32::new(0),
+                    values: std::iter::repeat_with(|| AtomicU32::new(0.0f32.to_bits()))
+                        .take(suhina_device_api::MAX_LIVE_RESPONSE)
+                        .collect(),
+                })
+                .collect(),
             rate: AtomicU32::new(0),
         }
     }
@@ -169,6 +187,34 @@ impl Spectrum {
     /// samples under its own name.
     pub(crate) fn append(&self, row: usize, generation: u32, block: &[f32], frames: usize) {
         self.append_to(&self.rings, row, generation, block, frames);
+    }
+
+    /// The audio thread stores `values`, the watched device's live response, for `row`, under the
+    /// watch `generation` its block's snapshot took (a stale one stores nothing). Never allocates.
+    pub(crate) fn respond(&self, row: usize, generation: u32, values: &[f32]) {
+        let Some(response) = self.responses.get(row) else { return };
+        let Some(watch) = self.watches.get(row) else { return };
+        if watch.generation.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        for (cell, value) in response.values.iter().zip(values) {
+            cell.store(value.to_bits(), Ordering::Relaxed);
+        }
+        response.generation.store(generation, Ordering::Release);
+    }
+
+    /// The UI reads a watched device's newest live response, or `None` while nothing watches
+    /// `(track, device)` on a panel's row or the device has handed none under the current watch.
+    pub fn response(&self, track: TrackId, device: usize) -> Option<Vec<f32>> {
+        let device = u32::try_from(device).ok()?;
+        let row = self.row_of(track, device)?;
+        let response = self.responses.get(row)?;
+        let watch = self.watches.get(row)?;
+        let generation = response.generation.load(Ordering::Acquire);
+        if generation == 0 || generation != watch.generation.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(response.values.iter().map(|cell| f32::from_bits(cell.load(Ordering::Relaxed))).collect())
     }
 
     /// [`Self::append`] for the device's input, to `row`'s input ring. Never allocates.
@@ -284,6 +330,24 @@ mod tests {
         // A new owner of the row starts without the input: its panel asks for it again.
         spectrum.watch(2, TrackId(9), 2);
         assert!(spectrum.watched(TrackId(9))[2].is_some_and(|w| !w.input), "the new owner's snapshot");
+    }
+
+    /// A watched device's live response is stored under its watch and read back by the panel; a
+    /// stale generation stores nothing, and a new owner of the row reads none (#1746).
+    #[test]
+    fn a_live_response_belongs_to_its_watch() {
+        let spectrum = Spectrum::new();
+        assert!(spectrum.response(TrackId(1), 2).is_none(), "nothing watched");
+        let generation = spectrum.watch(2, TrackId(1), 2);
+        assert!(spectrum.response(TrackId(1), 2).is_none(), "nothing handed yet");
+        spectrum.respond(2, generation, &[-3.0, -6.0]);
+        let response = spectrum.response(TrackId(1), 2).unwrap_or_default();
+        assert_eq!(response.len(), suhina_device_api::MAX_LIVE_RESPONSE);
+        assert_eq!(&response[..2], &[-3.0, -6.0]);
+        spectrum.respond(2, generation.wrapping_add(7), &[1.0]);
+        assert_eq!(spectrum.response(TrackId(1), 2).map(|r| r[0]), Some(-3.0), "a stale block stores nothing");
+        spectrum.watch(2, TrackId(1), 3);
+        assert!(spectrum.response(TrackId(1), 3).is_none(), "the row's new owner reads none");
     }
 
     #[test]
