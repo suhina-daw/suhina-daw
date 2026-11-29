@@ -712,38 +712,6 @@
               {
                 "channel": 0,
                 "duration": 1.0,
-                "expression": {
-                  "pitch": [
-                    [
-                      0.0,
-                      0.0
-                    ],
-                    [
-                      0.5,
-                      2.0
-                    ],
-                    [
-                      1.0,
-                      -1.5
-                    ]
-                  ],
-                  "pressure": [
-                    [
-                      0.0,
-                      0.2
-                    ],
-                    [
-                      1.0,
-                      0.9
-                    ]
-                  ],
-                  "timbre": [
-                    [
-                      0.25,
-                      0.5
-                    ]
-                  ]
-                },
                 "key": 60,
                 "release_velocity": 0.5,
                 "time": 0.0,
@@ -809,6 +777,7 @@
         }
       }
     ],
+    "crossfader": 0.25,
     "extensions": [
       {
         "data": "AAEC/w==",
@@ -919,6 +888,7 @@
         },
         "channel": 4,
         "color": null,
+        "crossfade_assign": "b",
         "id": 1,
         "name": "Track 1",
         "notes": false,

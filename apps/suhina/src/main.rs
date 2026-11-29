@@ -284,8 +284,13 @@ fn main() -> ExitCode {
     let keep = [window.app.nam_models_folder(), window.app.ir_folder()];
     let old_warnings = pack_materialize::migrate_old_folders(&nam_base, &nam_sounds, &keep);
     pack_materialize::unpack_pack(&nam_sounds);
+    // The shipped surface programs unpack into the library's Scripts/MIDI folder beside the
+    // pack's files: each file only when it is missing, and a script that could not be written
+    // joins the start-up warnings (docs/spec/shipped-scripts.md, issue 1676).
+    let (_, script_warnings) = suhina_session::shipped_scripts::unpack(&nam_base.join("Scripts").join("MIDI"));
     if let Some(start_up) = window.start_up.as_mut() {
         start_up.warnings.extend(old_warnings);
+        start_up.warnings.extend(script_warnings);
     }
     // The user's own presets save into the library's Presets folders (`device.savePreset`,
     // docs/decisions/0036-library-and-shipped-content.md › 5), and the browser lists them
@@ -726,6 +731,16 @@ impl Window {
             warnings.push(e);
         }
         self.app.set_file_library(library);
+        // The extensions store lives beside the library's indexes (ADR 0015), unless
+        // SUHINA_EXTENSIONS named another root at start-up.
+        if let Some(settings) = data_dir() {
+            self.app.projects_mut().set_extensions_root(&settings.join("extensions"));
+            // The shipped surface programs install into the store when it does not hold them,
+            // so the port scan runs them without the user adding anything
+            // (docs/spec/shipped-scripts.md, issue 1676); a failure joins the start-up
+            // warnings.
+            warnings.extend(self.app.projects_mut().install_shipped_scripts());
+        }
         // The sample map analyses the library's samples in the background (ADR 0013).
         self.app.projects_mut().start_sound_map();
         // What a crash left in the backups folder is offered (`docs/spec/backups.md`).
@@ -842,7 +857,10 @@ impl Window {
         }
         let from = data_dir().unwrap_or_else(|| default.clone());
         let pointer = (!chosen.is_empty()).then_some(to.as_path());
-        let moved = data_folder::move_data(&from, &to, false)
+        // The extension store rides when it is the settings folder's own: an independent
+        // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
+        let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
+        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
             .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
         match moved {
             Ok((backup, count)) => {
@@ -852,6 +870,11 @@ impl Window {
                 self.recent.set_file(Some(to.join(RECENT_FILE)));
                 self.app.projects_mut().set_backup_folder(Some(to.join(suhina_session::backup::SETTINGS_SUBFOLDER)));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
+                // The extension store reads the new folder's from now on; an independent
+                // `SUHINA_EXTENSIONS` root was not moved and the session keeps it.
+                if extensions_rides {
+                    self.app.projects_mut().set_extensions_root(&to.join("extensions"));
+                }
                 // The settings were moved with the rest; they are written there whole now.
                 let settings = self.app.settings().clone();
                 if let Err(e) = save_settings(&settings) {
@@ -884,7 +907,7 @@ impl Window {
             && from != to
             && from.is_dir()
         {
-            match data_folder::move_data(&from, &to, true) {
+            match data_folder::move_data(&from, &to, true, false) {
                 Ok((backup, count)) => self.app.set_status(Status::Done(format!(
                     "Moved {count} theme files to {}; a backup of them is in {}",
                     to.display(),

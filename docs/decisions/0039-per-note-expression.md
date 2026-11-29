@@ -120,7 +120,7 @@ What is built: [MPE specification](../spec/mpe.md#status).
    Adding owned curves means auditing existing `Note: Copy` assumptions rather than hiding
    mutable expression in an untracked global side table.
 
-7. **Expression and notation each take their own file version.** Expression is version 17:
+7. **Expression and notation each take their own file version.** Expression is version 18:
    a note's optional `expression`, missing fields read as defaults, with old-file tests.
    Notation takes the next version when it lands; neither holds a partially valid writer on
    an obsolete version. Runtime IDs are never serialized. Source MIDI channels may remain as
@@ -161,7 +161,7 @@ Decision 7 asked expression and notation to share one version bump. When #928 ch
 writer, no notation work had landed (no model field, no file field, no decision), and the
 project file rule allows no field without a rise: an older Suhina skips a key it does not know
 and drops it on its next save ([ADR 0010](0010-project-files.md) › Amendment: format versions).
-So expression takes version 17 on its own: a note's optional `expression` with `pitch`,
+So expression takes version 18 on its own (17 went to the crossfader, #1678, which landed first): a note's optional `expression` with `pitch`,
 `pressure` and `timbre` lists of `[offset, value]` points (a third number, the segment's
 curvature, from -1 to 1, on a curved one) and the LFOs the note keeps (`lfos`, at most 16: a wave
 and its settings riding on one curve over a stretch of the note, [MPE](../spec/mpe.md#lfos)),
