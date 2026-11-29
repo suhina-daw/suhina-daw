@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn the_compressor_display_takes_no_binding_and_needs_the_compressors_parameters() {
     let control = |y: Option<UiBinding>| CustomControl {
+        active_when: None,
         widget: Some(Widget::CompressorDisplay),
         id: "display".into(),
         name: "Compressor display".into(),
@@ -327,6 +328,7 @@ fn widget_drawings_resolve_the_host_palette() {
 #[test]
 fn a_dial_readout_shows_its_computed_value() {
     let control = |readout| CustomControl {
+        active_when: None,
         widget: Some(Widget::Dial {
             label: "Rate".into(),
             decimals: 2,
