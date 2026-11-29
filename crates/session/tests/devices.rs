@@ -1698,6 +1698,16 @@ fn a_grouped_eq_is_auditioned() {
     let loud =
         run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": 40 }));
     assert_eq!(loud.unwrap()["level"], json!(12.0), "held to +12 dB");
+    // What it plays comes with the band too: its range, its detector or what it removes (#1746).
+    let delta = run(
+        &mut session,
+        "device.audition",
+        json!({ "track": "Keys", "device": "0/0/0", "band": 3, "listen": "delta" }),
+    );
+    assert_eq!(delta.unwrap()["listen"], json!("delta"));
+    let wrong =
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "listen": "all" }));
+    assert!(wrong.is_err_and(|e| e.contains("range, detector or delta")));
     assert!(
         run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": "loud" }))
             .is_err()
@@ -1729,10 +1739,13 @@ fn an_eqs_audition_is_never_stored() {
     let audition =
         devices[0]["params"].as_array().unwrap().iter().find(|p| p["id"] == "audition").map(|p| p["value"].clone());
     assert!(audition.is_none() || audition == Some(json!(0.0)), "the project holds no audition: {audition:?}");
-    assert!(
-        run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "audition", "value": 3 }))
-            .is_err()
-    );
+    for param in ["audition", "auditionKind"] {
+        assert!(
+            run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": param, "value": 2 }))
+                .is_err(),
+            "{param} is never stored"
+        );
+    }
     assert!(
         run(
             &mut session,

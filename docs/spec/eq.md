@@ -81,10 +81,11 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 | 532 | `auditionLevel` | Audition Level | −30 – +12 dB | 0 dB | decibels, linear |
 | 533 | `spectralWay` | Spectral Way | Low Latency, Look-ahead, Linear Phase | Linear Phase | choice |
 | 534 | `spectralResolution` | Spectral Resolution | 1024, 2048, 4096, 8192 | 2048 | choice |
+| 535 | `auditionKind` | Audition Kind | Range, Detector, Delta | Range | choice |
 
-`audition` and `auditionLevel` are never stored: `device.setParam` refuses them, a project and an
-import never hold them, and only `device.audition` sets them, through the engine (*Audition*
-below). `spectralWay` and `spectralResolution` are stored like any value but have no lane: they
+`audition`, `auditionLevel` and `auditionKind` are never stored: `device.setParam` refuses them, a
+project and an import never hold them, and only `device.audition` sets them, through the engine
+(*Audition* below). `spectralWay` and `spectralResolution` are stored like any value but have no lane: they
 set the delay, which the engine reads when it builds, so setting either builds the graph anew
 and an automation lane of them is refused (*Dynamic and Spectral bands* › The ways).
 
@@ -377,11 +378,28 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
 ### Audition
 
 While a band is held to listen (the panel's listen button, or its dot while the Audition switch
-is on), the EQ plays only the range that band works on, without its boost or cut: a band pass at
+is on), the EQ plays that band alone. What it plays is `auditionKind`, which `device.audition`'s
+optional `listen` sets (`range`, `detector` or `delta`, kept until another is given; the panel's
+mode menu picks it under "Listen to", panel state for all its bands, and the listen buttons carry
+"D" or "Δ" while it is not the range):
+
+- **Range** (at first): only the range that band works on, without its boost or cut: a band pass at
 a bell's or notch's frequency and Q, at a shelf's or tilt's frequency with Q 0.71; for a low cut
 what it removes (a low pass at its frequency), for a high cut a high pass. It runs on the band's
 placement (a Left band's range on the left only, a Mid band's on the mid, and so on), fades in and
-out over 10 ms, and follows the band while it is dragged. It plays at a listening level, 0 dB at
+out over 10 ms, and follows the band while it is dragged.
+- **Detector**: what a Dynamic or Spectral band's detector hears — the sound (or, for a keyed
+  band with a key connected, the key) through its detector's filter: a band pass at a bell's
+  frequency and Q, a low pass under a low shelf's frequency, a high pass over a high shelf's, a
+  broad band pass for a tilt, or a free range's high pass and low pass.
+- **Delta**: what a Dynamic or Spectral band removes (or adds, for a positive range): a Dynamic
+  band's filter at its set gain less the one its moving gain gives, beside it on the same sound; a
+  Spectral band's own filter less it with its bells (the filter ways), or in the Linear Phase way
+  each bin of what came in times one less the band's gain there, overlap-added beside the output
+  in its own transform, so the output and the delta of the one band make the input again.
+- A Static band has no detector and removes nothing: it plays its range whatever is asked.
+
+Whatever it plays comes as late as the EQ's output and on the band's placement. It plays at a listening level, 0 dB at
 first: `device.audition`'s optional `level` (−30 to +12 dB, kept until another is given) sets it,
 gliding, and a vertical drag on a listen button gives it (a tenth of a dB a point, up louder,
 shown at the top of the range heard). While a band is heard alone the other bands' dots and the
@@ -598,6 +616,11 @@ Measurements in canvas px, `[x, y, w, h]`:
 - **The globals' column** at x 486, 60 wide: Adapt. Q `[486, 4, 60, 18]`, Scale's caption
   `[486, 28, 60, 14]` over its value `[486, 42, 60, 20]`, Output's `[486, 66, 60, 14]` over
   `[486, 80, 60, 20]`.
+- **The range ring.** A Dynamic or Spectral band's Gain dial (the column's and the floating
+  panel's) carries a ring 3 points outside it, from the dial's position at the band's gain to its
+  position at the gain plus the Range, in the band's colour at half strength, and while the band
+  moves a thicker bar on the ring from the gain to the gain plus the change happening now (the
+  readouts'), so the dial shows how far the band may go and how far it has gone.
 - **The output meter** `[550, 2, 8, 164]`: the peak of the device's output over the newest tenth
   of the analyser's ring, from −48 dB to 0 dB, green, yellow above −9.6 dB, red above −1.9 dB.
 - **The expanded strip.** The header's expand button opens the expanded panel, which for the EQ is
@@ -648,6 +671,8 @@ double-click time and distance, whatever was clicked just before, and a third st
 |---|---|---|
 | Display | hover | a ring where a double-click would make a band and that band's curve, faint (dashed while bands are selected) |
 | Display | double-click | a new band in the first free slot, its shape by the place (*Making and deleting bands*) |
+| Display | Alt+double-click | the same band Dynamic, its dynamics shown (a cut or a notch stays Static) |
+| Display | Alt+Shift+double-click | the same band Spectral (a bell or a shelf; anything else stays Static) |
 | Display | click | clears the selection |
 | Display | drag | a box: the bands whose dots it holds become the selection (Ctrl or Shift: they join it) |
 | Display | drag in draw mode, or a drag begun with Alt | a stroke: bands that follow it (*Draw mode*) |

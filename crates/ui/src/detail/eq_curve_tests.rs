@@ -639,3 +639,20 @@ fn the_live_response_is_read_by_placement() {
     add_live(&mut curve, Some(&places), &[0, 1]);
     assert!(curve.iter().all(|v| (*v + 5.0).abs() < 1e-9), "the left curve hears the stereo and the left");
 }
+
+/// The Gain dial's ring turns as the dial's pointer does: from 135° left of the top at 0 to 135°
+/// right of it at 1, on its radius, and runs either way (#1746).
+#[test]
+fn a_dials_ring_turns_with_its_pointer() {
+    let center = Pos2::new(50.0, 50.0);
+    let ring = dial_arc(center, 10.0, 0.0, 1.0);
+    let (first, last) = (ring[0], ring[ring.len() - 1]);
+    let left = Pos2::new(50.0 - 10.0 * 0.5f32.sqrt(), 50.0 + 10.0 * 0.5f32.sqrt());
+    assert!(first.distance(left) < 1e-3, "{first:?}");
+    assert!(last.distance(Pos2::new(50.0 + 10.0 * 0.5f32.sqrt(), 50.0 + 10.0 * 0.5f32.sqrt())) < 1e-3, "{last:?}");
+    assert!(ring.iter().all(|p| (p.distance(center) - 10.0).abs() < 1e-3), "on the radius");
+    let top = dial_arc(center, 10.0, 0.5, 0.5);
+    assert!(top.iter().all(|p| p.distance(Pos2::new(50.0, 40.0)) < 1e-3), "the middle at the top");
+    let down = dial_arc(center, 10.0, 0.75, 0.25);
+    assert!(down[0].x > 50.0 && down[down.len() - 1].x < 50.0, "a cut runs back from the gain");
+}

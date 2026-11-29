@@ -246,6 +246,12 @@ pub struct SpectralDynamics {
     /// The last frame of input of each side, and of the key, as rings.
     input: [Vec<f32>; 2],
     key: [Vec<f32>; 2],
+    /// What one band removes, for listening to it alone (Delta, Linear Phase): the band, its
+    /// spectra, its overlap-added output read with the output, and the frame read last.
+    delta_band: Option<usize>,
+    delta_spectra: [Vec<Complex<f32>>; 2],
+    delta_output: [Vec<f32>; 2],
+    delta_now: [f64; 2],
     /// The overlap-added output of each side, read a frame later (Linear Phase).
     output: [Vec<f32>; 2],
     at: usize,
@@ -298,6 +304,10 @@ impl SpectralDynamics {
             scratch: vec![Complex::new(0.0, 0.0); scratch_len],
             window,
             window_sum,
+            delta_band: None,
+            delta_spectra: [spectrum(), spectrum()],
+            delta_output: [zeros(), zeros()],
+            delta_now: [0.0; 2],
             input: [zeros(), zeros()],
             key: [zeros(), zeros()],
             output: [zeros(), zeros()],
@@ -372,6 +382,24 @@ impl SpectralDynamics {
         }
     }
 
+    /// Listens to what band `band` removes (`None`: to nothing): in the Linear Phase way the block
+    /// overlap-adds that alone beside its output ([`Self::delta`]).
+    pub fn set_delta(&mut self, band: Option<usize>) {
+        if band != self.delta_band {
+            self.delta_band = band;
+            for ring in &mut self.delta_output {
+                ring.iter_mut().for_each(|x| *x = 0.0);
+            }
+            self.delta_now = [0.0; 2];
+        }
+    }
+
+    /// What the band [`Self::set_delta`] names removed from the frame [`Self::process`] gave out
+    /// last, in time with it (Linear Phase).
+    pub fn delta(&self) -> [f64; 2] {
+        self.delta_now
+    }
+
     /// The bells fitted to band `band`'s cut in the filter ways (a bell with no gain is none).
     pub fn bells(&self, band: usize) -> [Bell; BELLS] {
         self.bands.get(band).map_or([Bell::default(); BELLS], |b| b.bells)
@@ -392,9 +420,16 @@ impl SpectralDynamics {
 
     /// Back to silence: the rings, the overlap and every gain change cleared.
     pub fn reset(&mut self) {
-        for ring in self.input.iter_mut().chain(self.key.iter_mut()).chain(self.output.iter_mut()) {
+        for ring in self
+            .input
+            .iter_mut()
+            .chain(self.key.iter_mut())
+            .chain(self.output.iter_mut())
+            .chain(self.delta_output.iter_mut())
+        {
             ring.iter_mut().for_each(|x| *x = 0.0);
         }
+        self.delta_now = [0.0; 2];
         for band in &mut self.bands {
             band.gains.iter_mut().for_each(|g| *g = 0.0);
             band.average = 0.0;
@@ -423,6 +458,10 @@ impl SpectralDynamics {
         for side in 0..2 {
             if let Some(cell) = self.output[side].get_mut(at) {
                 out[side] = f64::from(*cell);
+                *cell = 0.0;
+            }
+            if let Some(cell) = self.delta_output[side].get_mut(at) {
+                self.delta_now[side] = f64::from(*cell);
                 *cell = 0.0;
             }
             if let Some(cell) = self.input[side].get_mut(at) {
@@ -480,10 +519,26 @@ impl SpectralDynamics {
             }
             return;
         }
+        let delta = self.delta_band.filter(|&band| self.bands.get(band).is_some_and(|b| b.settings.on));
+        if let Some(band) = delta {
+            self.removed(band);
+        }
         self.apply();
         // The inverse transform, windowed again and overlap-added (the square-root Hann windows'
         // product, at an eighth-frame hop, sums to 4; the transform is unnormalised).
         let scale = 0.25 / frame as f32;
+        if delta.is_some() {
+            for side in 0..2 {
+                self.inverse.process_with_scratch(&mut self.delta_spectra[side], &mut self.scratch);
+                for n in 0..frame {
+                    let w = self.window.get(n).copied().unwrap_or(0.0);
+                    let y = self.delta_spectra[side].get(n).map_or(0.0, |c| c.re) * w * scale;
+                    if let Some(cell) = self.delta_output[side].get_mut((start + n) % frame) {
+                        *cell += y;
+                    }
+                }
+            }
+        }
         for side in 0..2 {
             self.inverse.process_with_scratch(&mut self.spectra[side], &mut self.scratch);
             for n in 0..frame {
@@ -749,6 +804,42 @@ impl SpectralDynamics {
         // lets go.
         let cutting = if asked > f64::from(CUTTING_DB) { 1.0 } else { 0.0 };
         band.sustain = cutting + (band.sustain - cutting) * (-hop_seconds / AUTO_SUSTAIN_SECONDS).exp();
+    }
+
+    /// What band `band` removes from the spectra as they came in, on its placement, into the delta
+    /// spectra: each bin times one less the band's gain there.
+    fn removed(&mut self, band: usize) {
+        let frame = self.frame;
+        let Some(b) = self.bands.get(band) else { return };
+        let place = b.settings.place;
+        let [left, right] = &self.spectra;
+        let [delta_left, delta_right] = &mut self.delta_spectra;
+        for k in 0..frame {
+            let (l, r) = (left.get(k).copied().unwrap_or_default(), right.get(k).copied().unwrap_or_default());
+            // The upper half mirrors the lower: its gain is its mirror's.
+            let bin = if k > frame / 2 { frame - k } else { k };
+            let gain = b.gains.get(bin).copied().unwrap_or(0.0);
+            let gone = 1.0 - 10f32.powf(gain / 20.0);
+            let (dl, dr) = match place {
+                Place::Stereo => (l * gone, r * gone),
+                Place::Left => (l * gone, Complex::new(0.0, 0.0)),
+                Place::Right => (Complex::new(0.0, 0.0), r * gone),
+                Place::Mid => {
+                    let m = (l + r) * 0.5 * gone;
+                    (m, m)
+                }
+                Place::Side => {
+                    let s = (l - r) * 0.5 * gone;
+                    (s, -s)
+                }
+            };
+            if let Some(cell) = delta_left.get_mut(k) {
+                *cell = dl;
+            }
+            if let Some(cell) = delta_right.get_mut(k) {
+                *cell = dr;
+            }
+        }
     }
 
     /// Every band's gains on the spectra: the left/right bands first, then the mid/side ones.

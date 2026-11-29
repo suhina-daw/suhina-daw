@@ -100,6 +100,12 @@ pub const MODE_NAMES: [&str; 3] = ["Static", "Dynamic", "Spectral"];
 pub const TRIGGER_NAMES: [&str; 2] = ["Band", "Key"];
 /// What a Dynamic or Spectral band's detector hears: the band's own range, or a free one.
 pub const DETECTOR_NAMES: [&str; 2] = ["Band", "Free"];
+/// What a band heard alone plays: the range it works on, what its detector hears, or what it
+/// removes (Delta).
+pub const AUDITION_KIND_NAMES: [&str; 3] = ["Range", "Detector", "Delta"];
+const DETECTOR_KIND: usize = 1;
+const DELTA_KIND: usize = 2;
+
 /// How the Spectral bands' cuts are made, in `Way` order.
 pub const WAY_NAMES: [&str; 3] = ["Low Latency", "Look-ahead", "Linear Phase"];
 /// The Spectral transform's lengths, in frames, in `RESOLUTIONS` order.
@@ -183,7 +189,10 @@ pub mod param {
     /// (`RESOLUTION_NAMES`): both set the delay, so they take effect when the device is built.
     pub const SPECTRAL_WAY: usize = OUTPUT + 5;
     pub const SPECTRAL_RESOLUTION: usize = OUTPUT + 6;
-    pub(crate) const COUNT: usize = OUTPUT + 7;
+    /// What a band heard alone plays (`AUDITION_KIND_NAMES`). Passing state as Audition is: only
+    /// `device.audition` sets it.
+    pub const AUDITION_KIND: usize = OUTPUT + 7;
+    pub(crate) const COUNT: usize = OUTPUT + 8;
 }
 
 /// The parameters of every band, then the globals. A band's ids are `a<n><Field>`: bands 1 to 8
@@ -347,6 +356,7 @@ macro_rules! params {
             ParamInfo::continuous("auditionLevel", "Audition Level", AUDITION_LEVEL_DB, 0.0, Unit::Decibels, Scale::Linear),
             ParamInfo::choice("spectralWay", "Spectral Way", &WAY_NAMES, DEFAULT_WAY),
             ParamInfo::choice("spectralResolution", "Spectral Resolution", &RESOLUTION_NAMES, DEFAULT_RESOLUTION),
+            ParamInfo::choice("auditionKind", "Audition Kind", &AUDITION_KIND_NAMES, 0),
         ]
     };
 }
@@ -620,6 +630,40 @@ impl Place {
     }
 }
 
+/// A stereo delay line of a length set when the device is built: what goes in comes out that many
+/// frames later (at once with no length).
+#[derive(Default)]
+struct Delay {
+    cells: Vec<[f32; 2]>,
+    at: usize,
+}
+
+impl Delay {
+    /// A line of `length` frames, silent. Allocates.
+    fn new(length: usize) -> Self {
+        Self { cells: vec![[0.0; 2]; length], at: 0 }
+    }
+
+    /// `input` in, the frame `length` frames ago out. Never allocates.
+    fn step(&mut self, input: [f64; 2]) -> [f64; 2] {
+        let length = self.cells.len();
+        let Some(cell) = self.cells.get_mut(self.at) else { return input };
+        let out = cell.map(f64::from);
+        *cell = input.map(|v| v as f32);
+        self.at = (self.at + 1) % length.max(1);
+        out
+    }
+
+    fn clear(&mut self) {
+        self.cells.fill([0.0; 2]);
+        self.at = 0;
+    }
+
+    fn len(&self) -> usize {
+        self.cells.len()
+    }
+}
+
 /// What a band does with its level (docs/spec/eq.md › Dynamic and Spectral bands).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -739,17 +783,25 @@ pub struct Eq {
     /// The band heard alone while it is auditioned (from 0), the filter that picks out the
     /// range it works on, and how much of the output is that range (0 is the whole EQ).
     audition_band: Option<usize>,
-    audition_filters: [Svf; 2],
+    /// Two filters in a row for each side: the range or the detector a band heard alone plays.
+    audition_filters: [[Svf; 2]; 2],
     audition_mix: Smoother,
     /// The level a band heard alone plays at, as a gain, gliding.
     audition_level: Smoother,
     /// A band to listen to next: the output fades back to the whole EQ first, then over to it.
     audition_next: Option<usize>,
-    /// The input as late as the device's delay makes the output, a ring as long as that delay: the
-    /// band heard alone is read from it, so it stays in time with the other tracks, and in the
-    /// Look-ahead way the bands run on it; and where the ring is.
-    audition_delay: Vec<[f32; 2]>,
-    audition_at: usize,
+    /// The input as late as the device's delay makes the output: the band heard alone is read from
+    /// it, so it stays in time with the other tracks, and in the Look-ahead way the bands run on
+    /// it. The key as late, for a detector heard alone. What a band removes, as late as the Linear
+    /// Phase way makes the output (Delta).
+    audition_delay: Delay,
+    key_delay: Delay,
+    delta_delay: Delay,
+    /// The band heard alone's filter at its set gain, for what its moving gain removes (Delta), and
+    /// what it removed this frame, left and right.
+    delta_filters: [[Svf; MAX_SECTIONS]; 2],
+    delta_count: usize,
+    delta: [f64; 2],
     /// The Spectral bands' short-time transform while a band in use is Spectral, made when the
     /// device is built ([`Device::built`]) at its resolution and way, since they set the delay the
     /// chain compensates: in the Linear Phase way run after the filters, in the filter ways on the
@@ -794,12 +846,16 @@ impl Eq {
             output: Smoother::new(1.0, 1),
             scale: Smoother::new(1.0, 1),
             audition_band: None,
-            audition_filters: [Svf::default(); 2],
+            audition_filters: [[Svf::default(); 2]; 2],
             audition_mix: Smoother::new(0.0, 1),
             audition_level: Smoother::new(1.0, 1),
             audition_next: None,
-            audition_delay: Vec::new(),
-            audition_at: 0,
+            audition_delay: Delay::default(),
+            key_delay: Delay::default(),
+            delta_delay: Delay::default(),
+            delta_filters: [[Svf::default(); MAX_SECTIONS]; 2],
+            delta_count: 0,
+            delta: [0.0; 2],
             spectral: None,
             spectral_on: false,
             bells: [[[Svf::default(); BELLS]; 2]; BANDS],
@@ -840,7 +896,13 @@ impl Eq {
         }
         let delay = self.latency() as usize;
         if self.audition_delay.len() != delay {
-            self.audition_delay = vec![[0.0; 2]; delay];
+            self.audition_delay = Delay::new(delay);
+            self.key_delay = Delay::new(delay);
+        }
+        // What a band removes runs on the bands' time; only the Linear Phase way's output is later.
+        let delta_delay = if self.running_way() == Some(Way::LinearPhase) { delay } else { 0 };
+        if self.delta_delay.len() != delta_delay {
+            self.delta_delay = Delay::new(delta_delay);
         }
         self.rebuild();
     }
@@ -1074,55 +1136,96 @@ impl Eq {
             .filter(|&band| band < BANDS && self.band_value(band, param::IN_USE) >= 0.5)
     }
 
-    /// Tunes the audition filter to the range the auditioned band works on: a band pass at its
-    /// frequency and Q for a bell, a notch, a shelf or a tilt (without its boost or cut); for a
-    /// low cut what it removes (a low pass at its frequency), for a high cut a high pass.
+    /// What the band heard alone plays (`AUDITION_KIND_NAMES`): a Static band, which has no
+    /// detector and removes nothing, always plays its range.
+    fn audition_kind(&self) -> usize {
+        let asked = self.value(param::AUDITION_KIND).round().max(0.0) as usize;
+        let moving = self.audition_band.and_then(|band| self.bands.get(band)).is_some_and(|b| b.mode != Mode::Static);
+        if moving { asked.min(DELTA_KIND) } else { 0 }
+    }
+
+    /// Tunes the audition filters to what the auditioned band plays. Its range: a band pass at its
+    /// frequency and Q for a bell, a notch, a shelf or a tilt (without its boost or cut); for a low
+    /// cut what it removes (a low pass at its frequency), for a high cut a high pass. Its detector:
+    /// the filter a Dynamic band's detector hears through (a band pass at a bell's frequency and Q,
+    /// a low pass under a low shelf, a high pass over a high shelf, a broad band pass for a tilt),
+    /// or a free range's high pass and low pass. Delta needs none. The band's filter at its set
+    /// gain is tuned too, for Delta.
     fn tune_audition(&mut self) {
         let Some(band) = self.audition_band else { return };
+        let kind = self.audition_kind();
         let Some(b) = self.bands.get(band) else { return };
         let sr = self.sample_rate;
+        let top = sr * 0.45;
         let frequency = 2f64.powf(f64::from(b.octave.current())).min(sr * 0.49);
         let q = f64::from(b.log_q.current()).exp();
-        let coefficients = match b.kind {
-            Kind::LowCut(_) => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
-            Kind::HighCut(_) => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
-            Kind::Bell | Kind::Notch => SvfCoefficients::bandpass(sr, frequency, q),
-            _ => SvfCoefficients::bandpass(sr, frequency, DEFAULT_Q),
+        let stages = if kind == DETECTOR_KIND {
+            match b.free {
+                Some((low, high)) => (
+                    SvfCoefficients::highpass(sr, low.min(top), DEFAULT_Q),
+                    SvfCoefficients::lowpass(sr, high.min(top), DEFAULT_Q),
+                ),
+                None => (
+                    match b.kind {
+                        Kind::LowShelf => SvfCoefficients::lowpass(sr, frequency.min(top), DEFAULT_Q),
+                        Kind::HighShelf => SvfCoefficients::highpass(sr, frequency.min(top), DEFAULT_Q),
+                        Kind::Bell => SvfCoefficients::bandpass(sr, frequency.min(top), q),
+                        _ => SvfCoefficients::bandpass(sr, frequency.min(top), 0.3),
+                    },
+                    SvfCoefficients::IDENTITY,
+                ),
+            }
+        } else {
+            let range = match b.kind {
+                Kind::LowCut(_) => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
+                Kind::HighCut(_) => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
+                Kind::Bell | Kind::Notch => SvfCoefficients::bandpass(sr, frequency, q),
+                _ => SvfCoefficients::bandpass(sr, frequency, DEFAULT_Q),
+            };
+            (range, SvfCoefficients::IDENTITY)
         };
-        for filter in &mut self.audition_filters {
-            filter.set(coefficients);
+        for [first, second] in &mut self.audition_filters {
+            first.set(stages.0);
+            second.set(stages.1);
+        }
+        // Delta: the band's filter at its set gain, beside the one that moves.
+        let scale = f64::from(self.scale.current());
+        let adaptive = self.value(param::ADAPTIVE_Q) >= 0.5;
+        let gain = f64::from(b.gain.current()) * scale;
+        let (sections, count) = b.kind.sections(sr, frequency, gain, q, adaptive);
+        for side in &mut self.delta_filters {
+            for (filter, coefficients) in side.iter_mut().zip(sections) {
+                filter.set(coefficients);
+            }
+        }
+        self.delta_count = count;
+        // A Spectral band's Delta in the Linear Phase way comes from the transform.
+        let spectral_delta = (kind == DELTA_KIND && b.mode == Mode::Spectral).then_some(band);
+        if let Some(block) = self.spectral.as_mut() {
+            block.set_delta(spectral_delta);
         }
     }
 
-    /// The auditioned band's range picked out of the input `[l, r]`, on its placement: both sides
-    /// for Stereo, one side for Left or Right (the other silent), or the mid or the side alone.
+    /// What the auditioned band plays, out of the input `[l, r]` (or, for a keyed band's detector,
+    /// the key), on its placement: both sides for Stereo, one side for Left or Right (the other
+    /// silent), or the mid or the side alone.
     fn audition(&mut self, [l, r]: [f64; 2], place: Place) -> [f64; 2] {
-        let [left, right] = &mut self.audition_filters;
+        let [[left, left_two], [right, right_two]] = &mut self.audition_filters;
+        let mut left = |x: f64| left_two.process(left.process(x));
+        let mut right = |x: f64| right_two.process(right.process(x));
         match place {
-            Place::Stereo => [left.process(l), right.process(r)],
-            Place::Left => [left.process(l), 0.0],
-            Place::Right => [0.0, right.process(r)],
+            Place::Stereo => [left(l), right(r)],
+            Place::Left => [left(l), 0.0],
+            Place::Right => [0.0, right(r)],
             Place::Mid => {
-                let m = left.process((l + r) * 0.5);
+                let m = left((l + r) * 0.5);
                 [m, m]
             }
             Place::Side => {
-                let s = right.process((l - r) * 0.5);
+                let s = right((l - r) * 0.5);
                 [s, -s]
             }
         }
-    }
-
-    /// `input` as late as the device's delay, from the ring, which takes `input` in its place;
-    /// `input` itself with no delay. Never allocates.
-    fn delayed(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let at = self.audition_at;
-        let length = self.audition_delay.len();
-        let Some(cell) = self.audition_delay.get_mut(at) else { return input };
-        let out = cell.map(f64::from);
-        *cell = input.map(|v| v as f32);
-        self.audition_at = (at + 1) % length.max(1);
-        out
     }
 
     /// Clears the state of a band's filters.
@@ -1150,9 +1253,12 @@ impl Eq {
         self.bells = [[[Svf::default(); BELLS]; 2]; BANDS];
         self.bell_mask = [0; BANDS];
         self.bells_hop = 0;
-        self.audition_delay.fill([0.0; 2]);
-        self.audition_at = 0;
-        self.audition_filters = [Svf::default(); 2];
+        self.audition_delay.clear();
+        self.key_delay.clear();
+        self.delta_delay.clear();
+        self.delta_filters = [[Svf::default(); MAX_SECTIONS]; 2];
+        self.delta = [0.0; 2];
+        self.audition_filters = [[Svf::default(); 2]; 2];
         self.audition_mix = Smoother::new(if self.audition_band.is_some() { 1.0 } else { 0.0 }, fade);
         self.audition_level = Smoother::new(db_to_gain(self.value(param::AUDITION_LEVEL) as f32), ramp);
         for band in 0..BANDS {
@@ -1240,6 +1346,7 @@ impl Eq {
     /// its dynamics in the transform after the filters.
     fn run_bands(&mut self, sides: &mut [f64; 2], key: Option<[f64; 2]>, mid_side: bool) {
         let bells_on = matches!(self.running_way(), Some(Way::LowLatency | Way::LookAhead));
+        let delta_band = self.audition_band.filter(|_| self.audition_kind() == DELTA_KIND);
         for band in 0..BANDS {
             let Some(b) = self.bands.get_mut(band) else { continue };
             if !b.active || b.flat || b.place.mid_side() != mid_side {
@@ -1268,20 +1375,40 @@ impl Eq {
             let (Some(bells), Some(&mask)) = (self.bells.get_mut(band), self.bell_mask.get(band)) else { continue };
             let mask = if bells_on && b.mode == Mode::Spectral { mask } else { 0 };
             let amount = f64::from(b.amount.current());
+            let removes = delta_band == Some(band);
+            let mut removed = [0.0f64; 2];
             for (((side, x), chain), bells) in
                 sides.iter_mut().enumerate().zip(filters.iter_mut()).zip(bells.iter_mut())
             {
                 if !b.place.runs_on(side) {
                     continue;
                 }
-                let y = chain.iter_mut().take(b.count).fold(*x, |v, f| f.process(v));
+                let own = chain.iter_mut().take(b.count).fold(*x, |v, f| f.process(v));
                 // A Spectral band's cuts, in the filter ways: its bells after its own filter.
                 let y = bells
                     .iter_mut()
                     .enumerate()
                     .filter(|(slot, _)| mask & (1 << slot) != 0)
-                    .fold(y, |v, (_, f)| f.process(v));
+                    .fold(own, |v, (_, f)| f.process(v));
+                // What the band heard alone removes: a Dynamic band's filter at its set gain less
+                // the one that moves, a Spectral band's own filter less it with its bells.
+                if removes {
+                    let set = match b.mode {
+                        Mode::Dynamic => self
+                            .delta_filters
+                            .get_mut(side)
+                            .map_or(own, |delta| delta.iter_mut().take(self.delta_count).fold(*x, |v, f| f.process(v))),
+                        _ => own,
+                    };
+                    if let Some(cell) = removed.get_mut(side) {
+                        *cell = amount * (set - y);
+                    }
+                }
                 *x += amount * (y - *x);
+            }
+            if removes {
+                // Left and right, from the mid and side for a band on them.
+                self.delta = if mid_side { [removed[0] + removed[1], removed[0] - removed[1]] } else { removed };
             }
         }
     }
@@ -1401,7 +1528,8 @@ impl Device for Eq {
                     }
                     Some(band) if self.audition_band.is_none() || self.audition_mix.current() == 0.0 => {
                         self.audition_next = None;
-                        self.audition_filters = [Svf::default(); 2];
+                        self.audition_filters = [[Svf::default(); 2]; 2];
+                        self.delta_filters = [[Svf::default(); MAX_SECTIONS]; 2];
                         self.audition_band = Some(band);
                         self.tune_audition();
                         self.audition_mix.set_target(1.0);
@@ -1415,6 +1543,12 @@ impl Device for Eq {
                         self.audition_mix.set_target(0.0);
                     }
                 }
+            }
+            param::AUDITION_KIND => {
+                // Another kind of listening for the band heard: its filters start from silence.
+                self.audition_filters = [[Svf::default(); 2]; 2];
+                self.delta_filters = [[Svf::default(); MAX_SECTIONS]; 2];
+                self.tune_audition();
             }
             _ => {
                 let (band, field) = (index / param::PER_BAND, index % param::PER_BAND);
@@ -1514,7 +1648,9 @@ impl Eq {
             // comes, so the cuts are in place when what they answer arrives.
             let way = self.running_way();
             let now = frame.map(f64::from);
-            let input = self.delayed(now);
+            let input = self.audition_delay.step(now);
+            let key_late = key_frame.map(|key| self.key_delay.step(key));
+            self.delta = [0.0; 2];
             if matches!(way, Some(Way::LowLatency | Way::LookAhead)) {
                 if let Some(block) = self.spectral.as_mut() {
                     block.process(now, key_frame);
@@ -1540,22 +1676,45 @@ impl Eq {
                 sides = block.process(sides, key_frame);
             }
             let mut out = [sides[0] * level, sides[1] * level];
+            // What a band removes, in time with the output: the transform's for a Spectral band in
+            // the Linear Phase way, the bands' own (late as the Linear Phase output) otherwise.
+            let auditioned = self.audition_band.and_then(|band| self.bands.get(band)).copied();
+            let removed = self.delta_delay.step(self.delta);
+            let removed = match (way, auditioned.map(|b| b.mode)) {
+                (Some(Way::LinearPhase), Some(Mode::Spectral)) => {
+                    self.spectral.as_ref().map_or([0.0; 2], |b| b.delta())
+                }
+                _ => removed,
+            };
             if mix > 0.0
-                && let Some(place) = self.audition_band.and_then(|band| self.bands.get(band)).map(|b| b.place)
+                && let Some(b) = auditioned
             {
-                let heard = self.audition(input, place);
+                let kind = self.audition_kind();
+                let heard = match kind {
+                    DELTA_KIND => removed,
+                    DETECTOR_KIND if b.keyed && key_late.is_some() => {
+                        self.audition(key_late.unwrap_or_default(), b.place)
+                    }
+                    _ => self.audition(input, b.place),
+                };
                 for (o, h) in out.iter_mut().zip(heard) {
                     *o += mix * (h * heard_level - *o);
                 }
             } else if self.audition_mix.is_settled() && mix == 0.0 {
                 match self.audition_next.take() {
                     Some(band) => {
-                        self.audition_filters = [Svf::default(); 2];
+                        self.audition_filters = [[Svf::default(); 2]; 2];
+                        self.delta_filters = [[Svf::default(); MAX_SECTIONS]; 2];
                         self.audition_band = Some(band);
                         self.tune_audition();
                         self.audition_mix.set_target(1.0);
                     }
-                    None => self.audition_band = None,
+                    None => {
+                        self.audition_band = None;
+                        if let Some(block) = self.spectral.as_mut() {
+                            block.set_delta(None);
+                        }
+                    }
                 }
             }
             frame[0] = out[0] as f32;

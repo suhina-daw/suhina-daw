@@ -352,3 +352,28 @@ fn a_band_off_has_no_bells() {
     block.set(0, Settings { on: false, ..mix_band(-60.0) });
     assert!(block.bells(0).iter().all(|b| b.gain_db == 0.0));
 }
+
+/// Listening to what a band removes: the output plus what the band removed is the input again,
+/// in time with the output, so the delta of a cut resonance is the resonance's lost part (#1746).
+#[test]
+fn a_bands_delta_is_what_it_removed() {
+    let mut block = SpectralDynamics::new(RATE);
+    block.set(0, Settings { range: -12.0, ..mix_band(-60.0) });
+    block.set_delta(Some(0));
+    let frames = 96_000;
+    let (mut out, mut delta) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+    for n in 0..frames {
+        let x = mix(n);
+        out.push(block.process([x, x], None)[0]);
+        delta.push(block.delta()[0]);
+    }
+    let whole: Vec<f64> = out.iter().zip(&delta).map(|(o, d)| o + d).collect();
+    let input: Vec<f64> = (0..frames).map(|n| if n >= FRAME { mix(n - FRAME) } else { 0.0 }).collect();
+    let worst = (frames / 2..frames).map(|n| (whole[n] - input[n]).abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-3, "output and delta make the input again: {worst}");
+    let lost = level(&delta, 2_210.0) / 0.06;
+    assert!(lost > 0.5, "most of the resonance is in the delta: {lost}");
+    block.set_delta(None);
+    run(&mut block, 4_096, mix);
+    assert_eq!(block.delta(), [0.0, 0.0], "no band, no delta");
+}

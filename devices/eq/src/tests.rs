@@ -796,3 +796,71 @@ fn the_look_ahead_way_delays_the_sound_by_half_a_frame() {
         assert!(late > 1e-3, "audition {audition}: the impulse after it, {late}");
     }
 }
+
+/// Heard alone with Audition Kind on Detector, a Dynamic band plays what its detector hears: a
+/// free range's tone passes, the band's own frequency outside it does not (#1746).
+#[test]
+fn a_bands_detector_is_heard_alone() {
+    let mut settings = moving(3, 1.0, 1.0);
+    settings.extend([
+        a(3, param::DETECTOR, 1.0),
+        a(3, param::DETECT_LOW, 4_000.0),
+        a(3, param::DETECT_HIGH, 9_000.0),
+        (param::AUDITION, 3.0),
+        (param::AUDITION_KIND, 1.0),
+    ]);
+    // A 2nd-order high pass at 4 kHz and low pass at 9 kHz each take 0.8 dB at 6 kHz.
+    let passed = gain_at(&mut eq(&settings), 6_000.0, 0.1);
+    assert!((passed + 1.6).abs() < 0.5, "the free range's tone passes: {passed}");
+    assert!(gain_at(&mut eq(&settings), 1_000.0, 0.1) < -20.0, "the band's own frequency is not its detector");
+    // A keyed band's detector hears the key.
+    let mut keyed = moving(3, 1.0, 1.0);
+    keyed.extend([a(3, param::TRIGGER, 1.0), (param::AUDITION, 3.0), (param::AUDITION_KIND, 1.0)]);
+    let mut quiet = sine(1_000.0, 0.0, 0.0, 44_100);
+    eq(&keyed).process_keyed(&ProcessContext::default(), &sine(1_000.0, 0.3, 0.3, 44_100), &mut quiet);
+    let heard = level(&quiet, 1_000.0, 0);
+    assert!((heard - 0.3).abs() < 0.03, "the key through the band's detector: {heard}");
+}
+
+/// Heard alone with Audition Kind on Delta, a Dynamic band plays what its moving gain takes away:
+/// with the tone cut by g, what is left over is (1 − g) of it (#1746).
+#[test]
+fn a_dynamic_bands_delta_is_what_its_moving_gain_takes() {
+    let settings = moving(3, 1.0, 1.0);
+    let cut = gain_at(&mut eq(&settings), 1_000.0, 0.1);
+    assert!(cut < -6.0, "the band cuts the tone: {cut}");
+    let mut delta = settings.clone();
+    delta.extend([(param::AUDITION, 3.0), (param::AUDITION_KIND, 2.0)]);
+    let mut s = sine(1_000.0, 0.1, 0.1, 44_100);
+    eq(&delta).process(&ProcessContext::default(), &mut s);
+    let removed = level(&s, 1_000.0, 0) / 0.1;
+    let expected = 1.0 - 10f64.powf(cut / 20.0);
+    assert!((removed - expected).abs() < 0.05, "removed {removed} of the tone, the cut takes {expected}");
+    // A Static band removes nothing: it plays its range.
+    let mut range = single(3, 2.0, 12.0);
+    range.extend([(param::AUDITION, 3.0), (param::AUDITION_KIND, 2.0)]);
+    assert!(gain_at(&mut eq(&range), 1_000.0, 0.1).abs() < 0.3, "a Static band's range");
+}
+
+/// A Spectral band's Delta, in the Linear Phase way, is what the transform took from the
+/// resonance, in time with the output (#1746).
+#[test]
+fn a_spectral_bands_delta_holds_the_resonance() {
+    let mut settings = spectral();
+    settings.extend([(param::AUDITION, 3.0), (param::AUDITION_KIND, 2.0)]);
+    let mut e = eq(&settings);
+    let frames = 96_000;
+    let mut signal: Vec<f32> = (0..frames)
+        .flat_map(|n| {
+            let t = n as f64 / SR;
+            let bed: f64 = (1..40).map(|i| 0.004 * (std::f64::consts::TAU * (200.0 * i as f64 + 37.0) * t).sin()).sum();
+            let v = (bed + 0.2 * (std::f64::consts::TAU * 2_200.0 * t).sin()) as f32;
+            [v, v]
+        })
+        .collect();
+    e.process(&ProcessContext::default(), &mut signal);
+    let resonance = level(&signal, 2_200.0, 0) / 0.2;
+    let neighbour = level(&signal, 1_637.0, 0) / 0.004;
+    assert!(resonance > 0.4, "most of the resonance is what the band takes: {resonance}");
+    assert!(neighbour < 0.2, "little of the quiet neighbour: {neighbour}");
+}

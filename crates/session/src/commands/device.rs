@@ -399,7 +399,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.audition",
-        label: "Listen to one band of an EQ alone (inside a device group too), the range it works on without its boost or cut, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
+        label: "Listen to one band of an EQ alone (inside a device group too): the range it works on without its boost or cut, what its detector hears, or what it removes, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
         params: &[
             DEVICE_TRACK,
             DEVICE,
@@ -408,6 +408,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 "level",
                 ParamType::Number,
                 "the level the band plays at, in dB, -30 to +12 (kept until another is given)",
+            ),
+            optional(
+                "listen",
+                ParamType::Text,
+                "what the band plays: range (its range, at first), detector (what its detector hears) or delta (what it removes); a Static band plays its range (kept until another is given)",
             ),
         ],
         kind: CommandKind::TRANSPORT,

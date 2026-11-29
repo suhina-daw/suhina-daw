@@ -1292,6 +1292,68 @@ fn the_settings_page_sets_the_spectral_way_and_resolution() {
     assert_eq!(parameter(&harness, "spectralResolution"), 1.0, "undo takes the resolution back");
 }
 
+/// A double-click on the display with `modifiers` held, as a hand presses them.
+fn double_click_with(harness: &mut Harness<'static, App>, at: egui::Pos2, modifiers: Modifiers) {
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.hover_at(at);
+    harness.run();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            harness.run();
+        }
+    }
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+/// A double-click with Alt makes a Dynamic band and with Alt and Shift a Spectral one, its
+/// dynamics shown; a cut made so stays Static (#1746).
+#[test]
+fn a_band_made_with_alt_is_dynamic_and_with_alt_shift_spectral() {
+    let mut harness = window();
+    let display = harness.get_by_label("EQ response display").rect();
+    let at = |x: f32, y: f32| display.min + vec2(display.width() * x, display.height() * y);
+    double_click_with(&mut harness, at(0.5, 0.3), Modifiers::ALT);
+    assert!(parameter(&harness, "a9InUse") >= 0.5, "band 9 is made");
+    assert_eq!(parameter(&harness, "a9Mode"), 1.0, "Dynamic with Alt");
+    assert!(harness.query_by_label("Band 9 Range").is_some(), "its dynamics show");
+    double_click_with(&mut harness, at(0.65, 0.3), Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(parameter(&harness, "a10Mode"), 2.0, "Spectral with Alt and Shift");
+    double_click_with(&mut harness, at(0.02, 0.5), Modifiers::ALT);
+    assert_eq!(parameter(&harness, "a11Type"), 0.0, "a low cut at the far left");
+    assert_eq!(parameter(&harness, "a11Mode"), 0.0, "which stays Static");
+}
+
+/// The mode's menu picks what a band heard alone plays; the listen switch then carries its mark
+/// (#1746).
+#[test]
+fn the_mode_menu_picks_what_a_band_heard_alone_plays() {
+    let mut harness = window();
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label("Band 3 mode").click();
+    harness.run();
+    harness.get_by_label("Dynamic").click();
+    harness.run();
+    assert!(!painted_text(&harness, "Δ"), "no mark while it plays the range");
+    harness.get_by_label("Band 3 mode").click();
+    harness.run();
+    harness.get_by_label("What it removes (Delta)").click();
+    harness.run();
+    assert!(painted_text(&harness, "Δ"), "the listen switch's mark");
+    harness.get_by_label("Band 3 mode").click();
+    harness.run();
+    harness.get_by_label("What its detector hears").click();
+    harness.run();
+    assert!(painted_text(&harness, "D") && !painted_text(&harness, "Δ"));
+}
+
 /// The frame's meter monitor, as the EQ panels read it.
 fn monitor(harness: &Harness<'static, App>) -> std::sync::Arc<suhina_engine::MeterMonitor> {
     harness

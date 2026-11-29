@@ -60,6 +60,10 @@ fn floating_dynamics(band: &Band) -> f32 {
 }
 /// The lane under the strip's curve the floating panel sits in.
 const FLOATING_LANE: f32 = 100.0;
+/// What a band heard alone plays, as `device.audition`'s `listen` names it.
+const LISTEN_KINDS: [&str; 3] = ["range", "detector", "delta"];
+/// The mark a listen button carries while it plays more than the band's range.
+const LISTEN_MARKS: [&str; 3] = ["", "D", "Δ"];
 /// How far a vertical drag on a listen button moves the listening level, in dB a point.
 const LISTEN_DB_PER_POINT: f64 = 0.1;
 /// How much of their strength the other bands' dots and the curves keep while a band is heard alone.
@@ -229,6 +233,10 @@ struct PanelState {
     /// and the one the engine was last told.
     listen_level: f64,
     sent_level: f64,
+    /// What a band heard alone plays (`LISTEN_KINDS`): its range, its detector or what it removes;
+    /// and the one the engine was last told.
+    listen_kind: usize,
+    sent_kind: usize,
     /// The band list's first row.
     list_scroll: usize,
     /// Whether the column shows the selected band's dynamics instead of its Frequency, Gain and Q,
@@ -265,6 +273,8 @@ impl Default for PanelState {
             listening: None,
             listen_level: 0.0,
             sent_level: 0.0,
+            listen_kind: 0,
+            sent_kind: 0,
             list_scroll: 0,
             dynamics: false,
             dynamics_page: 0,
@@ -684,14 +694,20 @@ pub(crate) fn show(
     } else if wanted.is_some() && wanted != panel.state.listening
         || wanted.is_none() && released && panel.state.listening.is_some()
         || wanted.is_some() && panel.state.listen_level != panel.state.sent_level
+        || wanted.is_some() && panel.state.listen_kind != panel.state.sent_kind
     {
         let band = wanted.map_or(0, |slot| slot + 1);
+        let listen = LISTEN_KINDS.get(panel.state.listen_kind).copied().unwrap_or("range");
         panel.actions.push(Action::new(
             "device.audition",
-            json!({ "track": track.0, "device": panel.address.target, "band": band, "level": panel.state.listen_level }),
+            json!({
+                "track": track.0, "device": panel.address.target, "band": band,
+                "level": panel.state.listen_level, "listen": listen
+            }),
         ));
         panel.state.listening = wanted;
         panel.state.sent_level = panel.state.listen_level;
+        panel.state.sent_kind = panel.state.listen_kind;
     }
     // A band heard alone is let go by the window if this panel is not drawn in a frame (the track
     // changed by a key while the band was held): [`finish_listening`].
@@ -2189,6 +2205,18 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     };
     let at = normalized(parameter.value);
     crate::kit::widgets::dial(&painter, center, size, at as f32, Some(&response));
+    // A Dynamic or Spectral band's Gain dial carries its range as a ring outside it, from its gain
+    // to its gain plus the range, and the change happening now as a bar on the ring.
+    if field == 1 && band.mode > 0 {
+        let span = |value: f64| normalized(value.clamp(parameter.min, parameter.max)) as f32;
+        let (radius, tint) = (size / 2.0 + 3.0, band_color(slot));
+        let ring = dial_arc(center, radius, span(parameter.value), span(parameter.value + band.range));
+        painter.add(egui::Shape::line(ring, Stroke::new(1.5, tint.gamma_multiply(0.5))));
+        if let Some(change) = panel.live.and_then(|live| live.get(slot).copied()).filter(|c| c.abs() > 0.05) {
+            let bar = dial_arc(center, radius, span(parameter.value), span(parameter.value + f64::from(change)));
+            painter.add(egui::Shape::line(bar, Stroke::new(3.0, tint)));
+        }
+    }
     let held = response.is_pointer_button_down_on();
     // In listen mode, a band whose dial is held is heard alone.
     if held && panel.state.audition {
@@ -2242,6 +2270,19 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     if !held {
         ui.ctx().data_mut(|d| d.remove::<f64>(state_id));
     }
+}
+
+/// Points along a dial's ring of `radius` around `center`, from dial position `from` to `to` (0 to
+/// 1, as the dial's pointer turns: from 135° left of the top to 135° right of it).
+fn dial_arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
+    let steps = ((to - from).abs() * 48.0).ceil().max(1.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let position = from + (to - from) * i as f32 / steps as f32;
+            let angle = (-135.0 + 270.0 * position.clamp(0.0, 1.0)).to_radians();
+            center + Vec2::new(angle.sin(), -angle.cos()) * radius
+        })
+        .collect()
 }
 
 /// How far `response`'s drag has gone, in points, with Shift's precision (`fine`) applied only to
@@ -2483,6 +2524,8 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
     let mut picked = None;
     let mut keyed = None;
     let mut switched: Option<(&'static str, bool)> = None;
+    let mut listen_kind = None;
+    let listen_now = panel.state.listen_kind;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(200.0);
         for (mode, name) in MODE_NAMES.iter().enumerate() {
@@ -2517,9 +2560,26 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
                 switched = Some((field, !on));
             }
         }
+        // What a band heard alone plays: panel state, for every band of the panel.
+        crate::kit::menu::separator(ui);
+        crate::kit::menu::heading(ui, "Listen to");
+        let kinds = ["The band's range", "What its detector hears", "What it removes (Delta)"];
+        for (kind, name) in kinds.iter().enumerate() {
+            if crate::kit::menu::Entry::new(name)
+                .chosen(listen_now == kind)
+                .enabled(can || kind == 0)
+                .show(ui)
+                .clicked()
+            {
+                listen_kind = Some(kind);
+            }
+        }
     });
     if let Some((field, on)) = switched {
         panel.edit(&[(slot, field, if on { 1.0 } else { 0.0 })], "eq-curve-dynamics");
+    }
+    if let Some(kind) = listen_kind {
+        panel.state.listen_kind = kind;
     }
     if let Some(mode) = picked {
         if mode != band.mode {
@@ -2586,10 +2646,23 @@ fn listen_button(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, id: egui:
     let on = panel.state.audition;
     let lit = on.then_some(colors.accent);
     let label = "Listen: while it is on, grabbing a band plays that band alone";
-    if small_button(ui, rect, id, label, lit, |p, r, c| icon(p, r, Icon::Phones, c)).clicked()
+    let kind = panel.state.listen_kind;
+    if small_button(ui, rect, id, label, lit, |p, r, c| {
+        icon(p, r, Icon::Phones, c);
+        listen_mark(p, r, kind, c);
+    })
+    .clicked()
         && once(ui, panel.address.ids.with("once-listen"))
     {
         panel.state.audition = !on;
+    }
+}
+
+/// A listen button's mark at its bottom right while a band heard alone plays its detector ("D")
+/// or what it removes ("Δ").
+fn listen_mark(painter: &egui::Painter, rect: Rect, kind: usize, ink: Color32) {
+    if let Some(mark) = LISTEN_MARKS.get(kind).filter(|m| !m.is_empty()) {
+        painter.text(rect.right_bottom() + Vec2::new(-1.5, 0.5), Align2::RIGHT_BOTTOM, *mark, theme::ui_font(7.5), ink);
     }
 }
 
@@ -3089,7 +3162,14 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
     if double_click(ui, &background)
         && let Some(pointer) = background.interact_pointer_pos()
     {
-        add_band(panel, pointer, display, plot);
+        // With Alt the new band is Dynamic, with Alt and Shift Spectral, where its shape can be.
+        let modifiers = ui.input(|i| i.modifiers);
+        let mode = match (modifiers.alt, modifiers.shift) {
+            (true, true) => 2,
+            (true, false) => 1,
+            _ => 0,
+        };
+        add_band(panel, pointer, display, plot, mode);
     } else if background.clicked() {
         panel.deselect();
     }
@@ -3219,7 +3299,10 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         ids.with("eq-audition"),
         "Audition: while it is on, holding a band's dot plays that band alone",
         audition_on.then_some(colors.accent),
-        |p, r, c| icon(p, r, Icon::Phones, c),
+        |p, r, c| {
+            icon(p, r, Icon::Phones, c);
+            listen_mark(p, r, panel.state.listen_kind, c);
+        },
     )
     .clicked()
         && once(ui, panel.address.ids.with("once-audition"))
@@ -4213,7 +4296,7 @@ fn dot_position(band: &Band, scale: f64, display: Rect, plot: Rect, range: f64) 
 
 /// A new band at the pointer, in the first free slot: at the far left a low cut, at the far right
 /// a high cut, elsewhere a bell at the pointer's gain.
-fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
+fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect, mode: usize) {
     let Some(slot) = panel.bands.iter().position(|band| !band.in_use) else { return };
     let (kind, frequency, gain) =
         new_band_at(pointer, display, plot, panel.state.db_range, gain_divisor(panel.parameters));
@@ -4233,8 +4316,17 @@ fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
         (slot, "Slope", slope as f64),
     ];
     edits.extend(dynamics_defaults(panel, slot));
+    // A band asked Dynamic or Spectral is so where its shape can be (a cut stays Static).
+    let mode = effective_mode(mode as f64, kind as usize);
+    if mode > 0 {
+        edits.push((slot, "Mode", mode as f64));
+    }
     panel.edit(&edits, "eq-curve-add");
     panel.select(slot);
+    if mode > 0 {
+        panel.state.dynamics = true;
+        panel.state.dynamics_page = 0;
+    }
 }
 
 /// The band a double-click at `pointer` makes, by where it is: in the first 6 % of the display a
@@ -4776,7 +4868,10 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
         ids.with("listen"),
         &format!("Hold to hear band {number} alone; drag to move it while it plays"),
         (panel.listen == Some(slot)).then_some(colors.accent),
-        |p, r, c| icon(p, r, Icon::Phones, c),
+        |p, r, c| {
+            icon(p, r, Icon::Phones, c);
+            listen_mark(p, r, panel.state.listen_kind, c);
+        },
     )
     .interact(Sense::drag());
     if listen.is_pointer_button_down_on() || listen.dragged() {

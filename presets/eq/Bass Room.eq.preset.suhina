@@ -545,6 +545,7 @@
     "audition": 0.0,
     "auditionLevel": 0.0,
     "spectralWay": 2.0,
-    "spectralResolution": 1.0
+    "spectralResolution": 1.0,
+    "auditionKind": 0.0
   }
 }
