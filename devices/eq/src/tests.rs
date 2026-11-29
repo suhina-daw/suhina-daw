@@ -804,8 +804,8 @@ fn a_soft_spectral_band_cuts_by_how_far_a_frequency_stands_out() {
     assert!(neighbour > -2.0, "and leaves the quiet neighbour: {neighbour}");
 }
 
-/// The spectral way and resolution set the delay: Linear Phase the frame, Look-ahead half of it,
-/// Low Latency none (#1746).
+/// The spectral way and resolution set the delay: Linear Phase the frame, Look-ahead its analysis
+/// window's half-sum point (about a third of it), Low Latency none (#1746).
 #[test]
 fn the_spectral_way_and_resolution_set_the_delay() {
     let with = |way: usize, resolution: usize| {
@@ -815,8 +815,8 @@ fn the_spectral_way_and_resolution_set_the_delay() {
     };
     assert_eq!(with(2, 1), 2048, "Linear Phase at 2048");
     assert_eq!(with(2, 2), 4096, "Linear Phase at 4096");
-    assert_eq!(with(1, 1), 1024, "Look-ahead: half the frame");
-    assert_eq!(with(1, 3), 4096);
+    assert_eq!(with(1, 1), 655, "Look-ahead: the window's half-sum point");
+    assert_eq!(with(1, 3), 2623);
     assert_eq!(with(0, 3), 0, "Low Latency: none");
     // Without a Spectral band the way adds nothing.
     let mut none = moving(3, 1.0, 1.0);
@@ -837,14 +837,15 @@ fn the_filter_ways_cut_a_resonance_too() {
     }
 }
 
-/// In the Look-ahead way the output is half a frame late, and so is a band heard alone (#1746).
+/// In the Look-ahead way the output is late by the analysis window's half-sum point, 655 frames at
+/// 2048, and so is a band heard alone (#1746).
 #[test]
-fn the_look_ahead_way_delays_the_sound_by_half_a_frame() {
+fn the_look_ahead_way_delays_the_sound_by_the_windows_half_sum() {
     for audition in [0.0, 3.0] {
         let mut settings = spectral();
         settings.extend([(param::SPECTRAL_WAY, 1.0), (param::AUDITION, audition)]);
         let mut e = eq(&settings);
-        let half = 1024;
+        let half = 655;
         let mut block = vec![0.0f32; 2 * (half + 400)];
         block[0] = 1.0;
         block[1] = 1.0;

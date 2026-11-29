@@ -280,12 +280,13 @@ fn the_tilt_makes_the_highs_move_more() {
 }
 
 /// The resolution sets the frame and, with the way, the delay: Linear Phase delays by the frame,
-/// Look-ahead by half of it, Low Latency not at all; a length between two resolutions takes the
-/// next (#1746).
+/// Look-ahead by its window's half-sum point (about a third of the frame), Low Latency not at
+/// all; a length between two resolutions takes the next (#1746).
 #[test]
 fn the_resolution_and_the_way_set_the_delay() {
     assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LinearPhase).latency(), 4096);
-    assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LookAhead).latency(), 2048);
+    assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LookAhead).latency(), 1311);
+    assert_eq!(SpectralDynamics::with(RATE, 2048, Way::LookAhead).latency(), 655);
     assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LowLatency).latency(), 0);
     assert_eq!(SpectralDynamics::with(RATE, 1000, Way::LinearPhase).frame(), 1024);
     assert_eq!(SpectralDynamics::with(RATE, 100_000, Way::LinearPhase).frame(), 8192);
@@ -295,6 +296,71 @@ fn the_resolution_and_the_way_set_the_delay() {
     let output: Vec<f64> = input.iter().map(|&x| block.process([x, x], None)[0]).collect();
     let worst = (8192..input.len()).map(|n| (output[n] - input[n - 4096]).abs()).fold(0.0, f64::max);
     assert!(worst < 1e-4, "{worst}");
+}
+
+/// The filter ways' window leans to the newest frames: its half-sum point is about a third of the
+/// frame back, where the square-root Hann's is half of it; Linear Phase keeps the square-root Hann
+/// it transforms back with.
+#[test]
+fn the_filter_ways_window_leans_to_the_newest_frames() {
+    for frame in RESOLUTIONS {
+        let leaning = half_sum(&analysis_window(frame, Way::LowLatency));
+        let hann = half_sum(&analysis_window(frame, Way::LinearPhase));
+        assert!(hann.abs_diff(frame / 2) <= 1, "{frame}: the square-root Hann's is half the frame: {hann}");
+        assert!(leaning * 3 < frame + frame / 8, "{frame}: about a third: {leaning}");
+        assert_eq!(analysis_window(frame, Way::LookAhead), analysis_window(frame, Way::LowLatency));
+    }
+    let window = analysis_window(FRAME, Way::LowLatency);
+    let peak = window.iter().enumerate().fold((0, 0.0f32), |m, (i, &w)| if w > m.1 { (i, w) } else { m });
+    assert_eq!(peak.0, FRAME - FRAME / 8, "the peak a hop before the newest frame");
+    assert!(window[0] < 1e-6 && window[FRAME - 1] < 1e-3, "both ends near nothing");
+}
+
+/// A band reads a sine's level the same through either window: its summed powers are turned
+/// into a level by the window's own energy, not the square-root Hann's.
+#[test]
+fn every_way_reads_a_bands_level_alike() {
+    let average = |way: Way| {
+        let mut block = SpectralDynamics::with(RATE, FRAME, way);
+        block.set(0, Settings { on: true, frequency: 1_000.0, q: 0.71, tilt: false, ..Settings::default() });
+        // The average follows over a second: six of them leave it within a hundredth of a dB.
+        run(&mut block, 6 * 48_000, |n| tone(1_000.0, 0.25, n));
+        10.0 * block.bands[0].average.log10()
+    };
+    let (linear, low) = (average(Way::LinearPhase), average(Way::LowLatency));
+    // A sine of amplitude 0.25 has a mean square of 0.03125, −15.05 dB.
+    assert!((linear + 15.05).abs() < 0.3, "Linear Phase: {linear} dB");
+    assert!((low - linear).abs() < 0.3, "Low Latency {low} dB, Linear Phase {linear} dB");
+}
+
+/// How many frames after a resonance starts over a steady bed band 0's cut at it reaches `depth`
+/// dB, in `way`.
+fn onset_lag(way: Way, depth: f32) -> usize {
+    let mut block = SpectralDynamics::with(RATE, FRAME, way);
+    block.set(0, Settings { range: -12.0, ..mix_band(-60.0) });
+    let bed = |n: usize| (0..81).map(|i| tone(1_000.0 + 37.0 * i as f64 + 3.0, 0.01, n)).sum::<f64>();
+    let onset = 48_000;
+    run(&mut block, onset, bed);
+    let bin = (2_210.0 * FRAME as f64 / RATE).round() as usize;
+    (0..FRAME * 4)
+        .find(|&n| {
+            let x = bed(onset + n) + tone(2_210.0, 0.06, n);
+            block.process([x, x], None);
+            block.bands[0].gains[bin - 1..=bin + 1].iter().any(|g| *g <= -depth)
+        })
+        .unwrap_or(FRAME * 4)
+}
+
+/// A resonance that starts is cut sooner in the filter ways than the Linear Phase analysis finds
+/// it: their window leans to the newest frames and their bins' levels rise at once, so the cut is
+/// 3 dB deep within about 20 ms at 2048 frames, a third sooner than through the square-root Hann
+/// and a level that rises over its average.
+#[test]
+fn the_filter_ways_cut_a_resonance_that_starts_sooner() {
+    let (low, linear) = (onset_lag(Way::LowLatency, 3.0), onset_lag(Way::LinearPhase, 3.0));
+    assert!(low <= 960, "Low Latency: 3 dB down {low} frames after the onset");
+    assert!(low + 256 <= linear, "Low Latency {low} frames, the Linear Phase analysis {linear}");
+    assert_eq!(onset_lag(Way::LookAhead, 3.0), low, "Look-ahead analyses as Low Latency does");
 }
 
 /// In the filter ways the block hands the sound back as it came and fits bells to each band's cut:
@@ -381,10 +447,17 @@ fn a_bands_delta_is_what_it_removed() {
 /// A chord of detuned saws: two notes of seven voices each, their partials beating against each
 /// other as a pad's do, and a band over its middle. Its cut moves with the chord, not with every
 /// beat: the bins' levels are averaged before they are compared, and read from one transform
-/// alone the cut moved a third again as much from hop to hop (#1746).
+/// alone the cut moved a third again as much from hop to hop (#1746). The filter ways, whose
+/// levels rise at once and fall over the average, hold the cut as steady.
 #[test]
 fn a_detuned_chord_gets_a_steady_cut() {
-    let mut block = SpectralDynamics::new(RATE);
+    for way in [Way::LinearPhase, Way::LowLatency] {
+        detuned_chord_cut(way);
+    }
+}
+
+fn detuned_chord_cut(way: Way) {
+    let mut block = SpectralDynamics::with(RATE, FRAME, way);
     block.set(
         0,
         Settings { on: true, frequency: 1_000.0, q: 0.3, range: -12.0, threshold: -60.0, ..Settings::default() },
@@ -411,6 +484,6 @@ fn a_detuned_chord_gets_a_steady_cut() {
         }
     }
     let (moved, depth) = (moved / (hops * LIVE_POINTS) as f64, depth / (hops * LIVE_POINTS) as f64);
-    assert!(depth > 0.5, "the chord's peaks are cut: {depth} dB on average");
-    assert!(moved < 0.035 * depth, "the cut moves {moved} dB a hop at {depth} dB deep");
+    assert!(depth > 0.5, "{way:?}: the chord's peaks are cut: {depth} dB on average");
+    assert!(moved < 0.035 * depth, "{way:?}: the cut moves {moved} dB a hop at {depth} dB deep");
 }

@@ -239,7 +239,7 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   own still runs, since its gain can move.
 - **Spectral** (`crates/dsp/src/spectral_dynamics.rs`): the band's own filter runs as it is, and
   its dynamics act per frequency in a short-time Fourier transform run after the filters — a
-  2048-frame square-root Hann window, an eighth-frame hop (256 frames), overlap-add — so only the
+  2048-frame window, an eighth-frame hop (256 frames) — so only the
   frequencies inside the band that stand out move: a resonance is turned down (or up, with a
   positive range) and the rest of the band is left alone. What stands out is decided against the
   material around it, not a fixed level, so the threshold follows the sound. For each transform:
@@ -247,7 +247,10 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     60 ms at 1 kHz (scaled with frequency as the times are, so about 190 ms at 100 Hz and 19 ms at
     10 kHz): partials that beat against each other (a chord of detuned saws) rise and fall by
     several dB within a few hops, and read from one transform alone their cuts jumped with every
-    beat. Bins more than 40 dB below the frame's loudest (averaged) count as being at that floor,
+    beat. In the filter ways (below), whose cuts come as late as the analysis is, the level rises
+    at once and only falls over that time: beats read as the level of their peaks, and a resonance
+    that starts is not held back by the average. Bins more than 40 dB below the frame's loudest
+    (averaged) count as being at that floor,
     so silence between tones never makes a quiet tone stand out.
   - *Reference.* The mean power (in dB) of a neighbourhood on each side of the bin, a mean of
     the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
@@ -310,20 +313,30 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   4096 or 8192 frames; a longer one resolves narrower resonances and adds more delay; the hop is
   an eighth of it):
   - **Linear Phase** (at first) applies each bin's gain in the transform, after the filters, and
-    overlap-adds the result: no phase change, and the transform's length of delay (2048 frames,
+    overlap-adds the result (a square-root Hann window, analysis and synthesis): no phase change, and the transform's length of delay (2048 frames,
     about 43 ms at 48 kHz, at first). A band saved before the ways keeps this sound.
-  - **Look-ahead** and **Low Latency** run the transform on the EQ's input as it comes and fit
-    each band's cut, every hop, with up to eight bells (`spectral_dynamics::Bell`): the deepest
+  - **Look-ahead** and **Low Latency** run the transform on the EQ's input as it comes, never
+    transform back, and so analyse through a window that leans to the newest frames: a Hann's
+    rising half over the first seven eighths of the transform and its falling half over the last
+    eighth (the hop), as low-delay analysis windows do (speech coders' linear prediction has long
+    used one). A sound that starts reads in the spectrum at half its level about a third of the
+    transform after it starts (the window's half-sum point, 655 frames at 2048), where through a
+    square-root Hann it takes half of it; the main lobe is as wide, the far side lobes about 30 dB
+    down instead of 45. A band's own level is turned into a sine's by the window's own energy, so
+    it reads the same in every way. They fit each band's cut, every hop, with up to eight bells (`spectral_dynamics::Bell`): the deepest
     point left of the cut, its centre between its bins from a parabola, its Q from the width
     between its half-depth points (held to 0.3 – 40), its shape (a band pass's power in dB) taken
     out of what is left, again until what is left is under 0.2 dB. Each new bell takes the slot of
     the old one nearest in frequency, so a bell that moves a little keeps its filter; a slot that
     falls silent stops, and one that starts sounding starts from silence. The device runs a
     Spectral band's bells as state-variable bells (minimum phase) after the band's own filter, on
-    its placement. **Look-ahead** runs the whole EQ on the input delayed by half the transform's
-    length, so the cuts are in place when what they answer arrives (1024 frames, about 21 ms, at
-    2048); **Low Latency** runs it on the input as it comes: no delay, the cuts about half a
-    transform late. A Dynamic band hears its key as it comes in either way, so in the Look-ahead
+    its placement. **Look-ahead** runs the whole EQ on the input delayed by the window's half-sum
+    point, so the cuts are in place when what they answer arrives (655 frames, about 14 ms, at
+    2048; 327, 1311 and 2623 at the other resolutions); **Low Latency** runs it on the input as it
+    comes: no delay, the cuts that much late, and the attack's time more. Over a steady bed, a
+    resonance 15 dB over it is cut by 3 dB within 20 ms of its start at 2048 (about 15 ms in a
+    model of the analysis), against about 25 ms through the square-root Hann and a level that
+    rises over its average. A Dynamic band hears its key as it comes in either way, so in the Look-ahead
     way a keyed band moves ahead of the sound it moves by the look-ahead.
 
   Linear Phase is the first one, not Look-ahead, though resonance suppressors usually start
@@ -359,7 +372,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   https://github.com/robbert-vdh/spectral-compressor) and a threshold curve with the peaks left
   out of its baseline in Applied Sciences 15 (6), 3038 (2025).
 - **Latency.** While a band in use is Spectral the EQ's output is late by its way's delay — the
-  transform's length (Linear Phase), half of it (Look-ahead) or nothing (Low Latency) — and the EQ
+  transform's length (Linear Phase), its window's half-sum point (Look-ahead) or nothing (Low
+  Latency) — and the EQ
   reports it (`Device::latency`) so the chain compensates it; an EQ with no Spectral band adds
   none. The engine reads a delay when it builds, so a band's Mode, In Use or Type change on an EQ,
   and a change of its way or resolution, takes a new graph (`crates/session`, `set_param`). An
@@ -416,7 +430,7 @@ gliding, and a vertical drag on a listen button gives it (a tenth of a dB a poin
 shown at the top of the range heard). While a band is heard alone the other bands' dots and the
 curves dim to a third of their strength. While a band in use is Spectral, the range
 is read from the input as late as the EQ's delay makes the output (the transform's length in the
-Linear Phase way, half of it in the Look-ahead way), so the band heard alone stays in time with
+Linear Phase way, the window's half-sum point in the Look-ahead way), so the band heard alone stays in time with
 the other tracks. `device.audition` (track, device, band 1–24 or 0) sends
 the band to the playing engine as the device's `audition` parameter without touching the project:
 nothing is saved or undone, and a new graph plays the whole EQ again. An EQ inside a device group
@@ -884,7 +898,9 @@ sample rates; every band at its extremes stable, silence in, silence out.
 tone burst down and a Spectral band cutting a resonance in each way and Soft among them, compared
 within 1e-6 with the files in `devices/eq/tests/golden`, whose README lists them, and a render of
 each stock preset. `crates/dsp/src/band_dynamics.rs` and `spectral_dynamics_tests.rs` test the
-detector, the automatic threshold and times, the free range, Soft, the tilt, the ways' delays,
+detector, the automatic threshold and times, the free range, Soft, the tilt, the ways' delays
+and windows, how soon the filter ways cut a resonance that starts, a band's level read alike in
+every way,
 the bells fitted to a cut and a band's Delta. `crates/dsp/src/svf.rs` tests the
 filter against the cookbook biquads and under fast modulation; `crates/als/src/devices_tests.rs`
 tests the import, and `crates/model/src/eq_slots.rs` the move of a two-curve EQ onto the slots.

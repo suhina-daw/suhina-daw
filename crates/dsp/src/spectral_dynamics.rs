@@ -3,7 +3,8 @@
 
 //! Spectral dynamics: an equaliser band that moves only the frequencies inside it that stand out
 //! (docs/spec/eq.md › Dynamic and Spectral bands › Spectral). The stereo signal runs through a
-//! short-time Fourier transform (a square-root Hann window, an eighth-frame hop, overlap-add). For
+//! short-time Fourier transform (an eighth-frame hop; a square-root Hann window and overlap-add in
+//! the Linear Phase way, a window that leans to the newest frames in the filter ways). For
 //! each band whose own level passes its threshold, every bin's level (averaged over a few hops,
 //! so beating partials do not read as resonances that come and go) is compared with a reference
 //! made of the spectrum around it (the mean level of a neighbourhood on each side, the bin itself
@@ -21,9 +22,11 @@
 //! transform and overlap-adds the result, so the output is the input delayed by the frame where
 //! nothing moves; **Look-ahead** and **Low Latency** fit up to [`BELLS`] bells to each band's cut
 //! ([`SpectralDynamics::bells`]) for the device to run as minimum-phase filters, on the sound
-//! delayed by half the frame (so the cuts are in place when what they answer arrives) or not
-//! delayed at all (the cuts come about half a frame late). The frame (the resolution, 1024 to
-//! 8192 frames) is chosen when the block is made.
+//! delayed by the window's half-sum point (so the cuts are in place when what they answer
+//! arrives) or not delayed at all (the cuts come that much late). The filter ways never transform
+//! back, so their window is free to lean to the newest frames ([`analysis_window`]): a sound that
+//! starts reads in the spectrum about a third of the frame after it starts, not half of it. The
+//! frame (the resolution, 1024 to 8192 frames) is chosen when the block is made.
 //!
 //! `new` and `with` allocate (the plans, the buffers); everything else runs on the audio thread
 //! without allocating, locking or panicking.
@@ -71,7 +74,7 @@ const AUTO_RELEASE_SECONDS: f64 = 0.08;
 /// How long a bin's level is averaged over before it is compared with its neighbours, in seconds
 /// at 1 kHz (scaled with frequency as the times are): partials that beat (a chord of detuned saws)
 /// rise and fall by several dB within a few hops, and a level read from one transform alone made
-/// their cuts jump with every beat.
+/// their cuts jump with every beat. In the filter ways the level rises at once and falls over this.
 const LEVEL_SECONDS: f64 = 0.06;
 /// A band asking for a cut of more than this, in dB, somewhere, counts as cutting for its
 /// sustain.
@@ -111,23 +114,13 @@ const BELL_Q: (f64, f64) = (0.3, 40.0);
 /// The ways).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
-    /// Bells on the sound as it comes: no delay, the cuts about half a frame late.
+    /// Bells on the sound as it comes: no delay, the cuts late by about the window's half-sum
+    /// point (about a third of the frame, [`analysis_window`]).
     LowLatency,
-    /// Bells on the sound delayed by half the frame: the cuts on time.
+    /// Bells on the sound delayed by the window's half-sum point: the cuts on time.
     LookAhead,
     /// Each bin's gain in the transform: the frame's delay, no phase change.
     LinearPhase,
-}
-
-impl Way {
-    /// The delay this way adds with a frame of `frame` frames.
-    pub const fn latency(self, frame: usize) -> usize {
-        match self {
-            Self::LowLatency => 0,
-            Self::LookAhead => frame / 2,
-            Self::LinearPhase => frame,
-        }
-    }
 }
 
 /// One bell fitted to a band's cut: its frequency, its gain (0 for none) and its Q.
@@ -262,9 +255,15 @@ pub struct SpectralDynamics {
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
     scratch: Vec<Complex<f32>>,
+    /// The analysis window ([`analysis_window`]), oldest frame first.
     window: Vec<f32>,
-    /// The window's sum, which turns a bin's magnitude into a sine's amplitude.
+    /// The window's sum, which turns a bin's magnitude into a sine's amplitude, and the sum of its
+    /// squares, which turns a band's summed powers into one.
     window_sum: f64,
+    window_energy: f64,
+    /// How many frames back from the newest the window's sum reaches half ([`half_sum`]): the
+    /// Look-ahead way's delay.
+    half_sum: usize,
     /// The last frame of input of each side, and of the key, as rings.
     input: [Vec<f32>; 2],
     key: [Vec<f32>; 2],
@@ -322,10 +321,10 @@ impl SpectralDynamics {
         let forward = planner.plan_fft_forward(frame);
         let inverse = planner.plan_fft_inverse(frame);
         let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
-        let window: Vec<f32> = (0..frame)
-            .map(|n| (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / frame as f64).cos()).sqrt() as f32)
-            .collect();
+        let window = analysis_window(frame, way);
         let window_sum = window.iter().map(|w| f64::from(*w)).sum();
+        let window_energy = window.iter().map(|w| f64::from(*w).powi(2)).sum();
+        let half_sum = half_sum(&window);
         let zeros = || touched(frame, 0.0f32, 1.0);
         let spectrum = || touched(frame, Complex::new(0.0f32, 0.0), Complex::new(1.0, 0.0));
         let frequencies: Vec<f64> = (0..bins).map(|k| k as f64 * sample_rate / frame as f64).collect();
@@ -342,6 +341,8 @@ impl SpectralDynamics {
             scratch: vec![Complex::new(0.0, 0.0); scratch_len],
             window,
             window_sum,
+            window_energy,
+            half_sum,
             delta_band: None,
             delta_spectra: [spectrum(), spectrum()],
             delta_output: [zeros(), zeros()],
@@ -395,9 +396,13 @@ impl SpectralDynamics {
         }
     }
 
-    /// The delay the block's way adds, in frames: none, half the frame or the frame.
+    /// The delay the block's way adds, in frames: none, the window's half-sum point or the frame.
     pub fn latency(&self) -> usize {
-        self.way.latency(self.frame)
+        match self.way {
+            Way::LowLatency => 0,
+            Way::LookAhead => self.half_sum,
+            Way::LinearPhase => self.frame,
+        }
     }
 
     /// The transform's length, in frames.
@@ -791,7 +796,8 @@ impl SpectralDynamics {
         let to_power = 4.0 / (self.window_sum * self.window_sum);
         // The band's own level: the power of its bins, each weighed by how much of it the band (or
         // its free range) holds and by the tilt, as a sine's amplitude (a sine of amplitude A
-        // through the window gives one-sided powers summing to A² · frame² / 8); and the loudest.
+        // through the window gives one-sided powers summing to A² · frame · Σw² / 4, A² · frame² / 8
+        // through the square-root Hann window); and the loudest.
         let mut band_power = 0.0;
         let mut loudest = 0.0f64;
         let Some(heard) = self.bands.get_mut(index).map(|b| &mut b.heard) else { return };
@@ -815,10 +821,15 @@ impl SpectralDynamics {
                 let tilt = if settings.tilt { self.tilts.get(k).copied().unwrap_or(1.0) } else { 1.0 };
                 band_power += weight * tilt * squared;
             }
-            // The bin's level, averaged over LEVEL_SECONDS, is what it is compared by.
+            // The bin's level, averaged over LEVEL_SECONDS, is what it is compared by. In the filter
+            // ways, whose cuts come as late as the analysis is, it rises at once and only falls
+            // over that time: beats still read as the level of their peaks, and a resonance that
+            // starts is not held back by the average.
             let step = self.level_steps.get(k).copied().unwrap_or(0.0);
+            let now = squared * to_power;
+            let rises_at_once = self.way != Way::LinearPhase;
             let level = heard.get_mut(k).map_or(0.0, |h| {
-                *h = squared * to_power + (*h - squared * to_power) * step;
+                *h = if rises_at_once && now > *h { now } else { now + (*h - now) * step };
                 *h
             });
             if k > 0 {
@@ -830,7 +841,7 @@ impl SpectralDynamics {
         }
         // Bins more than FLOOR_DB below the frame's loudest count as being at that floor.
         let floor = (loudest * 10f64.powf(-FLOOR_DB / 10.0)).max(1e-30);
-        let band_db = 10.0 * (8.0 * band_power / (frame * frame) as f64).max(1e-18).log10();
+        let band_db = 10.0 * (4.0 * band_power / (frame as f64 * self.window_energy)).max(1e-18).log10();
         // The band's own level averaged as a sine's mean square (half its squared amplitude), for
         // the automatic threshold.
         let mean_square = 0.5 * 10f64.powf(band_db / 10.0);
@@ -1081,6 +1092,48 @@ fn opening(over: f64) -> f64 {
 #[cfg(test)]
 fn bin_time(seconds: f64, f: f64) -> f64 {
     seconds * (1000.0 / f.max(40.0)).powf(TIME_EXPONENT)
+}
+
+/// The analysis window of `frame` frames for `way`, oldest frame first. Linear Phase transforms
+/// back and overlap-adds, so its window is a square-root Hann, the analysis and synthesis
+/// windows' product a Hann that sums to a constant at the eighth-frame hop. The filter ways only
+/// analyse, so theirs leans to the newest frames, as low-delay analysis windows do (speech
+/// coders' linear prediction has long used one): a Hann's rising half over the first seven
+/// eighths of the frame, its falling half over the last eighth, the hop. A sound that starts then
+/// reads in the spectrum after about a third of the frame instead of half of it, the main lobe
+/// as wide as the square-root Hann's and the far side lobes about 30 dB down instead of 45.
+fn analysis_window(frame: usize, way: Way) -> Vec<f32> {
+    use std::f64::consts::{PI, TAU};
+    if way == Way::LinearPhase {
+        return (0..frame).map(|n| (0.5 - 0.5 * (TAU * n as f64 / frame as f64).cos()).sqrt() as f32).collect();
+    }
+    let fall = (frame / 8).max(1);
+    let rise = frame.saturating_sub(fall).max(1);
+    (0..frame)
+        .map(|n| {
+            let w = if n < rise {
+                0.5 - 0.5 * (PI * n as f64 / rise as f64).cos()
+            } else {
+                0.5 + 0.5 * (PI * (n - rise) as f64 / fall as f64).cos()
+            };
+            w as f32
+        })
+        .collect()
+}
+
+/// How many frames back from the newest `window` (oldest frame first) holds half its sum: where a
+/// sound that starts reads at half its level, and so the delay that puts the filter ways' cuts in
+/// place when what they answer arrives. The square-root Hann's is half the frame.
+fn half_sum(window: &[f32]) -> usize {
+    let total: f64 = window.iter().map(|w| f64::from(*w)).sum();
+    let mut sum = 0.0;
+    for (back, w) in window.iter().rev().enumerate() {
+        sum += f64::from(*w);
+        if sum >= total / 2.0 {
+            return back;
+        }
+    }
+    window.len() / 2
 }
 
 /// `len` copies of `zero`, every page of it written once now (with `one`, then `zero`), so the

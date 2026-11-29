@@ -1494,7 +1494,7 @@ impl Device for Eq {
     }
 
     /// The transform's delay while a band in use is Spectral, or a lane can make one Spectral:
-    /// none, half the frame or the frame, by its way; none otherwise.
+    /// none, its analysis window's half-sum point or the frame, by its way; none otherwise.
     fn latency(&self) -> u32 {
         self.spectral.as_ref().filter(|_| self.spectral_on).map_or(0, |block| block.latency() as u32)
     }
