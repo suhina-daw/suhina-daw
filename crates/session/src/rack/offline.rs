@@ -138,7 +138,7 @@ fn start_one(
     let ara = found
         .track
         .filter(|_| crate::ara::binds_clips(device, state.as_ref()))
-        .and_then(|t| crate::ara::Layout::of(project, audio, t).document(audio));
+        .and_then(|t| crate::ara::Layout::of(project, audio, t, found.position).document(audio));
     let ara = ara.map(|(mut document, sources)| {
         ara_sources = sources;
         ara_document.clone_into(&mut document.document);

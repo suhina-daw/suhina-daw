@@ -538,6 +538,47 @@ pub(super) fn switch(ui: &Ui, painter: &egui::Painter, rect: Rect, showing: Show
     picked
 }
 
+/// The ARA / Devices tabs on the left edge of `track`'s device area, in `rect` (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): two equal parts one over the other, 1 px apart,
+/// ARA on top, their names turned to read upwards, the one shown (`ara`) lit. Returns the part
+/// clicked (true for ARA), when it was off.
+pub(super) fn ara_tabs(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId, ara: bool) -> Option<bool> {
+    let part = (rect.height() - 1.0) / 2.0;
+    let mut picked = None;
+    for (index, (text, value)) in [("ARA", true), ("Devices", false)].into_iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + index as f32 * (part + 1.0)),
+            Vec2::new(rect.width(), part),
+        );
+        let response =
+            widgets::button_area(ui, cell, egui::Id::unique(("ara-tab", track.0, index)), format!("{text} tab"));
+        let on = value == ara;
+        if response.clicked() && !on {
+            picked = Some(value);
+        }
+        // `editor-tab` (`[checked]` for the one shown), `#tab-ara` and `#tab-chain`.
+        let tab = if value { "tab-ara" } else { "tab-chain" };
+        let lit = widgets::lit_toggle_kind(
+            ui,
+            &response,
+            crate::kit::element::EDITOR_TAB.id(tab),
+            &[crate::kit::element::Checked],
+            on,
+            "switch",
+        );
+        let (fill, color) = lit.colors();
+        lit.el.paint_with(painter, cell, crate::kit::element::Native { radius: 0.0, fill });
+        drop(lit);
+        // Turned a quarter to read upwards, centered in its part: it is drawn from its baseline's
+        // start, which the turn puts at the bottom left.
+        let galley = painter.layout_no_wrap(text.to_string(), theme::ui_font(theme::TEXT_SMALL), color);
+        let size = galley.size();
+        let at = Pos2::new(cell.center().x - size.y / 2.0, cell.center().y + size.x / 2.0);
+        painter.add(egui::epaint::TextShape::new(at, galley, color).with_angle(-std::f32::consts::FRAC_PI_2));
+    }
+    picked
+}
+
 pub(super) fn parameter_height(parameter: &GraphParameter) -> f32 {
     let themed = themed_ui(parameter);
     let parameter = &GraphParameter { ui: themed, ..parameter.clone() };

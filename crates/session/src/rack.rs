@@ -1505,7 +1505,8 @@ impl Rack {
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
             let spec = matched.plugin.spec();
             let edits_clips = crate::ara::binds_clips(device, state.as_ref());
-            let layout = found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t));
+            let layout =
+                found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t, found.position));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
                 document.document.clone_from(&self.ara_document);
                 (document, sources)
@@ -1702,6 +1703,24 @@ impl Rack {
         let mut updates = Vec::new();
         for found in devices {
             let Some(instance) = self.instances.get_mut(&found.key) else { continue };
+            // A device switched to a clip host or back to an insert (`device.setAra`) is loaded
+            // again, bound to its clips or not (ADR 0033 › Amendment: several ARA plug-ins on a
+            // track); its state, with its ARA edits, comes along.
+            let device = project
+                .channels
+                .iter()
+                .find(|c| c.id == found.channel)
+                .and_then(|c| suhina_model::device_at(&c.devices, &found.path));
+            if instance.status == PluginStatus::Running
+                && instance.control.is_some()
+                && found.track.is_some()
+                && let Some(device) = device
+                && (device.clip_host || device.is_ara_insert())
+                && device.clip_host != instance.ara_layout.is_some()
+            {
+                rebind.push(found.key);
+                continue;
+            }
             let (Some(layout), Some(track)) = (&instance.ara_layout, found.track) else { continue };
             if instance.status != PluginStatus::Running || instance.control.is_none() {
                 continue;
@@ -1710,7 +1729,7 @@ impl Rack {
                 rebind.push(found.key);
                 continue;
             }
-            let now = crate::ara::Layout::of(project, audio, track);
+            let now = crate::ara::Layout::of(project, audio, track, found.position);
             if now == *layout {
                 instance.ara_changed = None;
                 continue;

@@ -180,6 +180,9 @@ impl Session {
                 crate::devices::follow_preset(self, params, &value);
             }
             crate::clip_ara::keep_hosts_first(&mut self.project);
+            // A clip whose clip host was removed (or is no host now) plays as it is.
+            let tracks: Vec<_> = self.project.tracks.iter().map(|t| t.id).collect();
+            crate::clip_ara::drop_lost_hosts(&mut self.project, &tracks);
         }
         // A lane, clip, scene or device the command added without an id gets one now.
         self.project.assign_ids()?;

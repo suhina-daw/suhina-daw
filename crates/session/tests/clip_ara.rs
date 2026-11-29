@@ -29,7 +29,7 @@ fn session() -> Session {
 }
 
 fn flags(session: &Session) -> Vec<bool> {
-    session.project().arrangement.lanes[0].clips.iter().map(|c| c.ara).collect()
+    session.project().arrangement.lanes[0].clips.iter().map(|c| c.ara.is_some()).collect()
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn a_clip_plays_through_the_clip_host_and_back_and_a_midi_clip_is_refused() {
     assert_eq!(flags(&s), [false, true, false], "nothing changed");
     // A copy keeps it.
     let copied = s.project().arrangement.lanes[0].clips[1].clone();
-    assert!(copied.ara);
+    assert!(copied.ara.is_some());
 }
 
 /// A device put before the clip host goes after it: the host stays first, where it plays (#990).
@@ -142,4 +142,127 @@ fn a_vst3_the_scan_did_not_mark_becomes_the_clip_host() {
     let devices = &s.project().channels.iter().find(|c| c.id == channel).unwrap().devices;
     assert!(devices[0].clip_host && devices[0].name == "Melodyne", "the mark stays");
     assert_eq!(flags(&s), [true], "the clip still plays through it");
+}
+
+/// A catalog of `(file, id, name, ara)` plug-ins, for a session with no host to run them.
+fn env_of(plugins: &[(&str, &str, &str, bool)]) -> std::sync::Arc<suhina_session::PluginEnv> {
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let mut catalog = Catalog::new();
+    for &(path, id, name, ara) in plugins {
+        let info = PluginInfo {
+            path: path.into(),
+            id: id.into(),
+            name: name.into(),
+            vendor: "Vendor".into(),
+            version: "1.0".into(),
+            features: vec!["Fx".into()],
+            replaces: Vec::new(),
+            ara,
+        };
+        catalog.insert(info.path.clone(), vec![info]);
+    }
+    std::sync::Arc::new(suhina_session::PluginEnv::new(catalog, "no-such-host".into()))
+}
+
+const TUNE: (&str, &str, &str, bool) = ("Tune.vst3", "00112233445566778899AABBCCDDEEFF", "Tune", true);
+const PITCH: (&str, &str, &str, bool) = ("Pitch.vst3", "FFEEDDCCBBAA99887766554433221100", "Pitch", true);
+const VERB: (&str, &str, &str, bool) = ("Verb.clap", "com.vendor.verb", "Verb", false);
+
+/// "Vox" with two audio clips of one take and no devices.
+fn vox() -> Session {
+    Session::new(
+        ProjectBuilder::new()
+            .audio_track(1, "Vox")
+            .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+            .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+            .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+            .build(),
+    )
+}
+
+fn chain(s: &Session) -> Vec<(String, bool)> {
+    let channel = s.project().tracks[0].channel.unwrap();
+    let devices = &s.project().channels.iter().find(|c| c.id == channel).unwrap().devices;
+    devices.iter().map(|d| (d.name.clone(), d.clip_host)).collect()
+}
+
+/// The names of the plug-ins the clips play through, by `Project::clip_host_of`.
+fn hosts(s: &Session) -> Vec<Option<String>> {
+    let p = s.project();
+    let channel = p.tracks[0].channel.unwrap();
+    let devices = &p.channels.iter().find(|c| c.id == channel).unwrap().devices;
+    p.arrangement.lanes[0]
+        .clips
+        .iter()
+        .map(|c| p.clip_host_of(TrackId(1), c).map(|at| devices[at].name.clone()))
+        .collect()
+}
+
+fn named(list: &[Option<&str>]) -> Vec<Option<String>> {
+    list.iter().map(|n| n.map(str::to_string)).collect()
+}
+
+/// Two clips of one track play through two ARA plug-ins, each its own clip host, both leading the
+/// chain (ADR 0033 › Amendment: several ARA plug-ins on a track). A clip moved to the other one
+/// uses its host; Stop editing takes it off. Each step is one undo step.
+#[test]
+fn two_clips_of_one_track_play_through_two_ara_plug_ins() {
+    let mut s = vox();
+    s.rack_mut().set_env(env_of(&[TUNE, PITCH]));
+    run(&mut s, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 0 }], "on": true, "plugin": "Tune" })).unwrap();
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 1 }], "on": true, "plugin": "Pitch" }))
+        .unwrap();
+    let both = |names: &[(&str, bool)]| names.iter().map(|(n, h)| (n.to_string(), *h)).collect::<Vec<_>>();
+    assert_eq!(chain(&s), both(&[("Tune", true), ("Pitch", true), ("Utility", false)]));
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Pitch")]));
+    // The second clip to Tune: its host there is used, no third one is added.
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 1 }], "on": true, "plugin": "Tune" })).unwrap();
+    assert_eq!(chain(&s).len(), 3);
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Tune")]));
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Pitch")]), "one undo step");
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 0 }], "on": false })).unwrap();
+    assert_eq!(hosts(&s), named(&[None, Some("Pitch")]));
+    // Removing a clip host lets its clips play as they are.
+    run(&mut s, "device.remove", json!({ "track": 1, "device": 1 })).unwrap();
+    assert_eq!(hosts(&s), named(&[None, None]));
+}
+
+/// `device.setAra` makes an insert of an ARA plug-in a clip host, first in the chain, with the
+/// track's audio clips playing through it, and back: an insert at the end of the chain, its clips
+/// playing as they are and its edits kept unbound (ADR 0033 › Amendment: several ARA plug-ins on
+/// a track). A device that cannot edit clips is refused.
+#[test]
+fn an_insert_becomes_a_clip_host_and_back() {
+    let mut s = vox();
+    s.rack_mut().set_env(env_of(&[TUNE, VERB]));
+    run(&mut s, "device.add", json!({ "track": 1, "id": "utility" })).unwrap();
+    run(&mut s, "device.addPlugin", json!({ "track": 1, "plugin": "Tune" })).unwrap();
+    let on = run(&mut s, "device.setAra", json!({ "track": 1, "device": 1, "on": true })).unwrap();
+    assert_eq!((on["device"].clone(), on["clips"].clone()), (json!(0), json!(2)));
+    let both = |names: &[(&str, bool)]| names.iter().map(|(n, h)| (n.to_string(), *h)).collect::<Vec<_>>();
+    assert_eq!(chain(&s), both(&[("Tune", true), ("Utility", false)]));
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Tune")]));
+    let off = run(&mut s, "device.setAra", json!({ "track": 1, "device": 0, "on": false })).unwrap();
+    assert_eq!(off["device"], json!(1));
+    assert_eq!(chain(&s), both(&[("Utility", false), ("Tune", false)]));
+    assert_eq!(hosts(&s), named(&[None, None]));
+    let channel = s.project().tracks[0].channel.unwrap();
+    let tune = &s.project().channels.iter().find(|c| c.id == channel).unwrap().devices[1];
+    assert!(tune.is_ara_insert(), "its edits stay unbound");
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Tune")]), "one undo step");
+    // On again from the insert: the mark goes.
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    run(&mut s, "device.setAra", json!({ "track": 1, "device": 1, "on": true })).unwrap();
+    let tune = &s.project().channels.iter().find(|c| c.id == channel).unwrap().devices[0];
+    assert!(tune.clip_host && !tune.is_ara_insert());
+    // Not a plug-in, and a plug-in that edits no clips.
+    assert!(run(&mut s, "device.setAra", json!({ "track": 1, "device": 1, "on": true })).is_err());
+    run(&mut s, "device.addPlugin", json!({ "track": 1, "plugin": "Verb" })).unwrap();
+    let refused = run(&mut s, "device.setAra", json!({ "track": 1, "device": 2, "on": true })).unwrap_err();
+    assert!(refused.contains("does not edit clips"), "{refused}");
+    assert!(run(&mut s, "device.setAra", json!({ "track": 1, "device": 9, "on": true })).is_err());
+    assert!(run(&mut s, "device.setAra", json!({ "track": 1, "device": 0 })).is_err(), "on is needed");
 }

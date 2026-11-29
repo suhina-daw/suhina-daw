@@ -1253,6 +1253,98 @@ pub(crate) fn set_enabled(session: &mut Session, params: &Value) -> Result<Value
     Ok(json!({ "device": path_value(&path), "enabled": enabled }))
 }
 
+/// `device.setAra {track, device, on}` (ADR 0033 › Amendment: several ARA plug-ins on a track):
+/// the plug-in device becomes one of its track's clip hosts, after the others and before every
+/// other device, and the track's audio clips that play through no ARA plug-in play through it;
+/// off, it is an insert again at the end of the chain, the clips that played through it play as
+/// they are, and its ARA edits stay in its state, unbound ([`Device::ARA_INSERT`]), for when it is
+/// switched on again. On is refused for a device in a group, an instrument and a plug-in that
+/// cannot edit clips (one the scan did not mark as ARA that is no VST3). One undo step.
+pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let on = Args::new(params).bool("on")?;
+    let track = track_or_main_id(&session.project, params)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let &[at] = path.as_slice() else {
+        return Err("a device in a group does not edit clips; take it out of the group first".into());
+    };
+    let device = channel.devices.get(at).ok_or("the device is missing")?.clone();
+    if device.clip_host == on {
+        return Ok(json!({ "device": at, "on": on, "changed": false }));
+    }
+    if on {
+        if !is_plugin(&device.kind) || device.instrument {
+            return Err(format!("{} does not edit clips over ARA; only an effect plug-in can", device.name).into());
+        }
+        let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
+        let plugin = crate::plugins::device_plugin(&env.catalog, &device).map(|(found, _)| found.plugin.clone());
+        let Some(plugin) = plugin else {
+            return Err(format!("{} is not installed", device.name).into());
+        };
+        let spec = plugin.spec();
+        let known = plugin.ara || session.plugins.found_to_edit_clips(&spec);
+        if !known && plugin.plugin_format() != suhina_plugins::scan::PluginFormat::Vst3 {
+            return Err(format!("{} does not edit clips over ARA", device.name).into());
+        }
+        if !known {
+            session.plugins.await_ara(spec);
+        }
+    }
+    let channel = device_channel(session, params)?;
+    let mut moved = channel.devices.remove(at);
+    moved.clip_host = on;
+    moved.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Device::ARA_INSERT));
+    let to = if on {
+        channel.devices.iter().filter(|d| d.clip_host).count()
+    } else {
+        moved.extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: Device::ARA_INSERT.into(),
+            data: Vec::new(),
+        });
+        channel.devices.len()
+    };
+    let id = moved.id;
+    channel.devices.insert(to, moved);
+    session.project.assign_ids()?;
+    let id = if id.is_some() {
+        id
+    } else {
+        session.project.channel_of_track(track).and_then(|c| c.devices.get(to)).map_or(id, |d| d.id)
+    };
+    let p = &session.project;
+    // On: the track's audio clips that play through no ARA plug-in play through it. Off: the clips
+    // that played through it play as they are.
+    let changed: Vec<suhina_model::ClipId> = p
+        .arrangement
+        .lanes
+        .iter()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| &l.clips)
+        .filter(|c| {
+            if on {
+                p.clip_host_of(track, c).is_none_or(|host| host == to)
+                    && crate::clip_ara::plays_audio(p, track, c.content)
+            } else {
+                c.ara == Some(id)
+            }
+        })
+        .map(|c| c.id)
+        .collect();
+    for clip in session
+        .project
+        .arrangement
+        .lanes
+        .iter_mut()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| l.clips.iter_mut())
+        .filter(|c| changed.contains(&c.id))
+    {
+        clip.ara = on.then_some(id);
+    }
+    Ok(json!({ "device": to, "on": on, "changed": true, "clips": changed.len() }))
+}
+
 /// The longest name `device.rename` takes, in characters.
 pub(crate) const MAX_DEVICE_NAME: usize = 200;
 
@@ -2082,15 +2174,18 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     // A plug-in put in a chain is an insert there, even one that supports ARA (ADR 0033,
     // amendment: an ARA plug-in in a chain is an insert). Only a clip host, which `clip.setAra`
     // adds (#990), is bound to the clips: it plays them from their files, so a device before it
-    // would not be heard, and it goes first wherever it was asked for. A VST3 plug-in the scan
+    // would not be heard, and it goes after the chain's other clip hosts, before every other
+    // device, wherever it was asked for (ADR 0033, amendment: several ARA plug-ins on a track).
+    // A VST3 plug-in the scan
     // did not mark (`Session::ara_plugin`'s Melodyne) can be one too: the host binds it, which
     // teaches the catalog, or refuses the load with why.
     let may_edit_clips = plugin.ara || plugin.plugin_format() == suhina_plugins::scan::PluginFormat::Vst3;
     let clip_host = may_edit_clips && Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true);
-    let moved_first = clip_host && Args::new(params).has("position") && position != 0;
-    let position = if clip_host { 0 } else { position };
+    let hosts = channel.devices.iter().filter(|d| d.clip_host).count();
+    let moved_first = clip_host && Args::new(params).has("position") && position != hosts;
+    let position = if clip_host { hosts } else { position };
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);
-    channel.devices.insert(position, device);
+    channel.devices.insert(position, Device { clip_host, ..device });
     let result = json!({
         "device": position,
         "name": plugin.name,
@@ -2102,14 +2197,8 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         "moved_first": moved_first,
         "replaced": replaced.map(|(_, name)| name),
     });
-    if clip_host {
-        if !plugin.ara {
-            session.plugins.await_ara(plugin.spec());
-        }
-        let track = track_or_main_id(&session.project, params)?;
-        if let Some(first) = session.project.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) {
-            first.clip_host = true;
-        }
+    if clip_host && !plugin.ara {
+        session.plugins.await_ara(plugin.spec());
     }
     Ok(result)
 }

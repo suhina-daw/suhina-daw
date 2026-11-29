@@ -747,20 +747,42 @@ pub fn clip_edit_menu(
     }
 }
 
-/// The part of an audio clip's menu on a track whose plug-in edits clips (ARA): open the clip
-/// in that plug-in's editor (`view.araEditor`, which the window does).
-pub fn ara_menu(ui: &mut Ui, track: TrackId, clip: ClipId, plugin: &str, edited: bool, actions: &mut Vec<Action>) {
+/// The part of an audio clip's menu for its ARA plug-in (ADR 0033 › Amendment: several ARA
+/// plug-ins on a track): **ARA ›** lists the installed plug-ins that edit clips (`plugins`, by name
+/// and spec), the one the clip plays through (`edited`, by name) checked; picking one opens the
+/// clip in it (`view.araEditor` with its spec, which the window does: the clip plays through it
+/// from then on). An edited clip also has **Open in** and **Stop editing with** its plug-in.
+pub fn ara_menu(
+    ui: &mut Ui,
+    track: TrackId,
+    clip: ClipId,
+    plugins: &[(String, String)],
+    edited: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
     menu::separator(ui);
-    // The clip's own ARA plug-in (#990): it plays through it once edited with it.
-    let open = if edited { format!("Open in {plugin}") } else { format!("Edit with {plugin}") };
-    if menu::entry(ui, &open, Some("Alt+M"), true).clicked() {
-        actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
-        ui.close();
+    if let Some(plugin) = edited {
+        if menu::entry(ui, &format!("Open in {plugin}"), Some("Alt+M"), true).clicked() {
+            actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
+            ui.close();
+        }
+        if menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
+            actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
+            ui.close();
+        }
     }
-    if edited && menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
-        actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
-        ui.close();
-    }
+    menu::submenu(ui, "ARA", edited.is_some(), |ui| {
+        if plugins.is_empty() {
+            menu::hint(ui, "No ARA plug-in is installed; Settings › Plug-ins scans for them");
+        }
+        for (name, spec) in plugins {
+            if menu::item(ui, name, edited == Some(name.as_str())).clicked() {
+                actions
+                    .push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0, "plugin": spec })));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// What a scene's menu needs to know.

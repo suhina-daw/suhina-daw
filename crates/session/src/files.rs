@@ -713,7 +713,7 @@ pub(crate) fn place_clip(
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: source.audio,
         swing: Default::default(),
         extensions: Default::default(),

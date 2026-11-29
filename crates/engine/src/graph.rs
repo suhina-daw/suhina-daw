@@ -187,14 +187,16 @@ impl Graph {
                         LaneData::Audio(region) => {
                             let Some(data) = audio.files.get(region.pool_key().as_ref()) else { continue };
                             let gains = (gain_left * AUDIO_HEADROOM, gain_right * AUDIO_HEADROOM);
-                            // A track whose chain has a clip host: its ARA clips are the host's to
-                            // play, at their gains and fades; its other clips go past it (#990).
-                            let has_host = usize::try_from(bus)
-                                .ok()
-                                .and_then(|b| b.checked_sub(1))
-                                .and_then(|i| chains.get(i))
-                                .is_some_and(|c| c.ara.is_some());
-                            if has_host && clip.ara {
+                            // A track whose chain has clip hosts: an ARA clip is its host's to play,
+                            // at its gain and fades; its other clips, and one whose host does not
+                            // run, go past them (#990, ADR 0033 › Amendment: several ARA plug-ins on
+                            // a track).
+                            let chain =
+                                usize::try_from(bus).ok().and_then(|b| b.checked_sub(1)).and_then(|i| chains.get(i));
+                            let has_host = chain.is_some_and(|c| c.ara.is_some());
+                            let host = chain
+                                .and_then(|c| project.clip_host_of(track, clip).and_then(|device| c.host_slot(device)));
+                            if let Some(host) = host {
                                 let gain =
                                     if clip.audio.gain.is_finite() { clip.audio.gain.max(0.0) as f32 } else { 0.0 };
                                 let to_frame = |beats: f64| tempo::frame_of(&tempo, beats);
@@ -206,6 +208,7 @@ impl Graph {
                                     fades: Fades::on(clip, &crate::tempo::TempoClock::of(&tempo), sample_rate),
                                     column,
                                     bus,
+                                    host,
                                 });
                                 continue;
                             }

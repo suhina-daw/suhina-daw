@@ -303,8 +303,54 @@ fn a_clip_host_is_the_chains_host_not_one_of_its_devices() {
     project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     assert_eq!(chain.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Utility"]);
-    let host = chain.host.as_ref().expect("the clip host");
+    let host = chain.hosts.first().expect("the clip host");
     assert_eq!((host.name.as_str(), host.index), ("Melodyne", 0));
+}
+
+/// A track with clip hosts shows the ARA / Devices tabs on its device area's left edge (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): Devices at first, its chain as before; ARA, its
+/// clip hosts' panels. A track without one shows no tabs.
+#[test]
+fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    for name in ["Pitch", "Melodyne"] {
+        project.channels[0]
+            .devices
+            .insert(0, Device { clip_host: true, ..Device::new(name, DeviceKind::Builtin("utility".into())) });
+    }
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some(), "the chain at first");
+    assert!(harness.query_by_label("Device Melodyne").is_none());
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
+    assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some());
+    drop(harness);
+    // No clip host, no tabs.
+    let detail = build(&demo_project(), Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("ARA tab").is_none());
 }
 
 #[test]

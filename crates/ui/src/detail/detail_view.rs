@@ -113,6 +113,37 @@ pub fn show_row(
     Picked::default()
 }
 
+/// How wide the ARA / Devices tabs are on the device area's left edge.
+const ARA_TABS_WIDTH: f32 = 18.0;
+
+/// For a track with clip hosts (ADR 0033 › Amendment: several ARA plug-ins on a track): the ARA /
+/// Devices tabs on `area`'s left edge, and the rest of it with the chain the tab shows, its clip
+/// hosts' panels (ARA) or its devices (Devices, as before). The tab shown is the track's, kept
+/// while the app runs; Devices at first. A track with none keeps the whole area and its chain.
+fn with_ara_tabs<'a>(
+    ui: &Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &'a Chain,
+) -> (Rect, std::borrow::Cow<'a, Chain>) {
+    if chain.hosts.is_empty() || area.width() <= ARA_TABS_WIDTH {
+        return (area, std::borrow::Cow::Borrowed(chain));
+    }
+    let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
+    let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
+    let key = Id::unique(("ara-tab-shown", chain.track.0));
+    let mut ara = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if let Some(picked) = ara_tabs(ui, painter, tabs, chain.track, ara) {
+        ara = picked;
+        ui.data_mut(|d| d.insert_temp(key, ara));
+    }
+    if !ara {
+        return (rest, std::borrow::Cow::Borrowed(chain));
+    }
+    let hosts = Chain { devices: chain.hosts.clone(), hosts: Vec::new(), ..chain.clone() };
+    (rest, std::borrow::Cow::Owned(hosts))
+}
+
 /// A chain's devices side by side in `area`; one with an embedded editor is as wide as it. The
 /// panels are as tall as the tallest of them shows, at least a compact panel's height and at most
 /// the area's, their contents at the top (#1238); one the theme gives a height (`device { height }`)
@@ -127,6 +158,8 @@ fn chain_row(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet: drop audio effects here", chain.name));
         return Picked::default();
@@ -637,6 +670,8 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
         return Picked::default();
@@ -814,9 +849,9 @@ pub fn show_ara_editor(
     ui.allocate_rect(area, Sense::hover());
     // On the detail area's own background.
     let painter = ui.painter_at(area);
-    // The clip host is not among the chain's devices (#990): its editor is found as the host.
+    // A clip host is not among the chain's devices (#990): its editor is found among the hosts.
     let found = chain.devices.iter().find(|d| d.index == device && d.at.top());
-    let Some(device) = found.or(chain.host.as_ref().filter(|h| h.index == device)) else { return };
+    let Some(device) = found.or_else(|| chain.hosts.iter().find(|h| h.index == device)) else { return };
     let Some(plugin) = &device.plugin else { return };
     let response = ui.interact(area, egui::Id::unique(("ara-editor", chain.track.0)), Sense::hover());
     let label = format!("Clip editor {}", device.name);

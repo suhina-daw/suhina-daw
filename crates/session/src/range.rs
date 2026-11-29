@@ -510,10 +510,10 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
             if !keep_edits {
                 return None;
             }
-            let device = session.ara_device(*track)?;
-            let key = crate::plugin_key_at(&session.project, *track, device)?;
             let lane = session.project.arrangement.lanes.iter().find(|l| l.track == Some(*track))?;
             let clip = lane.clips.get(*index)?;
+            let device = session.project.clip_host_of(*track, clip)?;
+            let key = crate::plugin_key_at(&session.project, *track, device)?;
             let content = session.project.content(clip.content)?;
             let source = content.lanes.iter().find_map(|l| match &l.data {
                 suhina_model::LaneData::Audio(region) => Some(region.pool_key().into_owned()),
@@ -591,16 +591,30 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
             Some((*track, clip.start, end, crate::automation_range::under(session, *track, clip.start, end)))
         })
         .collect();
+    // The plug-in each chosen clip plays through (ADR 0033 › Amendment: several ARA plug-ins on a
+    // track), for it to name the same plug-in's clip host where it goes.
+    let host_kinds: Vec<Option<suhina_model::DeviceKind>> = chosen
+        .iter()
+        .map(|(track, index)| {
+            let p = &session.project;
+            let clip = p.arrangement.lanes.iter().find(|l| l.track == Some(*track))?.clips.get(*index)?;
+            let at = p.clip_host_of(*track, clip)?;
+            p.channel_of_track(*track)?.devices.get(at).map(|d| d.kind.clone())
+        })
+        .collect();
     let p = &mut session.project;
     // Taken out first, the highest index of each lane first so the others keep theirs.
     let mut taken: Vec<(TrackId, Clip)> = Vec::with_capacity(chosen.len());
-    // Where each taken clip came from and what edited it there, in the same order.
+    // Where each taken clip came from and what edited it there, in the same order, and the plug-in
+    // it played through.
     let mut came: Vec<(TrackId, Edited)> = Vec::new();
+    let mut kinds: Vec<Option<suhina_model::DeviceKind>> = Vec::new();
     let mut order = chosen.clone();
     order.sort_by_key(|c| std::cmp::Reverse(c.1));
     for (track, index) in order {
         let at = chosen.iter().position(|c| *c == (track, index));
         came.push((track, at.and_then(|at| edited.get(at).cloned().flatten())));
+        kinds.push(at.and_then(|at| host_kinds.get(at).cloned().flatten()));
         let lane = p.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)).ok_or("the track has no lane")?;
         // Copied, the clip stays where it is; its copy plays a content of its own.
         let clip =
@@ -650,6 +664,7 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
     }
     let mut placed = Vec::with_capacity(taken.len());
     came.reverse();
+    kinds.reverse();
     for (track, mut clip) in taken.into_iter().rev() {
         clip.start = (clip.start + beats).max(0.0);
         let stack = stack && !p.takes_cover(track, clip.start, clip.start + clip.length);
@@ -688,6 +703,30 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
             format!("clip-{}", clip.id.0),
         );
         carried += 1;
+    }
+    // A clip that went to another track names its plug-in's clip host there (added above when its
+    // edits were kept), or none and plays as it is.
+    session.project.assign_ids()?;
+    for (((track, clip), (from_track, _)), kind) in placed.iter().zip(&came).zip(&kinds) {
+        if track == from_track || clip.ara.is_none() {
+            continue;
+        }
+        let p = &session.project;
+        let host = kind.as_ref().and_then(|kind| {
+            let devices = &p.channel_of_track(*track)?.devices;
+            p.clip_hosts(*track).into_iter().filter_map(|at| devices.get(at)).find(|d| d.kind == *kind).map(|d| d.id)
+        });
+        let moved = session
+            .project
+            .arrangement
+            .lanes
+            .iter_mut()
+            .filter(|l| l.track == Some(*track))
+            .flat_map(|l| l.clips.iter_mut())
+            .find(|c| c.id == clip.id);
+        if let Some(moved) = moved {
+            moved.ara = host;
+        }
     }
     let p = &session.project;
     let clips: Vec<Value> = placed

@@ -555,19 +555,25 @@ fn a_launch_mappings_scene_counts_from_0_from_version_8() {
     assert!(read(8, -1).is_err());
 }
 
-/// A clip edited by its channel's ARA plug-in and the channel's clip host survive a round trip
-/// (#990); neither is written when not set.
+/// A clip edited by an ARA plug-in and the channel's clip host survive a round trip (#990); neither
+/// is written when not set. The clip names its host by its device id (version 17); one from a file
+/// before that, `true`, names the channel's first clip host and is written back as it was.
 #[test]
 fn a_clip_host_and_its_ara_clips_survive_a_round_trip() {
     let mut project = everything();
     assert!(!to_json(&project).contains("\"clip_host\"") && !to_json(&project).contains("\"ara\""));
-    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
-    lane.clips[0].ara = true;
     let channel = project.channels.iter_mut().find(|c| !c.devices.is_empty()).unwrap();
     channel.devices[0].clip_host = true;
+    let host = channel.devices[0].id;
+    assert!(host.is_some(), "the fixture's devices have ids");
+    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && l.clips.len() > 1).unwrap();
+    lane.clips[0].ara = Some(host);
+    lane.clips[1].ara = Some(DeviceId::NONE);
     let text = to_json(&project);
-    assert!(text.contains("\"clip_host\": true") && text.contains("\"ara\": true"), "{text}");
+    assert!(text.contains("\"clip_host\": true"), "{text}");
+    assert!(text.contains(&format!("\"ara\": {}", host.0)) && text.contains("\"ara\": true"), "{text}");
     assert_eq!(from_json(&text), Ok(project));
+    assert!(from_json(&text.replace("\"ara\": true", "\"ara\": \"yes\"")).is_err());
 }
 
 /// Take lanes (#909) are written under the arrangement with their track, name and clips, the

@@ -67,7 +67,7 @@ fn project(clip: bool) -> Project {
     track.channel = Some(ChannelId(1));
     let mut clip_at = Clip::new(ContentId(1), 0.0, 2.0);
     clip_at.id = ClipId(7);
-    clip_at.ara = true;
+    clip_at.ara = Some(DeviceId::NONE);
     Project {
         tracks: vec![track],
         channels: vec![channel],
@@ -100,7 +100,7 @@ fn inserted(state: Option<Vec<u8>>) -> Project {
     let device = &mut project.channels[0].devices[0];
     device.clip_host = false;
     device.state = state.map(Into::into);
-    project.arrangement.lanes[0].clips[0].ara = false;
+    project.arrangement.lanes[0].clips[0].ara = None;
     project
 }
 

@@ -34,23 +34,46 @@ when an instance is bound.
 [#990](https://github.com/suhina-daw/suhina-daw/issues/990). An ARA edit is the clip's, not the
 track's, so the plug-in is no longer one of the track's effects:
 
-- **A clip names its ARA plug-in** (`Clip::ara`, `clip.setAra {clips, on, plugin?}`, the clip
-  menu's **Edit with** and **Stop editing with**); a clip holds no other effect. Only clips that
-  name it are its playback regions (ADR 0033 › 5). A track's clips use one ARA plug-in in the first
-  version.
+- **A clip names its ARA plug-in** (`Clip::ara`, the device id of its channel's clip host;
+  `clip.setAra {clips, on, plugin?}`); a clip holds no other effect. Only clips that name it are
+  its playback regions (ADR 0033 › 5). Clips of one track can play through different ARA plug-ins
+  ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: several ARA plug-ins on a track):
+  `clip.setAra` with `plugin` uses the track's clip host of that plug-in, adding it after the
+  others when there is none; without `plugin`, the track's first clip host, or the installed one
+  (Melodyne first). A clip names one ARA plug-in: an ARA plug-in reads the clip's audio from its
+  source, so two in a row would not hear each other. A clip from a file before clips named their
+  host (`"ara": true`) plays through its channel's first one.
+- **The clip's menu:** **ARA ›** lists the installed plug-ins that edit clips
+  (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
+  picking one plays the clip through it and opens its editor in the clip's place. An edited clip
+  also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
 - **Signal flow:** the clip's raw audio → its ARA plug-in → the clip's gain and fades → the track's
   devices → Main. The plug-in reads the source itself (ADR 0033 › 4), so gain never reaches its
   analysis; the host applies each clip's gain and fades to the renderer's output, as the ARA API
   describes for per-region processing in the host. The track's other clips go past the plug-in.
-- **Hosting:** the plug-in is the channel's first device, marked as its clip host
-  (`Device::clip_host`), which the device lists leave out and a device command never puts behind
-  another device. The engine runs it on its own (never in a joint block with the plug-ins after
-  it), fed with nothing, its output scaled frame by frame by the playing ARA clip's gain and fade
-  (1 while stopped, so the editor's auditions sound). Overlaps of ARA clips stay refused (decision
-  6), so one renderer per track is enough; overlaps would need one per concurrently sounding
-  region, round robin. A disabled or missing host leaves the clips playing as they are.
+- **Hosting:** each ARA plug-in the clips name is one of the channel's clip hosts
+  (`Device::clip_host`), which lead the chain in the order they were added, which the device lists
+  leave out and which a device command never puts behind another device. The engine runs each on
+  its own (never in a joint block with the plug-ins after it), fed with nothing, so it renders only
+  its own clips; its output is scaled frame by frame by its playing ARA clip's gain and fade (1
+  while stopped, so the editor's auditions sound), the hosts' outputs are summed, and the track's
+  other clips are added after them. Overlaps of ARA clips stay refused (decision 6), so one
+  renderer per host is enough; overlaps would need one per concurrently sounding region, round
+  robin. A disabled or missing host leaves its clips playing as they are, and so does a removed
+  one, whose clips then name none.
+- **The device area** of a track with clip hosts has **ARA** and **Devices** tabs on its left
+  edge: ARA shows the clip hosts' panels, Devices the chain as before (shown at first).
+- **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`). On, the
+  plug-in moves after the track's other clip hosts and the track's audio clips that play through
+  no ARA plug-in play through it; refused for a device in a group, an instrument and a plug-in that
+  edits no clips (one the scan did not mark that is no VST3). Off, it goes to the end of the chain
+  as an insert, its clips play as they are, and its ARA edits stay in its state unbound (the
+  `suhina`/`araInsert` extension) for when it is switched on again. The rack loads a switched device
+  again, bound or not.
 - **The editor** opens with a double-click on an ARA clip, the host's view selection set to it.
-- **Copies and moves** keep the clip's flag and its edits.
+- **Copies and moves** keep the clip's plug-in and its edits; a clip moved to another track names
+  the clip host of the same plug-in there (or none), and a copied track's clips name the copy's
+  clip hosts.
 - **In a chain it is an insert** ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: an
   ARA plug-in in a chain is an insert). An ARA plug-in dropped on a track, added with
   `device.addPlugin`, or in an imported project is an ordinary effect where it was put, bound to no

@@ -210,6 +210,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.setAra",
+        label: "Make a plug-in device one of its track's clip hosts, which edit the track's audio clips over ARA (on), or an ordinary insert again (off), its ARA edits kept",
+        params: &[DEVICE_TRACK, DEVICE, param("on", ParamType::Bool, "true makes it a clip host, false an insert")],
+        kind: CommandKind::EDIT,
+        run: devices::set_ara,
+        policy: Policy::CRITICAL,
+    },
+    CommandSpec {
         id: "device.rename",
         label: "Rename a device: the name its panel, the menus and its editor's window show; a plug-in is still found by its own name",
         params: &[

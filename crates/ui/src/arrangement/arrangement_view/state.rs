@@ -206,12 +206,10 @@ pub struct ArrangementViewState {
     /// A double-click on an empty spot of a lane does nothing (Settings › Arrangement ›
     /// Double-click makes a clip is off); by default it makes an empty clip of the track's kind.
     pub double_click_does_nothing: bool,
-    /// The tracks whose plug-in edits clips (ARA), with that plug-in's name: their audio
-    /// clips' menus offer to open the clip in it. The window sets it before each frame.
-    pub ara_tracks: Vec<(TrackId, String)>,
-    /// The installed plug-in that edits clips, by name: the menu of an audio clip on any other
-    /// track offers to open it there, which adds it to the track first.
-    pub ara_default: Option<String>,
+    /// The installed plug-ins that edit clips (ARA), by name and spec: an audio clip's menu
+    /// offers to open the clip in each ([`Session::ara_plugins`](suhina_session::Session)). The
+    /// window sets it before each frame.
+    pub ara_plugins: Vec<(String, String)>,
     pub header_width: f32,
     pub(super) heights: HashMap<TrackId, f32>,
     /// How far Alt and the wheel have zoomed the lanes since the project opened: a track added
@@ -391,8 +389,7 @@ impl Default for ArrangementViewState {
             has_focus: false,
             stretch_alt: true,
             double_click_does_nothing: false,
-            ara_tracks: Vec::new(),
-            ara_default: None,
+            ara_plugins: Vec::new(),
             header_width: HEADER_COLUMN,
             heights: HashMap::new(),
             lane_zoom: 1.0,

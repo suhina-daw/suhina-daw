@@ -106,32 +106,44 @@ impl App {
         if self.piano_clip(Some(ClipRef::Arrangement(track, clip))).is_some() || !self.clip_uses_ara(track, clip) {
             return None;
         }
-        let device = self.session()?.ara_device(track)?;
+        let device = self.session()?.clip_ara_device(track, clip)?;
         Some((track, clip, device))
     }
 
-    /// Whether `clip` on `track` plays through its channel's ARA plug-in: it names it, or the
-    /// track's ARA plug-in is one from before clips named their own, which edits all of them
-    /// (#990).
+    /// Whether `clip` on `track` plays through an ARA plug-in: it names one of its channel's clip
+    /// hosts, or the track has none and its ARA plug-in is one from before clips named their own,
+    /// which edits all of them (#990).
     pub(super) fn clip_uses_ara(&self, track: TrackId, clip: ClipId) -> bool {
         self.session().is_some_and(|s| {
             let p = s.project();
-            let hosted = p.channel_of_track(track).and_then(|c| c.devices.first()).is_some_and(|d| d.clip_host);
-            !hosted
+            p.clip_hosts(track).is_empty()
                 || p.arrangement
                     .lanes
                     .iter()
                     .filter(|l| l.track == Some(track))
                     .flat_map(|l| &l.clips)
-                    .any(|c| c.id == clip && c.ara)
+                    .any(|c| c.id == clip && p.clip_host_of(track, c).is_some())
         })
+    }
+
+    /// Opens the selected clip in the ARA plug-in `spec` (the clip menu's **ARA ›**): in its editor
+    /// when the clip plays through it already, else the clip plays through it from now on (its
+    /// clip host on the track, added when there is none) and its editor opens once it runs.
+    pub(super) fn open_ara_in(&mut self, spec: &str) {
+        let current =
+            self.ara_clip().and_then(|(track, _, device)| self.session().and_then(|s| s.device_spec(track, device)));
+        if current.as_deref() == Some(spec) {
+            self.open_ara_editor();
+        } else {
+            self.add_ara_plugin(Some(spec));
+        }
     }
 
     /// Opens the selected clip in its track's plug-in that edits clips (ARA): the detail area
     /// shows the clip with the plug-in's editor in it, and the plug-in shows that clip.
     pub(super) fn open_ara_editor(&mut self) {
         let Some((track, clip, device)) = self.ara_clip() else {
-            self.add_ara_plugin();
+            self.add_ara_plugin(None);
             return;
         };
         self.detail_showing = detail_view::Showing::Clip;
@@ -147,11 +159,12 @@ impl App {
         }
     }
 
-    /// For [`App::open_ara_editor`] when the selected clip's track has no plug-in that edits
-    /// clips running: adds the installed one ([`Session::ara_plugin`], Melodyne first) to the
-    /// track, first in its chain, as a host that opens clips in it does. Its editor opens in
-    /// the clip's place once it runs with the track's clips.
-    pub(super) fn add_ara_plugin(&mut self) {
+    /// For [`App::open_ara_editor`] when the selected clip plays through no plug-in that edits
+    /// clips, and for [`App::open_ara_in`]: the clip plays through `spec`, or without it the
+    /// installed one ([`Session::ara_plugin`], Melodyne first), as its track's clip host (added
+    /// when the track has none of it), as a host that opens clips in it does. Its editor opens in
+    /// the clip's place once it runs with the clip.
+    pub(super) fn add_ara_plugin(&mut self, spec: Option<&str>) {
         let Some(ClipRef::Arrangement(track, clip)) = self.shown_clip() else {
             self.status = Status::Hint("Select an audio clip in the Arrangement first".into());
             return;
@@ -160,7 +173,14 @@ impl App {
             self.status = Status::Hint("A MIDI clip opens in the piano roll; select an audio clip".into());
             return;
         }
-        let Some((name, spec)) = self.session().and_then(Session::ara_plugin) else {
+        let chosen = match spec {
+            Some(spec) => self
+                .session()
+                .and_then(|s| s.ara_plugins().into_iter().find(|(_, s)| s == spec))
+                .or_else(|| Some((spec.to_string(), spec.to_string()))),
+            None => self.session().and_then(Session::ara_plugin),
+        };
+        let Some((name, spec)) = chosen else {
             self.status = Status::Hint(
                 "No plug-in that edits clips (such as Melodyne) is installed; Settings › Plug-ins scans for it".into(),
             );

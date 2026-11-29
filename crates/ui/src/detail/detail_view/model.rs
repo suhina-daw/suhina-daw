@@ -516,9 +516,10 @@ pub struct Chain {
     pub track: TrackId,
     pub name: String,
     pub devices: Vec<DeviceBox>,
-    /// The channel's clip host, the plug-in that edits its clips (#990): not among `devices`, as
-    /// it belongs to the clips, but its editor shows in the clip's place.
-    pub host: Option<DeviceBox>,
+    /// The channel's clip hosts, the plug-ins that edit its clips (#990, ADR 0033 › Amendment:
+    /// several ARA plug-ins on a track): not among `devices`, as they belong to the clips; their
+    /// editors show in the clip's place, and the area's ARA tab shows their panels.
+    pub hosts: Vec<DeviceBox>,
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
@@ -857,9 +858,16 @@ pub(super) fn chain(
                 .collect()
         })
         .unwrap_or_default();
-    let host = channel.and_then(|c| {
-        c.devices.iter().enumerate().find(|(_, d)| d.clip_host).map(|(index, d)| device_box(d, &[index], id, plugins))
-    });
+    let hosts: Vec<DeviceBox> = channel
+        .map(|c| {
+            c.devices
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.clip_host)
+                .map(|(index, d)| device_box(d, &[index], id, plugins))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut devices: Vec<DeviceBox> = devices;
     if let Some(channel) = channel {
         let mut sources = None;
@@ -871,7 +879,7 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
-    Chain { track: id, name: track_name, devices, host, nam }
+    Chain { track: id, name: track_name, devices, hosts, nam }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a

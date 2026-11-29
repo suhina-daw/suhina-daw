@@ -184,9 +184,9 @@ pub(crate) struct Chain {
     /// every path that runs its devices (`advance`, the event overflow's flush and
     /// `complete`'s rest). `None` while there is no monitor — a source render, a test.
     pub(crate) spectrum: Option<std::sync::Arc<spectrum::Spectrum>>,
-    /// When its first slot is the channel's clip host, the ARA plug-in its clips play through
-    /// (ADR 0033 › 2, #990): what scales the host's
-    /// output frame by frame and the other clips' sound, added after it.
+    /// When its first slots are the channel's clip hosts, the ARA plug-ins its clips play through
+    /// (ADR 0033 › 2, #990, amendment: several ARA plug-ins on a track): what scales each host's
+    /// output frame by frame, their sum, and the other clips' sound, added after them.
     pub(crate) ara: Option<AraHost>,
     /// The keys (sidechains) its devices read, each from a chain's tap point
     /// (`docs/spec/sidechain.md` › Engine); empty for almost every chain.
@@ -241,33 +241,71 @@ pub(crate) fn tap_index(tap: suhina_model::TapPoint) -> usize {
     }
 }
 
-/// A chain's clip host's buffers (#990): `env`, the gains its output takes frame by frame (the
-/// playing ARA clip's gain and fades; 1 where none plays), and `bypass`, the sound of the track's
-/// other clips, which do not go through it. Both interleaved stereo, a block long.
+/// A chain's clip hosts' buffers (#990, ADR 0033 › Amendment: several ARA plug-ins on a track):
+/// for each host, the chain's first slots in order, `env`, the gains its output takes frame by
+/// frame (its playing ARA clip's gain and fades; 1 where none plays); `sum`, the hosts' scaled
+/// outputs so far; and `bypass`, the sound of the track's other clips, which go through none of
+/// them. All interleaved stereo, a block long.
 pub(crate) struct AraHost {
-    env: Vec<f32>,
+    env: Vec<Vec<f32>>,
+    sum: Vec<f32>,
     bypass: Vec<f32>,
 }
 
 impl AraHost {
-    fn new() -> Self {
-        Self { env: vec![1.0; MAX_BLOCK * 2], bypass: vec![0.0; MAX_BLOCK * 2] }
+    fn new(hosts: usize) -> Self {
+        Self {
+            env: (0..hosts).map(|_| vec![1.0; MAX_BLOCK * 2]).collect(),
+            sum: vec![0.0; MAX_BLOCK * 2],
+            bypass: vec![0.0; MAX_BLOCK * 2],
+        }
+    }
+
+    /// How many clip hosts lead the chain.
+    pub(crate) fn hosts(&self) -> usize {
+        self.env.len()
     }
 }
 
-/// After the clip host (the chain's first slot) has run over the block's frames `from..to`: its
-/// output scaled by the ARA clips' gains and fades, and the other clips' sound added (#990).
+/// How many of the chain's first slots are the channel's clip hosts that play its ARA clips (#990):
+/// enabled plug-ins marked as clip hosts, leading the chain; a disabled or missing one has no slot,
+/// and its clips play as they are.
+fn host_slots(devices: &[suhina_model::Device], positions: &[usize], slots: &[DeviceSlot]) -> usize {
+    slots
+        .iter()
+        .zip(positions)
+        .take_while(|(slot, position)| {
+            matches!(slot, DeviceSlot::Plugin(_)) && devices.get(**position).is_some_and(|d| d.clip_host && d.enabled)
+        })
+        .count()
+}
+
+/// Whether the chain's slot `index` is one of its clip hosts.
+fn is_host(ara: &Option<AraHost>, index: usize) -> bool {
+    ara.as_ref().is_some_and(|host| index < host.hosts())
+}
+
+/// After clip host `index` (the chain's slot `index`) has run over the block's frames `from..to`:
+/// its output, scaled by its ARA clips' gains and fades, is added to the hosts' sum, and the
+/// buffer is silent again for the next host, which renders only its own clips; after the last
+/// host the buffer is the sum with the other clips' sound added (#990). Nothing for another slot.
 /// Never allocates.
-fn after_host(ara: &Option<AraHost>, buffer: &mut [f32], from: usize, to: usize) {
+fn after_host(ara: &mut Option<AraHost>, buffer: &mut [f32], from: usize, to: usize, index: usize) {
     let Some(host) = ara else { return };
+    let last = host.hosts().saturating_sub(1);
     let span = from * 2..to * 2;
-    let (Some(out), Some(env), Some(bypass)) =
-        (buffer.get_mut(span.clone()), host.env.get(span.clone()), host.bypass.get(span))
-    else {
+    let AraHost { env, sum, bypass } = host;
+    let (Some(out), Some(env), Some(sum), Some(bypass)) = (
+        buffer.get_mut(span.clone()),
+        env.get(index).and_then(|e| e.get(span.clone())),
+        sum.get_mut(span.clone()),
+        bypass.get(span),
+    ) else {
         return;
     };
-    for ((sample, gain), dry) in out.iter_mut().zip(env).zip(bypass) {
-        *sample = *sample * gain + dry;
+    for (((sample, gain), total), dry) in out.iter_mut().zip(env).zip(sum.iter_mut()).zip(bypass) {
+        *total += *sample * gain;
+        *sample = if index == last { *total + dry } else { 0.0 };
     }
 }
 
@@ -413,10 +451,8 @@ impl Chain {
         }
         // The channel's clip host plays the ARA clips (#990): only while it is enabled and running
         // as the first slot; otherwise the clips play as they are.
-        let ara = (channel.devices.first().is_some_and(|d| d.clip_host && d.enabled)
-            && positions.first() == Some(&0)
-            && matches!(slots.first(), Some(DeviceSlot::Plugin(_))))
-        .then(AraHost::new);
+        let hosts = host_slots(&channel.devices, &positions, &slots);
+        let ara = (hosts > 0).then(|| AraHost::new(hosts));
         (!slots.is_empty()).then(|| Self {
             ara,
             track,
@@ -688,11 +724,16 @@ impl Chain {
             buffer.fill(0.0);
         }
         if let Some(host) = self.ara.as_mut() {
-            if let Some(env) = host.env.get_mut(..frames.min(MAX_BLOCK) * 2) {
-                env.fill(1.0);
+            let block = ..frames.min(MAX_BLOCK) * 2;
+            for env in &mut host.env {
+                if let Some(env) = env.get_mut(block) {
+                    env.fill(1.0);
+                }
             }
-            if let Some(bypass) = host.bypass.get_mut(..frames.min(MAX_BLOCK) * 2) {
-                bypass.fill(0.0);
+            for buffer in [&mut host.sum, &mut host.bypass] {
+                if let Some(buffer) = buffer.get_mut(block) {
+                    buffer.fill(0.0);
+                }
             }
         }
         self.done = 0;
@@ -786,7 +827,6 @@ impl Chain {
             ..
         } = self;
         let from = (*done).min(to);
-        let alone = ara.is_some();
         while *stage < slots.len() {
             let notes_ended = notes_ended(slots, *stage);
             let Some(slot) = slots.get_mut(*stage) else { break };
@@ -851,7 +891,7 @@ impl Chain {
                         *stage += 1;
                         continue;
                     };
-                    let host = alone && *stage == 0;
+                    let host = is_host(ara, *stage);
                     if let (Some(key), Some(DeviceSlot::Plugin(plugin))) = (key, slots.get_mut(*stage)) {
                         plugin.set_key(key.get(from * 2..to * 2).unwrap_or_default());
                     }
@@ -872,7 +912,7 @@ impl Chain {
                         }
                     }
                     if host {
-                        after_host(ara, buffer, from, to);
+                        after_host(ara, buffer, from, to, *stage);
                     }
                     *stage = next;
                 }
@@ -979,13 +1019,20 @@ impl Chain {
             Some(span) => collect_plugins(slots, index, span, span_events, limit, joined),
             None => index + 1,
         };
-        if index == 0 {
-            after_host(ara, buffer, from, to);
+        if is_host(ara, index) {
+            after_host(ara, buffer, from, to, index);
         }
     }
 
-    /// Adds a frame of a clip that does not play through the clip host at `frame` of the block:
-    /// after the host when the chain has one, else as [`Chain::add`] (#990).
+    /// The slot of the clip host that is the channel's device `device` (its index in the chain),
+    /// when it runs as one: the ARA clips that name it play through it (#990).
+    pub(crate) fn host_slot(&self, device: usize) -> Option<usize> {
+        let hosts = self.ara.as_ref()?.hosts();
+        self.positions.iter().take(hosts).position(|&p| p == device)
+    }
+
+    /// Adds a frame of a clip that does not play through a clip host at `frame` of the block:
+    /// after the hosts when the chain has any, else as [`Chain::add`] (#990).
     pub(crate) fn add_past_host(&mut self, frame: usize, left: f32, right: f32) {
         match self.ara.as_mut() {
             Some(host) => {
@@ -1000,12 +1047,15 @@ impl Chain {
         }
     }
 
-    /// The gains the clip host's output takes at `frame` of the block: the playing ARA clip's
-    /// (#990). Nothing without a host.
-    pub(crate) fn set_host_gain(&mut self, frame: usize, left: f32, right: f32) {
-        if let Some(host) = self.ara.as_mut()
-            && let Some([l, r]) =
-                host.env.get_mut(frame * 2..frame * 2 + 2).and_then(|s| <&mut [f32; 2]>::try_from(s).ok())
+    /// The gains clip host `host` (its slot) takes at `frame` of the block: its playing ARA clip's
+    /// (#990). Nothing without such a host.
+    pub(crate) fn set_host_gain(&mut self, host: usize, frame: usize, left: f32, right: f32) {
+        if let Some(ara) = self.ara.as_mut()
+            && let Some([l, r]) = ara
+                .env
+                .get_mut(host)
+                .and_then(|env| env.get_mut(frame * 2..frame * 2 + 2))
+                .and_then(|s| <&mut [f32; 2]>::try_from(s).ok())
         {
             *l = left;
             *r = right;
@@ -1220,7 +1270,6 @@ impl Chain {
             ..
         } = self;
         let from = (*done).min(to);
-        let alone = ara.is_some();
         let mut index = 0;
         while index < slots.len() {
             let notes_ended = notes_ended(slots, index);
@@ -1275,7 +1324,8 @@ impl Chain {
                         index += 1;
                         continue;
                     };
-                    let host = alone && index == 0;
+                    let host = is_host(ara, index);
+                    let at = index;
                     if let (Some(key), Some(DeviceSlot::Plugin(plugin))) = (key, slots.get_mut(index)) {
                         plugin.set_key(key.get(from * 2..to * 2).unwrap_or_default());
                     }
@@ -1292,7 +1342,7 @@ impl Chain {
                         }
                     };
                     if host {
-                        after_host(ara, buffer, from, to);
+                        after_host(ara, buffer, from, to, at);
                     }
                 }
             }

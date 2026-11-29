@@ -931,7 +931,7 @@ fn put_clip(
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Default::default(),

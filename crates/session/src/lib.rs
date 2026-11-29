@@ -1146,6 +1146,51 @@ impl Session {
         Some((chosen.name.clone(), chosen.spec()))
     }
 
+    /// The installed plug-ins that edit clips (ARA), by name and spec, as a clip's menu lists them
+    /// (ADR 0033 › Amendment: several ARA plug-ins on a track): the ones the scan marked and the
+    /// ones a host found to, by name; when there are none, [`Session::ara_plugin`]'s Melodyne.
+    pub fn ara_plugins(&self) -> Vec<(String, String)> {
+        let Some(env) = self.plugins.env() else { return Vec::new() };
+        let mut found: Vec<(String, String)> = env
+            .catalog
+            .plugins()
+            .filter(|p| p.ara || self.plugins.found_to_edit_clips(&p.spec()))
+            .map(|p| (p.name.clone(), p.spec()))
+            .collect();
+        if found.is_empty() {
+            found.extend(self.ara_plugin());
+        }
+        found.sort_by_key(|(name, spec)| (name.to_lowercase(), spec.clone()));
+        found.dedup_by(|a, b| a.1 == b.1);
+        found
+    }
+
+    /// The index in `track`'s chain of the plug-in that edits `clip` (ARA): the clip host it names,
+    /// or on a track with no clip host, the plug-in from before clips named theirs that edits all
+    /// of its clips ([`Session::ara_device`]).
+    pub fn clip_ara_device(&self, track: suhina_model::TrackId, clip: suhina_model::ClipId) -> Option<usize> {
+        let p = &self.project;
+        if p.clip_hosts(track).is_empty() {
+            return self.ara_device(track);
+        }
+        let clip = p
+            .arrangement
+            .lanes
+            .iter()
+            .filter(|l| l.track == Some(track))
+            .flat_map(|l| &l.clips)
+            .find(|c| c.id == clip)?;
+        p.clip_host_of(track, clip)
+    }
+
+    /// The spec of the installed plug-in of the device at `device` in `track`'s chain, as
+    /// `device.addPlugin` and `clip.setAra` take it.
+    pub fn device_spec(&self, track: suhina_model::TrackId, device: usize) -> Option<String> {
+        let env = self.plugins.env()?;
+        let device = self.project.channel_of_track(track)?.devices.get(device)?;
+        crate::plugins::device_plugin(&env.catalog, device).map(|(found, _)| found.plugin.spec())
+    }
+
     /// The tracks whose chain runs a plug-in bound to their audio clips (ARA), each with the
     /// first such device's index in its chain.
     pub fn ara_tracks(&self) -> Vec<(suhina_model::TrackId, usize)> {

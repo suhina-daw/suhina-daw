@@ -104,7 +104,7 @@ fn project_built() -> Project {
                     follow_action: Default::default(),
                     launch: Default::default(),
                     color: None,
-                    ara: false,
+                    ara: None,
                     audio: Default::default(),
                     swing: Default::default(),
                     extensions: Extensions::default(),

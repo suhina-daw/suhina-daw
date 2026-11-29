@@ -142,6 +142,10 @@ pub(crate) fn paste(
     let mut names: Vec<String> = p.tracks.iter().map(|t| t.name.clone()).collect();
     let mut added = Vec::new();
     let mut tops = Vec::new();
+    // Each copy's devices as the copied track had them (their ids), for its clips to name the
+    // copy's clip hosts in their place (`Clip::ara`, ADR 0033 › Amendment: several ARA plug-ins on
+    // a track).
+    let mut renamed: Vec<(TrackId, Vec<suhina_model::DeviceId>)> = Vec::new();
     for copied in &clipboard.tracks {
         let id = tracks.get(&copied.track.id).copied().ok_or("a copied track has no new id")?;
         let inner = copied.track.parent.and_then(|old| tracks.get(&old).copied());
@@ -207,6 +211,9 @@ pub(crate) fn paste(
         if let Some(channel) = channel {
             p.channels.push(channel);
         }
+        if let Some(c) = &copied.channel {
+            renamed.push((id, c.devices.iter().map(|d| d.id).collect()));
+        }
         added.push(track);
     }
     for content in &clipboard.contents {
@@ -224,6 +231,29 @@ pub(crate) fn paste(
         p.tracks.insert(at + offset, track);
     }
     p.assign_ids().map_err(|e| e.to_string())?;
+    for (track, before) in &renamed {
+        let now: Vec<suhina_model::DeviceId> =
+            p.channel_of_track(*track).map(|c| c.devices.iter().map(|d| d.id).collect()).unwrap_or_default();
+        let rename = |clip: &mut suhina_model::Clip| {
+            if let Some(id) = clip.ara.filter(|id| id.is_some()) {
+                clip.ara = before.iter().position(|b| *b == id).and_then(|at| now.get(at).copied());
+            }
+        };
+        p.arrangement
+            .lanes
+            .iter_mut()
+            .filter(|l| l.track == Some(*track))
+            .flat_map(|l| l.clips.iter_mut())
+            .for_each(rename);
+        p.arrangement.takes.iter_mut().filter(|t| t.track == *track).flat_map(|t| t.clips.iter_mut()).for_each(rename);
+        p.launcher
+            .columns
+            .iter_mut()
+            .filter(|c| c.track == *track)
+            .flat_map(|c| c.slots.iter_mut())
+            .filter_map(|s| s.clip.as_mut())
+            .for_each(rename);
+    }
     Ok(tops)
 }
 

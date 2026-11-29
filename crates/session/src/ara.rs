@@ -17,11 +17,13 @@ use suhina_plugins::{AudioSource, SavedState};
 /// Whether the plug-in device is loaded bound to its track's audio clips: it is the channel's
 /// clip host (a clip's **Edit with**, `clip.setAra`), or its state, the saved one or the one
 /// kept over a restart, holds an ARA archive, as a device bound before this rule keeps its
-/// edits. Any other plug-in is an insert, even one that supports ARA (ADR 0033, amendment: an
+/// edits, unless it was switched to an insert (`device.setAra` off, [`Device::is_ara_insert`]),
+/// which keeps them unbound for when it is switched on again. Any other plug-in is an insert, even one that supports ARA (ADR 0033, amendment: an
 /// ARA plug-in in a chain is an insert): one that crashes while bound takes the document every
 /// track of it shares down with it.
 pub(crate) fn binds_clips(device: &Device, state: Option<&SavedState>) -> bool {
-    device.clip_host || state.is_some_and(|s| suhina_plugins::protocol::carries_ara_archive(&s.data))
+    device.clip_host
+        || (!device.is_ara_insert() && state.is_some_and(|s| suhina_plugins::protocol::carries_ara_archive(&s.data)))
 }
 
 /// The notes an ARA plug-in found in a clip (#720), for the arrangement to draw over its
@@ -60,8 +62,9 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// The layout for a plug-in on `track`: its enabled audio clips whose files the pool holds.
-    pub(crate) fn of(project: &Project, audio: &AudioPool, track: TrackId) -> Self {
+    /// The layout for the plug-in device at `device` (its index in the chain) on `track`: the
+    /// enabled audio clips that play through it whose files the pool holds.
+    pub(crate) fn of(project: &Project, audio: &AudioPool, track: TrackId, device: usize) -> Self {
         let name = project.shown_track_name(track);
         let order =
             project.tracks.iter().position(|t| t.id == track).map_or(0, |i| u32::try_from(i).unwrap_or(u32::MAX));
@@ -69,10 +72,12 @@ impl Layout {
         let mut files: Vec<(String, String)> = Vec::new();
         let mut regions = Vec::new();
         let clips = project.arrangement.lanes.iter().filter(|l| l.track == Some(track)).flat_map(|l| &l.clips);
-        // With a clip host only the clips that name it are its regions (#990); a track-wide ARA
-        // plug-in from before has every audio clip of its track.
-        let hosted = crate::clip_ara::has_host(project, track);
-        for clip in clips.filter(|c| c.enabled && (c.ara || !hosted)) {
+        // A clip host's regions are the clips that name it (#990, ADR 0033 › Amendment: several
+        // ARA plug-ins on a track); on a track with no clip host, an ARA plug-in from before clips
+        // named theirs (bound by its archive) has every audio clip of its track.
+        let hosted = !project.clip_hosts(track).is_empty();
+        let plays_here = |c: &&Clip| if hosted { project.clip_host_of(track, c) == Some(device) } else { true };
+        for clip in clips.filter(|c| c.enabled).filter(plays_here) {
             if regions.len() >= MAX_ARA_OBJECTS || files.len() >= MAX_ARA_OBJECTS {
                 break;
             }

@@ -3913,30 +3913,10 @@ impl App {
                         self.session_view_done();
                     }
                     (Some(_), View::Arrangement) => {
-                        // The tracks whose plug-in edits clips: their audio clips' menus open
-                        // the clip in it.
-                        // An audio clip on another track opens in the installed one, which is
-                        // added to its track first.
-                        self.arrangement.ara_default =
-                            self.session().and_then(Session::ara_plugin).map(|(name, _)| name);
-                        self.arrangement.ara_tracks = self.session().map_or_else(Vec::new, |s| {
-                            s.ara_tracks()
-                                .into_iter()
-                                .filter_map(|(track, device)| {
-                                    let project = s.project();
-                                    let channel = project.track(track)?.channel?;
-                                    let name = project
-                                        .channels
-                                        .iter()
-                                        .find(|c| c.id == channel)?
-                                        .devices
-                                        .get(device)?
-                                        .name
-                                        .clone();
-                                    Some((track, name))
-                                })
-                                .collect()
-                        });
+                        // The installed plug-ins that edit clips: an audio clip's menu offers
+                        // to open it in each (ADR 0033 › Amendment: several ARA plug-ins on a
+                        // track).
+                        self.arrangement.ara_plugins = self.session().map_or_else(Vec::new, Session::ara_plugins);
                         // What the plug-ins on tracks with open lanes listed, for the lanes'
                         // parameter chooser (#1205); read before the session is borrowed.
                         let plugin_lists = self.plugin_lists_for_lanes();
@@ -4336,12 +4316,16 @@ impl App {
             // The ARA editor's ×: hides the editor as the piano roll's × does (View › Hide
             // editor); the plug-in keeps the clip and its edits.
             "view.editor" => self.hide_editor(),
-            // A clip's menu opens it in its track's plug-in that edits clips.
+            // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
+            // its ARA submenu (`plugin`).
             "view.araEditor" => {
                 if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
                     self.arrangement.select_clip(TrackId(track), ClipId(clip));
                 }
-                self.open_ara_editor();
+                match action.params.get("plugin").and_then(Value::as_str) {
+                    Some(spec) => self.open_ara_in(spec),
+                    None => self.open_ara_editor(),
+                }
             }
             _ => return false,
         }

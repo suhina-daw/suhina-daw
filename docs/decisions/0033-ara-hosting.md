@@ -283,15 +283,16 @@ the user split the clips over tracks. Now:
 - **The clip's menu lists them.** **ARA ›** in an audio clip's menu lists every plug-in that
   supports ARA (the catalog's mark, or a host that found it); picking one is `clip.setAra` with it.
   An edited clip keeps **Open in** and **Stop editing with** its own plug-in.
-- **The device area shows them apart.** A track with clip hosts and other devices shows an **ARA**
-  tab (its clip hosts, each with the clips that play through it) and a **Devices** tab (the chain
-  as before) on the left edge of the device area.
+- **The device area shows them apart.** A track with clip hosts shows an **ARA** tab (their
+  panels) and a **Devices** tab (the chain as before, the one shown at first) on the left edge of
+  the device area.
 - **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`). On, the device
   moves first in the chain and the track's audio clips that name no ARA plug-in play through it.
-  Off, its clips stop naming it and it is an insert again, at the end of the effects; its ARA
-  archive is kept for when it is switched on again. Since an archive in a device's state binds it
-  (the amendment above), the archive moves out of the state into one of the device's extensions,
-  which nothing binds by, and back into the state when it is switched on.
+  Off, its clips stop naming it and it is an insert again, at the end of the chain; its ARA
+  archive stays in its state for when it is switched on again. Since an archive in a device's
+  state binds it (the amendment above), a mark among the device's extensions (`araInsert`) keeps
+  it unbound until it is switched on; a host loading it without a document keeps the archive and
+  gives it back with the plug-in's state.
 - **Old projects** open as before: a clip saved with the flag names its channel's clip host, the
   first one.
 

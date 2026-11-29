@@ -1484,7 +1484,8 @@ fn hosted_project(level: f32, devices: Vec<Device>, first_ara: bool, second: boo
     p.tracks[0].content = ContentKinds { notes: false, audio: true };
     p.launcher.columns.clear();
     p.contents[0].lanes = vec![ContentLane { target: None, data: LaneData::Audio(AudioRegion::new("dc.wav")) }].into();
-    let clip = |start: f64, ara: bool| Clip { ara, ..Clip::new(ContentId(1), start, 1.0) };
+    let clip =
+        |start: f64, ara: bool| Clip { ara: ara.then_some(DeviceId::NONE), ..Clip::new(ContentId(1), start, 1.0) };
     p.arrangement.lanes[0].clips =
         if second { vec![clip(0.0, first_ara), clip(1.0, false)] } else { vec![clip(0.0, first_ara)] };
     let mut pool = AudioPool::new();
@@ -1559,6 +1560,62 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
         .unwrap(),
     );
     assert!((off[middle] - raw[middle]).abs() < 1e-5, "{} vs {}", off[middle], raw[middle]);
+}
+
+/// Two clip hosts lead the chain, each with the clips that name it (ADR 0033 › Amendment: several
+/// ARA plug-ins on a track): a clip that names the second plays through it, at its gains, while the
+/// first renders nothing; each runs on silence, so their outputs add up rather than one feeding
+/// the other, and the plain clip still goes past both.
+#[test]
+fn a_clip_plays_through_the_clip_host_it_names_among_several() {
+    let mut first = plug(vst3());
+    first.clip_host = true;
+    let second = first.clone();
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    let named = p.channels[0].devices[1].id;
+    assert!(named.is_some() && named != p.channels[0].devices[0].id);
+    p.arrangement.lanes[0].clips[0].ara = Some(named);
+    let silent = Stand::new(Behavior::Render(0));
+    let renders = Stand::new(Behavior::Render(BEAT));
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(silent, EFFECT), (renders, EFFECT)])),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, false);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let middle = BEAT / 2;
+    assert!(full[middle] > 0.0);
+    assert!((out[middle] - full[middle]).abs() < 1e-5, "{} vs {}", out[middle], full[middle]);
+    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
+    let raw = left(
+        &render_offline_from(
+            &plain,
+            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let later = BEAT + BEAT / 2;
+    assert!((out[later] - raw[later]).abs() < 1e-5, "{} vs {}", out[later], raw[later]);
 }
 
 #[test]

@@ -28,7 +28,7 @@ fn clip(content: u32, start: f64) -> Clip {
         fade_out_curve: Default::default(),
         follow_action: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Extensions::default(),

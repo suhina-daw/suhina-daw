@@ -125,8 +125,9 @@ pub struct ClipBox {
     /// The number on its track (from 1) of the take it was comped from, for a part of a comp: it
     /// is named and colored after that take (#989).
     pub take: Option<usize>,
-    /// It plays through its channel's ARA plug-in (#990).
-    pub ara: bool,
+    /// The name of the ARA plug-in it plays through: its channel's clip host it names (#990, ADR
+    /// 0033 › Amendment: several ARA plug-ins on a track).
+    pub ara: Option<String>,
     /// A linked copy: its content is linked and another arrangement clip plays it too (#1414).
     pub linked: bool,
     /// What its content holds (its lanes and length), so clips that play the same notes or
@@ -766,7 +767,7 @@ fn comp_cuts(project: &Project) -> Vec<CompCut> {
             let audio = project
                 .content(left.content)
                 .is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
-            if audio && from.is_some() && to.is_some() && from != to && !left.ara && !right.ara {
+            if audio && from.is_some() && to.is_some() && from != to && left.ara.is_none() && right.ara.is_none() {
                 cuts.push(CompCut {
                     track,
                     left: left.id,
@@ -870,7 +871,10 @@ fn clip_box(project: &Project, track: TrackId, clip: &Clip, index: usize, track_
         row: 0,
         rows: 1,
         take: None,
-        ara: clip.ara,
+        ara: project
+            .clip_host_of(track, clip)
+            .and_then(|at| project.channel_of_track(track)?.devices.get(at))
+            .map(|d| d.name.clone()),
         linked: false,
     }
 }
