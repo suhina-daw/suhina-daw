@@ -267,7 +267,7 @@ local function sync_bank()
         if not bank_locked then
             bank = 0
         end
-        local last = last_bank()
+        local last = last_bank(device_dials())
         if bank > last then
             bank = last
         end
@@ -793,6 +793,7 @@ end
 local function forget_encoder_rings()
     for track = 0, TRACKS - 1 do
         knob_recent[48 + track] = nil
+        knob_turn[48 + track] = nil
         leds["c" .. tostring(48 + track)] = nil
     end
 end
