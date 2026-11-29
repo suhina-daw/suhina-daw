@@ -2033,4 +2033,11 @@ fn a_control_surface_reports_its_launcher_window() {
     let full = run(&mut session, "surface.setWindow", json!({ "id": "surface-17", "track": 0, "scene": 0 }));
     assert!(full.is_err(), "{full:?}");
     assert_eq!(session.control_surface_windows().len(), 16);
+    // The surface clears its window when its device leaves; another surface keeps its own.
+    let cleared = run(&mut session, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    assert_eq!(session.control_surface_windows().len(), 15);
+    assert!(!session.control_surface_windows().iter().any(|window| window.id == "apc40-mkii"));
+    let again = run(&mut session, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+    assert_eq!(again["cleared"], false, "clearing an absent window is harmless: {again}");
 }

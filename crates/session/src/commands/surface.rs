@@ -7,21 +7,31 @@
 use super::*;
 use crate::ControlSurfaceWindow;
 
-pub(super) static COMMANDS: &[CommandSpec] = &[CommandSpec {
-    id: "surface.setWindow",
-    label: "Report the Launcher window a control surface shows: its first track and scene and how many of each, for the window to outline the slots the surface sees",
-    params: &[
-        param("id", ParamType::Text, "the surface's extension id, such as apc40-mkii"),
-        optional("name", ParamType::Text, "the surface's name for a window's label; the id when left out"),
-        param("track", ParamType::Integer, "the first track shown, from 0"),
-        param("scene", ParamType::Integer, "the first scene shown, from 0"),
-        optional("tracks", ParamType::Integer, "how many track columns, 1 to 64 (default 8)"),
-        optional("scenes", ParamType::Integer, "how many scene rows, 1 to 64 (default 5)"),
-    ],
-    kind: CommandKind::on(Target::Project, Effect::Change),
-    run: set_window,
-    policy: Policy::DEFAULT,
-}];
+pub(super) static COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: "surface.setWindow",
+        label: "Report the Launcher window a control surface shows: its first track and scene and how many of each, for the window to outline the slots the surface sees",
+        params: &[
+            param("id", ParamType::Text, "the surface's extension id, such as apc40-mkii"),
+            optional("name", ParamType::Text, "the surface's name for a window's label; the id when left out"),
+            param("track", ParamType::Integer, "the first track shown, from 0"),
+            param("scene", ParamType::Integer, "the first scene shown, from 0"),
+            optional("tracks", ParamType::Integer, "how many track columns, 1 to 64 (default 8)"),
+            optional("scenes", ParamType::Integer, "how many scene rows, 1 to 64 (default 5)"),
+        ],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: set_window,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "surface.clearWindow",
+        label: "Remove the Launcher window a control surface reported, so its outline goes away when its device is unplugged or it no longer shows that part",
+        params: &[param("id", ParamType::Text, "the surface's extension id, such as apc40-mkii")],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: clear_window,
+        policy: Policy::DEFAULT,
+    },
+];
 
 fn count(args: Args<'_>, name: &str, default: usize) -> Result<usize, CommandError> {
     let value = args.opt_index(name, "from 1")?.unwrap_or(default);
@@ -58,4 +68,11 @@ fn set_window(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         "tracks": tracks,
         "scenes": scenes,
     }))
+}
+
+fn clear_window(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    let id = args.text("id")?;
+    let cleared = session.clear_control_surface_window(id);
+    Ok(json!({ "id": id, "cleared": cleared }))
 }

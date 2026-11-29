@@ -434,6 +434,14 @@ impl Session {
         &self.control_surfaces
     }
 
+    /// Removes the Launcher window a control surface reported, by its id, when its device
+    /// leaves or it no longer shows that part. Returns whether a window was there.
+    pub fn clear_control_surface_window(&mut self, id: &str) -> bool {
+        let before = self.control_surfaces.len();
+        self.control_surfaces.retain(|window| window.id != id);
+        before != self.control_surfaces.len()
+    }
+
     /// Drops the windows of surfaces whose programs are no longer running, so an outline
     /// disappears with its controller and while a stopped script has not reported again.
     pub fn retain_control_surface_windows(&mut self, running: &[String]) {

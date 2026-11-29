@@ -78,6 +78,8 @@ local grid, state, strips, selection, record_state, audio_state = nil, nil, nil,
 local track_offset, scene_offset = 0, 0
 -- The window last reported to the window, so a box follows it without a command on every look.
 local reported_window = nil
+-- Whether the controller's ports are open: the outline goes while it is unplugged.
+local ports_open = false
 
 -- The encoders' mode: pan, a return track's sends, or the user's own. In sends mode the sends
 -- are paged: pressing Sends again takes the next one.
@@ -867,7 +869,7 @@ end
 
 -- Tells the window which slots this surface sees, for its outline in the Launcher.
 local function report_window()
-    if is_nil(grid) then
+    if not ports_open or is_nil(grid) then
         return
     end
     local key = tostring(grid) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset)
@@ -1335,11 +1337,19 @@ end)
 
 suhina.on_ports(function(inputs, outputs)
     out = outputs[1]
+    ports_open = #inputs + #outputs > 0
+    if not ports_open then
+        -- The device left: no outline stays behind. A replug reports the window again.
+        reported_window = nil
+        suhina.command("surface.clearWindow", { id = "apc40-mkii" })
+    end
     if out ~= nil then
         suhina.send(out, LIVE_MODE)
     end
-    -- The device may hold LEDs from before: send every control again, whatever changed.
+    -- The device may hold LEDs from before: send every control again, whatever changed. A
+    -- port set change can also be a replug, so report the window again.
     leds = {}
+    reported_window = nil
     refresh()
 end)
 
