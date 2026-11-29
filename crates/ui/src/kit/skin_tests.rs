@@ -411,12 +411,13 @@ fn many_distinct_control_sizes_keep_every_texture_alive_through_the_frame() {
     );
     configure(&skin);
     let ctx = egui::Context::default();
-    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         for height in 10..110 {
             let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, height as f32));
             assert!(paint(ui.painter(), rect, "fader.rail", State::Normal, Color32::WHITE, 0.0));
         }
     });
+    output.textures_delta.clear();
     configure(&Skin::default());
     let manager = ctx.tex_manager();
     let manager = manager.read();

@@ -2440,5 +2440,5 @@ fn parsed_sheet_shares_valid_sheets_across_threads_and_rejects_broken_syntax() {
     let first = native::parsed_sheet(css).expect("valid sheet");
     let second = std::thread::spawn(move || native::parsed_sheet(css).expect("cached sheet")).join().unwrap();
     assert!(Arc::ptr_eq(&first, &second), "threads share the parsed Sheet");
-    assert!(native::parsed_sheet("button {").is_none());
+    assert!(native::parsed_sheet("button { content: \"open\n }").is_none());
 }
