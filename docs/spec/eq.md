@@ -334,9 +334,9 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     point, so the cuts are in place when what they answer arrives (655 frames, about 14 ms, at
     2048; 327, 1311 and 2623 at the other resolutions); **Low Latency** runs it on the input as it
     comes: no delay, the cuts that much late, and the attack's time more. Over a steady bed, a
-    resonance 15 dB over it is cut by 3 dB within 20 ms of its start at 2048 (about 15 ms in a
-    model of the analysis), against about 25 ms through the square-root Hann and a level that
-    rises over its average. A Dynamic band hears its key as it comes in either way, so in the Look-ahead
+    resonance 15 dB over it is cut by 3 dB 384 frames (8 ms) after it starts and by 6 dB after
+    640 (13 ms) at 2048, where through the square-root Hann and a level that rises over its
+    average it took 1152 and 1408 (24 and 29 ms). A Dynamic band hears its key as it comes in either way, so in the Look-ahead
     way a keyed band moves ahead of the sound it moves by the look-ahead.
 
   Linear Phase is the first one, not Look-ahead, though resonance suppressors usually start

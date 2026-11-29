@@ -353,8 +353,8 @@ fn onset_lag(way: Way, depth: f32) -> usize {
 
 /// A resonance that starts is cut sooner in the filter ways than the Linear Phase analysis finds
 /// it: their window leans to the newest frames and their bins' levels rise at once, so the cut is
-/// 3 dB deep within about 20 ms at 2048 frames, a third sooner than through the square-root Hann
-/// and a level that rises over its average.
+/// 3 dB deep 384 frames (8 ms) after the onset at 2048 frames, where through the square-root Hann
+/// and a level that rises over its average it took 1152 (24 ms).
 #[test]
 fn the_filter_ways_cut_a_resonance_that_starts_sooner() {
     let (low, linear) = (onset_lag(Way::LowLatency, 3.0), onset_lag(Way::LinearPhase, 3.0));
