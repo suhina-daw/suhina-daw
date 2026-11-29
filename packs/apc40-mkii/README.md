@@ -36,31 +36,50 @@ script is for — no endorsement.
 
 ## What it wires, and what it does not yet
 
-Wired: the clip grid (`clip.launch`, a slot's stop button for an empty slot), the scene
-buttons (`scene.launch`), the track stop, the activator (`track.setMute`), solo
+Wired: the clip grid (`clip.launch`, a slot's stop button for an empty slot; each pad shows its
+clip's own or its track's colour, goes green while it plays, yellow while it is queued and dims
+when it is disabled), the scene
+buttons (`scene.launch`, and `scene.stop` on a lit one — a button lights green while every clip
+in its row plays and goes blank when stopped), the track stop, the activator (`track.setMute`), solo
 (`track.setSolo`), record arm (`track.setArm`), the track select buttons and master select
 (`track.select`), play/stop and the metronome, the crossfader (`mixer.setCrossfader`, one
 gesture) and each track's A/B button (`track.setCrossfadeAssign`), the eight faders
-(`track.setVolume`, one gesture each), the master fader (`mixer.setMainVolume`) and the pan
-encoders (`track.setPan`, one gesture each) with their rings.
+(`track.setVolume`, one gesture each), the master fader (`mixer.setMainVolume`), and the eight
+encoders with their rings: Pan (the track's pan), Sends (a return's send, paged with another
+Sends press) and User (left to the user), each button lighting its mode. Record records the
+arrangement (`transport.record`) and lights while it does; Session Record arms empty pads on
+armed tracks to record (a second press on the recording slot ends its take), and lights while
+armed or a slot take runs; Tap Tempo takes its taps' spacing, the tempo encoder turns a BPM a
+click, and Nudge −/+ step it. The cue level knob sets the cue's volume (`output.setCueVolume`,
+one dB a click), and the four Bank Select arrows move the 5x8 window one scene up or down and
+one track left or right; the Launcher outlines the slots the APC40 sees in the theme's recording
+color, and the outline follows the arrows (`surface.setWindow`).
 
 The device control section follows the selection the window, commands and agents share
 (`project.selection`, #1679): the eight knobs turn the selected device's dials — the page its
 panel shows, left to right and top to bottom, then the dials that stay on every page, then the
 other pages', then the continuous parameters the panel leaves unplaced — in banks of eight
-(`device.setParam`, one gesture each), Device left/right step along the chain
-(`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or previous eight
-dials, and Device On/Off switches the device (`device.setEnabled`). A knob sends its dial's
-normalized position, so a logarithmic time or frequency moves with the panel's dial, and a page
-or operator change in the window moves the bank with it. While a knob turns, the script leaves
-its ring to the knob: a host ring write resets the encoder's own value, and the next report would
-jump. The ring goes to the dial's position when the bank or device changes, or when a value comes
-from elsewhere. Switches and choices stay on the device's panel. The bank arrows light where
-there is another page, the device arrows while a device is selected, and the track select buttons
-light for the selected track. Quitting Suhina turns every LED off before the MIDI output closes,
-so the controller is dark when the app is gone.
+(`device.setParam`, one gesture each), Device left/right step
+along the chain (`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or
+previous eight dials, and Device On/Off switches the device (`device.setEnabled`). A knob sends
+its dial's normalized position, so a logarithmic time or frequency moves with the panel's dial,
+and a page or operator change in the window moves the bank with it. While a knob turns, the
+script leaves its ring to the knob: a host ring write resets the encoder's own value, and the
+next report would jump. The ring goes to the dial's position when the bank or device changes, or
+when a value comes from elsewhere. Switches and choices stay on the device's panel; a plug-in's
+generated panel gives its sliders to the knobs the same way, in the panel's order, and a
+stepped or listed slider snaps to the step its panel draws. The bank arrows light where there is
+another page, the device arrows while a device is selected, and the track select buttons light
+for the selected track. Device Lock (`device.read`) holds the device section on its device while
+the selection moves elsewhere, and lets go when the device is removed or replaced, or its reading
+is gone; Bank Lock holds the parameter bank across devices. With it off, a replacement at the
+same path starts its own bank; with it on, the old bank is kept, clamped to the replacement's
+last. The Clip/Dev and Detail View buttons queue the
+window's own actions (`view.devices`, `view.detail`), and Shift makes the Bank Select arrows jump
+five scenes or eight tracks. Relative tempo and cue clicks read the engine's current value before
+stepping, so delayed feedback or an edit elsewhere cannot add the wrong step. Quitting Suhina
+turns every LED off before the MIDI output closes, so the controller is dark when the app is
+gone.
 
-Not yet: the sends, user mode, Device Lock, the Clip/Dev and Detail View buttons, the tempo
-encoder, nudge, tap tempo, session record and shift; blinking queued pads; and the clip's own
-colour on its pad (a slot with a clip lights white, its track's states light green,
-yellow, red and grey).
+Not yet: the other Shift combinations and blinking queued pads. A pad's state takes over its
+colour: green while it plays and yellow while it is queued.
