@@ -425,17 +425,19 @@ sit in the panel's own colors, in light and dark. The knobs keep the device's ow
 their pointer line takes `knob-pointer { color }` where the theme gives one. EQ, HQ and Mono are
 the canvas's buttons, styled by the panel's own sheet (`ui.style`,
 [sd-device-format.md](sd-device-format.md) › Panel style sheets): a dark bezel with a cream
-label, lit orange while on (`button[checked]`), and `image: none`, so no theme's button artwork
-replaces that look. The knobs' value arcs take the sheet's orange `accent-color` and the rest of
-the track its warm grey `border-color`. The dropdowns and the Mid Freq field sit in boxes of the
-panel's own colors; the file steppers take the buttons' bezel. The sheet sets every text's
-`font-size`, so a theme with larger text does not push the captions past their boxes. The head
+label, lit in the theme's accent while on (`button[checked]`, `var(--accent)`), and `image:
+none`, so no theme's button artwork replaces that look. The knobs' value arcs take the theme's
+accent (`accent-color`) and the rest of the track the sheet's warm grey `border-color`. The
+dropdowns and the Mid Freq field sit in boxes of the panel's own colors; the file steppers take
+the buttons' bezel. The sheet sets every text's `font-size`, so a theme with larger text does not
+push the captions past their boxes. The head
 has two looks, chosen by the color scheme the theme variant declares
 ([theme-skins.md](theme-skins.md)): black tolex with dark boxes, cream text and dark grey buttons
 for a dark theme; cream tolex, a light grille and a bright plate with cream boxes, dark text and
 light metal buttons for a light one. The sheet hides the other look's artwork and boxes with
 `display: none` under `@media (prefers-color-scheme: …)` and gives each color its two values with
-`light-dark()`; the lit orange stays the same in both. Top to bottom:
+`light-dark()`; the lit buttons and the knobs' arcs follow the theme's accent in both. Top to
+bottom:
 
 1. **The file row** — in the grille's top slots, left to right:
    - **The pack**: a dropdown over the folder's packs ([Folders](#packs) › Packs: a subfolder of
