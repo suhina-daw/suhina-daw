@@ -3271,4 +3271,8 @@ fn the_eqs_canvas_grows_with_its_room() {
     let scale =
         canvas.controls.iter().find(|c| c.id == "scale").map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
     assert_eq!(scale, canvas.controls.iter().find(|c| c.id == "scale").map(|c| c.bounds), "Scale stays");
+    // The strip is scaled to its rect instead; growing it too would scale the growth again.
+    let strip = suhina_device_eq::panel::layout().expanded.expect("the strip");
+    assert!(!follows_room(&strip));
+    assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
 }

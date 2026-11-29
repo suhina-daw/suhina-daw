@@ -2396,9 +2396,10 @@ const MAX_ROOM: f32 = 1200.0;
 
 /// Whether `canvas` holds a host-drawn display that lays out from the rectangle it is given (the
 /// EQ's), so a taller panel gives it a taller display rather than empty room: its other controls
-/// keep their places and sizes.
+/// keep their places and sizes. A strip never does: it is already scaled to its rect on both
+/// axes, and growing its display as well would scale the growth a second time (#1745).
 pub(crate) fn follows_room(canvas: &DeviceUi) -> bool {
-    canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
+    !canvas.strip && canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
 }
 
 fn fitted_control_bounds(control: &CustomControl, height_reduction: f32) -> [f32; 4] {

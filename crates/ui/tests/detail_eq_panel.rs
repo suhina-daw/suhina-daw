@@ -568,6 +568,33 @@ fn a_taller_detail_area_gives_a_taller_display() {
     assert!((after.width() - before.width()).abs() < 0.5, "as wide as before");
 }
 
+/// The open strip dragged taller grows its display with it, and the display stays inside the
+/// window: the strip is scaled to its room once, not grown and then scaled again (#1745).
+#[test]
+fn a_taller_strip_keeps_its_display_inside_it() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let before = harness.get_by_label("EQ response display").rect();
+    // The strip's header, its handle, sits just over the display.
+    let header = egui::pos2(before.center().x, before.top() - 19.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(header - vec2(0.0, 25.0 * step as f32));
+        harness.run();
+    }
+    harness.drop_at(header - vec2(0.0, 150.0));
+    harness.run();
+    let after = harness.get_by_label("EQ response display").rect();
+    let window = harness.ctx.content_rect();
+    assert!(after.height() > before.height() + 50.0, "{before:?} grew to {after:?}");
+    assert!(after.height() < before.height() + 200.0, "{before:?} grew once, to {after:?}");
+    assert!(after.bottom() <= window.bottom() + 0.5, "{after:?} inside {window:?}");
+}
+
 /// A drag on band 3's dot by `by` with `modifiers` held throughout, in steps.
 fn drag_dot(harness: &mut Harness<'static, App>, by: egui::Vec2, modifiers: Modifiers) {
     let dot = harness.get_by_label_contains("Band 3: ").rect().center();
