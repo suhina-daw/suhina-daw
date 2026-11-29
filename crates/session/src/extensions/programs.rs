@@ -1136,11 +1136,10 @@ impl Link {
     /// lets a peer blocked on its own write finish — and with nothing to read the poll
     /// breathes. A line past the parked caps is still read (the peer must be unjammed) and
     /// let go, counted in [`Link::parked_dropped`] for the watch loops to say. `Ok(false)`
-    /// when the write timeout passed since the runner's last progress — `moved`, the write's
-    /// own, or [`Link::heard`], whichever is later — before waiting again: the runner has
-    /// stopped. A read that fails fails the write too, the way the main loop's own read would.
+    /// when the runner has stopped ([`Link::stalled`]) before waiting again. A read that fails
+    /// fails the write too, the way the main loop's own read would.
     fn wait_for_room(&mut self, moved: Instant) -> Result<bool, String> {
-        if passed(moved.max(self.heard), self.write_timeout, Instant::now()) {
+        if self.stalled(moved, Instant::now()) {
             return Ok(false);
         }
         match self.read_socket() {
@@ -1156,6 +1155,14 @@ impl Link {
             Err(reason) => return Err(reason),
         }
         Ok(true)
+    }
+
+    /// Whether a waiting write is over at `now`: the write timeout has passed since the
+    /// runner's last progress — `moved`, the write's own (its start, or the last write that
+    /// took bytes), or [`Link::heard`], whichever is later. `now` is the caller's, so the
+    /// rule is tested with instants set by hand.
+    fn stalled(&self, moved: Instant, now: Instant) -> bool {
+        passed(moved.max(self.heard), self.write_timeout, now)
     }
 
     /// The lines a waiting write let go, taken: the watch loops count them the queue's way

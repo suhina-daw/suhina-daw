@@ -290,8 +290,9 @@ fn a_deadline_passes_after_its_span_and_never_never_does() {
 /// link reads is progress — part of a line too. The runner reads only between its handlers:
 /// one working through a burst of presses it had already read, sending a MiB for each, took
 /// none of the host's next port message for longer than the write timeout and was ended
-/// healthy, its storm lost (the big-send test's Windows hang, #1670). The write's start and
-/// the last byte heard are set by hand, so nothing turns on the machine's scheduling.
+/// healthy, its storm lost (the big-send test's Windows hang, #1670). The write's start, the
+/// last byte heard and the moment the wait is judged at are set by hand, so nothing turns on
+/// the machine's scheduling or on how long the test thread is paused.
 #[test]
 fn a_waiting_writes_deadline_counts_from_the_last_byte_heard() {
     let (address, name) = control_name().expect("the socket's name");
@@ -313,15 +314,25 @@ fn a_waiting_writes_deadline_counts_from_the_last_byte_heard() {
     link.write_timeout = Duration::from_secs(60);
     let now = Instant::now();
     let began = now.checked_sub(Duration::from_secs(600)).expect("the clock reaches ten minutes back");
-    // The write began ten minutes ago and nothing has been heard since: the runner stopped.
+    // The write began ten minutes ago and nothing has been heard since: the runner stopped,
+    // and the wait says so before reading — the real clock can only move further past it.
     link.heard = began;
+    assert!(link.stalled(began, now));
     assert_eq!(link.wait_for_room(began), Ok(false));
-    // A byte heard, though its line is not whole: the runner is working, and the same write's
-    // wait goes on however long ago it began.
+    // A byte heard, though its line is not whole: the read moves `heard`.
     written.recv().expect("the peer wrote first");
     assert_eq!(link.read().expect("a read"), None, "the line is not whole yet");
     assert!(link.heard >= now, "the partial line is heard");
-    assert_eq!(link.wait_for_room(began), Ok(true));
+    // The same write, judged from the byte heard however long ago it began: going on until
+    // the timeout has passed since that byte, over once it has.
+    let heard = link.heard;
+    assert!(!link.stalled(began, heard + Duration::from_secs(59)));
+    assert!(link.stalled(began, heard + Duration::from_secs(60)));
+    // The write's own progress counts the same way: a write that took bytes a moment ago is
+    // not over, whatever was heard.
+    link.heard = began;
+    assert!(!link.stalled(now, now + Duration::from_secs(59)));
+    assert!(link.stalled(now, now + Duration::from_secs(60)));
     may_close.send(()).expect("the close is allowed");
     peer.join().expect("the peer ends");
 }
