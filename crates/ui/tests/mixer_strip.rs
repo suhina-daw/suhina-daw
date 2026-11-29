@@ -229,6 +229,35 @@ fn a_fader_drag_is_one_undo_step_and_a_double_click_resets_it_to_0_db() {
     assert!((volume(&harness) - 1.0).abs() < 1e-9, "{}", volume(&harness));
 }
 
+/// A number typed into the fader shows on its dB readout over it, not over the fader, which stays
+/// in sight; Enter sets it.
+#[test]
+fn a_number_typed_into_the_fader_shows_on_its_readout() {
+    let mut harness = window_with(Settings::default(), false);
+    let fader = harness.get_by_label("Drums volume").rect();
+    let readout = harness.get_by_label("Drums volume readout").rect();
+    harness.get_by_label("Drums volume").click();
+    harness.run();
+    harness.event(egui::Event::Text("-15".into()));
+    harness.run();
+    let shown: Vec<Pos2> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "-15" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(readout.contains(shown[0]), "{shown:?} on the readout {readout:?}");
+    assert!(!fader.contains(shown[0]), "{shown:?} not on the fader {fader:?}");
+    harness.key_press(Key::Enter);
+    harness.run();
+    let db = 20.0 * volume(&harness).log10();
+    assert!((db + 15.0).abs() < 1e-6, "{db}");
+}
+
 #[test]
 fn the_output_dropdown_routes_the_track_into_a_group_as_one_undo_step() {
     let mut harness = window_at(OUTPUT_AT);

@@ -361,6 +361,33 @@ fn a_typed_number_shows_over_the_value_text_and_widens_to_fit() {
     assert_eq!(wide.height(), value.height());
 }
 
+/// A knob with its value beside it keeps the value's place for a number typed into it, so the
+/// typed number shows there and not over the knob; with its value inside it, or none, it keeps
+/// none and what is typed covers the knob as before.
+#[test]
+fn a_knob_keeps_its_value_s_place_for_a_typed_number() {
+    let ctx = egui::Context::default();
+    let id = Id::new("pan-knob");
+    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
+    let kept = |place: ValuePosition| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let response = ui.interact(rect, id, Sense::drag());
+            let el = test_el("pan").enter();
+            let white = Color32::WHITE;
+            knob_with_value(ui.painter(), rect, &el, 0.5, white, Some(&response), "C", white, place, 10.0);
+        });
+        output.textures_delta.clear();
+        ctx.data(|d| d.get_temp::<Rect>(typed_place(id)))
+    };
+    let Some(beside) = kept(ValuePosition::Right) else {
+        panic!("the value beside the knob is kept");
+    };
+    assert!(beside.left() > rect.left() + 10.0 && beside.right() <= rect.right(), "right of the knob: {beside:?}");
+    assert_eq!(kept(ValuePosition::Inside), None, "its value on the knob itself");
+    assert_eq!(kept(ValuePosition::Right).map(|r| r.left()), Some(beside.left()));
+    assert_eq!(kept(ValuePosition::None), None, "no value shown");
+}
+
 /// `text_in` cuts a name with an ellipsis while a letter still fits before it, and draws
 /// nothing at all where only the ellipsis, or not even that, would fit (#1198).
 #[test]

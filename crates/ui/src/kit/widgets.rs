@@ -553,7 +553,8 @@ const MIN_STACKED_KNOB: f32 = 10.0;
 /// A knob in `rect` at `position` (0 to 1) with its value `text` where the sheet puts it
 /// ([`ValuePosition`], `default` where it says nothing), in `ink` unless the sheet's `color` says
 /// otherwise, at its `font-size` (`font_size` where it says none). `el` is the control its caller
-/// entered (`pan`, `send`).
+/// entered (`pan`, `send`). With its value beside, above or below it, a number typed into the
+/// knob (`response`) shows there ([`typed_shows_at`]), so the knob stays in sight.
 #[allow(clippy::too_many_arguments)]
 pub fn knob_with_value(
     painter: &Painter,
@@ -608,6 +609,10 @@ pub fn knob_with_value(
         }
     };
     knob(painter, knob_area.center(), knob_area.width(), position, pointer, response);
+    if let Some(response) = response {
+        let apart = !matches!(place, ValuePosition::None | ValuePosition::Inside) && text_area.is_positive();
+        typed_shows_at(&response.ctx, response.id, apart.then(|| text_area.intersect(painter.clip_rect())));
+    }
     if place != ValuePosition::None && text_area.is_positive() {
         text_in(painter, text_area, align, text, theme::mono_font(size_text), ink);
     }
@@ -1281,6 +1286,12 @@ pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<Str
 /// sight.
 pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
+    // A caller that gives no place of its own takes the one its control's painting keeps.
+    let typed_at = if typed_at == response.rect {
+        ctx.data(|d| d.get_temp::<Rect>(typed_place(response.id))).filter(Rect::is_positive).unwrap_or(typed_at)
+    } else {
+        typed_at
+    };
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
     let pass = ctx.cumulative_pass_nr();
@@ -1378,6 +1389,24 @@ pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i3
         painter.galley(field.center() - galley.size() / 2.0, galley, look.color());
     }
     (steps, fine, None)
+}
+
+/// Keeps `at`, where the value control `id` shows its value apart from itself (a knob's value
+/// beside or under it), for a number typed into it: [`value_keys`] shows it there from the next
+/// frame on. The control's painting keeps it each frame, as its keys are read before it is
+/// painted; `None` (its value shown on itself, or not at all) lets what is typed cover it.
+pub fn typed_shows_at(ctx: &egui::Context, id: Id, at: Option<Rect>) {
+    ctx.data_mut(|d| match at {
+        Some(at) => {
+            d.insert_temp(typed_place(id), at);
+        }
+        None => d.remove::<Rect>(typed_place(id)),
+    });
+}
+
+/// Where [`typed_shows_at`] keeps a control's place.
+fn typed_place(id: Id) -> Id {
+    id.with("typed-at")
 }
 
 /// Where a number typed into a value control shows: inside its ring over the whole `control` when
@@ -1505,7 +1534,25 @@ pub fn drag_value_axis(
     default: f64,
     axis: DragAxis,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(response.rect), None)
+    drag_value_axis_at(ui, response, preview, value, per_point, per_tick, range, default, axis, response.rect)
+}
+
+/// [`drag_value_axis`] for a control that shows its value in `typed_at`, apart from where it is
+/// dragged (a fader's dB readout): a number typed into it shows there ([`value_keys_at`]).
+#[allow(clippy::too_many_arguments)]
+pub fn drag_value_axis_at(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    per_point: f64,
+    per_tick: f64,
+    range: (f64, f64),
+    default: f64,
+    axis: DragAxis,
+    typed_at: Rect,
+) -> Drag {
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(typed_at), None)
 }
 
 /// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with

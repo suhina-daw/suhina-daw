@@ -895,11 +895,13 @@ fn set_volume(track: u32, v: f64) -> Action {
     commands::set_volume(&[track], v, true)
 }
 
-/// Runs a volume drag on `response`; returns the value to draw this frame.
+/// Runs a volume drag on `response`, a number typed into it shown over `typed_at`; returns the
+/// value to draw this frame.
 fn volume_drag(
     ui: &Ui,
     response: &egui::Response,
     fader: Rect,
+    typed_at: Rect,
     column: &Column,
     state: &mut SessionViewState,
     actions: &mut Vec<Action>,
@@ -911,7 +913,7 @@ fn volume_drag(
     };
     let continued = preview.is_some();
     let mut committed = None;
-    match volume_gesture(ui, response, &mut preview, column.volume_db, fader) {
+    match volume_gesture(ui, response, &mut preview, column.volume_db, fader, typed_at) {
         Drag::Moving(v) => {
             state.drag = Some((track, Control::Volume, v));
             actions.push(set_volume(track.0, v));
@@ -947,12 +949,22 @@ fn fader_db_at(y: f32, fader: Rect) -> f64 {
 
 /// A volume control's gesture. A drag on a vertical fader moves its cap as far as the pointer moves,
 /// the pointer hidden and held, so past either end the cap waits and turns back at once; on release
-/// the pointer is on the cap. Shift: ten times finer. Everything else is an ordinary value drag.
-fn volume_gesture(ui: &Ui, response: &egui::Response, preview: &mut Option<f64>, value: f64, fader: Rect) -> Drag {
+/// the pointer is on the cap. Shift: ten times finer. Everything else is an ordinary value drag. A
+/// number typed into it shows over `typed_at`, its dB readout (else over the control), so the
+/// fader stays in sight.
+fn volume_gesture(
+    ui: &Ui,
+    response: &egui::Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    fader: Rect,
+    typed_at: Rect,
+) -> Drag {
+    let typed_at = if typed_at.is_positive() { typed_at } else { response.rect };
     let on_fader = !lies(fader) && fader.height() > cap_size().y && fader.contains(response.rect.center());
     if on_fader && response.dragged_by(egui::PointerButton::Primary) {
         // The arrows and typing go to the fader dragged last, as to any value.
-        let _ = widgets::value_keys(ui, response);
+        let _ = widgets::value_keys_at(ui, response, typed_at);
         let (bottom, top) = (fader.bottom() - cap_size().y / 2.0, fader.top() + cap_size().y / 2.0);
         let cap_y = |db: f64| bottom + (top - bottom) * widgets::volume_position(db);
         let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
@@ -968,7 +980,7 @@ fn volume_gesture(ui: &Ui, response: &egui::Response, preview: &mut Option<f64>,
     }
     // A fader drags along its long side: across, one laid out wider than tall.
     let axis = if lies(fader) { widgets::DragAxis::Horizontal } else { widgets::DragAxis::Vertical };
-    widgets::drag_value_axis(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, 0.0, axis)
+    widgets::drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, 0.0, axis, typed_at)
 }
 
 /// Whether a fader laid out in `fader` lies on its side: wider than it is tall.
@@ -994,7 +1006,9 @@ fn fader_column(
     let label = widgets::format_db(shown(state, column, Control::Volume, column.volume_db));
     let response =
         volume_response(ui, painter, readout, fader, id.with("volume"), &format!("{} volume", column.name), &label);
-    let db = volume_drag(ui, &response, fader, column, state, actions);
+    // A number typed into the fader shows on its readout.
+    let typed_at = readout.intersect(painter.clip_rect());
+    let db = volume_drag(ui, &response, fader, typed_at, column, state, actions);
     paint_fader(ui, painter, readout, fader, scale, db, &response);
 }
 
@@ -1055,7 +1069,8 @@ pub fn main_fader(
         Action::new("mixer.setMainVolume", params)
     };
     let mut db = volume_db;
-    match volume_gesture(ui, &response, &mut preview, volume_db, fader) {
+    let typed_at = readout.intersect(painter.clip_rect());
+    match volume_gesture(ui, &response, &mut preview, volume_db, fader, typed_at) {
         Drag::Moving(v) => {
             state.drag = Some((MAIN, Control::Volume, v));
             actions.push(send(v, true));
@@ -1268,7 +1283,13 @@ fn compact_volume(
         format!("{} volume", column.name),
         label,
     );
-    let db = volume_drag(ui, &response, Rect::NOTHING, column, state, actions);
+    // Drawn as a knob, a number typed into it shows on its value beside the knob.
+    let typed_at = if state.knobs {
+        Rect::from_min_max(Pos2::new(rect.left() + rect.height(), rect.top()), rect.max).intersect(painter.clip_rect())
+    } else {
+        response.rect
+    };
+    let db = volume_drag(ui, &response, Rect::NOTHING, typed_at, column, state, actions);
     let hover = widgets::hover(ui, &response);
     let position = crate::kit::widgets::volume_position(db);
     let text = rect.shrink2(Vec2::new(4.0, 0.0));
@@ -1353,18 +1374,24 @@ fn pan_row(
             style.color_or(crate::kit::element::value_ink()),
             Some(&pan_response),
         );
-        if row.width() >= size + 20.0 {
+        let beside = Rect::from_min_max(egui::pos2(row.left() + size + 4.0, row.top()), row.max);
+        let fits = row.width() >= size + 20.0;
+        if fits {
             widgets::text_in(
                 painter,
-                Rect::from_min_max(egui::pos2(row.left() + size + 4.0, row.top()), row.max),
+                beside,
                 Align2::CENTER_CENTER,
                 &widgets::format_pan(pan),
                 theme::mono_font(theme::TEXT_SMALL),
                 style.color(),
             );
         }
+        // A number typed into the knob shows on its value beside it.
+        let at = fits.then(|| beside.intersect(painter.clip_rect()));
+        widgets::typed_shows_at(ui.ctx(), pan_response.id, at);
     } else {
         crate::kit::mixer_controls::pan_field(painter, row, &style, pan, widgets::hover(ui, &pan_response));
+        widgets::typed_shows_at(ui.ctx(), pan_response.id, None);
     }
 }
 
