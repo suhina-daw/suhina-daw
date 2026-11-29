@@ -14,29 +14,6 @@ pub struct InstrumentSourceIdentity {
     pub bytes: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_identity_survives_rebasing_but_malformed_state_is_an_error() {
-        let mut device = Device::new("Instrument", DeviceKind::Builtin("instrument".into()));
-        let identity = InstrumentSourceIdentity { sha256: [7; 32], bytes: 123 };
-        device.set_instrument_source_identity(identity);
-        device.set_sample_reference("moved.wav", "C:/sources/moved.wav");
-        assert_eq!(device.instrument_source_identity(), Ok(Some(identity)));
-        let entry = device.extensions.0.iter().find(|e| e.key == KEY).unwrap().clone();
-        device.extensions.0.push(entry);
-        assert!(device.instrument_source_identity().is_err());
-        device.set_instrument_source_identity(identity);
-        device.extensions.0.iter_mut().find(|e| e.key == KEY).unwrap().data.pop();
-        assert!(device.instrument_source_identity().is_err());
-        device.clear_instrument_source_identity();
-        assert_eq!(device.instrument_source_identity(), Ok(None));
-        assert_eq!(device.sample_file(), Some("moved.wav"));
-    }
-}
-
 impl Device {
     pub fn instrument_source_identity(&self) -> Result<Option<InstrumentSourceIdentity>, &'static str> {
         if !matches!(&self.kind, DeviceKind::Builtin(id) if id == "instrument") {
@@ -69,5 +46,28 @@ impl Device {
 
     pub fn clear_instrument_source_identity(&mut self) {
         self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == KEY));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_identity_survives_rebasing_but_malformed_state_is_an_error() {
+        let mut device = Device::new("Instrument", DeviceKind::Builtin("instrument".into()));
+        let identity = InstrumentSourceIdentity { sha256: [7; 32], bytes: 123 };
+        device.set_instrument_source_identity(identity);
+        device.set_sample_reference("moved.wav", "C:/sources/moved.wav");
+        assert_eq!(device.instrument_source_identity(), Ok(Some(identity)));
+        let entry = device.extensions.0.iter().find(|e| e.key == KEY).unwrap().clone();
+        device.extensions.0.push(entry);
+        assert!(device.instrument_source_identity().is_err());
+        device.set_instrument_source_identity(identity);
+        device.extensions.0.iter_mut().find(|e| e.key == KEY).unwrap().data.pop();
+        assert!(device.instrument_source_identity().is_err());
+        device.clear_instrument_source_identity();
+        assert_eq!(device.instrument_source_identity(), Ok(None));
+        assert_eq!(device.sample_file(), Some("moved.wav"));
     }
 }
