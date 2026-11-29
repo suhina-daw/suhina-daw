@@ -40,6 +40,8 @@ mod clock;
 mod count_in;
 mod cpu;
 mod crossfade;
+#[cfg(test)]
+mod crossfade_mixer_tests;
 mod cue;
 #[cfg(test)]
 mod cue_tests;
@@ -63,6 +65,8 @@ mod input;
 mod input_tests;
 mod launcher;
 mod live;
+#[cfg(test)]
+mod live_mpe_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -159,7 +163,7 @@ pub const MAX_BLOCK_FRAMES: usize = MAX_BLOCK;
 const MAX_VOICES: usize = 64;
 /// Audio clips that can play at once; more overlapping clips than this are skipped.
 const MAX_AUDIO_VOICES: usize = 64;
-/// Audio clips play at unity gain (0 dB) on a centred track: this undoes the headroom scaling
+/// Audio clips play at unity gain (0 dB) on a centered track: this undoes the headroom scaling
 /// that `track_gains` applies for the sine voices.
 const AUDIO_HEADROOM: f32 = 4.0;
 /// Voice and event tag for "not on a launcher column".
@@ -187,6 +191,24 @@ pub const MIXER_PAN: usize = usize::MAX - 2;
 /// [`branch_param`], the value the branch's new linear volume, pan (-1 to 1), or mute or solo
 /// (1 on, 0 off) (#763 › 4).
 pub const MIXER_BRANCH: usize = usize::MAX - 3;
+/// The device index of a parameter message that moves the mixer's crossfader
+/// ([`Controller::set_device_param`]): the parameter is unused, the value is 0 at A and 1 at B;
+/// every chain with its own assign takes it, smoothed, without a new graph.
+pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
+
+/// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
+/// assign of off, or no assign, is heard at unity.
+pub fn crossfade_gain(assign: Option<suhina_model::CrossfadeAssign>, value: f64) -> f32 {
+    use suhina_model::CrossfadeAssign;
+    let Some(assign) = assign else { return 1.0 };
+    let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { suhina_model::Crossfader::CENTER };
+    let angle = value * std::f64::consts::FRAC_PI_2;
+    match assign {
+        CrossfadeAssign::A => angle.cos() as f32,
+        CrossfadeAssign::B => angle.sin() as f32,
+        CrossfadeAssign::Off => 1.0,
+    }
+}
 
 /// What a [`MIXER_BRANCH`] message moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1938,7 +1960,7 @@ pub(crate) fn start_note(
 
 /// Where a track's sound goes: its bus (0 for the output, 1 + the chain's index when the track
 /// has a chain) and the gains its sources are mixed at; `None` when the track is silent and has no
-/// chain. A track with a chain is mixed at a centred unity gain, and its own gains apply after
+/// chain. A track with a chain is mixed at a centered unity gain, and its own gains apply after
 /// the chain.
 pub(crate) fn route(project: &Project, chains: &[Chain], track: TrackId) -> Option<(u32, (f32, f32))> {
     // A track with a chain plays into it even while it is not heard (muted, or another track
@@ -2045,7 +2067,7 @@ pub fn render_launches(
 }
 
 /// [`render_launches`] playing what `inputs` holds. This is the same path a live
-/// [`Controller`] drives, so launcher behaviour renders offline exactly as it plays.
+/// [`Controller`] drives, so launcher behavior renders offline exactly as it plays.
 pub fn render_launches_from(
     project: &Project,
     inputs: RenderInputs,
@@ -2128,7 +2150,7 @@ pub(crate) fn track_gains(project: &Project, track: TrackId) -> Option<(f32, f32
         volume *= gain(master);
     }
     let (left, right) = suhina_dsp::pan::gains(pan);
-    // Scaled so a centred note has unity gain on each side, and quieter overall to leave headroom.
+    // Scaled so a centered note has unity gain on each side, and quieter overall to leave headroom.
     let scale = volume * std::f64::consts::SQRT_2 * 0.25;
     Some(((left * scale) as f32, (right * scale) as f32))
 }

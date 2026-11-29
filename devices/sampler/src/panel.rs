@@ -47,7 +47,13 @@ fn dial(ui: &mut DeviceUi, id: &str, caption: &str, x: f32, width: f32, when: Ui
     control(
         ui,
         id,
-        Widget::Dial { label: String::new(), decimals: usize::from(id == "resonance"), format, image: None },
+        Widget::Dial {
+            label: String::new(),
+            decimals: usize::from(id == "resonance"),
+            format,
+            image: None,
+            readout: None,
+        },
         // Tall enough for a ring over its readout, clear of the caption above it.
         [x, SOUND_ROW + 14., width, 34.],
         UiGesture::Drag,
@@ -155,7 +161,7 @@ pub(super) fn header() -> DeviceUi {
     let mut ui = DeviceUi {
         // The header row's whole height, so the Input menu and the buttons are not cut.
         size: [HEADER_WIDTH, 20.],
-        // Clear, so the header row stays one colour behind its controls.
+        // Clear, so the header row stays one color behind its controls.
         background: [0, 0, 0, 0],
         hidden_parameters: PARAMS.iter().map(|p| p.id.to_string()).collect(),
         ..DeviceUi::default()

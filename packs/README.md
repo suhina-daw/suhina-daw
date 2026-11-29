@@ -4,12 +4,16 @@ The files the executable carries ([ADR 0036](../docs/decisions/0036-library-and-
 live here, one folder per device, named after which device runs them. A project names one of
 these files by its library key, and the panels list them as the **Suhina** pack — first on every
 device, before the user's own packs. At app start the pack unpacks into the library's
-`Suhina` folders when a file is not there; a file the user carries is never overwritten.
+`Suhina` folders when a file is not there; a file the user carries is never overwritten. A
+surface program's script is a pack too: `packs/apc40-mkii/` unpacks into the library's
+`Scripts/MIDI/apc40-mkii/`, and the app installs it into the extensions store so the port scan runs
+it for the device it names ([shipped scripts](../docs/spec/shipped-scripts.md)).
 
 | Folder | What | Files |
 |---|---|---|
 | `packs/nam-amp-modeler/` | `.nam` models the NAM Amp Modeler runs | 18 |
 | `packs/nam-cab-loader/` | `.wav` cabinet responses the NAM Cab Loader runs | 26 |
+| `packs/apc40-mkii/` | the Lua surface program the runner runs for the APC40 MkII, with its provenance README and CC0 text | 4 |
 
 ## Licences
 
@@ -33,9 +37,16 @@ device, before the user's own packs. At app start the pack unpacks into the libr
 
 | File(s) | Author | Source | Licence |
 |---|---|---|---|
-| `Synthetic Cabinet Bright/Dark/Off Axis/Plain/Room/Worse.wav` | Suhina | our own synthetic cabinet responses: a series filter bank — a high pass at 70 Hz, the driver's resonance near 95 Hz, the closed back's low weight, box honk scaled in, mic presence, axis colour, the top rolled off past 3.5 kHz, breakup smoothed — with a damped tail, mic distance and room taps, rendered headless | CC0-1.0 |
+| `Synthetic Cabinet Bright/Dark/Off Axis/Plain/Room/Worse.wav` | Suhina | our own synthetic cabinet responses: a series filter bank — a high pass at 70 Hz, the driver's resonance near 95 Hz, the closed back's low weight, box honk scaled in, mic presence, axis color, the top rolled off past 3.5 kHz, breakup smoothed — with a damped tail, mic distance and room taps, rendered headless | CC0-1.0 |
 | `Blackat Leon S7.wav`, `Cicognani Imperivm Luxury.wav`, `DV Mark Triple 6.wav`, `Engl Retro Tube.wav`, `Engl Special Edition.wav`, `EVH 5150 III.wav`, `Fortin Natas.wav`, `Kaos Sludge 15.wav`, `Krank Krankenstein.wav`, `Laney ironheart.wav`, `MakosampCustomHatred.wav`, `Marshall JMP 2203  Jose Arredondo mod.wav`, `Marshall MG 15.wav`, `Mesa Boogie Mark V.wav`, `Peavey Vypyr 15.wav`, `Randall Satan.wav`, `Randall thrasher.wav`, `Splawn Nitro.wav`, `Splawn Quick Rod.wav`, `Taurus Stomphead.wav` | © 2013 David Fau Casquel ("BESTPLUGINS MEGA PACK 2" and "1+3") | guitarix's `trunk/IR/BestPlugins_Amps` and `BestPlugins_Bands`, the [brummer10/guitarix mirror](https://github.com/brummer10/guitarix); a tone-match IR is a frequency response and copies no recording | GPL-2.0-or-later (each pack's own `LICENSE`, carried in this folder) |
 
 The names are the files' names, which say where a capture was recorded from — the AGENTS.md
 rule that permits hardware names on content licensed for redistribution. The names stand as the
 panels show them.
+
+## `packs/apc40-mkii/`
+
+| File | Author | Source | Licence |
+|---|---|---|---|
+| `script.lua` | Suhina | written for Suhina from public documentation alone: Akai's public *APC40 Mk2 Communication Protocol v1.2* — the note and controller assignments, the RGB values by velocity, the Application/Configuration message that puts the device in the mode the document names (0x41) — and the public APC40 MkII MIDI implementation chart; no other product's code, content or script | CC0-1.0 |
+| `extension.json`, `README.md`, `LICENSE-CC0.txt` | Suhina | the program's manifest, the record beside the script, and the CC0 text it is dedicated under | CC0-1.0 |

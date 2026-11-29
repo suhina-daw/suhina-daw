@@ -6,7 +6,7 @@
 //! A device describes itself with a static [`DeviceInfo`]: a stable id, a name and its
 //! parameters ([`ParamInfo`]). The host prepares it off the audio thread, then calls
 //! [`Device::process`] block by block on the audio thread. Parameter values are plain numbers in
-//! the parameter's own unit (decibels, hertz, a fraction for percentages), never normalised, so
+//! the parameter's own unit (decibels, hertz, a fraction for percentages), never normalized, so
 //! a stored value keeps its meaning if a range changes; [`ParamInfo`] converts to and from the
 //! 0..1 range a knob or an automation lane uses.
 //!
@@ -24,7 +24,7 @@ pub mod sample_edits;
 
 pub use note_expression::{
     NoteExpressionKind, NoteExpressionState, NoteIdAllocator, NoteInstanceDevice, NoteInstanceDispatchError,
-    NoteInstanceEvent, NoteInstanceId, dispatch_note_instance,
+    NoteInstanceEvent, NoteInstanceId, NoteLifetimes, dispatch_note_instance,
 };
 
 use std::borrow::Cow;
@@ -76,7 +76,7 @@ pub enum Unit {
     Seconds,
     /// A fraction shown as a percentage: 1.0 is 100 %.
     Percent,
-    /// -1.0 is fully left, 0.0 centre, 1.0 fully right.
+    /// -1.0 is fully left, 0.0 center, 1.0 fully right.
     Balance,
     /// A bandwidth in octaves.
     Octaves,
@@ -556,6 +556,9 @@ pub const DEFAULT_TEMPO: f64 = 120.0;
 /// range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteEvent {
+    /// One runtime occurrence, using the shared native expression contract. MIDI effects
+    /// preserve the full identity and instruments dispatch through `note_instances`.
+    Instance { id: NoteInstanceId, event: NoteInstanceEvent },
     /// A key goes down. `key` is a MIDI key (60 is middle C); `velocity` runs from 0.0 to 1.0,
     /// and 0.0 counts as a release.
     On { key: u8, velocity: f32 },
@@ -798,6 +801,11 @@ pub trait SampleSource {
 /// [`param`](Self::param) and [`process`](Self::process) run on the audio thread: they never
 /// allocate, free, lock, block, log or do I/O, and never panic, whatever values they get.
 pub trait Device: Send {
+    /// Whether this MIDI effect preserves identified occurrences for every transformation.
+    /// False selects ordinary-note compatibility for its entire input chain.
+    fn preserves_note_instances(&self) -> bool {
+        false
+    }
     fn info(&self) -> &DeviceInfo;
 
     /// Live values for the device's panel (a band's level, its gain change), read after each
@@ -947,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn normalises_linear_and_logarithmic_ranges() {
+    fn normalizes_linear_and_logarithmic_ranges() {
         assert_eq!(GAIN.to_normalized(0.0), 0.5);
         assert_eq!(GAIN.from_normalized(1.0), 12.0);
         // 20 Hz to 20 kHz is three decades, so the middle of the knob is 632 Hz.

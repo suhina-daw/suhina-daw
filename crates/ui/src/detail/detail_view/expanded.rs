@@ -40,7 +40,7 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
     let (track, at) = expanded(ctx)?;
     let chain = match detail {
         Detail::Devices(chain) | Detail::Clip(_, chain) => Some(chain),
-        Detail::Nothing => None,
+        Detail::Nothing | Detail::NoClip => None,
     };
     let found = chain
         .filter(|chain| chain.track == track)
@@ -80,7 +80,7 @@ pub fn give_host_values(
 }
 
 /// Draws `device`'s expanded panel over `area` (the main area), on top of the views: a title row
-/// with its name and a close button, then its canvas, centred and scrolled when the area is
+/// with its name and a close button, then its canvas, centered and scrolled when the area is
 /// smaller. A canvas marked `strip` opens instead as a strip at the bottom of `area`, over the
 /// device row, scaled to the strip's width and as tall as that makes it.
 /// Its controls change the same parameters as the compact panel, through `device.setParam`.
@@ -157,16 +157,11 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
             let response = widgets::button_area(ui, close, Id::unique("device-expanded-close"), "Close expanded panel")
                 .on_hover_text("Close the expanded panel (Esc)");
-            let fill = motion::mix(
-                crate::detail::fill_of("control"),
-                crate::detail::fill_of("hover"),
-                widgets::hover(ui, &response),
-            );
-            // `button[kind="close"]`: only a rule for that kind reaches it, not one for every `button`.
-            let plain = crate::kit::element::BUTTON.response(&response).probe();
-            let own = crate::kit::element::BUTTON.attribute("kind", "close").response(&response).look();
-            painter.rect_filled(close, 0.0, own.unlike(&plain, crate::kit::element::Paint::Background, fill));
-            let cross = own.unlike(&plain, crate::kit::element::Paint::Color, ink);
+            // `button[kind="close"]`, drawn as every button is; its `color` is the ×'s.
+            let cross = {
+                let el = crate::kit::element::BUTTON.attribute("kind", "close").response(&response).enter();
+                widgets::hover_face(ui, &painter, close, &el, &response, false, 0.0)
+            };
             for (from, to) in
                 [(Vec2::new(-4.0, -4.0), Vec2::new(4.0, 4.0)), (Vec2::new(-4.0, 4.0), Vec2::new(4.0, -4.0))]
             {
@@ -187,7 +182,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     egui::ScrollArea::both().auto_shrink([false, false]).id_salt("device-expanded-scroll").show(
                         ui,
                         |ui| {
-                            // Centred while it fits, from the top left when it scrolls.
+                            // Centered while it fits, from the top left when it scrolls.
                             let room = ui.available_size();
                             let offset =
                                 Vec2::new(((room.x - size.x) / 2.0).max(0.0), ((room.y - size.y) / 2.0).max(0.0));

@@ -24,15 +24,16 @@ use serde_json::{Map, Value, json};
 use suhina_model::{
     Arrangement, ArrangementLane, AudioInput, AudioRegion, AutomationLane, AutomationPoint, Branch, CLIP_GAIN_MAX_DB,
     Channel, ChannelId, ChannelRole, Clip, ClipAudio, ClipContent, ClipId, ClipSwing, ContentId, ContentKinds,
-    ContentLane, ControllerMapping, Device, DeviceGroup, DeviceId, DeviceInput, DeviceKind, DeviceParam, Extension,
-    Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE, GainPoint, InputChannels, LaneData,
-    LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher, LauncherColumn, LoopRange, MAX_CHANGE_BEAT,
-    MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro,
-    MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput, MidiPort, Monitor, Note, Project, Rgb,
-    SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
-    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
-    max_clip_gain, valid_bpm,
+    ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
+    DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
+    GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
+    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
+    MidiPort, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot,
+    StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId,
+    Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
 };
+use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
 
 /// The file extension, without the dot.
@@ -43,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 15;
+pub const VERSION: u64 = 17;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -137,18 +138,18 @@ pub type FoundAudio<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<PathBuf>;
 /// not touched when it is saved, or backed up while it is open (#617). A file `found` does not
 /// know is moved by its name alone, its absolute path kept as the project has it.
 pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundAudio<'_>) {
-    let to = normalise(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
     // The absolute path to write and the file to make the relative path from.
     let place = |source: &str, absolute: Option<&str>| -> (PathBuf, Option<String>) {
         match found(source, absolute) {
             Some(file) => {
-                let file = normalise(&std::path::absolute(&file).unwrap_or(file));
+                let file = normalize(&std::path::absolute(&file).unwrap_or(file));
                 let text = file.display().to_string();
                 (file, Some(text))
             }
             None => {
                 let here = from.join(source);
-                (normalise(&std::path::absolute(&here).unwrap_or(here)), absolute.map(str::to_owned))
+                (normalize(&std::path::absolute(&here).unwrap_or(here)), absolute.map(str::to_owned))
             }
         }
     };
@@ -185,7 +186,7 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
 }
 
 /// `path` with `.` and `..` resolved without touching the disk.
-fn normalise(path: &Path) -> PathBuf {
+fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -266,6 +267,10 @@ fn project_value(p: &Project) -> Value {
         }
     }
     out.insert("transport".into(), transport);
+    // Version 17: left out while the crossfader is centered.
+    if p.crossfader.0 != Crossfader::CENTER {
+        out.insert("crossfader".into(), json!(number(p.crossfader.0)));
+    }
     out.insert("tracks".into(), p.tracks.iter().map(track_value).collect());
     out.insert("channels".into(), p.channels.iter().map(channel_value).collect());
     out.insert("contents".into(), p.contents.iter().map(content_value).collect());
@@ -296,7 +301,7 @@ fn project_value(p: &Project) -> Value {
                     "name": t.name,
                     "clips": t.clips.iter().map(clip_value).collect::<Vec<_>>(),
                 });
-                // A take's own colour (#989), left out while it takes the palette's.
+                // A take's own color (#989), left out while it takes the palette's.
                 if let Some(Rgb(r, g, b)) = t.color {
                     take["color"] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
                 }
@@ -366,6 +371,17 @@ fn track_value(t: &Track) -> Value {
         "channel": t.channel.map(|c| c.0),
         "parent": t.parent.map(|p| p.0),
     });
+    // Version 17: left out while the track is off the crossfader.
+    if t.crossfade_assign != CrossfadeAssign::Off {
+        let assign = match t.crossfade_assign {
+            CrossfadeAssign::A => "a",
+            CrossfadeAssign::B => "b",
+            CrossfadeAssign::Off => "off",
+        };
+        if let Some(map) = out.as_object_mut() {
+            map.insert("crossfade_assign".into(), assign.into());
+        }
+    }
     if let Some(map) = out.as_object_mut() {
         // Only a presentation folder says so (#1416).
         if t.folder {
@@ -521,11 +537,16 @@ fn device_value(d: &Device) -> Value {
                 .inputs
                 .iter()
                 .map(|i| {
-                    json!({
+                    let mut input = json!({
                         "port": i.port,
                         "source": { "channel": i.source.channel().0, "tap": i.source.tap().name() },
                         "gain": number(i.gain),
-                    })
+                    });
+                    // Written only when off: a key is read unless it says otherwise.
+                    if !i.enabled {
+                        input["enabled"] = Value::Bool(false);
+                    }
+                    input
                 })
                 .collect();
             map.insert("inputs".into(), Value::Array(inputs));
@@ -656,8 +677,63 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         if let Some(source) = a.tempo_source {
             map.insert("tempo_source".into(), json!(source.name()));
         }
+        // The stretch modes' settings, only where one differs from its default.
+        // Written as the engine plays them, every number in its range, so a project built in
+        // code with one outside it still saves to a file that reads back.
+        let w = a.warp.held();
+        if w != WarpSettings::default() {
+            map.insert(
+                "warp_settings".into(),
+                json!({
+                    "slice": w.slice.name(),
+                    "tail": w.tail.name(),
+                    "envelope": number(w.envelope),
+                    "grain": number(w.grain),
+                    "scatter": number(w.scatter),
+                }),
+            );
+        }
     }
     out
+}
+
+/// The stretch modes' settings of a clip's audio (version 16 on, optional): each field may be left
+/// out for its default.
+fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, ProjectFileError> {
+    let Some(value) = a.get("warp_settings").filter(|v| !v.is_null()) else { return Ok(WarpSettings::default()) };
+    let at = format!("{at}.warp_settings");
+    let w = object(value, &at)?;
+    let default = WarpSettings::default();
+    let name = |key: &str| -> Result<Option<&str>, ProjectFileError> {
+        match w.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(name)) => Ok(Some(name.as_str())),
+            Some(_) => Err(format!("{at}.{key}: expected a name").into()),
+        }
+    };
+    let slice = match name("slice")? {
+        None => default.slice,
+        Some(n) => SliceAt::from_name(n).ok_or_else(|| ProjectFileError(format!("{at}.slice: {n} is not a slice")))?,
+    };
+    let tail = match name("tail")? {
+        None => default.tail,
+        Some(n) => SliceTail::from_name(n).ok_or_else(|| ProjectFileError(format!("{at}.tail: {n} is not a tail")))?,
+    };
+    let ranged = |key: &str, range: std::ops::RangeInclusive<f64>, fallback: f64| -> Result<f64, ProjectFileError> {
+        let v = float_or(w, key, fallback, &at)?;
+        if range.contains(&v) {
+            Ok(v)
+        } else {
+            Err(format!("{at}.{key}: {v} is outside {} to {}", range.start(), range.end()).into())
+        }
+    };
+    Ok(WarpSettings {
+        slice,
+        tail,
+        envelope: ranged("envelope", ENVELOPE_RANGE, default.envelope)?,
+        grain: ranged("grain", GRAIN_RANGE, default.grain)?,
+        scatter: ranged("scatter", SCATTER_RANGE, default.scatter)?,
+    })
 }
 
 /// One note as the file writes it. `muted` is written only on a muted note and `velocity_range`
@@ -722,7 +798,7 @@ fn clip_value(c: &Clip) -> Value {
         if !c.launch.is_default() {
             map.insert("launch".into(), launch_value(&c.launch));
         }
-        // Only a clip with a colour of its own carries one; the others show their track's.
+        // Only a clip with a color of its own carries one; the others show their track's.
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
@@ -1153,8 +1229,13 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         }
         mappings
     };
+    let crossfader = float_or(p, "crossfader", Crossfader::CENTER, "project")?;
+    if !(0.0..=1.0).contains(&crossfader) {
+        return Err("project.crossfader: expected a number from 0 to 1".into());
+    }
     let mut project = Project {
         transport,
+        crossfader: Crossfader(crossfader),
         tracks,
         channels,
         contents,
@@ -1287,6 +1368,20 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
         midi_input: read_midi_input(t.get("midi_input"), at)?,
         audio_input: read_audio_input(t.get("audio_input"), at)?,
         folder: flag(t, "folder", false, at)? || was_folder,
+        crossfade_assign: match t.get("crossfade_assign") {
+            None | Some(Value::Null) => CrossfadeAssign::Off,
+            Some(Value::String(text)) => match text.as_str() {
+                "off" => CrossfadeAssign::Off,
+                "a" => CrossfadeAssign::A,
+                "b" => CrossfadeAssign::B,
+                other => {
+                    return Err(
+                        format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\", got {other:?}").into()
+                    );
+                }
+            },
+            Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
+        },
         extensions,
     })
 }
@@ -1518,6 +1613,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
             port: text(input, "port", &at)?,
             source: SignalPoint::Channel { channel: ChannelId(whole(source, "channel", &source_at)?), tap },
             gain: float_or(input, "gain", 1.0, &at)?,
+            enabled: flag(input, "enabled", true, &at)?,
         });
     }
     // An instrument whatever its plug-in is now, from version 15 (#1416); before it the
@@ -1750,6 +1846,7 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
         stretch,
         warp_markers,
         tempo_source,
+        warp: read_warp_settings(a, at)?,
     })
 }
 

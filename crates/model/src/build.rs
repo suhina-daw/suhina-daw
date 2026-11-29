@@ -50,13 +50,14 @@ impl Track {
             midi_input: MidiInput::default(),
             audio_input: AudioInput::default(),
             folder: false,
+            crossfade_assign: crate::CrossfadeAssign::default(),
             extensions: Extensions::default(),
         }
     }
 }
 
 impl Channel {
-    /// A regular channel at unity gain, centred, not muted, soloed or cued, into the main output,
+    /// A regular channel at unity gain, centered, not muted, soloed or cued, into the main output,
     /// with no sends, devices or automation.
     pub fn new(id: ChannelId, name: impl Into<String>) -> Self {
         Self {

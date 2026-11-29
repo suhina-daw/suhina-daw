@@ -53,8 +53,7 @@ fn piano_app(renderer: &mut suhina_engine::Renderer) -> Harness<'static, App> {
     harness.run();
     harness.get_by_label("Arrangement view").click();
     harness.run();
-    harness.get_by_label(CLIP).click();
-    harness.run();
+    crate::window::open_clip(&mut harness, CLIP);
     assert!(harness.state().piano_roll().tools_open, "the MIDI tools column is open");
     harness
 }
@@ -312,10 +311,10 @@ fn the_arrow_keys_step_the_scale_root_and_mode_once_clicked() {
     assert_ne!(after.mode, ScaleMode::Major, "Down: the next mode");
 }
 
-/// Switching the scale on from the toolbar centres the notes in the rows it shows, wherever the
+/// Switching the scale on from the toolbar centers the notes in the rows it shows, wherever the
 /// rows were scrolled: the view never lands on rows without notes.
 #[test]
-fn the_toolbar_scale_centres_the_notes_in_its_rows() {
+fn the_toolbar_scale_centers_the_notes_in_its_rows() {
     let mut renderer = engine();
     let mut h = piano_app(&mut renderer);
     let (notes, _) = edited(&h);

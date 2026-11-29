@@ -37,7 +37,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "track.setPan",
         label: "Set the pan of each named track",
-        params: &[TRACKS, param("pan", ParamType::Number, "-1 is full left, 0 centre, 1 full right"), GESTURE],
+        params: &[TRACKS, param("pan", ParamType::Number, "-1 is full left, 0 center, 1 full right"), GESTURE],
         kind: CommandKind::EDIT,
         run: set_pan,
         policy: Policy::DEFAULT,
@@ -56,6 +56,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[TRACKS, param("mute", ParamType::Bool, "true mutes the tracks")],
         kind: CommandKind::EDIT,
         run: set_mute,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "track.setCrossfadeAssign",
+        label: "Put tracks on side A or B of the mixer's crossfader, or off it so they are heard at every position; a group's assign governs its children until it is off",
+        params: &[TRACKS, param("assign", ParamType::Text, "a, b or off")],
+        kind: CommandKind::EDIT,
+        run: set_crossfade_assign,
         policy: Policy::DEFAULT,
     },
     CommandSpec {
@@ -136,10 +144,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.setColor",
-        label: "Set the colour of one or several tracks as one undo step",
+        label: "Set the color of one or several tracks as one undo step",
         params: &[
             optional("track", ParamType::Track, "the track, by id or name"),
-            optional("tracks", ParamType::Tracks, "the tracks to colour together, instead of track"),
+            optional("tracks", ParamType::Tracks, "the tracks to color together, instead of track"),
             param("color", ParamType::Text, "\"#rrggbb\", or \"none\" for each track's default"),
             GESTURE,
         ],
@@ -149,18 +157,18 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.colorGroup",
-        label: "Give every track inside a group, at any depth, the group's colour, and with clips their clips too, as one undo step",
+        label: "Give every track inside a group, at any depth, the group's color, and with clips their clips too, as one undo step",
         params: &[
             TRACK,
             optional(
                 "color",
                 ParamType::Text,
-                "\"#rrggbb\": the colour the group shows, for a group given none of its own (the default: the group's own)",
+                "\"#rrggbb\": the color the group shows, for a group given none of its own (the default: the group's own)",
             ),
             optional(
                 "clips",
                 ParamType::Bool,
-                "true: the clips of the group and of every track inside it show their track's colour again",
+                "true: the clips of the group and of every track inside it show their track's color again",
             ),
         ],
         kind: CommandKind::EDIT,
@@ -236,7 +244,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "track.renameClips",
         label: "Name every clip of a track, in the arrangement and in its slots, after the track",
-        params: &[TRACK],
+        params: &[TRACK, GESTURE],
         kind: CommandKind::EDIT,
         run: crate::clip_color::rename_clips,
         policy: Policy::DEFAULT,
@@ -596,6 +604,26 @@ fn set_mute(session: &mut Session, params: &Value) -> Result<Value, CommandError
     Ok(with_override(json!({ "tracks": track_ids(&channels), "mute": mute }), off))
 }
 
+fn set_crossfade_assign(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let assign = match Args::new(params).raw_str("assign") {
+        Some("a") => suhina_model::CrossfadeAssign::A,
+        Some("b") => suhina_model::CrossfadeAssign::B,
+        Some("off") => suhina_model::CrossfadeAssign::Off,
+        _ => return Err("assign must be \"a\", \"b\" or \"off\"".into()),
+    };
+    let tracks = track_list(&session.project, params)?;
+    for track in &tracks {
+        if let Some(t) = session.project.track_mut(*track) {
+            t.crossfade_assign = assign;
+        }
+    }
+    Ok(json!({ "tracks": tracks.iter().map(|t| t.0).collect::<Vec<_>>(), "assign": match assign {
+        suhina_model::CrossfadeAssign::A => "a",
+        suhina_model::CrossfadeAssign::B => "b",
+        suhina_model::CrossfadeAssign::Off => "off",
+    } }))
+}
+
 /// The mixer channel of every track `params.tracks` names, in that order, checked.
 fn channel_ids(p: &Project, params: &Value) -> Result<Vec<(TrackId, ChannelId)>, CommandError> {
     let mut out = Vec::new();
@@ -848,12 +876,12 @@ fn rename_track(session: &mut Session, params: &Value) -> Result<Value, CommandE
     Ok(json!({ "name": name }))
 }
 
-/// `track.colorGroup`: the tracks inside the group `track`, at any depth, take its colour.
+/// `track.colorGroup`: the tracks inside the group `track`, at any depth, take its color.
 fn color_group(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let group = track_id(&session.project, params)?;
     let p = &mut session.project;
     let own = p.track(group).map(|t| t.color).ok_or("the track is missing")?;
-    let colour = match Args::new(params).value("color") {
+    let color = match Args::new(params).value("color") {
         None => own,
         Some(_) => crate::clip_color::parse_color(params, "color")?.or(own),
     };
@@ -883,9 +911,9 @@ fn color_group(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         return Err("the track holds no tracks".into());
     }
     for track in p.tracks.iter_mut().filter(|t| inside.contains(&t.id)) {
-        track.color = colour;
+        track.color = color;
     }
-    // Their clips follow the tracks' colour again, the group's own too.
+    // Their clips follow the tracks' color again, the group's own too.
     let mut clips = 0usize;
     if Args::new(params).value("clips").and_then(Value::as_bool) == Some(true) {
         let held = |track: Option<TrackId>| track.is_some_and(|t| t == group || inside.contains(&t));
@@ -910,7 +938,7 @@ fn set_color(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let color = if text.eq_ignore_ascii_case("none") {
         None
     } else {
-        Some(crate::colours::parse_hex(text).ok_or("color must be \"#rrggbb\" or \"none\"")?)
+        Some(crate::colors::parse_hex(text).ok_or("color must be \"#rrggbb\" or \"none\"")?)
     };
     let args = Args::new(params);
     if args.has("track") && args.has("tracks") {

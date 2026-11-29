@@ -10,15 +10,15 @@ use suhina_engine::model::{
 };
 use suhina_engine::{LauncherMonitor, PlayingMeter, Queued};
 
-/// The colour a track at `index` among the tracks shows: its own, or for a track saved without
-/// one, Suhina's fixed colour for its place.
-pub fn track_colour(track: &Track, index: usize) -> Rgb {
-    suhina_session::colours::track_colour(track.color, index)
+/// The color a track at `index` among the tracks shows: its own, or for a track saved without
+/// one, Suhina's fixed color for its place.
+pub fn track_color(track: &Track, index: usize) -> Rgb {
+    suhina_session::colors::track_color(track.color, index)
 }
 
-/// A theme colour as a project's track colour.
-pub fn to_rgb(colour: egui::Color32) -> Rgb {
-    let [r, g, b, _] = colour.to_srgba_unmultiplied();
+/// A theme color as a project's track color.
+pub fn to_rgb(color: egui::Color32) -> Rgb {
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
     Rgb(r, g, b)
 }
 
@@ -55,8 +55,10 @@ pub struct Slot {
     pub length: f64,
     /// The clip's launch settings; `None` for an empty slot.
     pub launch: Option<LaunchSettings>,
-    /// The clip's own colour; `None` takes its track's.
+    /// The clip's own color; `None` takes its track's.
     pub color: Option<Rgb>,
+    /// The clip's id; `None` for an empty slot.
+    pub clip: Option<suhina_engine::model::ClipId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +110,8 @@ pub struct Column {
     pub sends: Vec<SendKnob>,
     /// The track's devices and plug-ins in chain order, for the channel strip's list.
     pub devices: Vec<StripDevice>,
+    /// Which side of the mixer's crossfader the track is on (`docs/spec/crossfader.md`).
+    pub crossfade_assign: suhina_engine::model::CrossfadeAssign,
 }
 
 /// A device in a channel strip's list.
@@ -233,6 +237,8 @@ pub struct TrackGrid {
     pub mapped: Vec<(MappingTarget, String)>,
     /// The main output's volume in dB.
     pub main_volume_db: f64,
+    /// The mixer's crossfader: 0 at A, 1 at B.
+    pub main_crossfader: f64,
     /// The main channel's devices, for its strip's list.
     pub main_devices: Vec<StripDevice>,
     /// The metronome: on, its level, its sounds and those it picks from; set by the app.
@@ -293,7 +299,8 @@ impl TrackGrid {
                             enabled: true,
                             length: 0.0,
                             launch: None,
-                            color: None
+                            color: None,
+                            clip: None,
                         };
                         scene_count
                     ]
@@ -319,6 +326,7 @@ impl TrackGrid {
                             length: clip.map_or(0.0, |c| c.loop_range.map_or(c.length, |r| r.end - r.start)),
                             launch: clip.map(|c| c.launch),
                             color: clip.and_then(|c| c.color),
+                            clip: clip.map(|c| c.id),
                         }
                     })
                     .collect(),
@@ -332,7 +340,7 @@ impl TrackGrid {
                 } else {
                     suhina_engine::model::names::shown_with_number(&track.name, number)
                 },
-                color: track_colour(track, index),
+                color: track_color(track, index),
                 kind,
                 notes: kind == ColumnKind::Track && track.content.notes,
                 launcher,
@@ -374,6 +382,7 @@ impl TrackGrid {
                         .collect(),
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
+                crossfade_assign: track.crossfade_assign,
             };
             if kind == ColumnKind::Return { returns.push(column) } else { columns.push(column) }
         }
@@ -436,6 +445,7 @@ impl TrackGrid {
                 .iter()
                 .find(|c| c.role == ChannelRole::Master)
                 .map_or(0.0, |c| gain_to_db(c.volume)),
+            main_crossfader: project.crossfader.0,
             main_devices: project
                 .channels
                 .iter()

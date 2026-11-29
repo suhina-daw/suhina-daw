@@ -10,7 +10,7 @@ use egui::{Align2, Id, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::{InputChannels, Monitor, TrackId};
 
-use crate::interaction::colour_picker;
+use crate::interaction::color_picker;
 use crate::interaction::commands;
 use crate::interaction::grid::{Column, ColumnKind};
 use crate::interaction::menus;
@@ -33,8 +33,8 @@ const READOUT: f32 = 12.0;
 const UNDER_READOUT: f32 = 2.0;
 /// A row of knobs (pan, sends) and the gap under it.
 const KNOB_ROW: f32 = theme::KNOB + 4.0;
-/// The track colour's band down the strip's left edge, in its padding.
-const COLOUR_BAND: f32 = 5.0;
+/// The track color's band down the strip's left edge, in its padding.
+const COLOR_BAND: f32 = 5.0;
 /// The name row and the gap under it.
 const NAME: f32 = 16.0;
 const UNDER_NAME: f32 = 2.0;
@@ -81,7 +81,7 @@ pub(crate) fn rail_width() -> f32 {
 }
 
 /// The thickness of `el`, a `fader-rail` already entered: `fader-rail { width }` in the theme,
-/// else 5 points. A fader enters one rail element for both its thickness and its artwork's colour.
+/// else 5 points. A fader enters one rail element for both its thickness and its artwork's color.
 fn rail_width_of(el: &crate::kit::element::Entered) -> f32 {
     el.style().and_then(|c| c.width).filter(|w| *w >= 1.0).unwrap_or(5.0).min(32.0)
 }
@@ -95,12 +95,14 @@ pub const SENDS_AT: f32 = 148.0;
 pub const NAME_AT: f32 = 166.0;
 pub const OUTPUT_AT: f32 = 192.0;
 pub const DEVICES_AT: f32 = 260.0;
+/// The A/B/off button beside a track's pan, in points.
+const ASSIGN_WIDTH: f32 = 20.0;
 
 /// Where each part of a strip goes, as the strip's box tree lays them out (#1453); a part the
 /// strip's height has no room for, or the sheet hides, is `None`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
-    /// The band of the track's colour down the strip's left edge (`track-colour`).
+    /// The band of the track's color down the strip's left edge (`track-color`).
     pub band: Option<Rect>,
     pub name: Option<Rect>,
     /// Where the track's audio goes: "→" and the output dropdown.
@@ -118,6 +120,10 @@ pub struct Layout {
     pub divider: Option<Rect>,
     pub sends: Option<Rect>,
     pub pan: Option<Rect>,
+    /// Main's A–B crossfader.
+    pub crossfader: Option<Rect>,
+    /// A track's A/B/off assign button.
+    pub assign: Option<Rect>,
     /// The dB value over the fader.
     pub readout: Option<Rect>,
     pub fader: Option<Rect>,
@@ -246,7 +252,7 @@ pub fn layout_in(
     let part = Item::part;
     let mut tree = row::Tree::default();
     let mut add = |item: Item, slot: Slot| tree.add(item, slot);
-    add(part("track-colour", "mixer-color").width(COLOUR_BAND), Slot::Band);
+    add(part("track-color", "mixer-color").width(COLOR_BAND), Slot::Band);
     let body = add(part("group", "mixer-body"), Slot::None);
     if name {
         add(part("track-name", "mixer-name").height(NAME).in_group(body), Slot::Name);
@@ -322,6 +328,8 @@ pub fn layout_in(
         divider: None,
         sends: None,
         pan: None,
+        crossfader: None,
+        assign: None,
         readout: None,
         fader: None,
         scale: None,
@@ -364,6 +372,17 @@ pub fn layout_in(
             Slot::Metronome => parts.metronome = at,
             Slot::Sends => parts.sends = at.filter(|_| has_sends),
         }
+    }
+    // The crossfader shares Main's toggle row with its metronome; a track's assign shares its
+    // pan row's right end. Both are inside rows the strip already has, so no height step moves.
+    if main {
+        parts.crossfader = parts.metronome.map(|m| {
+            Rect::from_min_max(Pos2::new(m.right() + 2.0, m.top()), Pos2::new(parts.toggles.right(), m.bottom()))
+        });
+    } else {
+        parts.assign = parts
+            .pan
+            .map(|p| Rect::from_min_max(Pos2::new((p.right() - ASSIGN_WIDTH).max(p.left() + 8.0), p.top()), p.max));
     }
     // A strip with no input of its own keeps the block's room, empty: nothing in it is drawn.
     if !can_hear_input {
@@ -432,7 +451,7 @@ pub fn show(
         .attr(Selected, state.selected == Some(column.track))
         .attr(Muted, column.mute)
         .enter();
-    // The strip in a shade of its track's colour, as the column above it.
+    // The strip in a shade of its track's color, as the column above it.
     let tint = style_class.background_or(motion::mix(
         crate::kit::style_class::surface_or(style_class.background()),
         egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2),
@@ -470,16 +489,16 @@ pub fn show(
             state.selected_slot = None;
         }
     }
-    // The track's colour down the left edge, at every height; a click opens the palette.
+    // The track's color down the left edge, at every height; a click opens the palette.
     let shared = Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown() };
     let kind = Strip::Track { armable: column.armable };
     let parts = layout_in(Host::Strip(&style_class), whole, !column.sends.is_empty(), column.plays_audio, shared, kind);
     if let Some(band) = parts.band {
-        painter.rect_filled(band, 0.0, colour_picker::fill(column.color, column.mute));
+        painter.rect_filled(band, 0.0, color_picker::fill(column.color, column.mute));
         let band_hit = band.intersect(painter.clip_rect());
         if band_hit.is_positive() {
-            let colour_id = id.with("strip-colour");
-            colour_picker::area(ui, band_hit, colour_id, column.track, &column.name, column.color, actions);
+            let color_id = id.with("strip-color");
+            color_picker::area(ui, band_hit, color_id, column.track, &column.name, column.color, actions);
         }
     }
     if let Some(name) = parts.name {
@@ -503,6 +522,9 @@ pub fn show(
     let sending = parts.sends.and_then(|row| send_knobs(ui, painter, row, column, state, id, actions));
     if let Some(row) = parts.pan {
         pan_row(ui, painter, row, column, sending, state, id, actions);
+    }
+    if let Some(rect) = parts.assign {
+        assign_button(ui, painter, rect, column, id, actions);
     }
     if let Some(fader) = parts.fader {
         let readout = parts.readout.unwrap_or(Rect::NOTHING);
@@ -563,10 +585,10 @@ fn name_row(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: I
     let track_id = format!("track-{}", column.track.0);
     let name_style = crate::kit::element::TRACK_NAME.id(&track_id).response(&response).attr(Selected, selected).enter();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} strip", column.name)));
-    // The name stands on the track's colour, as in the column's header.
-    let native_fill = colour_picker::fill(column.color, column.mute);
-    // An alpha material layers over the track colour. An explicitly authored
-    // transparent solid background can still remove that colour completely.
+    // The name stands on the track's color, as in the column's header.
+    let native_fill = color_picker::fill(column.color, column.mute);
+    // An alpha material layers over the track color. An explicitly authored
+    // transparent solid background can still remove that color completely.
     let fill = if name_style.style().is_some_and(|style| style.has_gradient() && style.background.a() == 0) {
         native_fill
     } else {
@@ -590,7 +612,7 @@ fn name_row(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: I
         Align2::LEFT_CENTER,
         &column.name,
         theme::ui_font(theme::TEXT),
-        // Ink that reads on the fill, unless the sheet gives the name a colour.
+        // Ink that reads on the fill, unless the sheet gives the name a color.
         name_style.color_or(theme::text_on(fill)),
     );
 }
@@ -620,12 +642,12 @@ fn output_row(
     widgets::dropdown(ui, painter, field, &response, current);
     let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
-        let text = |t: &str| egui::RichText::new(t).font(theme::ui_font(theme::TEXT_SMALL));
-        if ui.selectable_label(column.output_name.is_none(), text("Main")).clicked() && column.output_name.is_some() {
+        if crate::kit::menu::item(ui, "Main", column.output_name.is_none()).clicked() && column.output_name.is_some() {
             picked = Some(serde_json::Value::from("main"));
         }
         for (group, name) in groups.iter().filter(|(g, _)| *g != column.track) {
-            if ui.selectable_label(column.output == Some(*group), text(name)).clicked() && column.output != Some(*group)
+            if crate::kit::menu::item(ui, name, column.output == Some(*group)).clicked()
+                && column.output != Some(*group)
             {
                 picked = Some(serde_json::Value::from(group.0));
             }
@@ -829,17 +851,15 @@ fn audio_block(
     egui::Popup::menu(&response).show(|ui| {
         for (label, params) in menus::audio_input_picks(&column.audio_input, input_channels) {
             let on = menus::audio_is(&column.audio_input, &params);
-            if ui.selectable_label(on, egui::RichText::new(label).font(theme::ui_font(theme::TEXT_SMALL))).clicked()
-                && !on
-            {
-                picked = Some(params);
+            if crate::kit::menu::item(ui, &label, on).clicked() {
+                if !on {
+                    picked = Some(params);
+                }
+                ui.close();
             }
         }
         if input_channels == 0 {
-            ui.label(
-                egui::RichText::new("No input device: choose one in Settings \u{203a} Audio")
-                    .font(theme::ui_font(theme::TEXT_SMALL)),
-            );
+            crate::kit::menu::hint(ui, "No input device: choose one in Settings \u{203a} Audio");
         }
     });
     if let Some(mut params) = picked {
@@ -867,7 +887,7 @@ fn audio_block(
         let widgets::Lit { el, toggle, lit } =
             widgets::lit_toggle_kind(ui, &response, crate::kit::element::BUTTON.id(&name), &[Checked], on, "monitor");
         let (fill, ink) = toggle.at(lit);
-        painter.rect_filled(area, 0.0, fill);
+        widgets::toggle_surface(painter, area, &el, &response, fill, toggle.image(lit), 0.0);
         drop(el);
         widgets::text_in(
             painter,
@@ -940,7 +960,7 @@ fn volume_drag(
     }
 }
 
-/// The dB a vertical fader's cap stands for with its centre at `y`.
+/// The dB a vertical fader's cap stands for with its center at `y`.
 fn fader_db_at(y: f32, fader: Rect) -> f64 {
     let (bottom, top) = (fader.bottom() - cap_size().y / 2.0, fader.top() + cap_size().y / 2.0);
     let position = f64::from((bottom - y) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
@@ -1120,7 +1140,7 @@ fn paint_fader(
     if fader.height() < cap_size.y {
         return;
     }
-    // The cap's centre travels from half a cap above the bottom to half a cap under the top.
+    // The cap's center travels from half a cap above the bottom to half a cap under the top.
     let travel = egui::Rangef::new(fader.bottom() - cap_size.y / 2.0, fader.top() + cap_size.y / 2.0);
     let at = |position: f32| travel.min + (travel.max - travel.min) * position;
     let x = fader.center().x;
@@ -1144,9 +1164,9 @@ fn paint_fader(
     // The scale on the side of the fader the sheet lays it out on: its labels against the fader,
     // its ticks by the rail, moved as far as the scale is from its place beside the fader.
     let scale = scale.unwrap_or(Rect::NOTHING);
-    let centred = scale.center().x < fader.center().x;
+    let centered = scale.center().x < fader.center().x;
     let native_scale = Rect::from_min_size(
-        egui::pos2(if centred { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
+        egui::pos2(if centered { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
         egui::vec2(SCALE_WIDTH, fader.height()),
     );
     let mut last_label_y = f32::NEG_INFINITY;
@@ -1158,7 +1178,7 @@ fn paint_fader(
         if y - last_label_y >= 10.0 {
             let label = if db == -70.0 { "−∞".to_owned() } else { format!("{db:.0}") };
             painter.text(
-                Pos2::new(scale.right() - if centred { 0.0 } else { 1.0 }, y),
+                Pos2::new(scale.right() - if centered { 0.0 } else { 1.0 }, y),
                 Align2::RIGHT_CENTER,
                 label,
                 theme::mono_font(8.0),
@@ -1237,16 +1257,16 @@ fn paint_horizontal_fader(
         );
     }
     drop(scale_style);
-    let centre = egui::pos2(at(widgets::volume_position(db)), fader.center().y);
-    let cap = Rect::from_center_size(centre, Vec2::new(thickness, length));
+    let center = egui::pos2(at(widgets::volume_position(db)), fader.center().y);
+    let cap = Rect::from_center_size(center, Vec2::new(thickness, length));
     let cap_style = crate::kit::element::FADER_CAP.response(response).enter();
-    cap_style.paint_background(painter, Rect::from_center_size(centre, Vec2::new(length, thickness)), 2.0);
+    cap_style.paint_background(painter, Rect::from_center_size(center, Vec2::new(length, thickness)), 2.0);
     let cap_ink = crate::kit::mixer_controls::cap_ink(&cap_style);
     if !crate::kit::skin::paint(painter, cap, "fader.cap", state, cap_ink, std::f32::consts::FRAC_PI_2) {
-        let cap = Rect::from_center_size(centre, Vec2::new(length, thickness));
+        let cap = Rect::from_center_size(center, Vec2::new(length, thickness));
         let fill = cap_style.hover_fade(hover, crate::kit::element::Look::background);
         painter.rect_filled(cap, 2.0, fill);
-        painter.vline(centre.x, cap.shrink(2.0).y_range(), theme::hairline(crate::kit::element::value_ink()));
+        painter.vline(center.x, cap.shrink(2.0).y_range(), theme::hairline(crate::kit::element::value_ink()));
     }
 }
 
@@ -1300,6 +1320,115 @@ fn compact_volume(
     }
     let ink = el.color();
     widgets::text_in(painter, text, Align2::RIGHT_CENTER, &widgets::format_db(db), font, ink);
+}
+
+/// A track's A/B/off assign under its pan: a click cycles A, B, off through
+/// `track.setCrossfadeAssign`; the face reads the side and is lit while assigned.
+fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: Id, actions: &mut Vec<Action>) {
+    use suhina_engine::model::CrossfadeAssign;
+    let assign = column.crossfade_assign;
+    let label = match assign {
+        CrossfadeAssign::A => "A",
+        CrossfadeAssign::B => "B",
+        CrossfadeAssign::Off => "Off",
+    };
+    let response = widgets::button_area(
+        ui,
+        rect.intersect(painter.clip_rect()),
+        id.with("crossfade"),
+        format!("{} crossfade: {label}", column.name),
+    );
+    if response.clicked() {
+        let next = match assign.next() {
+            CrossfadeAssign::A => "a",
+            CrossfadeAssign::B => "b",
+            CrossfadeAssign::Off => "off",
+        };
+        actions.push(Action::new("track.setCrossfadeAssign", json!({ "tracks": [column.track.0], "assign": next })));
+    }
+    let lit = widgets::lit_toggle(
+        ui,
+        &response,
+        crate::kit::element::BUTTON.id("mixer-crossfade"),
+        &[Checked],
+        assign != CrossfadeAssign::Off,
+    );
+    let (fill, text) = lit.colors();
+    widgets::toggle_surface(painter, rect, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(theme::TEXT_SMALL), text);
+}
+
+/// Main's horizontal A–B crossfader: drag it, wheel it or double-click it to center; every frame
+/// of a drag is `mixer.setCrossfader` in one gesture.
+pub fn main_crossfader(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    value: f64,
+    state: &mut SessionViewState,
+    actions: &mut Vec<Action>,
+) {
+    state.value_areas.push(rect);
+    let style = crate::kit::element::PAN.id("mixer-crossfader").enter();
+    let response = widgets::value_area(
+        ui,
+        rect.intersect(painter.clip_rect()),
+        Id::unique("main-crossfader"),
+        "Main crossfader",
+        widgets::format_crossfader(value),
+    );
+    widgets::value_drag_pointer(ui.ctx(), &response, &style);
+    let mut preview = match state.drag {
+        Some((t, Control::Crossfader, v)) if t == MAIN => Some(v),
+        _ => None,
+    };
+    let mut committed = None;
+    let drag = widgets::drag_value_axis(
+        ui,
+        &response,
+        &mut preview,
+        value,
+        0.005,
+        0.01,
+        (0.0, 1.0),
+        0.5,
+        widgets::DragAxis::Horizontal,
+    );
+    let send = |v: f64, dragged: bool| {
+        let mut params = json!({ "value": v });
+        if dragged {
+            params["gesture"] = commands::gesture("main-crossfader");
+        }
+        Action::new("mixer.setCrossfader", params)
+    };
+    match drag {
+        Drag::Moving(v) => {
+            state.drag = Some((MAIN, Control::Crossfader, v));
+            actions.push(send(v, true));
+        }
+        Drag::Done(v) => {
+            state.drag = None;
+            actions.push(send(v, true));
+            committed = Some(v);
+        }
+        Drag::Set(v) => {
+            state.drag = None;
+            actions.push(send(v, false));
+            committed = Some(v);
+        }
+        Drag::None => {
+            // A drag that ended without a value has no preview to keep: the fader shows the
+            // project's, as the volume and main faders do (#1720 review).
+            if matches!(state.drag, Some((t, Control::Crossfader, _)) if t == MAIN) {
+                state.drag = None;
+            }
+        }
+    }
+    let shown = match state.drag {
+        Some((t, Control::Crossfader, v)) if t == MAIN => v,
+        _ => committed.unwrap_or(value),
+    };
+    crate::kit::mixer_controls::crossfader_field(painter, rect, &style, shown, widgets::hover(ui, &response));
 }
 
 /// The full-width pan field, sharing its face with Arrangement.
@@ -1458,7 +1587,7 @@ fn send_knobs(
         }
         response.context_menu(|ui| {
             for (pre, label) in [(true, "Before the fader (pre)"), (false, "After the fader (post)")] {
-                if ui.radio(send.pre_fader == pre, label).clicked() {
+                if crate::kit::menu::item(ui, label, send.pre_fader == pre).clicked() {
                     let mode = if pre { "pre" } else { "post" };
                     actions.push(Action::new(
                         "track.setSendMode",
