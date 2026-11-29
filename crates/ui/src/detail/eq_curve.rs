@@ -284,6 +284,8 @@ struct KeptState {
 /// selection state or widget identity.
 struct Address {
     target: serde_json::Value,
+    /// Where the device is, for the window to pick it ([`take_picked`]).
+    at: DeviceAt,
     ids: egui::Id,
     track: TrackId,
 }
@@ -291,7 +293,7 @@ struct Address {
 impl Address {
     /// The address of the device at `at`: its command target and its id key.
     fn new(track: TrackId, at: &DeviceAt) -> Self {
-        Self { target: at.value(), ids: egui::Id::unique(("eq-curve", track.0, &at.0)), track }
+        Self { target: at.value(), at: at.clone(), ids: egui::Id::unique(("eq-curve", track.0, &at.0)), track }
     }
 }
 
@@ -302,6 +304,13 @@ pub(crate) fn has_selected_band(ctx: &egui::Context, track: TrackId, at: &Device
     let frame = ctx.cumulative_frame_nr();
     ctx.data(|d| d.get_temp::<KeptState>(address.ids.with("state")))
         .is_some_and(|kept| kept.frame + 1 >= frame && kept.state.selected.is_some())
+}
+
+/// The EQ whose band was pressed in this frame, taken: pressing a band picks its EQ as the
+/// selected device, as a click on its panel does, so Delete then deletes the band
+/// ([`has_selected_band`]).
+pub(crate) fn take_picked(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
+    ctx.data_mut(|d| d.remove_temp::<Option<(TrackId, DeviceAt)>>(egui::Id::unique("eq-picked"))).flatten()
 }
 
 /// Asks the panel of the EQ at `at` on `track` to delete its selected bands when it is next drawn,
@@ -3118,6 +3127,11 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                     ui.ctx().data_mut(|d| d.remove::<[f64; 2]>(grab_id));
                 }
             }
+        }
+        // Pressing a band picks its EQ as the selected device too ([`take_picked`]).
+        if response.clicked() || response.secondary_clicked() || response.drag_started() {
+            let picked = Some((panel.address.track, panel.address.at.clone()));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("eq-picked"), picked));
         }
         // A click selects the band alone; with Ctrl or Shift it joins the selection or leaves it.
         // A drag on a band already selected keeps the others, so they move together.

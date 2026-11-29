@@ -334,7 +334,10 @@ impl SpectralDynamics {
         let floor = loudest - FLOOR_DB;
         let band_db = 10.0 * (8.0 * power / (FRAME * FRAME) as f64).max(1e-18).log10();
         let open = opening(band_db - settings.threshold);
-        // Running sums of the floored levels, so a neighbourhood's mean is one subtraction.
+        // Running sums of the floored levels' powers, so a neighbourhood's mean is one
+        // subtraction. The mean is of the powers, not of the dB: dips between close tones (a
+        // dense mix, a rich harmonic series) would pull a mean of dB far down and make every
+        // tone over them look as if it stood out.
         let mut total = 0.0;
         if let Some(first) = self.sums.get_mut(0) {
             *first = 0.0;
@@ -342,7 +345,7 @@ impl SpectralDynamics {
         for k in 0..BINS {
             if let Some(level) = self.levels.get_mut(k) {
                 *level = level.max(floor);
-                total += *level;
+                total += 10f64.powf(*level / 10.0);
             }
             if let Some(cell) = self.sums.get_mut(k + 1) {
                 *cell = total;
@@ -361,9 +364,10 @@ impl SpectralDynamics {
                 0.0
             } else {
                 let below_lo = ((k as f64 / reach).floor() as usize).min(k);
-                let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS));
+                let db = |power: f64| 10.0 * power.max(1e-30).log10();
+                let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS)).map(db);
                 let above_hi = ((k as f64 * reach).ceil() as usize).min(BINS);
-                let above = mean(&self.sums, (k + GAP_BINS + 1).min(BINS), above_hi);
+                let above = mean(&self.sums, (k + GAP_BINS + 1).min(BINS), above_hi).map(db);
                 let reference = match (below, above) {
                     (Some(b), Some(a)) => (0.5 * (a + b)).max(a.max(b) - CLIFF_DB),
                     (Some(one), None) | (None, Some(one)) => one,

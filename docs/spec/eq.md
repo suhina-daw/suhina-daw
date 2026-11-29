@@ -188,7 +188,9 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     around 1 kHz so the highs trigger a little more. Bins more than 40 dB below the frame's
     loudest count as being at that floor, so silence between tones never makes a quiet tone stand
     out.
-  - *Reference.* The mean level, in dB, of a neighbourhood on each side of the bin, the bin and
+  - *Reference.* The mean power (in dB) of a neighbourhood on each side of the bin, a mean of
+    the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
+    harmonic series) do not pull it down and make every tone over them stand out; the bin and
     the two next to it on each side (a tone's main lobe) left out. The reference is the mean of
     the two sides, or where they differ by more than 12 dB (a cliff in the spectrum) the louder
     side less 12 dB, so a steep slope never reads as a peak. At a spectrum's edge the one side
@@ -399,7 +401,8 @@ Measurements in canvas px, `[x, y, w, h]`:
   selected. With all 24 slots in use nothing is made. The pointer over the background shows a
   ring where the band would go. The column's delete button, Delete while the pointer is over
   the panel, or Delete anywhere while the EQ is the selected device and has a band selected (the
-  band goes, not the EQ), frees the selected band's slot (its In Use goes off; the other bands keep their
+  band goes, not the EQ; pressing a band's dot picks its EQ as the selected device, as a click
+  on its panel does), frees the selected band's slot (its In Use goes off; the other bands keep their
   numbers, so automation stays with its band), and the selection moves to the next band. A click
   on the background clears the selection.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the

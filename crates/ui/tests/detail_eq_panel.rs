@@ -493,15 +493,7 @@ fn a_dots_card_switches_its_band_and_deletes_it() {
 #[test]
 fn delete_with_a_band_selected_deletes_the_band_not_the_eq() {
     let mut harness = window();
-    // The EQ is the selected device (a click on its panel's header), then its band 3.
-    let panel = harness.get_by_label("Device EQ").rect();
-    let header = egui::pos2(panel.left() + panel.width() / 2.0, panel.top() + 8.0);
-    harness.hover_at(header);
-    harness.run();
-    harness.drag_at(header);
-    harness.run();
-    harness.drop_at(header);
-    harness.run();
+    // Pressing band 3 selects it and picks the EQ as the selected device.
     harness.get_by_label_contains("Band 3: ").click();
     harness.run();
     // The pointer leaves the panel: Delete reaches the window's keys, which would take the EQ.
