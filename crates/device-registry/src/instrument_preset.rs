@@ -63,11 +63,9 @@ impl PresetSample {
             return Err("an Instrument SHA-256 has 64 lowercase hexadecimal characters".into());
         }
         let mut sha256 = [0; 32];
-        for (out, pair) in sha256.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        for (out, [high, low]) in sha256.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
             let digit = |b: u8| if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
-            if let [high, low] = pair {
-                *out = digit(*high) * 16 + digit(*low);
-            }
+            *out = digit(*high) * 16 + digit(*low);
         }
         let bytes = value["bytes"].as_u64().ok_or("an Instrument sample needs an encoded byte length")?;
         let sample = Self { scope, path, sha256, bytes };
