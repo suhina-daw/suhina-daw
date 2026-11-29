@@ -3088,13 +3088,15 @@ fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
     assert_eq!(caption(Some("device-control { font-size: 9px; }")), Some(9.0), "the panel's own size");
 }
 
-/// The Amp Modeler's own sheet parses whole: every declaration is one the engine takes.
+/// The NAM panels' own sheets parse whole: every declaration is one the engine takes.
 #[test]
-fn the_amp_modelers_sheet_parses_without_notices() {
-    let panel = suhina_device_registry::panel("nam-amp-modeler").unwrap();
-    let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the amp's sheet");
-    let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
-    assert!(sheet.notices.is_empty(), "{:?}", sheet.notices);
+fn the_nam_panels_sheets_parse_without_notices() {
+    for id in ["nam-amp-modeler", "nam-cab-loader"] {
+        let panel = suhina_device_registry::panel(id).unwrap();
+        let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet");
+        let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
+        assert!(sheet.notices.is_empty(), "{id}: {:?}", sheet.notices);
+    }
 }
 
 /// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives

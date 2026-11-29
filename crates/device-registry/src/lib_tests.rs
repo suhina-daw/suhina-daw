@@ -613,6 +613,33 @@ fn the_amp_modelers_artwork_is_embedded_from_its_files() {
     assert!(layout_errors().is_empty(), "{:?}", layout_errors());
 }
 
+/// The Cab Loader's panel carries the cabinet in the Amp Modeler's look: its images ride beside
+/// its panel.json and land in the compact canvas, and its knobs name the shared knob face.
+#[test]
+fn the_cab_loaders_artwork_is_embedded_from_its_files() {
+    let panel = panel("nam-cab-loader").unwrap();
+    let canvas = panel.ui.as_ref().expect("the cab loader has a canvas");
+    let ids: Vec<&str> = canvas.assets.iter().map(|asset| asset.id.as_str()).collect();
+    assert_eq!(ids, ["background-dark", "background-light", "knob"]);
+    for artwork in &canvas.assets[..2] {
+        assert_eq!(artwork.dimensions().unwrap(), [1284, 504], "three times the canvas");
+    }
+    let face = |c: &&suhina_device_sdk::ui::CustomControl| matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: Some(id), .. }) if id == "knob");
+    assert_eq!(canvas.controls.iter().filter(face).count(), 5, "every knob draws the device's face");
+    for (id, label) in [("phase", "Phase"), ("hp", "HP")] {
+        let toggle = canvas.controls.iter().find(|c| c.id == id).expect("the toggle");
+        assert!(
+            matches!(&toggle.widget, Some(suhina_device_sdk::ui::Widget::Button { label: l, .. }) if l == label),
+            "{id}: {:?}",
+            toggle.widget
+        );
+        assert!(toggle.drawing.is_empty(), "{id} draws as a button, not a drawing of its own");
+    }
+    let style = canvas.style.as_deref().expect("the cab loader has a style sheet");
+    assert!(style.contains("button { image: none;"), "{style}");
+    assert!(layout_errors().is_empty(), "{:?}", layout_errors());
+}
+
 /// A controller's knobs follow the compact panel's dials left to right and top to bottom, not
 /// the parameter order; a generated panel follows the parameter order.
 #[test]

@@ -468,19 +468,35 @@ light metal buttons for a light one. The sheet hides the other look's artwork an
 
 ### The Cab Loader
 
-Drawn in the theme's own colors, top to bottom:
+The Cab Loader's canvas draws the speaker cabinet its IR captures: its artwork
+(`devices/nam-cab-loader/panel/`, the frame, the grille, the plate and the wordmark; the folder's
+`README.md` records its author and licence) is an image layer under the controls, at three times
+the canvas's points. It is the Amp Modeler's panel in a cabinet: black tolex with a dark grille and
+cream text and dark bezels in a dark theme, cream tolex with a light grille and dark text and light
+metal in a light one; the sheet hides the other look's artwork and boxes with
+`@media (prefers-color-scheme: …)` and `light-dark()`. The pack and file boxes, the Phase and HP
+buttons, the knobs and the Volume lane take the Amp Modeler's sheet: `image: none` keeps a theme's
+button artwork off, a lit button is `button[checked]` in the theme's accent (`var(--accent)`), the
+knobs keep the device's own face and draw their value arcs in that accent, and the Volume lane's
+handle takes it too. Top to bottom:
 
-1. **The pack row** — a full-width dropdown over the folder's packs with **previous pack** and
-   **next pack** stepper buttons on its right; the shown text and the choice as the Amp
-   Modeler's pack ("No IR" when none). Labels: "Cab Loader: pack", "Cab Loader: previous pack"
-   (next pack).
-2. **The controls area** — the **Phase** (Ø) and **HP** buttons at the top, lit when on; under
-   them one row of dials, left to right: **Delay**; **Bass / Mid / Treble**; **Mid Freq** —; a
-   vertical **Volume** lane at the right, a handle a drag moves and a click jumps, the value
-   under. Labels name the device: "Cab Loader: delay" … "Cab Loader: volume".
-3. **The file row** — the IR's own name in a dropdown with the same previous/next steppers;
-   labels "Cab Loader: cab file", "…previous file", "…next file".
-4. **A note row** under the controls, as the Amp Modeler's.
+1. **The file row** — in the grille's top slots, left to right:
+   - **The pack**: a dropdown over the folder's packs with **previous pack** and **next pack**
+     stepper buttons beside it; the shown text and the choice as the Amp Modeler's pack ("No IR"
+     when none). Labels: "Cab Loader: pack", "Cab Loader: previous pack" (next pack).
+   - **The IR file**: the IR's own name in a dropdown with **previous file** and **next file**
+     steppers at the right; labels "Cab Loader: cab file", "…previous file", "…next file".
+2. **The buttons' row** — **Phase** and **HP**, lit in the theme's accent when on.
+3. **The knobs** — on the plate, one row, left to right: **Delay**; **Bass / Mid / Treble**;
+   **Mid Freq**; and a vertical **Volume** lane at the right, a handle a drag moves and a click
+   jumps, the value under. Each knob has its name over it and its value under it; a drag up or
+   down turns it, a double click returns to the default, arrow keys step when it has focus.
+   Labels name the device: "Cab Loader: delay" … "Cab Loader: volume".
+4. **A note row** on the frame under the plate, as the Amp Modeler's.
+
+The rows use the Amp Modeler's slots: the pack and file dropdowns and their steppers at the top,
+the Phase and HP buttons under them, five dials and the Volume lane in one row on the plate, and
+the note on the bottom frame.
 
 ## States
 
