@@ -20,10 +20,11 @@ What a surface program is and what it holds is in [MIDI controllers and mapping]
 and the runner that speaks it.
 
 Suhina embeds no scripting language. It ships the **Lua runner**: a separate executable, built
-from this tree, which runs one surface program's Lua script in a process of its own. The runner
-is not an extension and not a surface program; the script's folder is both. A runner process that
-crashes or hangs costs that program a restart, the way a plug-in host's process is restarted
-([ADR 0006](../decisions/0006-plug-in-hosting.md)); its ports fall back to their profiles
+from this tree, which runs one surface program's Lua script in a process of its own. The app starts
+it from beside its own executable, so every package carries `suhina-lua-runner` next to `suhina`.
+The runner is not an extension and not a surface program; the script's folder is both. A runner
+process that crashes or hangs costs that program a restart, the way a plug-in host's process is
+restarted ([ADR 0006](../decisions/0006-plug-in-hosting.md)); its ports fall back to their profiles
 meanwhile.
 
 ## Transport
