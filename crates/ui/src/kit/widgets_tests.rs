@@ -367,7 +367,7 @@ fn a_typed_number_shows_over_the_value_text_and_widens_to_fit() {
 #[test]
 fn a_knob_keeps_its_value_s_place_for_a_typed_number() {
     let ctx = egui::Context::default();
-    let id = Id::new("pan-knob");
+    let id = Id::unique("pan-knob");
     let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
     let kept = |place: ValuePosition| {
         let mut output = ctx.run_ui(Default::default(), |ui| {

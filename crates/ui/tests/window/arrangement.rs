@@ -2678,7 +2678,7 @@ fn drag_between(harness: &mut Harness<'static, App>, from: egui::Pos2, to: egui:
 }
 
 /// With Ctrl a drag paints an area across take lanes; Delete takes what is in it, in one undo
-/// step, and a click lets go of it (#1078).
+/// step, and a click lets go of it (#1078), picking the piece under it instead.
 #[test]
 fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     let mut harness = window_with_drums_takes(32.0);
@@ -2697,7 +2697,8 @@ fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(take_pieces(&harness), before, "one undo step");
-    // Painted again, then a click without Ctrl lets go: Delete leaves the takes alone.
+    // Painted again, then a click without Ctrl lets go of the area and picks the piece under it:
+    // Delete takes that piece alone, not the area's span from both takes.
     harness.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
     drag_between(&mut harness, from, to);
     harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
@@ -2707,7 +2708,7 @@ fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();
-    assert_eq!(take_pieces(&harness), before);
+    assert_eq!(take_pieces(&harness), [Vec::new(), before[1].clone()], "the clicked piece alone");
 }
 
 /// A piece of a take moves as a clip does: a drag from its name bar moves it on the grid and leaves

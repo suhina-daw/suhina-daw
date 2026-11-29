@@ -1280,7 +1280,8 @@ Advanced and the height controls. The default track and return sizes apply as a 
 its rows start at them, and a track added to it later comes in as tall as its lanes are zoomed
 from there. Changing a default leaves the open project's rows as they are, the tracks added to
 it later included; the next project opened starts at the new default. Editing a named height
-updates the rows set to that size live, including while Settings remains open.
+updates the rows set to that size live, the rows still at the default the project opened with
+included, also while Settings remains open.
 
 ## Selection color
 

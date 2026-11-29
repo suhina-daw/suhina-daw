@@ -3133,7 +3133,13 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
             name: "Pitch".into(),
             tooltip: String::new(),
             bounds: [0.0, 0.0, 60.0, 60.0],
-            widget: Some(Widget::Dial { label: String::new(), decimals: 0, format: Default::default(), image: None }),
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 0,
+                format: Default::default(),
+                image: None,
+                readout: None,
+            }),
             visible_when: None,
             gesture: UiGesture::Drag,
             x: None,
@@ -3210,7 +3216,13 @@ fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
         y: Some(UiBinding::new("pitch")),
         drawing: Vec::new(),
     };
-    let dial = control(Widget::Dial { label: "Pitch".into(), decimals: 0, format: Default::default(), image: None });
+    let dial = control(Widget::Dial {
+        label: "Pitch".into(),
+        decimals: 0,
+        format: Default::default(),
+        image: None,
+        readout: None,
+    });
     let parameters = [parameter("pitch", false)];
     let values = Values::new(&parameters);
     let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(60.0, 80.0));

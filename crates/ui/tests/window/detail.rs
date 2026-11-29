@@ -493,6 +493,15 @@ fn a_launcher_header_click_after_a_device_pick_gives_delete_to_the_track() {
     assert_eq!(devices(&harness), 1, "the device picked before the header click stays");
 }
 
+/// `project` with every device of Drums' channel folded to a strip, so the whole chain shows in the
+/// window: a Utility's panel is wide enough that only two fit.
+#[allow(clippy::expect_used)] // a test helper outside #[test] functions
+fn folded(mut project: suhina_engine::model::Project) -> suhina_engine::model::Project {
+    project.assign_ids().expect("the demo's ids");
+    project.collapsed_devices = project.channels[0].devices.iter().map(|d| d.id).collect();
+    project
+}
+
 /// Delete on the last device picks the one before it, so Delete again takes that one; on one with
 /// a device after it, that device, now in its place.
 #[test]
@@ -521,7 +530,7 @@ fn delete_picks_the_device_beside_the_one_removed() {
         });
     }
     let mut app = App::new();
-    app.set_session(Session::new(project), &[]);
+    app.set_session(Session::new(folded(project)), &[]);
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
     harness.run();
@@ -576,7 +585,7 @@ fn a_cut_picks_the_device_beside_once_it_has_run() {
         });
     }
     let mut app = App::new();
-    app.set_session(Session::new(project), &[]);
+    app.set_session(Session::new(folded(project)), &[]);
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
     harness.run();

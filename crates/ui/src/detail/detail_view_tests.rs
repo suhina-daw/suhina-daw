@@ -2711,12 +2711,18 @@ fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
     project.collapsed_devices = vec![first];
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     let detail = Detail::Devices(chain);
-    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 260.0)).build_ui_state(
-        move |ui, actions: &mut Vec<Action>| {
-            show_row(ui, &detail, &[], actions, &mut Vec::new());
-        },
-        Vec::new(),
-    );
+    // Frames close enough together for two clicks to be a double-click.
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
     harness.run();
     let strip = harness.get_by_label("Device Utility").rect();
     assert!(strip.width() < 40.0, "a strip, not a panel: {strip:?}");

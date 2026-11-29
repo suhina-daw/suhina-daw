@@ -366,7 +366,8 @@ fn custom_presets_apply_live_and_resize_all_includes_hidden_returns() {
 #[test]
 fn named_track_default_can_be_changed_from_settings_search() {
     let mut h = arrangement();
-    // Explicit Resize all overrides must not block later changes to the default.
+    // A changed default applies to the next project opened; tuning a named height moves the rows
+    // set to it at once.
     h.get_by_label("Resize all tracks").click();
     h.run();
     h.get_by_label("Large").click();
@@ -384,21 +385,21 @@ fn named_track_default_can_be_changed_from_settings_search() {
     assert_eq!(h.state().settings().view.track_sizes.tracks, suhina_ui::settings::track_sizes::TrackSize::Medium);
     assert_eq!(
         h.state().arrangement().lane_height(suhina_engine::model::TrackId(1)),
-        64.0,
-        "default applies live before closing Settings, even after Resize all"
+        104.0,
+        "a changed default leaves the open project's rows at the size Resize all gave them"
     );
     h.get_by_label("Exact track heights").click();
     h.run();
-    h.get_by_label("Medium height").click();
+    h.get_by_label("Large height").click();
     h.run();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run();
-    h.input_mut().events.push(egui::Event::Text("78".into()));
+    h.input_mut().events.push(egui::Event::Text("120".into()));
     h.run();
     h.key_press(Key::Enter);
     h.run();
-    let tuned = h.state().settings().view.track_sizes.height(suhina_ui::settings::track_sizes::TrackSize::Medium);
-    assert_eq!(tuned, 78, "the user can type an exact height in Advanced");
+    let tuned = h.state().settings().view.track_sizes.height(suhina_ui::settings::track_sizes::TrackSize::Large);
+    assert_eq!(tuned, 120, "the user can type an exact height in Advanced");
     assert_eq!(
         h.state().arrangement().lane_height(suhina_engine::model::TrackId(1)),
         f32::from(tuned),
