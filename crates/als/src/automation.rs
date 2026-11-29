@@ -1,0 +1,239 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A Live Set's arrangement automation: each track's envelopes become the lanes of its channel and
+//! devices (`docs/spec/als-format.md` › Automation). An envelope that has no lane in Suhina is
+//! named in one warning per track.
+
+use std::collections::HashMap;
+
+use roxmltree::Node;
+use suhina_model::automation::{self, Curve, MAX_VOLUME, MUTE, PAN, VOLUME};
+use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, MACROS};
+
+use crate::devices::{self, Stored};
+use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, parse_number, path, value};
+
+/// The time of an envelope's default event, before everything.
+const BEFORE_EVERYTHING: f64 = -63_072_000.0;
+
+/// One point of an envelope.
+pub(crate) struct Event {
+    beat: f64,
+    value: Stored,
+    /// Holds until the next point: a switch (`BoolEvent`) or a choice (`EnumEvent`).
+    stepped: bool,
+    curve: Curve,
+}
+
+/// A track's envelopes that have points, by the id of the parameter each automates
+/// (`EnvelopeTarget/PointeeId`), the points in time order.
+pub(crate) type Envelopes = HashMap<String, Vec<Event>>;
+
+/// The id an envelope names the parameter `element` by: its `AutomationTarget@Id`.
+pub(crate) fn target_id<'a>(element: Node<'a, '_>) -> Option<&'a str> {
+    child(element, "AutomationTarget")?.attribute("Id")
+}
+
+/// An event of an envelope, `None` when its time, value or kind cannot be read.
+fn event(node: Node) -> Option<Event> {
+    let beat = node.attribute("Time").and_then(parse_number)?;
+    let text = node.attribute("Value")?;
+    let (value, stepped) = match node.tag_name().name() {
+        "FloatEvent" => (Stored::Number(parse_number(text)?), false),
+        "EnumEvent" => (Stored::Number(parse_number(text)?), true),
+        "BoolEvent" => (
+            Stored::Flag(match text {
+                "true" => true,
+                "false" => false,
+                _ => return None,
+            }),
+            true,
+        ),
+        _ => return None,
+    };
+    // A curve is on the event that starts the segment; one that cannot be read is straight.
+    let control = |name: &str| node.attribute(name).and_then(parse_number);
+    let curve = match (
+        control("CurveControl1X"),
+        control("CurveControl1Y"),
+        control("CurveControl2X"),
+        control("CurveControl2Y"),
+    ) {
+        (Some(x1), Some(y1), Some(x2), Some(y2)) if !stepped => Curve::new(x1, y1, x2, y2).unwrap_or_default(),
+        _ => Curve::STRAIGHT,
+    };
+    Some(Event { beat, value, stepped, curve })
+}
+
+impl Reader {
+    /// Reads `track`'s envelopes into [`Reader::envelopes`] for the channel and devices that are
+    /// read next; `who` names the track in warnings.
+    pub(crate) fn read_envelopes(&mut self, track: Node, who: &str) {
+        self.envelopes.clear();
+        let Some(list) = path(track, &["AutomationEnvelopes", "Envelopes"]) else { return };
+        let mut unreadable = 0usize;
+        for envelope in list.children().filter(|n| n.has_tag_name("AutomationEnvelope")) {
+            let Some(id) = value(envelope, &["EnvelopeTarget", "PointeeId"]) else { continue };
+            let Some(events) = path(envelope, &["Automation", "Events"]) else { continue };
+            let mut points = Vec::new();
+            for node in events.children().filter(Node::is_element).take(MAX_ENVELOPE_EVENTS) {
+                // The default event holds the value before the first point, which a lane holds anyway.
+                if node.attribute("Time").and_then(parse_number).is_some_and(|t| t <= BEFORE_EVERYTHING) {
+                    continue;
+                }
+                match event(node) {
+                    Some(event) => points.push(event),
+                    None => unreadable += 1,
+                }
+            }
+            // Points on one time keep the file's order, the order a jump plays in.
+            points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            if !points.is_empty() {
+                self.envelopes.insert(id.to_string(), points);
+            }
+        }
+        if unreadable > 0 {
+            self.warn(format!("{who}: {unreadable} automation points could not be read; left out"));
+        }
+    }
+
+    /// A lane of `param` from `events`, with `values` the lane's value for each event (`None`
+    /// where it has none). `None` when no point is left.
+    fn lane(&mut self, who: &str, param: &str, events: &[Event], values: &[Option<f64>]) -> Option<AutomationLane> {
+        let mut lane = AutomationLane::new(param);
+        let mut missing = 0usize;
+        for (event, value) in events.iter().zip(values) {
+            let Some(value) = value.filter(|v| v.is_finite()) else {
+                missing += 1;
+                continue;
+            };
+            if lane.points.len() >= automation::MAX_POINTS {
+                self.warn(format!("{who}: the {param} lane keeps its first {} points", automation::MAX_POINTS));
+                break;
+            }
+            let curve = if event.stepped { Curve::STRAIGHT } else { event.curve };
+            lane.points.push(AutomationPoint { beat: event.beat, value, curve });
+        }
+        if missing > 0 {
+            self.warn(format!("{who}: {missing} points of the {param} lane could not be read; left out"));
+        }
+        (!lane.points.is_empty()).then_some(lane)
+    }
+
+    /// The channel's volume, pan and mute lanes, from the envelopes on its mixer's `Volume`, `Pan`
+    /// and `Speaker`.
+    pub(crate) fn mixer_lanes(&mut self, mixer: Node, channel: &mut Channel, who: &str) {
+        for (element, param) in [("Volume", VOLUME), ("Pan", PAN), ("Speaker", MUTE)] {
+            let Some(events) = child(mixer, element).and_then(target_id).and_then(|id| self.envelopes.remove(id))
+            else {
+                continue;
+            };
+            let values: Vec<Option<f64>> = events
+                .iter()
+                .map(|e| match (param, e.value) {
+                    // The fader's bottom, stored as -70 dB, plays as silence (file 302).
+                    (VOLUME, Stored::Number(gain)) if gain >= 0.0 => {
+                        Some(if gain <= SEND_OFF { 0.0 } else { gain.min(MAX_VOLUME) })
+                    }
+                    (PAN, Stored::Number(pan)) => Some(pan.clamp(-1.0, 1.0)),
+                    // The track's switch says it plays; the lane says it is muted.
+                    (MUTE, Stored::Flag(on)) => Some(if on { 0.0 } else { 1.0 }),
+                    _ => None,
+                })
+                .collect();
+            if let Some(lane) = self.lane(who, param, &events, &values) {
+                channel.automation.push(lane);
+            }
+        }
+    }
+
+    /// The lanes of a built-in device's parameters, from the envelopes on the Live device `node`
+    /// it was read from, each point converted as the device's value is. An envelope that drives
+    /// none of the device's parameters (its on/off switch, one that is not mapped) is left for
+    /// the track's warning.
+    pub(crate) fn device_lanes(&mut self, node: Node, device: &mut Device, who: &str) {
+        let targets: Vec<(String, Node)> = node
+            .descendants()
+            .filter(|n| n.has_tag_name("AutomationTarget"))
+            .filter_map(|t| Some((t.attribute("Id")?.to_string(), t.parent_element()?)))
+            .filter(|(id, _)| self.envelopes.contains_key(id))
+            .collect();
+        for (id, element) in targets {
+            if element.parent() == Some(node) && element.has_tag_name("On") {
+                continue;
+            }
+            let Some(manual) = child(element, "Manual") else { continue };
+            let Some(events) = self.envelopes.remove(&id) else { continue };
+            let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
+            match devices::automated(node, manual, &stored) {
+                Some((param, values)) => {
+                    if let Some(lane) = self.lane(who, &param, &events, &values) {
+                        device.automation.push(lane);
+                    }
+                }
+                None => {
+                    self.envelopes.insert(id, events);
+                }
+            }
+        }
+    }
+
+    /// The device group's `macro.1` … `macro.8` lanes, from the envelopes on the rack's first
+    /// eight `MacroControls`, as their values: position / 127.
+    pub(crate) fn macro_lanes(&mut self, rack: Node, device: &mut Device, who: &str) {
+        for index in 0..MACROS {
+            let Some(events) = child(rack, &format!("MacroControls.{index}"))
+                .and_then(target_id)
+                .and_then(|id| self.envelopes.remove(id))
+            else {
+                continue;
+            };
+            let values: Vec<Option<f64>> = events
+                .iter()
+                .map(|e| match e.value {
+                    Stored::Number(position) => Some((position / 127.0).clamp(0.0, 1.0)),
+                    Stored::Flag(_) => None,
+                })
+                .collect();
+            if let Some(lane) = self.lane(who, &format!("macro.{}", index + 1), &events, &values) {
+                device.automation.push(lane);
+            }
+        }
+    }
+
+    /// Names, in one warning, what `track`'s envelopes that became no lane automate.
+    pub(crate) fn unread_envelopes(&mut self, track: Node, who: &str) {
+        if self.envelopes.is_empty() {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        let targets: HashMap<&str, Node> = track
+            .descendants()
+            .filter(|n| n.has_tag_name("AutomationTarget"))
+            .filter_map(|t| Some((t.attribute("Id")?, t.parent_element()?)))
+            .collect();
+        let mut ids: Vec<&String> = self.envelopes.keys().collect();
+        ids.sort();
+        for id in ids {
+            let name = targets.get(id.as_str()).map_or_else(|| "an unknown parameter".to_string(), |e| describe(*e));
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        self.envelopes.clear();
+        self.warn(format!("{who}: automation of {} is not imported yet", names.join(", ")));
+    }
+}
+
+/// What the parameter `element` is, for a warning.
+fn describe(element: Node) -> String {
+    let device = element.ancestors().skip(1).find(|n| n.parent().is_some_and(|p| p.has_tag_name("Devices")));
+    match (element.tag_name().name(), device) {
+        ("Send", _) => "a send".to_string(),
+        (_, Some(d)) if d.has_tag_name("PluginDevice") => "a plug-in's parameter".to_string(),
+        ("On", Some(d)) => format!("{}'s on/off switch", d.tag_name().name()),
+        (name, Some(d)) => format!("{} {name}", d.tag_name().name()),
+        (name, None) => name.to_string(),
+    }
+}

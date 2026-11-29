@@ -1,0 +1,282 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Arrangement automation read from small Live Set XML documents written by hand from
+//! `docs/spec/als-format.md` › Automation.
+#![allow(clippy::panic)] // test helpers outside #[test] functions
+
+use suhina_als::read_xml;
+use suhina_model::automation::Curve;
+use suhina_model::{AutomationLane, Channel, Project};
+
+/// An automatable parameter as Live stores it: its value and the id its envelope names it by.
+fn param(name: &str, manual: &str, target: u32) -> String {
+    format!(r#"<{name}><Manual Value="{manual}"/><AutomationTarget Id="{target}"/></{name}>"#)
+}
+
+/// An envelope on parameter `target`, its default event first as Live writes it.
+fn envelope(target: u32, events: &str) -> String {
+    let first = events.split("Value=\"").nth(1).and_then(|v| v.split('"').next()).unwrap_or("0");
+    let kind = events.split_whitespace().next().unwrap_or("<FloatEvent").trim_start_matches('<');
+    format!(
+        r#"<AutomationEnvelope Id="0"><EnvelopeTarget><PointeeId Value="{target}"/></EnvelopeTarget>
+           <Automation><Events><{kind} Id="0" Time="-63072000" Value="{first}"/>{events}</Events></Automation>
+           </AutomationEnvelope>"#
+    )
+}
+
+fn float(time: &str, value: &str) -> String {
+    format!(r#"<FloatEvent Id="1" Time="{time}" Value="{value}"/>"#)
+}
+
+fn boolean(time: &str, value: &str) -> String {
+    format!(r#"<BoolEvent Id="1" Time="{time}" Value="{value}"/>"#)
+}
+
+fn choice(time: &str, value: &str) -> String {
+    format!(r#"<EnumEvent Id="1" Time="{time}" Value="{value}"/>"#)
+}
+
+/// An audio track with the mixer of corpus series 7 (volume 52180, pan 52174, track switch 52173,
+/// one send 52225), `devices` in its chain and `envelopes`; a main track with its own volume (5),
+/// tempo (8) and time signature (10), and `main_envelopes`.
+fn set(devices: &str, envelopes: &str, main_envelopes: &str) -> String {
+    format!(
+        r#"<Ableton><LiveSet><Tracks>
+             <AudioTrack Id="8"><Name><EffectiveName Value="Audio"/></Name>
+               <AutomationEnvelopes><Envelopes>{envelopes}</Envelopes></AutomationEnvelopes>
+               <DeviceChain><Mixer><Sends><TrackSendHolder Id="0">{send}</TrackSendHolder></Sends>
+                 {speaker}{pan}{volume}</Mixer>
+                 <DeviceChain><Devices>{devices}</Devices></DeviceChain></DeviceChain></AudioTrack>
+             <ReturnTrack Id="9"><Name><EffectiveName Value="A-Return"/></Name>
+               <DeviceChain><Mixer>{return_volume}</Mixer></DeviceChain></ReturnTrack>
+           </Tracks>
+           <MainTrack><AutomationEnvelopes><Envelopes>{main_envelopes}</Envelopes></AutomationEnvelopes>
+             <DeviceChain><Mixer>{main_volume}{tempo}{signature}</Mixer></DeviceChain></MainTrack>
+           </LiveSet></Ableton>"#,
+        send = param("Send", "0.0003162277571", 52225),
+        speaker = param("Speaker", "true", 52173),
+        pan = param("Pan", "0", 52174),
+        volume = param("Volume", "1", 52180),
+        return_volume = param("Volume", "1", 60000),
+        main_volume = param("Volume", "1", 5),
+        tempo = param("Tempo", "120", 8),
+        signature = param("TimeSignature", "201", 10),
+    )
+}
+
+fn import(xml: &str) -> (Project, Vec<String>) {
+    let import = read_xml(xml).unwrap_or_else(|e| panic!("{e}"));
+    (import.project, import.warnings)
+}
+
+fn channel<'a>(p: &'a Project, name: &str) -> &'a Channel {
+    p.channels.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no channel {name}"))
+}
+
+/// A lane's points as (beat, value).
+fn points(lane: &AutomationLane) -> Vec<(f64, f64)> {
+    lane.points.iter().map(|p| (p.beat, p.value)).collect()
+}
+
+fn lane<'a>(lanes: &'a [AutomationLane], param: &str) -> &'a AutomationLane {
+    lanes.iter().find(|l| l.param == param).unwrap_or_else(|| panic!("no {param} lane in {lanes:?}"))
+}
+
+/// Files 301, 302, 304 and 305: volume, pan and the track switch become the channel's lanes,
+/// enabled, and the default event becomes no point.
+#[test]
+fn volume_pan_and_the_track_switch_become_the_channels_lanes() {
+    let envelopes = [
+        envelope(52180, &[float("0", "1"), float("8", "0.251188606"), float("12", "0.0003162277571")].concat()),
+        envelope(52174, &[float("0", "-1"), float("8", "1")].concat()),
+        envelope(
+            52173,
+            &[boolean("4", "true"), boolean("4", "false"), boolean("8", "false"), boolean("8", "true")].concat(),
+        ),
+    ]
+    .concat();
+    let (p, warnings) = import(&set("", &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let audio = channel(&p, "Audio");
+    let volume = lane(&audio.automation, "volume");
+    assert!(volume.enabled);
+    // The bottom of the fader, stored as -70 dB, is silence.
+    assert_eq!(points(volume), [(0.0, 1.0), (8.0, 0.251188606), (12.0, 0.0)]);
+    assert_eq!(points(lane(&audio.automation, "pan")), [(0.0, -1.0), (8.0, 1.0)]);
+    // The switch says the track plays; the mute lane says it is muted. A jump keeps its order.
+    assert_eq!(points(lane(&audio.automation, "mute")), [(4.0, 0.0), (4.0, 1.0), (8.0, 1.0), (8.0, 0.0)]);
+    // The manual values stay the channel's own, the value a lane turned off keeps.
+    assert_eq!((audio.volume, audio.pan, audio.mute), (1.0, 0.0, false));
+}
+
+/// File 303: a curve's four control points are on the event that starts the segment, and
+/// become that point's curve as they are.
+#[test]
+fn a_curve_becomes_the_points_curve() {
+    let curved = r#"<FloatEvent Id="123" Time="0" Value="1" CurveControl1X="0.1015625" CurveControl1Y="0.6953125"
+                     CurveControl2X="0.3046875" CurveControl2Y="0.8984375"/>"#;
+    let (p, _) = import(&set("", &envelope(52180, &[curved, &float("8", "0.251188606")].concat()), ""));
+    let volume = lane(&channel(&p, "Audio").automation, "volume");
+    assert_eq!(volume.points[0].curve, Curve { x1: 0.1015625, y1: 0.6953125, x2: 0.3046875, y2: 0.8984375 });
+    assert_eq!(volume.points[0].curve, Curve::bend(volume.points[0].curve.bend_of().unwrap_or(f64::NAN)));
+    assert!(volume.points[1].curve.is_straight());
+}
+
+/// Files 307 to 309: a built-in device's lanes, each point converted as the device's value is,
+/// switches and choices included.
+#[test]
+fn a_mapped_devices_parameters_become_its_lanes() {
+    let utility = format!(
+        r#"<StereoGain Id="0"><On><Manual Value="true"/><AutomationTarget Id="52230"/></On><UserName Value=""/>
+           {}{}{}</StereoGain>"#,
+        param("Gain", "1", 52244),
+        param("Mono", "false", 52238),
+        param("ChannelMode", "1", 52233)
+    );
+    let envelopes = [
+        envelope(52244, &[float("0", "1"), float("8", "0.2511886358")].concat()),
+        envelope(52238, &[boolean("4", "false"), boolean("4", "true")].concat()),
+        envelope(52233, &[choice("0", "1"), choice("8", "1"), choice("8", "0")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&utility, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    let gain = points(lane(&device.automation, "gain"));
+    assert_eq!(gain[0], (0.0, 0.0));
+    assert!((gain[1].1 + 12.0).abs() < 1e-6, "{gain:?}");
+    assert_eq!(points(lane(&device.automation, "mono")), [(4.0, 0.0), (4.0, 1.0)]);
+    // Live: 0 Left, 1 Stereo. Suhina: 0 Stereo, 1 Left.
+    assert_eq!(points(lane(&device.automation, "channel")), [(0.0, 0.0), (8.0, 0.0), (8.0, 1.0)]);
+    // The device's own values are read as before.
+    assert!(device.params.iter().any(|p| p.id == "gain" && p.value == 0.0));
+}
+
+/// Rack macros become the device group's `macro.N` lanes, position / 127.
+#[test]
+fn rack_macros_become_the_groups_macro_lanes() {
+    let rack = format!(
+        r#"<AudioEffectGroupDevice Id="0"><On><Manual Value="true"/></On><UserName Value=""/><Branches/>
+           {}{}</AudioEffectGroupDevice>"#,
+        param("MacroControls.0", "0", 700),
+        param("MacroControls.9", "0", 709)
+    );
+    let envelopes =
+        [envelope(700, &[float("0", "0"), float("4", "127")].concat()), envelope(709, &float("0", "64"))].concat();
+    let (p, warnings) = import(&set(&rack, &envelopes, ""));
+    let group = &channel(&p, "Audio").devices[0];
+    assert_eq!(points(lane(&group.automation, "macro.1")), [(0.0, 0.0), (4.0, 1.0)]);
+    assert!(warnings.iter().any(|w| w.contains("MacroControls.9")), "{warnings:?}");
+}
+
+/// File 310 and 311: the main track's volume becomes the main channel's lane; its tempo stays
+/// the transport's and is no warning.
+#[test]
+fn the_main_tracks_volume_is_a_lane_and_its_tempo_the_transports() {
+    let main = [
+        envelope(5, &[float("0", "1"), float("12", "0.5011872053")].concat()),
+        envelope(8, &[float("0", "120"), float("8", "140")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set("", "", &main));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(points(lane(&channel(&p, "Main").automation, "volume")), [(0.0, 1.0), (12.0, 0.5011872053)]);
+    assert_eq!(p.transport.tempo_changes.len(), 1);
+}
+
+/// What has no lane yet (a send, a device's switch, a placeholder's or a plug-in's parameter) is
+/// named in one warning per track, and the rest still imports.
+#[test]
+fn envelopes_without_a_lane_are_named_in_one_warning() {
+    let devices = format!(
+        r#"<StereoGain Id="0"><On><Manual Value="true"/><AutomationTarget Id="52230"/></On>{}</StereoGain>
+           <Compressor2 Id="1">{}</Compressor2>
+           <PluginDevice Id="2"><ParameterList><PluginFloatParameter Id="0"><ParameterValue>
+             <Manual Value="0.5"/><AutomationTarget Id="900"/></ParameterValue></PluginFloatParameter></ParameterList>
+           </PluginDevice>"#,
+        param("Gain", "1", 52244),
+        param("Threshold", "1", 800)
+    );
+    let envelopes = [
+        envelope(52225, &[float("0", "0.0003162277571"), float("4", "1")].concat()),
+        envelope(52230, &[boolean("4", "true"), boolean("4", "false")].concat()),
+        envelope(800, &float("0", "0.5")),
+        envelope(900, &float("0", "0.25")),
+        envelope(52180, &float("0", "1")),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&devices, &envelopes, ""));
+    let about: Vec<&String> = warnings.iter().filter(|w| w.contains("automation of")).collect();
+    assert_eq!(about.len(), 1, "{warnings:?}");
+    for part in ["a send", "StereoGain's on/off switch", "Compressor2 Threshold", "a plug-in's parameter"] {
+        assert!(about[0].contains(part), "{part} in {}", about[0]);
+    }
+    assert!(about[0].starts_with("track Audio:"), "{}", about[0]);
+    assert_eq!(points(lane(&channel(&p, "Audio").automation, "volume")), [(0.0, 1.0)]);
+}
+
+/// An event whose time or value is not a number, or of a kind not known, is left out with a
+/// warning; a curve that cannot be read is straight; an envelope with only its default event
+/// gives no lane.
+#[test]
+fn malformed_events_are_left_out() {
+    let events = [
+        float("zero", "1"),
+        float("0", "loud"),
+        r#"<MidiEvent Id="1" Time="2" Value="1"/>"#.to_string(),
+        r#"<FloatEvent Id="1" Time="4" Value="0.5" CurveControl1X="9" CurveControl1Y="0" CurveControl2X="1" CurveControl2Y="1"/>"#
+            .to_string(),
+        float("6", "-1"),
+        float("8", "1e400"),
+    ]
+    .concat();
+    let only_default = r#"<AutomationEnvelope Id="1"><EnvelopeTarget><PointeeId Value="52174"/></EnvelopeTarget><Automation>
+           <Events><FloatEvent Id="0" Time="-63072000" Value="0.5"/></Events></Automation></AutomationEnvelope>"#;
+    let (p, warnings) = import(&set("", &[envelope(52180, &events), only_default.to_string()].concat(), ""));
+    let audio = channel(&p, "Audio");
+    let volume = lane(&audio.automation, "volume");
+    assert_eq!(points(volume), [(4.0, 0.5)]);
+    assert!(volume.points[0].curve.is_straight());
+    assert!(audio.lane("pan").is_none());
+    assert!(warnings.iter().any(|w| w.contains("4 automation points could not be read")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("1 points of the volume lane")), "{warnings:?}");
+}
+
+/// An imported volume lane plays: a held note fades from 0 dB to the bottom of the fader, which
+/// is silence, over its first bar.
+#[test]
+fn an_imported_volume_lane_plays_in_an_offline_render() {
+    let note = r#"<MidiNoteEvent Time="0" Duration="8" Velocity="100" OffVelocity="64" NoteId="1"/>"#;
+    let clip = format!(
+        r#"<MidiClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="8"/>
+             <Loop><LoopStart Value="0"/><LoopEnd Value="8"/><StartRelative Value="0"/><LoopOn Value="false"/>
+             <OutMarker Value="8"/></Loop><Name Value="Clip"/><Disabled Value="false"/>
+             <Notes><KeyTracks><KeyTrack Id="0"><Notes>{note}</Notes><MidiKey Value="60"/></KeyTrack></KeyTracks></Notes>
+           </MidiClip>"#
+    );
+    let xml = |envelopes: &str| {
+        format!(
+            r#"<Ableton><LiveSet><Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Keys"/></Name>
+                 <AutomationEnvelopes><Envelopes>{envelopes}</Envelopes></AutomationEnvelopes>
+                 <DeviceChain><Mixer>{}</Mixer><DeviceChain><Devices/></DeviceChain>
+                   <MainSequencer><ClipTimeable><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></ClipTimeable></MainSequencer>
+                 </DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>"#,
+            param("Volume", "1", 52180)
+        )
+    };
+    let render = |xml: &str| {
+        let (p, _) = import(xml);
+        suhina_engine::render_offline(&p, 48_000, 512, suhina_device_registry::factory())
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let fading = render(&xml(&envelope(52180, &[float("0", "1"), float("4", "0.0003162277571")].concat())));
+    let steady = render(&xml(""));
+    // At 120 bpm a beat is 24 000 frames, 48 000 samples of interleaved stereo.
+    let level =
+        |out: &[f32], beat: usize| out.iter().skip(beat * 48_000).take(48_000).fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(level(&steady, 5) > 0.01, "the note still sounds without the lane");
+    assert!(level(&fading, 0) > 0.5 * level(&steady, 0), "the start is near 0 dB");
+    assert!(level(&fading, 2) < 0.5 * level(&steady, 2), "half-way down the fader is quieter");
+    assert_eq!(level(&fading, 5), 0.0, "the bottom of the fader is silence");
+}

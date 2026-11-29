@@ -7,10 +7,13 @@ last_verified: 2026-11-29
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
+  - crates/als/src/automation.rs
   - crates/als/src/scale.rs
   - crates/plugins/src/vst2.rs
   - crates/als/tests/synthetic.rs
   - crates/als/tests/corpus.rs
+  - crates/als/tests/automation.rs
+  - crates/als/tests/corpus_automation.rs
 ---
 
 # Live Set (`.als`) format
@@ -587,7 +590,8 @@ segment's time, share of the way in the fader's position), the curve matches the
   › The volume fader). Between 0 and −12 dB the law is even in decibels, and so is the bounce
   (`301`, `310`).
 - **The bottom** of a volume or send lane is stored as `0.0003162277571` (−70 dB) and plays as
-  silence (`302`); Suhina's law puts any level below its lowest at the bottom, which is silence.
+  silence (`302`). Suhina's fader law places such a level at the bottom, but a lane holding it
+  after its last point plays it at −70 dB, so the importer writes the bottom as `0`.
 - **Pan** moves evenly in its value, −1 to 1 (`304`). The bounce matches a constant-power law,
   left √2·cos((p + 1)·π/4) and right √2·sin((p + 1)·π/4), unity in the middle, within 0.05 dB.
 - **Utility's gain** moved evenly in decibels from 0 to −12 dB (`307`).
@@ -612,10 +616,10 @@ parameter's `Manual` stays its value as today, which is the value a lane turned 
 
 | Envelope target | Lane | Values |
 |---|---|---|
-| Mixer `Volume` (any track, the main track) | the channel's `volume` | linear gain, as is |
+| Mixer `Volume` (any track, the main track) | the channel's `volume` | linear gain, as is, up to +6 dB; the bottom (−70 dB or less) as `0`, silence; a negative one left out |
 | Mixer `Pan` | `pan` | as is |
 | Mixer `Speaker` | `mute` | `false` → 1, `true` → 0; a step |
-| A mapped device's parameter (the [Devices](#devices) tables) | that device's lane for the Suhina parameter | each point converted as the parameter's `Manual` is (Utility's `Gain` to dB, `ChannelMode`'s index to Suhina's order) |
+| A parameter of a mapped effect or MIDI effect (the [Devices](#devices) tables: Utility, Reverb, Delay, Saturator, EQ Eight, EQ Three, Multiband Dynamics, Pitch) | that device's lane for the Suhina parameter | each point converted as the parameter's `Manual` is (Utility's `Gain` to dB, `ChannelMode`'s index to Suhina's order) |
 | A rack's `MacroControls.0` … `.7` | the device group's `macro.1` … `macro.8` | value / 127, as the macros' values |
 | Tempo, time signature | the [tempo map](tempo-map.md) | as above |
 
@@ -625,9 +629,17 @@ before it anyway); an envelope with only the default event gives no lane.
 
 Not read, each named in one warning per track: a send's envelope (Suhina has no send lanes yet),
 a device's `On` (no lane for a device's switch), a parameter of a device kept as a placeholder
-or not mapped, a macro after the eighth, and a plug-in's parameter
+or not mapped, a parameter of Simpler or Sampler (their values come in through the sampler's own
+reading, which has no per-parameter path yet), a rack chain's volume, pan or switch, a macro after the eighth, and a plug-in's parameter
 (`PluginFloatParameter/ParameterValue`, a later pull request). An event whose `Time` or `Value`
-is not a number is left out with a warning; at most 100 000 events are read from one envelope.
+is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
+all there or lie outside what `automation::Curve` keeps is straight. At most 100 000 events are
+read from one envelope and 65 536 points kept in one lane.
+
+Each point of a device's lane goes through the same reading as the device's own value
+(`devices::automated` reads the device again with that one stored value in place), so a lane and
+its device's value never disagree, and a parameter that drives none of the device's parameters
+(Utility's Mid/Side value while its mode is off) is named in the warning.
 
 Still open: clip envelopes (series 7, `320`–`323`), a MIDI clip's controller envelopes, an
 automated group or return track, and an automated main pan or mute.

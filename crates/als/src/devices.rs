@@ -6,13 +6,62 @@
 //! the Suhina parameter it becomes. Parameter ids are the devices' stable ids
 //! (`devices/<name>` in this repository).
 
-use roxmltree::Node;
+use std::cell::Cell;
+
+use roxmltree::{Node, NodeId};
 use suhina_model::DeviceParam;
 
 use crate::{boolean, number, path, value};
 
 /// Gain at or below this (in dB) is the Suhina utility's silence.
 const SILENCE_DB: f64 = -70.0;
+
+/// One stored value of an automatable parameter: a number (`FloatEvent`, `EnumEvent`) or a
+/// switch (`BoolEvent`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stored {
+    Number(f64),
+    Flag(bool),
+}
+
+thread_local! {
+    /// While a mapping is probed: the `Manual` element whose value is replaced, and by what.
+    static PROBE: Cell<Option<(NodeId, Stored)>> = const { Cell::new(None) };
+}
+
+/// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
+/// element being probed.
+fn probed(node: Node, name: &str) -> Option<Stored> {
+    let (id, stored) = PROBE.with(Cell::get)?;
+    (path(node, &[name, "Manual"])?.id() == id).then_some(stored)
+}
+
+/// What the built-in device at `device` makes of each value in `values` stored in its
+/// automatable parameter whose `Manual` element is `manual`: the Suhina parameter's id and one
+/// value per stored value, converted exactly as the device's own value is
+/// (`docs/spec/als-format.md` › Automation › Suhina). `None` when the device has no counterpart
+/// or the parameter drives none of its counterpart's parameters.
+pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(String, Vec<Option<f64>>)> {
+    let read = |stored: Stored| {
+        PROBE.with(|p| p.set(Some((manual.id(), stored))));
+        let params = builtin(device, &mut |_| {}).map(|(_, _, params)| params);
+        PROBE.with(|p| p.set(None));
+        params
+    };
+    // Two different stored values tell which parameter this one drives: the one that changes.
+    let first = *values.first()?;
+    let other = values.iter().copied().find(|v| *v != first).unwrap_or(match first {
+        Stored::Number(v) => Stored::Number(v + 1.0),
+        Stored::Flag(on) => Stored::Flag(!on),
+    });
+    let (a, b) = (read(first)?, read(other)?);
+    let differs =
+        |p: &DeviceParam, other: &[DeviceParam]| other.iter().find(|q| q.id == p.id).is_none_or(|q| q.value != p.value);
+    let id = a.iter().find(|p| differs(p, &b)).or_else(|| b.iter().find(|p| differs(p, &a)))?.id.clone();
+    let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
+    let converted = values.iter().map(|v| lookup(read(*v))).collect();
+    Some((id, converted))
+}
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default
 /// name, and the parameter values. `warn` gets notes about values that could not be read.
@@ -35,11 +84,19 @@ pub(crate) fn builtin(
 
 /// An automatable value: `<name>/Manual@Value`.
 fn manual(node: Node, name: &str) -> Option<f64> {
-    number(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v),
+        Some(Stored::Flag(on)) => Some(toggle(on)),
+        None => number(node, &[name, "Manual"]),
+    }
 }
 
 fn manual_flag(node: Node, name: &str) -> Option<bool> {
-    boolean(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v != 0.0),
+        Some(Stored::Flag(on)) => Some(on),
+        None => boolean(node, &[name, "Manual"]),
+    }
 }
 
 /// A plain (not automatable) flag: `<name>@Value`.
