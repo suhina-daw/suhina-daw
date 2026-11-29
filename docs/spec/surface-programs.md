@@ -202,7 +202,9 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   start: the runner reads only between its handlers, so one working through a burst of port
   messages it already read — a send-back going out for each — takes nothing of the next
   message for as long as the burst lasts, and it is healthy all along (#1670's big-send storm
-  on Windows' small pipes, where it was ended and its presses lost).
+  on Windows' small pipes, where it was ended and its presses lost). A waiting write judges the
+  runner only when nothing more is readable: what is readable is progress, never a sign the
+  runner stopped.
 
 ## Caps
 
@@ -248,7 +250,10 @@ No test depends on timing (AGENTS.md rule 7): the harness reads answers by block
 socket, and nothing waits a wall-clock while. The supervisor's end-to-end tests start their
 programs with no deadlines (`Projects::test_extensions_deadlines` with `Deadlines::NEVER`), so
 a loaded machine never has a healthy runner taken for hung there, and a crash fails the test at
-once with its reason; the deadlines' own rules are tested with instants set by hand.
+once with its reason. The deadlines' own rules are tested with instants set by hand, a waiting
+write's caps with a zero timeout (the wait reads first, so it ends right after the peer's lines),
+the jam with no timeout, and the quit's reset with no deadline (`Projects::close_all` takes
+`Duration::MAX` as none): no test waits on a clock, sleeps or is ended by one.
 
 ## Open
 

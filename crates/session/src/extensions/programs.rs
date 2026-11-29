@@ -1133,17 +1133,16 @@ impl Link {
     }
 
     /// One wait for room to write: a readable line goes to `parked` — that read is what
-    /// lets a peer blocked on its own write finish — and with nothing to read the poll
-    /// breathes. A line past the parked caps is still read (the peer must be unjammed) and
-    /// let go, counted in [`Link::parked_dropped`] for the watch loops to say. `Ok(false)`
-    /// when the runner has stopped ([`Link::stalled`]) before waiting again. A read that fails
-    /// fails the write too, the way the main loop's own read would.
+    /// lets a peer blocked on its own write finish — and a line past the parked caps is still
+    /// read (the peer must be unjammed) and let go, counted in [`Link::parked_dropped`] for
+    /// the watch loops to say. Only with nothing more to read is the runner judged: `Ok(false)`
+    /// when it has stopped ([`Link::stalled`]), else the poll breathes. Reading comes first
+    /// because what is readable is the runner's progress, never a sign it stopped — and so a
+    /// test whose peer stops after its lines judges the wait after them, whatever the
+    /// timeout. A read that fails fails the write too, the way the main loop's own read would.
     fn wait_for_room(&mut self, moved: Instant) -> Result<bool, String> {
-        if self.stalled(moved, Instant::now()) {
-            return Ok(false);
-        }
-        match self.read_socket() {
-            Ok(Some(line)) => {
+        match self.read_socket()? {
+            Some(line) => {
                 if self.parked.len() < self.parked_max && self.parked_bytes + line.len() <= self.parked_bytes_max {
                     self.parked_bytes += line.len();
                     self.parked.push_back(line);
@@ -1151,8 +1150,12 @@ impl Link {
                     self.parked_dropped += 1;
                 }
             }
-            Ok(None) => std::thread::sleep(POLL),
-            Err(reason) => return Err(reason),
+            None => {
+                if self.stalled(moved, Instant::now()) {
+                    return Ok(false);
+                }
+                std::thread::sleep(POLL);
+            }
         }
         Ok(true)
     }

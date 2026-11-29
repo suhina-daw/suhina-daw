@@ -490,9 +490,9 @@ fn quitting_turns_the_claimed_controllers_lights_off() {
     let mode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41];
     fixture.pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.starts_with(&mode)), "the mode message");
     let before = fixture.midi.written_for("APC out").len();
-    // The bound is generous and not judged on: what the test checks is the reset the workers
-    // wrote, not how long a loaded machine took to close (AGENTS.md rule 7).
-    let _ = fixture.projects.close_all(std::time::Duration::from_secs(30));
+    // No deadline: the quit waits for the workers' signal that the reset is written, so what
+    // the test checks is the reset, never how long a loaded machine took (AGENTS.md rule 7).
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
     let written = fixture.midi.written_for("APC out");
     let reset = &written[before..];
     assert!(reset.iter().any(|m| m.as_slice() == [0x90, 50, 0]), "the activator's LED is off: {reset:?}");
@@ -509,7 +509,7 @@ fn a_program_without_its_own_reset_gets_a_safe_one() {
     fixture.expect(|e| *e == programs::Event::Running, "running");
     fixture.projects.poll_plugins();
     let before = fixture.midi.written_for("APC out").len();
-    let _ = fixture.projects.close_all(std::time::Duration::from_secs(30));
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
     let written = fixture.midi.written_for("APC out");
     let reset = &written[before..];
     for expected in [[0xB0, 123, 0], [0xB0, 120, 0], [0xB0, 121, 0]] {
