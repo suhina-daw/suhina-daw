@@ -117,7 +117,8 @@ the list below, in a first form). Where it differs from the decisions above it i
 - **Edits taken to another track** (stage 6 in part, #722). A clip an ARA plug-in edits that is
   moved or copied to another track asks first: **Keep edits** or **Copy as new** (or Cancel).
   `clip.moveMany` takes it as `araEdits` (`keep`, or `new`, the default). With keep, the track it
-  goes to gets the same plug-in first in its chain when it has none (with no state of its own),
+  goes to gets the same plug-in first in its chain as its clip host when it has no clip host of it
+  (with no state of its own; an insert of the plug-in there is not one),
   and the clip's edits go along: the first track's plug-in stores the clip's modification and its
   source on their own (`storeObjectsToArchive` with a filter, a partial archive: `ara_export`),
   and once the other track's plug-in runs with the clip, it restores them for the clip's
