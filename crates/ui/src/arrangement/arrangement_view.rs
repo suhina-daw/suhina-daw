@@ -1393,9 +1393,11 @@ fn show_lanes(
         // rule for it is painted above with the lane; the base sheet's light tint of the selection
         // color is not (a base rule's background is the element's computed value, which the
         // view paints itself), so it is painted here. Not on the lane the piano roll edits, which
-        // keeps its own highlight.
+        // keeps its own highlight, and not while time is selected: the painted area is the
+        // selection then, as it is for the edit keys (#1199), so it alone shows.
         if state.selected_tracks.contains(&lane.track)
             && focus != Some(lane.track)
+            && state.time_selection.is_none()
             && let Some(style) = lane_el.style()
             && !style.authored.background
             && style.background.a() > 0

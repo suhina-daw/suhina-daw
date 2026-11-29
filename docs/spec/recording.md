@@ -133,12 +133,17 @@ greyed. They are where the best parts of each pass are picked and put together o
   **double-click** on a piece of a take copies the whole piece onto the track over what is there.
   With **Ctrl** held the take lane takes ordinary clicks: a click adds a piece to the pieces picked
   or takes it out (each outlined; **Recolor** colors the one clicked), and a drag comps nothing.
+  **Shift** and a click picks the pieces from the last one picked to the one clicked, as Shift picks
+  clips: on the lanes between them, every piece that touches the time from the earlier start to the
+  later end; the next Shift-click goes on from the same first piece.
   **Delete** deletes the picked pieces
   (`take.deletePieces {track, take, pieces}`, one undo step per take); a take left with no piece
   stays as an empty lane, ready for others to be moved onto, and the track's clips stay.
 - **Ctrl and a drag** anywhere on a take lane only paints an **area** across the track's take lanes:
   the lanes from the one the drag began on to the one under the pointer, between two beats (on the
-  grid; Alt for no grid). Pieces wholly inside it are picked too. **Delete** deletes what is in the
+  grid; Alt for no grid), drawn as one box over the lanes it covers, the lines between them
+  included, as a range across automation lanes is, in `time-selection[kind="take"]`'s colors (the
+  theme's accent by default, as for automation). Pieces wholly inside it are picked too. **Delete** deletes what is in the
   area (`take.deleteRange {track, takes, start, end}`) and **Ctrl+X** cuts it for pasting
   (`take.cutRange`), one undo step either way: a piece crossing an edge keeps its parts outside, and
   a take left with nothing stays as an empty lane. A click on a take lane, a clip or the time
@@ -147,6 +152,8 @@ greyed. They are where the best parts of each pass are picked and put together o
   handle*, [arrangement editing](arrangement-editing.md)): a drag from its name bar, or from its lower
   half, moves it along the timeline on the grid (Alt for no grid), with the pieces picked when it is
   one of them, each on its own lane (`take.movePieces {track, takes, pieces, by}`, one undo step).
+  The moved pieces are picked where they land (`take.movePieces` answers with `moved`, each one's
+  take and place in it), so a second drag or **Delete** acts on them.
   With Settings › Arrangement › *Select time with* on Ctrl only the name bar moves it, so a drag below
   it still comps. A
   moved piece covers what it lands on in its lane and plays what it played. Parts comped from it
@@ -172,7 +179,10 @@ greyed. They are where the best parts of each pass are picked and put together o
   an empty lane numbered after the track's other takes (`take.add`), for pieces to be moved onto.
   The menu of a take lane holds the Arrangement's grid too, as the track's lane's does.
 - A click on a take lane's **header** picks the lane; with **Ctrl** it adds the lane or takes it out,
-  with **Shift** it picks the lanes from the last one picked up to it, on one track at a time.
+  with **Shift** it picks the lanes from the last one picked up to it, on one track at a time. A
+  picked lane looks as a selected track does: its header in the one selection color (Settings ›
+  Appearance › Selection color, else the theme's), its color kept in its strip, and its lane in
+  `track-lane[selected]`'s tint.
   **Delete** deletes the picked lanes in one undo step (`take.delete {track, takes}`). A press
   anywhere else lets go of them. Lanes go only this way, by their **✕**, **Delete take** or **Delete
   unused takes**, never because they are empty.

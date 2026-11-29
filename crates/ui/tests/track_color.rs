@@ -795,6 +795,41 @@ fn tinted_with(harness: &Harness<'static, App>, color: Color32) -> Vec<Rect> {
         .collect()
 }
 
+/// Painted time is the selection: the lane of the track picked before is no longer tinted, so
+/// only the painted area shows.
+#[test]
+fn painting_time_lets_go_of_a_picked_tracks_tint() {
+    let mut harness = arrangement();
+    use_colors(&[("selection-background", PICKED)]);
+    harness.run();
+    pick(&mut harness, "Track Drums", false, Modifiers::NONE);
+    let drums = harness.get_by_label("Track Drums").rect().y_range();
+    let tinted = |harness: &Harness<'static, App>| {
+        tinted_with(harness, PICKED).iter().any(|r| r.y_range().intersection(drums).span() > 4.0)
+    };
+    let before = tinted(&harness);
+    // Time painted along the ruler, over every track: no clip is under the drag.
+    let ruler = harness.get_by_label("Ruler").rect();
+    let from = egui::pos2(ruler.left() + 60.0, ruler.center().y);
+    let to = from + egui::vec2(160.0, 0.0);
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(from + (to - from) * (step as f32 / 4.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+    let after = tinted(&harness);
+    let painted = harness.state().arrangement().time_selection().is_some();
+    suhina_ui::kit::native_css::set_user_sheet(None);
+    assert!(painted, "time is selected");
+    assert!(before, "picked, Drums' lane is tinted");
+    assert!(!after, "with time painted, only the painted area shows");
+}
+
 /// A theme's background for every Launcher column stays under the slots when a column is
 /// selected: it is not drawn over the header, which keeps the selection color (#1524 review).
 #[test]

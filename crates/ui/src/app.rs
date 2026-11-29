@@ -3239,6 +3239,22 @@ impl App {
                     };
                     self.arrangement.clips_moved(&moved);
                 }
+                // Moved take pieces stay picked where they landed: a piece is picked by its take's
+                // number and its place in it, which the move changes.
+                if action.id == "take.movePieces"
+                    && let (Some(track), Some(moved)) = (result["track"].as_u64(), result["moved"].as_array())
+                    && let Ok(track) = u32::try_from(track)
+                {
+                    let piece = |m: &serde_json::Value| {
+                        Some((
+                            TrackId(track),
+                            usize::try_from(m["take"].as_u64()?).ok()?,
+                            usize::try_from(m["piece"].as_u64()?).ok()?,
+                        ))
+                    };
+                    self.arrangement.take_area = None;
+                    self.arrangement.take_selected = moved.iter().filter_map(piece).collect();
+                }
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)

@@ -148,16 +148,20 @@ fn a_take_lane_is_added_by_hand_and_takes_pieces_from_another_lane() {
     assert_eq!(done["take"], json!(4));
     assert_eq!(s.project().arrangement.takes[3].name, "Take 4");
     assert!(take_clips(&s, 3).is_empty());
-    run(&mut s, "take.movePieces", json!({ "track": 1, "takes": [1], "pieces": [0], "by": 0.0, "lanesBy": 3 }))
-        .unwrap();
+    let moved =
+        run(&mut s, "take.movePieces", json!({ "track": 1, "takes": [1], "pieces": [0], "by": 0.0, "lanesBy": 3 }))
+            .unwrap();
+    assert_eq!(moved["moved"], json!([{ "take": 4, "piece": 0 }]), "where it landed, for the window to pick");
     assert!(take_clips(&s, 0).is_empty(), "the lane it left stays");
     assert_eq!(take_clips(&s, 3), [(0.0, 8.0, 0.0)]);
     // Up, and past the first lane there is nothing.
     let bad = json!({ "track": 1, "takes": [4], "pieces": [0], "by": 0.0, "lanesBy": -4 });
     assert!(run(&mut s, "take.movePieces", bad).is_err());
-    run(&mut s, "take.movePieces", json!({ "track": 1, "takes": [4], "pieces": [0], "by": 2.0, "lanesBy": -1 }))
-        .unwrap();
+    let moved =
+        run(&mut s, "take.movePieces", json!({ "track": 1, "takes": [4], "pieces": [0], "by": 2.0, "lanesBy": -1 }))
+            .unwrap();
     assert_eq!(take_clips(&s, 2), [(0.0, 2.0, 16.0), (2.0, 8.0, 0.0)], "over what it covers there");
+    assert_eq!(moved["moved"], json!([{ "take": 3, "piece": 1 }]), "second in its new take");
     let done = run(&mut s, "take.delete", json!({ "track": 1, "takes": [1, 4] })).unwrap();
     assert_eq!(done["deleted"], json!(["Take 1", "Take 4"]));
     let names: Vec<&str> = s.project().arrangement.takes.iter().map(|t| t.name.as_str()).collect();

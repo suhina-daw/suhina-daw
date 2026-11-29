@@ -2249,15 +2249,22 @@ pub(super) fn take_lanes(
         // The take's header, `take-header` with the take's `[color]`, `[selected]` while picked.
         let take_header =
             crate::kit::element::TAKE_HEADER.color(swatch).attr(crate::kit::element::Selected, picked).enter();
-        let shade = take_header.background_or(motion::mix(super::window_surface(), swatch, 0.35));
+        // Picked, it is filled with the one selection color a selected track's header has
+        // (Settings › Appearance › Selection color, else the theme's); its color stays in its strip.
+        let shade = match crate::kit::selection::fill(&take_header).filter(|_| picked) {
+            Some(fill) => fill,
+            None => take_header.background_or(motion::mix(super::window_surface(), swatch, 0.35)),
+        };
         painter.rect_filled(whole_header, 0.0, super::window_surface());
         painter.rect_filled(header, 0.0, shade);
         let strip = Rect::from_min_size(header.min, Vec2::new(4.0, header.height()));
         painter.rect_filled(strip, 0.0, swatch);
         state.take_headers.push(header.intersect(at.visible));
         if picked {
-            let outline = take_header.border_or(take_sel.color());
-            painter.rect_stroke(header, 0.0, Stroke::new(1.5, outline), StrokeKind::Inside);
+            // `take-header[selected]`'s border color, else a shade of the take's own, as a
+            // selected track's header has.
+            let outline = take_header.border_or(motion::mix(take_header.border(), swatch, 0.5));
+            painter.rect_stroke(header, 0.0, Stroke::new(1.0, outline), StrokeKind::Inside);
         }
         // The name's ink, and its buttons' where no rule of theirs sets one: the header's text
         // color, read while it is in scope.
@@ -2379,6 +2386,16 @@ pub(super) fn take_lanes(
             small,
             ink,
         );
+        // A picked lane is tinted as a selected track's lane is, `track-lane[selected]`'s
+        // background, under its pieces.
+        if picked {
+            let lane_el = crate::kit::element::TRACK_LANE.attr(crate::kit::element::Selected, true).enter();
+            if let Some(style) = lane_el.style()
+                && style.background.a() > 0
+            {
+                painter.rect_filled(row.intersect(at.visible), 0.0, style.background);
+            }
+        }
         // Each piece in its color, a dark shade of it where the comp does not use it and lit where
         // it does (#989): a take keeps its hue either way.
         for clip in &take.clips {
@@ -2447,16 +2464,25 @@ pub(super) fn take_lanes(
             }
         }
         // A click picks the piece under it, the only one picked, so Delete deletes it; Ctrl and a
-        // click adds a piece or takes it out of what is picked (#989). A click between pieces
-        // lets go of them all. Either way the take lanes have the selection: the clips and the
-        // time selection let go, as a click on a clip lets go of the time selection.
+        // click adds a piece or takes it out of what is picked (#989), and Shift and a click
+        // picks every piece from the last one picked to it, as a clip's does: the lanes between
+        // them by the time from the earlier start to the later end. A click between pieces lets
+        // go of them all. Either way the take lanes have the selection: the clips and the time
+        // selection let go, as a click on a clip lets go of the time selection.
         if body.clicked()
             && let Some(pointer) = body.interact_pointer_pos()
         {
             state.take_area = None;
+            let shift = ui.input(|i| i.modifiers.shift);
             let beat = f64::from((pointer.x - at.time.min + scroll_x) / beat_width);
             let under = take.clips.iter().position(|c| (c.start..c.start + c.length).contains(&beat));
+            let anchor = state.take_selected.last().copied().filter(|(t, ..)| *t == lane.track);
             match under.map(|piece| (lane.track, take.number, piece)) {
+                Some(key) if shift && anchor.is_some() => {
+                    let picked = anchor.map(|from| pieces_between(timeline, from, key)).unwrap_or_default();
+                    state.take_selected = picked;
+                    state.take_piece = Some(key);
+                }
                 Some(key) if ctrl => {
                     if let Some(i) = state.take_selected.iter().position(|k| *k == key) {
                         state.take_selected.remove(i);
@@ -2642,11 +2668,7 @@ pub(super) fn take_lanes(
         let covered = rows.get(first.min(last)..=first.max(last)).unwrap_or_default();
         let to = beat_of(pointer.x);
         let (start, end) = (from.min(to), from.max(to));
-        for (_, row) in covered {
-            let lit = Rect::from_x_y_ranges(egui::Rangef::new(x_of(start), x_of(end)), row.y_range());
-            painter.rect_filled(lit, 0.0, take_sel.background_or(take_sel.color().gamma_multiply(0.25)));
-            painter.rect_stroke(lit, 0.0, Stroke::new(1.0, take_sel.color()), StrokeKind::Inside);
-        }
+        paint_take_area(painter, covered, x_of(start), x_of(end), &take_sel);
         if !down {
             state.gesture.end_take_area(|_| true);
             if end - start > 1e-6 {
@@ -2668,11 +2690,8 @@ pub(super) fn take_lanes(
     }
     // The area painted, lit on the lanes it covers.
     if let Some(area) = state.take_area.as_ref().filter(|a| a.track == lane.track) {
-        for (_, row) in rows.iter().filter(|(n, _)| area.takes.contains(n)) {
-            let lit = Rect::from_x_y_ranges(egui::Rangef::new(x_of(area.start), x_of(area.end)), row.y_range());
-            painter.rect_filled(lit, 0.0, take_sel.background_or(take_sel.color().gamma_multiply(0.25)));
-            painter.rect_stroke(lit, 0.0, Stroke::new(1.0, take_sel.color()), StrokeKind::Inside);
-        }
+        let covered: Vec<(usize, Rect)> = rows.iter().filter(|(n, _)| area.takes.contains(n)).copied().collect();
+        paint_take_area(painter, &covered, x_of(area.start), x_of(area.end), &take_sel);
     }
     // Pieces being moved, shown where they would land: on the grid, Alt for no grid, and as many
     // lanes up or down as the pointer is from the lane the drag began on.
@@ -2712,11 +2731,63 @@ pub(super) fn take_lanes(
                     params["lanesBy"] = json!(lanes_by);
                 }
                 actions.push(Action::new("take.movePieces", params));
-                // Their numbers in their takes change with the move.
+                // Their numbers in their takes change with the move: the window picks them again
+                // where the move's answer says they landed.
                 state.clear_take_selection();
             }
         }
     }
+}
+
+/// The take pieces a Shift-click on `to` picks after `from` (each a track, a take's number and a
+/// piece's place in it): those on the lanes from `from`'s to `to`'s that touch the time from the
+/// earlier start of the two to the later end, as Shift picks clips. `from` is last, so the next
+/// Shift-click goes on from it.
+pub(super) fn pieces_between(
+    timeline: &Timeline,
+    from: (TrackId, usize, usize),
+    to: (TrackId, usize, usize),
+) -> Vec<(TrackId, usize, usize)> {
+    let takes: Vec<_> = timeline.takes.iter().filter(|t| t.track == from.0).collect();
+    let row = |number: usize| takes.iter().position(|t| t.number == number);
+    let span = |(_, number, piece): (TrackId, usize, usize)| {
+        let clip = takes.iter().find(|t| t.number == number)?.clips.get(piece)?;
+        Some((clip.start, clip.start + clip.length))
+    };
+    let (Some(a), Some(b), Some(first), Some(second)) = (row(from.1), row(to.1), span(from), span(to)) else {
+        return vec![to];
+    };
+    let (start, end) = (first.0.min(second.0), first.1.max(second.1));
+    let mut picked: Vec<(TrackId, usize, usize)> = takes
+        .get(a.min(b)..=a.max(b))
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|t| t.clips.iter().enumerate().map(move |(p, c)| (t.number, p, c)))
+        .filter(|(_, _, c)| c.start < end - 1e-9 && c.start + c.length > start + 1e-9)
+        .map(|(n, p, _)| (from.0, n, p))
+        .filter(|key| *key != from)
+        .collect();
+    if !picked.contains(&to) && to != from {
+        picked.push(to);
+    }
+    picked.push(from);
+    picked
+}
+
+/// An area across take lanes (`rows`, one after another) from `left` to `right`: one box over
+/// them all, the lines between them included, in `time-selection[kind="take"]`'s background with
+/// its outer edges in its color, as a range across automation lanes is drawn (#1322).
+fn paint_take_area(
+    painter: &egui::Painter,
+    rows: &[(usize, Rect)],
+    left: f32,
+    right: f32,
+    look: &crate::kit::element::Look,
+) {
+    let (Some((_, first)), Some((_, last))) = (rows.first(), rows.last()) else { return };
+    let area = Rect::from_x_y_ranges(egui::Rangef::new(left.min(right), left.max(right)), first.top()..=last.bottom());
+    painter.rect_filled(area, 0.0, look.background_or(look.color().gamma_multiply(0.15)));
+    painter.rect_stroke(area, 0.0, theme::hairline(look.color()), StrokeKind::Inside);
 }
 
 /// How far a take lane's header is set in from its track's.

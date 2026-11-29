@@ -638,6 +638,30 @@ fn a_tracks_take_lanes_show_under_it_and_fold_away() {
     assert_eq!(state.below(track, &timeline), automation, "folded away");
 }
 
+/// Shift and a click on a take's piece picks the pieces from the last one picked to it: on the
+/// lanes between them, those that touch the time from the earlier start to the later end, as Shift
+/// picks clips; the one picked first stays last, so the next Shift-click goes on from it.
+#[test]
+fn shift_picks_the_take_pieces_between_the_last_picked_and_the_clicked() {
+    let mut project = crate::demo::demo_project();
+    let lane = project.arrangement.lanes.iter().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
+    let (track, clip) = (lane.track.unwrap(), lane.clips[0].clone());
+    let piece =
+        |start: f64, length: f64| suhina_engine::model::Clip { id: ClipId::NONE, start, length, ..clip.clone() };
+    let take = |name: &str, clips| suhina_engine::model::TakeLane { track, name: name.into(), clips, color: None };
+    project.arrangement.takes = vec![
+        take("Take 1", vec![piece(0.0, 4.0), piece(4.0, 4.0)]),
+        take("Take 2", vec![piece(0.0, 8.0)]),
+        take("Take 3", vec![piece(2.0, 4.0), piece(6.0, 2.0)]),
+    ];
+    let timeline = Timeline::build(&project, None);
+    let picked = clip::pieces_between(&timeline, (track, 1, 0), (track, 3, 0));
+    assert_eq!(picked, [(track, 1, 1), (track, 2, 0), (track, 3, 0), (track, 1, 0)]);
+    // Back up from the same first piece: the one lane, its own piece and the one beside.
+    let back = clip::pieces_between(&timeline, (track, 1, 0), (track, 1, 1));
+    assert_eq!(back, [(track, 1, 1), (track, 1, 0)]);
+}
+
 /// While a take records, the passes already done add no lanes under the track (#1078).
 #[test]
 fn a_take_still_recording_has_no_lanes_under_its_track() {

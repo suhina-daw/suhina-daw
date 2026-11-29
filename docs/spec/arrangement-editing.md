@@ -1300,7 +1300,9 @@ whatever its own color, so ten selected clips of different colors read as one se
   leading edge.
 - The **lane** of each selected track is tinted with it across the whole timeline, under its
   clips (`arrangement track-lane[selected]`: the color at 12 %, a theme part a theme can
-  restyle); the lane the piano roll edits keeps its own highlight (`[checked]`). In the Launcher a
+  restyle); the lane the piano roll edits keeps its own highlight (`[checked]`). While time is
+  selected the lanes are not tinted: the painted time is the selection then, as it is for the edit
+  keys, so a new area painted after a track was picked shows alone. In the Launcher a
   selected track's whole column, header, slots, stop row and strip, gets the same tint
   (`track-column[selected]`) under its outline.
 - A muted or deactivated track or clip keeps its grey; unselected ones are unchanged.
