@@ -3190,3 +3190,37 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
         assert_eq!(last_value(&actions), Some(wanted), "Shift {shift}");
     }
 }
+
+/// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
+/// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
+/// whole button takes it.
+#[test]
+fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
+    let control = |widget: Widget| CustomControl {
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 60.0, 80.0],
+        widget: Some(widget),
+        visible_when: None,
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("pitch")),
+        drawing: Vec::new(),
+    };
+    let dial = control(Widget::Dial { label: "Pitch".into(), decimals: 0, format: Default::default(), image: None });
+    let parameters = [parameter("pitch", false)];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(60.0, 80.0));
+    let drawings = dial.drawings_with_palette(&widget_palette());
+    let Some(line) = readout_line(&dial, &drawings, bounds, &values) else {
+        panic!("a dial has a readout");
+    };
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()), "as wide as the dial");
+    // The SDK puts a dial's readout 16 units above its bottom, under the dial.
+    assert!((line.top() - (bounds.bottom() - 16.0)).abs() < 0.01, "{line:?}");
+    assert!(line.bottom() <= bounds.bottom(), "{line:?}");
+    let button = control(Widget::Button { label: "On".into(), off_label: None, indicator: false });
+    let drawings = button.drawings_with_palette(&widget_palette());
+    assert_eq!(readout_line(&button, &drawings, bounds, &values), None, "a button is its own text");
+}

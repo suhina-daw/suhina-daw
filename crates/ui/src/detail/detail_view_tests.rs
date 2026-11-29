@@ -1611,6 +1611,37 @@ fn shift_and_an_arrow_move_the_pitch_by_an_octave() {
     }
 }
 
+/// A number typed into the Pitch knob shows on the Semitones field under it, not over the knob,
+/// which stays in sight; Enter sets it.
+#[test]
+fn a_number_typed_into_the_pitch_knob_shows_on_the_semitones_field() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.0);
+    let mut harness = panel_harness(detail);
+    let knob = harness.get_by_label("Pitch: +2 st").rect();
+    let semitones = harness.get_by_label("Semitones: +2").rect();
+    harness.get_by_label("Pitch: +2 st").click();
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("17".into()));
+    harness.run();
+    let shown: Vec<Pos2> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "17" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(semitones.contains(shown[0]), "{shown:?} on the Semitones field {semitones:?}");
+    assert!(!knob.contains(shown[0]), "{shown:?} not on the knob {knob:?}");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let transpose = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+    assert_eq!(transpose, Some(17.0));
+}
+
 /// The Semitones field, clicked, takes the keys as the control bar's tempo does: the arrows step
 /// it from the value as applied (the harness never applies a step, so each Up from +2 sends +3),
 /// and a number typed over it and Enter set it.
@@ -2560,7 +2591,7 @@ fn a_semitone_knob_steps_an_octave_with_shift() {
             egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(80.0, 80.0)).build_ui_state(
                 move |ui, value: &mut f64| {
                     let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(40.0));
-                    let _ = parameters::knob(ui, &parameter, rect, None, value);
+                    let _ = parameters::knob(ui, &parameter, rect, None, None, value);
                 },
                 0.0,
             );
@@ -2603,7 +2634,7 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     let mut value = 1.0;
     let mut hit = None;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        hit = Some(parameter_widget(ui, &parameter, cell, None, &mut value).rect);
+        hit = Some(parameter_widget(ui, &parameter, cell, None, None, &mut value).rect);
     });
     output.textures_delta.clear();
     // The mark: the 11-point square drawn for it.

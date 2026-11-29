@@ -473,6 +473,7 @@ pub(super) fn number_field(
             per_point,
             field.range,
             field.reset.unwrap_or(value),
+            None,
         )
     } else {
         widgets::drag_value(
@@ -1590,8 +1591,8 @@ fn gain_part(
     });
     // Clicked, it takes the keys: a number typed and Enter set it, the arrows step it by 1 dB
     // (Shift: 0.1), as every value control does (#707). Dragged, the gain follows as it moves, in
-    // one undo step; a double-click puts it at 0 dB.
-    let (steps, fine_keys, typed) = widgets::value_keys(ui, &response);
+    // one undo step; a double-click puts it at 0 dB. What is typed shows on the readout under it.
+    let (steps, fine_keys, typed) = widgets::value_keys_at(ui, &response, field);
     let mut set: Option<Change> = None;
     if let Some(number) = typed.as_deref().and_then(plain_number) {
         set = Some(Change { value: number.clamp(GAIN_RANGE.0, GAIN_RANGE.1), more: false });
@@ -1712,8 +1713,14 @@ fn pitch_part(
     let mut set_semitones: Option<Change> = None;
     let mut set_cents: Option<Change> = None;
     let mut sent: Option<f64> = None;
-    // Shift with an arrow key steps an octave.
-    match widgets::drag_semitones(ui, &response, &mut preview, semitones, 0.25, SEMITONES, 0.0) {
+    // Under it the semitones and the cents side by side, typed, their units under them.
+    let top = rect.bottom() + 6.0;
+    let half = (part.width() - 4.0) / 2.0;
+    let st = Rect::from_min_size(Pos2::new(part.left(), top), Vec2::new(half, FIELD));
+    let ct = Rect::from_min_size(Pos2::new(st.right() + 4.0, top), Vec2::new(half, FIELD));
+    // Shift with an arrow key steps an octave. A number typed into the knob shows on the
+    // semitones field, so the knob stays in sight.
+    match widgets::drag_semitones(ui, &response, &mut preview, semitones, 0.25, SEMITONES, 0.0, Some(st)) {
         Drag::Moving(v) => {
             ui.data_mut(|d| d.insert_temp(preview_id, v));
             widgets::value_drag_returns_to(ui.ctx(), center);
@@ -1727,11 +1734,6 @@ fn pitch_part(
     }
     let position = ((shown - SEMITONES.0) / (SEMITONES.1 - SEMITONES.0)) as f32;
     widgets::dial(painter, center, KNOB, position, Some(&response));
-    // Under it the semitones and the cents side by side, typed, their units under them.
-    let top = rect.bottom() + 6.0;
-    let half = (part.width() - 4.0) / 2.0;
-    let st = Rect::from_min_size(Pos2::new(part.left(), top), Vec2::new(half, FIELD));
-    let ct = Rect::from_min_size(Pos2::new(st.right() + 4.0, top), Vec2::new(half, FIELD));
     for (rect, unit) in [(st, "st"), (ct, "ct")] {
         let under = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() + 1.0), Vec2::new(rect.width(), 11.0));
         widgets::text_in(painter, under, Align2::CENTER_TOP, unit, theme::ui_font(theme::TEXT_TINY), super::hint_ink());

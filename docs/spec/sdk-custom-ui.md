@@ -237,7 +237,11 @@ Keyboard arrows edit axes, Shift provides fine adjustment, double click resets d
 parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one semitone and Shift
 with it an octave. A value control takes the keys once clicked, as every value control in the
 window does, until a click elsewhere: in a docked panel too, where the window keeps egui's focus
-for its shortcuts. A number typed then and Enter sets its value;
+for its shortcuts. A number typed then and Enter sets its value; what is typed shows on the
+control's value text (its readout, the text drawing bound to its parameter, such as a knob's
+`0 st` under it), so a knob stays in sight, and over the whole control when it has no readout or
+is its own text (a button, a number). A knob in the generated parameter list shows it on the
+value beside or under it in the same way;
 Space/Enter activate buttons. A gesture `{"set": 3}` sets the X parameter to the literal integer 3; its value must be inside the declared range. The control name and values are exposed to accessibility.
 A `{"tab": 2}` gesture selects value 2, or returns to zero when already selected. A segmented `set` or `tab` button is drawn on while its parameter holds that value.
 A `graphic` widget (`{"kind": "graphic", "drawing": [...]}`) draws its own drawings and takes no

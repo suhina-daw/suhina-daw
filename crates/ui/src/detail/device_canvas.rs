@@ -2067,13 +2067,8 @@ fn paint_control(
         drawings
     };
     let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
-    let native = Vec2::new(control.bounds[2], control.bounds[3]).max(Vec2::splat(1.0));
     let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
-    let mut scale = (bounds.size() / native).clamp(Vec2::splat(1.0 / 8192.0), Vec2::splat(4096.0));
-    if knob {
-        scale = Vec2::splat(scale.x.min(scale.y));
-    }
-    let origin = if knob { bounds.center() - native * scale * 0.5 } else { bounds.min };
+    let (origin, scale) = control_frame(control, bounds);
     let point = |p: &[UiValue; 2]| origin + Vec2::new(value(&p[0]), value(&p[1])) * scale;
     let circle = knob
         .then(|| {
@@ -2243,6 +2238,40 @@ fn paint_control(
         );
         painter.rect_filled(mark, 1., color(palette.accent));
     }
+}
+
+/// Where a control's drawings land in `bounds`: their origin and their scale from the control's
+/// own size. A knob or a dial keeps its shape, centered, at the smaller of the two scales.
+fn control_frame(control: &CustomControl, bounds: Rect) -> (Pos2, Vec2) {
+    let native = Vec2::new(control.bounds[2], control.bounds[3]).max(Vec2::splat(1.0));
+    let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
+    let mut scale = (bounds.size() / native).clamp(Vec2::splat(1.0 / 8192.0), Vec2::splat(4096.0));
+    if knob {
+        scale = Vec2::splat(scale.x.min(scale.y));
+    }
+    let origin = if knob { bounds.center() - native * scale * 0.5 } else { bounds.min };
+    (origin, scale)
+}
+
+/// The line a value control shows its value on, as wide as the control in `bounds`: its readout,
+/// the text drawing bound to one of its parameters (a knob's "0 st" under it). A number typed into
+/// it shows there, so the knob stays in sight. `None` when it has no readout, or when its text is
+/// the whole control (a button's, a number's), where what is typed covers the control.
+fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values: &Values) -> Option<Rect> {
+    if matches!(control.widget, Some(Widget::Button { .. } | Widget::Number { .. })) {
+        return None;
+    }
+    let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
+    let (position, size) = drawings.iter().find_map(|draw| match draw {
+        Draw::Text { position, size, parameter: Some(id), .. } if bound(id) => Some((position, *size)),
+        _ => None,
+    })?;
+    let (origin, scale) = control_frame(control, bounds);
+    let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
+    let top = origin.y + value(&position[1]) * scale.y;
+    let height = scaled_font(size, scale.x.min(scale.y)).size * 1.3;
+    let line = Rect::from_min_max(Pos2::new(bounds.left(), top), Pos2::new(bounds.right(), top + height));
+    (line.is_finite() && line.height() > 0.0).then_some(line)
 }
 
 /// The sampler's mode buttons: a drawn glyph over the caption, both in the accent on a lighter
@@ -2861,8 +2890,10 @@ pub(crate) fn show(
             control.gesture,
             UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
         );
+        // A number typed shows on the control's value text, not over the whole knob.
+        let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
         let (held_steps, held_shift, typed) =
-            if takes_values { crate::kit::widgets::value_keys(ui, &response) } else { (0, false, None) };
+            if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
         let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
         let (mut dx, mut dy, button, fine) = ui.input(|i| {
             (

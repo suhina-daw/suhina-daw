@@ -346,6 +346,21 @@ fn the_frame_a_value_drag_lets_go_the_icon_shows_the_pointer() {
     assert_eq!(icon(None), egui::CursorIcon::Default);
 }
 
+/// A number typed into a control that shows its value all over itself covers it inside its ring;
+/// one whose value text is a part of it (a knob's) shows on that part, as wide as the number needs.
+#[test]
+fn a_typed_number_shows_over_the_value_text_and_widens_to_fit() {
+    let knob = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(40.0, 40.0));
+    let text = Vec2::new(10.0, 12.0);
+    assert_eq!(typed_field(knob, knob, text), knob.shrink(1.0), "over the whole control");
+    let value = Rect::from_min_size(Pos2::new(0.0, 44.0), Vec2::new(40.0, 14.0));
+    assert_eq!(typed_field(knob, value, text), value, "on the value text, which it fits");
+    let wide = typed_field(knob, value, Vec2::new(60.0, 12.0));
+    assert_eq!(wide.center(), value.center(), "widened about the value text's middle");
+    assert_eq!(wide.width(), 66.0);
+    assert_eq!(wide.height(), value.height());
+}
+
 /// `text_in` cuts a name with an ellipsis while a letter still fits before it, and draws
 /// nothing at all where only the ellipsis, or not even that, would fit (#1198).
 #[test]

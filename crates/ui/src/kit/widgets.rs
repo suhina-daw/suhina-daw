@@ -1269,8 +1269,17 @@ pub(crate) fn chooser_keys(ui: &Ui, response: &Response, open: bool) -> (i32, bo
 
 /// The keys an active value control takes this frame: arrow steps (up is +1), and Enter with
 /// the number typed into it. Ctrl (Cmd) with a key leaves it to the window's shortcuts, as
-/// [`value_active`] says.
+/// [`value_active`] says. What is typed shows over the whole control: a control whose value text
+/// is only part of it shows it there with [`value_keys_at`].
 pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<String>) {
+    value_keys_at(ui, response, response.rect)
+}
+
+/// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
+/// fader's value text): the ring still marks the whole control while it takes the keys, and what
+/// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
+/// sight.
+pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
@@ -1359,16 +1368,27 @@ pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<Str
     let look = TEXT_INPUT.attribute("kind", "typed").look();
     painter.rect_stroke(response.rect, radius, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
     if !typed.is_empty() {
-        painter.rect_filled(response.rect.shrink(1.0), 0.0, look.background());
-        painter.text(
-            response.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            &typed,
-            theme::mono_font(theme::TEXT_SMALL),
-            look.color(),
-        );
+        let galley = painter.layout_no_wrap(typed, theme::mono_font(theme::TEXT_SMALL), look.color());
+        let field = typed_field(response.rect, typed_at, galley.size());
+        painter.rect_filled(field, 0.0, look.background());
+        if field != response.rect.shrink(1.0) {
+            // Over the value text alone it is a field of its own, ringed like the control.
+            painter.rect_stroke(field, 2.0, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
+        }
+        painter.galley(field.center() - galley.size() / 2.0, galley, look.color());
     }
     (steps, fine, None)
+}
+
+/// Where a number typed into a value control shows: inside its ring over the whole `control` when
+/// the control shows its value all over itself, else over `typed_at`, its value text, widened
+/// about its center to fit the typed text (`text` is its size) with a little room.
+pub(crate) fn typed_field(control: Rect, typed_at: Rect, text: Vec2) -> Rect {
+    if typed_at == control {
+        return control.shrink(1.0);
+    }
+    let size = Vec2::new(typed_at.width().max(text.x + 6.0), typed_at.height().max(text.y + 2.0));
+    Rect::from_center_size(typed_at.center(), size)
 }
 
 /// The way a value control is dragged: up or down (up raises it), across (right raises it), or
@@ -1485,12 +1505,13 @@ pub fn drag_value_axis(
     default: f64,
     axis: DragAxis,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, true, None)
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(response.rect), None)
 }
 
 /// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with
 /// it an octave (12) rather than a tenth, which the whole-semitone value would round away. The
-/// drag and the wheel are [`drag_value`]'s.
+/// drag and the wheel are [`drag_value`]'s. A number typed into it shows over `typed_at` (a knob's
+/// semitones field under it, [`value_keys_at`]) where given, else over the control.
 #[allow(clippy::too_many_arguments)]
 pub fn drag_semitones(
     ui: &Ui,
@@ -1500,6 +1521,7 @@ pub fn drag_semitones(
     per_point: f64,
     range: (f64, f64),
     default: f64,
+    typed_at: Option<Rect>,
 ) -> Drag {
     drag_value_inner(
         ui,
@@ -1511,7 +1533,7 @@ pub fn drag_semitones(
         range,
         default,
         DragAxis::Vertical,
-        true,
+        Some(typed_at.unwrap_or(response.rect)),
         Some(OCTAVE),
     )
 }
@@ -1532,7 +1554,7 @@ pub fn drag_value_without_keys(
     range: (f64, f64),
     default: f64,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, false, None)
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1546,13 +1568,17 @@ fn drag_value_inner(
     range: (f64, f64),
     default: f64,
     axis: DragAxis,
-    keys: bool,
+    // Whether it takes the keys, and where a number typed into it shows.
+    keys: Option<Rect>,
     // What Shift with an arrow key steps by instead of a tenth of `per_tick`.
     shift_tick: Option<f64>,
 ) -> Drag {
     let _el = VALUE.response(response).enter();
     // Keys to the control clicked last: the arrows step it, Enter sets what was typed.
-    let (steps, fine, typed) = if keys { value_keys(ui, response) } else { (0, false, None) };
+    let (steps, fine, typed) = match keys {
+        Some(typed_at) => value_keys_at(ui, response, typed_at),
+        None => (0, false, None),
+    };
     if let Some(typed) = typed
         && let Ok(number) = typed.replace(',', ".").trim().parse::<f64>()
         && number.is_finite()

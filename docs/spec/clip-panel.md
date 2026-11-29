@@ -125,8 +125,10 @@ Every number in the column is a field that:
 
 The fader and the knob follow a drag as the fields do, and take keys the same way: clicked, a
 number typed and Enter set them and the arrows step them (the fader 1 dB, Shift 0.1; the knob
-and the Semitones field a semitone, Shift an octave). A double-click on them puts them back to 0
-(0 dB, 0 semitones). The **Tempo** field, the Gain group's **Gain** field and the Pitch group's
+and the Semitones field a semitone, Shift an octave). A number typed into the knob shows on the
+**Semitones** field under it, and one typed into the fader on the **Gain** field under it, so the
+knob and the fader stay in sight; a ring marks the control taking the keys. A double-click on them
+puts them back to 0 (0 dB, 0 semitones). The **Tempo** field, the Gain group's **Gain** field and the Pitch group's
 **Semitones** and **Cents** fields are typed into as the control bar's tempo is, not through a
 text field: a click takes the keys (no cursor), a number typed shows over the field and Enter sets
 it, Escape drops it, and the arrows step it (the tempo by the place under the pointer, Shift a
