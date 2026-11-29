@@ -39,19 +39,33 @@ pub const LIVE_RANGE: (f64, f64) = (10.0, 22_000.0);
 /// out in full: between the two it moves part of what it would. A noisy spectrum's own ripple, a
 /// bin now and then a few dB over the mean, stays under the first.
 const STANDS_OUT_DB: (f64, f64) = (6.0, 12.0);
-/// Where the two sides of a bin's neighbourhood differ by more than this, in dB (a cliff in the
+/// The bins next to a bin that its reference leaves out, each side (a tone's main lobe).
+const GAP_BINS: usize = 2;
+
+// SPDX-SnippetBegin
+// SPDX-SnippetCopyrightText: 2026 Michael Chen (saltyeg)
+// SPDX-License-Identifier: AGPL-3.0-only
+// From resonance-suppressor src/dsp/Suppressor.h (Tuning) at
+// db2fc4ac0de1e363938c1317f57282760985800d: cliffTolerance, floorRange, cutPower, freqExp,
+// refOctBase and refOctSlope, cutOctBase and cutOctSlope, rounded; names changed.
+/// Where the two sides of a bin's neighborhood differ by more than this, in dB (a cliff in the
 /// spectrum), the reference is the louder side less this, so a slope never reads as a peak.
 const CLIFF_DB: f64 = 12.0;
 /// Bins more than this far below the frame's loudest bin, in dB, count as being at that floor:
 /// silence between tones never makes a quiet tone stand out.
 const FLOOR_DB: f64 = 40.0;
-/// The bins next to a bin that its reference leaves out, each side (a tone's main lobe).
-const GAP_BINS: usize = 2;
-/// The power mean that spreads a cut over its neighbours: high, so the deepest cut nearby decides.
+/// The power mean that spreads a cut over its neighbors: high, so the deepest cut nearby decides.
 const SPREAD_POWER: i32 = 8;
 /// How the attack and release scale with frequency: `(1 kHz / f)^this`, so a bin at 10 kHz moves
 /// about three times as fast as one at 1 kHz.
 const TIME_EXPONENT: f64 = 0.5;
+/// A bin's neighborhood, both sides together: this many octaves at Detail 0, halved every this
+/// many Detail steps (of 10).
+const NEIGHBORHOOD_OCTAVES: (f64, f64) = (4.5, 12.3);
+/// How far a cut spreads, both sides together: this many octaves at Detail 0, halved every this
+/// many Detail steps (of 10).
+const SPREAD_OCTAVES: (f64, f64) = (1.0, 2.3);
+// SPDX-SnippetEnd
 
 /// A band's shape, which sets how much of each bin belongs to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +162,8 @@ pub struct SpectralDynamics {
     bands: Vec<Band>,
     /// Each bin's frequency.
     frequencies: Vec<f64>,
+    /// The bin each live point reads ([`Self::live`]), worked out once for the rate.
+    live_bins: [usize; LIVE_POINTS],
 }
 
 impl SpectralDynamics {
@@ -183,6 +199,10 @@ impl SpectralDynamics {
             cut_sums: vec![0.0; BINS + 1],
             bands: (0..BANDS).map(|_| Band { settings: Settings::default(), gains: vec![0.0; BINS] }).collect(),
             frequencies: (0..BINS).map(|k| k as f64 * sample_rate / FRAME as f64).collect(),
+            live_bins: std::array::from_fn(|i| {
+                let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(i as f64 / (LIVE_POINTS - 1) as f64);
+                ((f * FRAME as f64 / sample_rate).round() as usize).min(BINS - 1)
+            }),
         }
     }
 
@@ -217,9 +237,8 @@ impl SpectralDynamics {
     pub fn live(&self, band: usize) -> [f32; LIVE_POINTS] {
         let Some(b) = self.bands.get(band) else { return [0.0; LIVE_POINTS] };
         std::array::from_fn(|i| {
-            let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(i as f64 / (LIVE_POINTS - 1) as f64);
-            let bin = (f * FRAME as f64 / self.sample_rate).round() as usize;
-            b.gains.get(bin.min(BINS - 1)).copied().unwrap_or(0.0)
+            let bin = self.live_bins.get(i).copied().unwrap_or(0);
+            b.gains.get(bin).copied().unwrap_or(0.0)
         })
     }
 
@@ -354,8 +373,9 @@ impl SpectralDynamics {
         // Density 0 – 1: the neighbourhood is 4.5 octaves wide in all at 0 and 2.6 at 1; the cut
         // spreads over an octave at 0 and a twentieth of one at 1.
         let density = settings.density.clamp(0.0, 1.0);
-        let reach = 2f64.powf(4.5 * 2f64.powf(-density * 10.0 / 12.3) / 2.0);
-        let spread = 2f64.powf(2f64.powf(-density * 10.0 / 2.3) / 2.0);
+        let octaves = |(base, halving): (f64, f64)| base * 2f64.powf(-density * 10.0 / halving);
+        let reach = 2f64.powf(octaves(NEIGHBORHOOD_OCTAVES) / 2.0);
+        let spread = 2f64.powf(octaves(SPREAD_OCTAVES) / 2.0);
         // The cut each bin asks for now, before spreading.
         for k in 0..BINS {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);

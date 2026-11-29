@@ -182,6 +182,14 @@ impl SlotFactory<'_> {
             // A parameter that follows a lane starts where the lane starts.
             device.set_param(index, lanes.initial(slot, index).unwrap_or(value));
         }
+        // What each lane that plays reaches, for a device that builds something for some values
+        // only (an EQ's spectral transform).
+        for lane in stored.automation.iter().filter(|lane| lane.enabled) {
+            let Some(index) = info.param_index(&lane.param) else { continue };
+            let Some(param) = info.params.get(index) else { continue };
+            let reached: Vec<f64> = lane.points.iter().map(|point| param.clamp(point.value)).collect();
+            device.reachable(index, &reached);
+        }
         device.reset();
         let latency = device.latency();
         // A built-in MIDI effect runs on the events, before the instrument (#678).

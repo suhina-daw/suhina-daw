@@ -84,14 +84,8 @@ const ANALYSER_ATTACK: f64 = 0.02;
 /// How long a band's shown level takes to fall after a quieter reading, in seconds: a slow fall
 /// turns the window-to-window flicker of a fresh transform into a flowing shape.
 const ANALYSER_RELEASE: f64 = 1.2;
-/// The placements' colours, in `PLACE_NAMES` order; Stereo takes the theme's accent.
-const PLACE_COLORS: [Color32; 5] = [
-    Color32::from_rgb(0x73, 0xD2, 0xBC),
-    Color32::from_rgb(0x6F, 0xA8, 0xFF),
-    Color32::from_rgb(0xFF, 0x7A, 0x9A),
-    Color32::from_rgb(0xF2, 0xC9, 0x4C),
-    Color32::from_rgb(0xB5, 0x8C, 0xFF),
-];
+/// The placements' names as a theme selects them, in `PLACE_NAMES` order (`eq-band[place=…]`).
+const PLACE_KEYS: [&str; 5] = ["stereo", "left", "right", "mid", "side"];
 /// The note names of an octave, from C.
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -137,12 +131,13 @@ fn effective_mode(asked: f64, kind: usize) -> usize {
     }
 }
 
-/// A band's own colour: hues spread around the wheel slot by slot (a golden-ratio step, so
-/// neighboring slots differ), at one saturation and brightness. Its dot, its column and its
-/// dynamics (reach, live curve, handle) take it.
+/// A band's own colour: hues turned around the wheel slot by slot from `eq-band`'s `color` (a
+/// golden-ratio step, so neighboring slots differ), at that colour's saturation and brightness,
+/// so a theme sets them all with one colour. Its dot, its column and its dynamics (reach, live
+/// curve, handle) take it.
 fn band_color(slot: usize) -> Color32 {
-    let hue = (0.58 + slot as f32 * 0.618_034).fract();
-    let (s, v) = (0.62, 0.98);
+    let (start, s, v) = hsv(crate::kit::element::EQ_BAND.look().color());
+    let hue = (start + slot as f32 * 0.618_034).fract();
     let h = hue * 6.0;
     let c = v * s;
     let x = c * (1.0 - (h % 2.0 - 1.0).abs());
@@ -157,6 +152,23 @@ fn band_color(slot: usize) -> Color32 {
     let m = v - c;
     let to = |u: f32| ((u + m) * 255.0).round() as u8;
     Color32::from_rgb(to(r), to(g), to(b))
+}
+
+/// `color`'s hue (0 to 1), saturation and brightness, as [`band_color`] turns them.
+fn hsv(color: Color32) -> (f32, f32, f32) {
+    let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let span = high - low;
+    let hue = if span <= 0.0 {
+        0.0
+    } else if high == r {
+        ((g - b) / span).rem_euclid(6.0) / 6.0
+    } else if high == g {
+        ((b - r) / span + 2.0) / 6.0
+    } else {
+        ((r - g) / span + 4.0) / 6.0
+    };
+    (hue, if high > 0.0 { span / high } else { 0.0 }, high)
 }
 
 impl Band {
@@ -202,6 +214,9 @@ struct PanelState {
     follow: bool,
     /// Whether the settings page covers the display.
     settings: bool,
+    /// Whether Delete took the last selected band and nothing was selected since: Delete holds
+    /// back until the EQ is picked again, so a key pressed once too often does not take the EQ.
+    emptied: bool,
 }
 
 impl Default for PanelState {
@@ -220,6 +235,7 @@ impl Default for PanelState {
             dynamics: false,
             follow: false,
             settings: false,
+            emptied: false,
         }
     }
 }
@@ -297,13 +313,40 @@ impl Address {
     }
 }
 
-/// Whether the EQ at `at` on `track` has a band selected, as its panel was drawn in this frame or
-/// the last: Delete then deletes the band, not the EQ ([`ask_to_delete_band`]).
+/// Whether the EQ at `at` on `track` takes Delete for its bands, as its panel was drawn in this
+/// frame or the last: it has a band selected, so Delete deletes the band and not the EQ
+/// ([`ask_to_delete_band`]), or Delete took its last selected band and the EQ was not picked
+/// again since, so Delete does nothing (`PanelState::emptied`).
 pub(crate) fn has_selected_band(ctx: &egui::Context, track: TrackId, at: &DeviceAt) -> bool {
     let address = Address::new(track, at);
     let frame = ctx.cumulative_frame_nr();
     ctx.data(|d| d.get_temp::<KeptState>(address.ids.with("state")))
-        .is_some_and(|kept| kept.frame + 1 >= frame && kept.state.selected.is_some())
+        .is_some_and(|kept| kept.frame + 1 >= frame && (kept.state.selected.is_some() || kept.state.emptied))
+}
+
+/// The EQ at `at` on `track` was picked again (a click on its panel or a band): a Delete held
+/// back after its last band went (`PanelState::emptied`) takes the EQ again.
+pub(crate) fn picked_again(ctx: &egui::Context, track: TrackId, at: &DeviceAt) {
+    let state_id = Address::new(track, at).ids.with("state");
+    if let Some(mut kept) = ctx.data(|d| d.get_temp::<KeptState>(state_id)) {
+        kept.state.emptied = false;
+        kept.began.emptied = false;
+        ctx.data_mut(|d| d.insert_temp(state_id, kept));
+    }
+}
+
+/// What the window sees of the EQ at `at` when Delete reaches it, for the trace: whether its
+/// panel was drawn and when, against this frame, and its selected band (#1747).
+pub(crate) fn band_state(ctx: &egui::Context, track: TrackId, at: &DeviceAt) -> String {
+    let address = Address::new(track, at);
+    let frame = ctx.cumulative_frame_nr();
+    match ctx.data(|d| d.get_temp::<KeptState>(address.ids.with("state"))) {
+        Some(kept) => format!(
+            "drawn in frame {} (now {frame}), selected band {:?}, began with {:?}",
+            kept.frame, kept.state.selected, kept.began.selected
+        ),
+        None => format!("never drawn (now {frame})"),
+    }
 }
 
 /// The EQ whose band was pressed in this frame, taken: pressing a band picks its EQ as the
@@ -337,6 +380,9 @@ struct Panel<'a> {
     state: PanelState,
     address: Address,
     actions: &'a mut Vec<Action>,
+    /// Whether the pencil was drawn this frame: the system pointer is then hidden once everything
+    /// over the display has set its own, so the pencil shows alone.
+    pencil: bool,
 }
 
 impl Panel<'_> {
@@ -359,6 +405,7 @@ impl Panel<'_> {
     fn select(&mut self, slot: usize) {
         self.state.selected = Some(slot);
         self.state.group = 1 << slot;
+        self.state.emptied = false;
     }
 
     /// Clears the selection.
@@ -417,7 +464,10 @@ impl Panel<'_> {
         let used: Vec<usize> = self.used().into_iter().filter(|s| !gone.contains(s)).collect();
         match used.iter().copied().find(|&s| s > slot).or_else(|| used.last().copied()) {
             Some(next) => self.select(next),
-            None => self.deselect(),
+            None => {
+                self.deselect();
+                self.state.emptied = true;
+            }
         }
     }
 
@@ -481,6 +531,7 @@ pub(crate) fn show(
         state,
         address,
         actions,
+        pencil: false,
     };
     if panel.selected().is_none() {
         panel.state.selected = None;
@@ -520,27 +571,36 @@ pub(crate) fn show(
         draw_display(ui, &mut panel, rect(DISPLAY), 0.0, false, analyser.as_ref().map(|a| &a.0));
         draw_meter(ui, rect(METER), analyser.as_ref().map(|a| a.1));
     }
-    // Delete removes the selected band while the pointer is over the panel and no text field
-    // takes the keys, or when the window asked for it: the EQ is the selected device and Delete
-    // was pressed elsewhere ([`ask_to_delete_band`]). Once a frame, whichever came.
+    // Delete removes the selected bands when the window asks: the EQ is the picked device and
+    // Delete reached the window's keys ([`ask_to_delete_band`]). One route decides, the window's,
+    // wherever the pointer is: read here too, a press over the panel deleted a band of an EQ that
+    // was not the picked device besides what the window deleted (#1747). Once a frame.
     let asked = ui
         .ctx()
         .data_mut(|d| d.remove_temp::<u64>(panel.address.ids.with("delete-asked")))
         .is_some_and(|at| at + 1 >= frame);
-    let pressed = ui.rect_contains_pointer(bounds)
-        && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input(|i| i.key_pressed(egui::Key::Delete));
     if let Some((slot, _)) = panel.selected()
-        && (asked || pressed)
+        && asked
         && once(ui, panel.address.ids.with("once-delete-key"))
     {
+        suhina_plugins::trace!("eq delete: band {} of {:?} on track {}", slot + 1, panel.address.target, track.0);
         panel.delete(slot);
     }
+    // A band selected this frame, however it was (its dot, the column, the list, a new band),
+    // picks its EQ as the device the edit keys act on, so Delete then deletes the band.
+    if panel.state.selected.is_some() && panel.state.selected != began.selected {
+        let picked = Some((panel.address.track, panel.address.at.clone()));
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("eq-picked"), picked));
+    }
     // Audition: the engine hears the held band alone, and the whole EQ again once it is let go
-    // (`device.audition`, never saved or undone).
+    // (`device.audition`, never saved or undone). Without a player nothing plays, so nothing is
+    // sent: the command would fail on every press and release.
     let released = !ui.input(|i| i.pointer.primary_down());
-    let wanted = panel.listen.filter(|_| panel.can_listen);
-    if wanted.is_some() && wanted != panel.state.listening
+    let playing = ui.ctx().data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum"))).is_some();
+    let wanted = panel.listen.filter(|_| panel.can_listen && playing);
+    if !playing {
+        panel.state.listening = None;
+    } else if wanted.is_some() && wanted != panel.state.listening
         || wanted.is_none() && released && panel.state.listening.is_some()
     {
         let band = wanted.map_or(0, |slot| slot + 1);
@@ -550,8 +610,66 @@ pub(crate) fn show(
         ));
         panel.state.listening = wanted;
     }
+    // A band heard alone is let go by the window if this panel is not drawn in a frame (the track
+    // changed by a key while the band was held): [`finish_listening`].
+    let listening_id = egui::Id::unique(LISTENING);
+    ui.ctx().data_mut(|d| {
+        let mut heard = d.get_temp::<Vec<Heard>>(listening_id).unwrap_or_default();
+        heard.retain(|h| h.state != state_id);
+        if panel.state.listening.is_some() {
+            heard.push(Heard { state: state_id, track, target: panel.address.target.clone(), frame });
+        }
+        d.insert_temp(listening_id, heard);
+    });
+    // In draw mode the pencil is the pointer wherever it is drawn: over a dot, the card or a
+    // button too, and through a stroke; the last pointer set in a frame is the one shown.
+    if panel.pencil {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    }
     let state = panel.state;
     ui.ctx().data_mut(|d| d.insert_temp(state_id, KeptState { frame, pass, began, state }));
+}
+
+/// The temp data key of the EQs whose panel has a band heard alone ([`Heard`]).
+const LISTENING: &str = "eq-listening";
+
+/// An EQ panel with a band heard alone, as of the frame it was last drawn in.
+#[derive(Clone)]
+struct Heard {
+    /// The panel's kept state.
+    state: egui::Id,
+    track: TrackId,
+    target: serde_json::Value,
+    frame: u64,
+}
+
+/// Lets go of the band heard alone of each EQ whose panel was not drawn this frame (the track
+/// changed by a key while the band was held, say): the whole EQ plays again at once, not when the
+/// panel is drawn again or the graph changes. Run by the window after the views, once a frame.
+pub(crate) fn finish_listening(ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let frame = ctx.cumulative_frame_nr();
+    let listening_id = egui::Id::unique(LISTENING);
+    let Some(heard) = ctx.data(|d| d.get_temp::<Vec<Heard>>(listening_id)) else { return };
+    let (gone, drawn): (Vec<Heard>, Vec<Heard>) = heard.into_iter().partition(|h| h.frame < frame);
+    if gone.is_empty() {
+        return;
+    }
+    let playing = ctx.data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum"))).is_some();
+    ctx.data_mut(|d| {
+        for h in &gone {
+            if playing {
+                actions
+                    .push(Action::new("device.audition", json!({ "track": h.track.0, "device": h.target, "band": 0 })));
+            }
+            // Drawn again, the panel starts from nothing heard.
+            if let Some(mut kept) = d.get_temp::<KeptState>(h.state) {
+                kept.state.listening = None;
+                kept.began.listening = None;
+                d.insert_temp(h.state, kept);
+            }
+        }
+        d.insert_temp(listening_id, drawn);
+    });
 }
 
 /// The parameter's value, or 0 when the panel has no such id.
@@ -635,7 +753,10 @@ fn bands(parameters: &[GraphParameter]) -> Vec<Band> {
 
 /// A placement's colour; Stereo is the theme's accent.
 fn place_color(place: usize, colors: &super::device_canvas::Colors) -> Color32 {
-    if place == 0 { colors.accent } else { PLACE_COLORS.get(place).copied().unwrap_or(colors.accent) }
+    match PLACE_KEYS.get(place).filter(|_| place > 0) {
+        Some(key) => crate::kit::element::EQ_BAND.attribute("place", key).look().color(),
+        None => colors.accent,
+    }
 }
 
 /// The x of a frequency on the display's logarithmic axis.
@@ -993,11 +1114,12 @@ fn read_spectrum(
     Some((bands, peak_db))
 }
 
-/// The analyser's Hann window over the ring's length.
+/// The analyser's Hann window over the ring's length, `0.5 − 0.5·cos(2πn/N)`: nothing at either
+/// end and full weight in the middle, so a steady tone keeps to a few bins.
 fn hann() -> [f32; RING] {
     let mut window = [0.0f32; RING];
     for (n, weight) in window.iter_mut().enumerate() {
-        *weight = (0.5 - 0.5 * (std::f64::consts::PI * n as f64 / RING as f64).cos()) as f32;
+        *weight = (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / RING as f64).cos()) as f32;
     }
     window
 }
@@ -1201,20 +1323,10 @@ fn glyph(painter: &egui::Painter, rect: Rect, kind: usize, color: Color32) {
     painter.add(egui::Shape::line(points, Stroke::new(1.2, color)));
 }
 
-/// The frame of the panel's menus.
-fn menu_frame(colors: &super::device_canvas::Colors) -> egui::Frame {
-    egui::Frame::new()
-        .fill(colors.panel_background)
-        .stroke(Stroke::new(1.0, colors.border))
-        .corner_radius(4)
-        .inner_margin(4)
-}
-
 /// The shape menu of band `slot`, opened from `response`: every type with its glyph.
 fn shape_menu(panel: &mut Panel<'_>, response: &Response, slot: usize, band: Band) {
-    let colors = super::device_canvas::colors();
     let mut picked = None;
-    egui::Popup::menu(response).frame(menu_frame(&colors)).show(|ui| shape_items(ui, band.kind, &mut picked));
+    egui::Popup::menu(response).show(|ui| shape_items(ui, band.kind, &mut picked));
     if let Some(kind) = picked.filter(|kind| *kind != band.kind) {
         panel.edit(&[(slot, "Type", kind as f64)], "eq-curve-type");
     }
@@ -1226,7 +1338,7 @@ fn shape_items(ui: &mut egui::Ui, current: usize, picked: &mut Option<usize>) {
     ui.spacing_mut().item_spacing.y = 1.0;
     ui.set_min_width(130.0);
     for (kind, name) in TYPE_NAMES.iter().enumerate() {
-        let response = ui.selectable_label(kind == current, *name);
+        let response = crate::kit::menu::item(ui, name, kind == current);
         glyph(
             ui.painter(),
             Rect::from_min_size(
@@ -1249,16 +1361,21 @@ fn place_menu(panel: &mut Panel<'_>, response: &Response, slot: usize, band: Ban
     let mut picked = None;
     let mut split = None;
     let free = panel.bands.iter().any(|b| !b.in_use);
-    egui::Popup::menu(response).frame(menu_frame(&colors)).show(|ui| {
+    egui::Popup::menu(response).show(|ui| {
         for (place, name) in PLACE_NAMES.iter().enumerate() {
-            let text = egui::RichText::new(*name).color(place_color(place, &colors));
-            if ui.selectable_label(place == band.place, text).clicked() {
+            let response = crate::kit::menu::item(ui, name, place == band.place);
+            let mark = Rect::from_center_size(
+                Pos2::new(ui.max_rect().right() - 10.0, response.rect.center().y),
+                Vec2::splat(7.0),
+            );
+            ui.painter().rect_filled(mark, 2.0, place_color(place, &colors));
+            if response.clicked() {
                 picked = Some(place);
             }
         }
-        ui.separator();
+        crate::kit::menu::separator(ui);
         for (label, pair) in [("Split into L/R", (1usize, 2usize)), ("Split into M/S", (3, 4))] {
-            if ui.add_enabled(free, egui::Button::new(label).frame(false)).clicked() {
+            if crate::kit::menu::entry(ui, label, None, free).clicked() {
                 split = Some(pair);
             }
         }
@@ -1305,11 +1422,10 @@ fn split_band(panel: &mut Panel<'_>, slot: usize, band: Band, pair: (usize, usiz
 
 /// The menu of the bands in use, opened from the band number: picking one selects it.
 fn band_menu(panel: &mut Panel<'_>, response: &Response) {
-    let colors = super::device_canvas::colors();
     let mut picked = None;
     let listed: Vec<(usize, Band)> = panel.used().into_iter().filter_map(|s| Some((s, *panel.bands.get(s)?))).collect();
     let selected = panel.state.selected;
-    egui::Popup::context_menu(response).frame(menu_frame(&colors)).show(|ui| {
+    egui::Popup::context_menu(response).show(|ui| {
         for (slot, band) in &listed {
             let text = format!(
                 "{}. {} · {} · {}{}",
@@ -1319,7 +1435,7 @@ fn band_menu(panel: &mut Panel<'_>, response: &Response) {
                 PLACE_LETTERS[band.place],
                 if band.on { "" } else { " (off)" }
             );
-            if ui.selectable_label(selected == Some(*slot), text).clicked() {
+            if crate::kit::menu::item(ui, &text, selected == Some(*slot)).clicked() {
                 picked = Some(*slot);
             }
         }
@@ -1493,7 +1609,6 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
         }
         d.get_temp::<f64>(state_id)
     });
-    let fine: f64 = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
     // A click makes it the active value: the arrows step it, and what is typed is set with Enter
     // (a frequency also as a note or in "k" notation); Escape or a click elsewhere lets it go.
     let accept: fn(char) -> bool =
@@ -1503,9 +1618,9 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     let key_fine = if key_fine { 0.1 } else { 1.0 };
     let typed_value = typed.as_deref().and_then(|t| parse_field(field, t));
     let mut next = start.unwrap_or(at);
+    let moved = scaled_drag(ui, &response, 0.1);
     if response.dragged() {
-        let total = response.total_drag_delta().unwrap_or_default();
-        next = (next - f64::from(total.y) * fine / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
+        next = (next - f64::from(moved.y) / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
     }
     next = (next + f64::from(keys) * 0.01 * key_fine).clamp(0.0, 1.0);
     if let Some(value) = typed_value {
@@ -1527,6 +1642,37 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     if !held {
         ui.ctx().data_mut(|d| d.remove::<f64>(state_id));
     }
+}
+
+/// How far `response`'s drag has gone, in points, with Shift's precision (`fine`) applied only to
+/// what was moved while Shift was held: pressing or letting go of Shift in the middle of a drag
+/// changes how the rest of it moves, and the value never jumps. Kept with the response while it is
+/// held; a pass run again with the same input gives the same distance.
+fn scaled_drag(ui: &egui::Ui, response: &Response, fine: f32) -> Vec2 {
+    let id = response.id.with("scaled-drag");
+    let total = response.total_drag_delta().unwrap_or_default();
+    let factor = if ui.input(|i| i.modifiers.shift) { fine } else { 1.0 };
+    if !response.is_pointer_button_down_on() && !response.dragged() {
+        ui.ctx().data_mut(|d| d.remove::<[f32; 5]>(id));
+        return total * factor;
+    }
+    let kept = ui.ctx().data(|d| d.get_temp::<[f32; 5]>(id));
+    let (state, moved) = rescaled(kept, total, factor);
+    ui.ctx().data_mut(|d| d.insert_temp(id, state));
+    moved
+}
+
+/// [`scaled_drag`]'s sum: `kept` is the distance up to where the factor last changed, the drag's
+/// total there and that factor (`[x, y, total x, total y, factor]`), `None` at the drag's start.
+/// Gives what to keep and the distance: the kept part, plus what was moved since at `factor`.
+fn rescaled(kept: Option<[f32; 5]>, total: Vec2, factor: f32) -> ([f32; 5], Vec2) {
+    let [x, y, since_x, since_y, was] = kept.unwrap_or([0.0, 0.0, 0.0, 0.0, factor]);
+    let (mut moved, mut since) = (Vec2::new(x, y), Vec2::new(since_x, since_y));
+    if was != factor {
+        moved += (total - since) * was;
+        since = total;
+    }
+    ([moved.x, moved.y, since.x, since.y, factor], moved + (total - since) * factor)
 }
 
 /// The band's number in its placement's colour: filled while it is on, ringed while it is off.
@@ -1675,7 +1821,7 @@ fn draw_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, column: Rect) {
     listen_button(ui, panel, at(48.0, 42.0, 20.0, 18.0), ids.with("eq-listen"), slot);
     let delete =
         small_button(ui, at(70.0, 42.0, 20.0, 18.0), ids.with("eq-delete"), "Delete the band", None, |p, r, _| {
-            icon(p, r, Icon::Delete, Color32::from_rgb(0xFF, 0x6B, 0x6B))
+            icon(p, r, Icon::Delete, crate::kit::element::error_ink())
         });
     if delete.clicked() {
         panel.delete(slot);
@@ -1725,18 +1871,20 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
     );
     let mut picked = None;
     let mut keyed = None;
-    egui::Popup::menu(&response).frame(menu_frame(&colors)).show(|ui| {
+    egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(180.0);
         for (mode, name) in MODE_NAMES.iter().enumerate() {
             let allowed = effective_mode(mode as f64, band.kind) == mode;
-            if ui.add_enabled(allowed, egui::Button::selectable(band.mode == mode, *name)).clicked() {
+            if crate::kit::menu::Entry::new(name).chosen(band.mode == mode).enabled(allowed).show(ui).clicked() {
                 picked = Some(mode);
             }
         }
-        ui.separator();
+        crate::kit::menu::separator(ui);
         let can = band.mode > 0;
-        if ui
-            .add_enabled(can, egui::Button::selectable(band.keyed, "Detector hears the sidechain"))
+        if crate::kit::menu::Entry::new("Detector hears the sidechain")
+            .check(band.keyed)
+            .enabled(can)
+            .show(ui)
             .on_hover_text(
                 "The band's detector hears the device's sidechain key (set in the header) instead of the band",
             )
@@ -1884,7 +2032,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
     dials_switch(ui, panel, at(318.0, 32.0, 74.0, 21.0), slot, band);
     let right = FLOATING.x - 30.0;
     if small_button(ui, at(right, 8.0, 22.0, 21.0), ids.with("eq-f-delete"), "Delete the band", None, |p, r, _| {
-        icon(p, r, Icon::Delete, Color32::from_rgb(0xFF, 0x6B, 0x6B))
+        icon(p, r, Icon::Delete, crate::kit::element::error_ink())
     })
     .clicked()
     {
@@ -1928,7 +2076,7 @@ fn draw_piano(painter: &egui::Painter, display: Rect, height: f32) {
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(display.left(), top), display.max),
         0.0,
-        Color32::from_rgba_unmultiplied(0xD8, 0xDE, 0xE6, 224),
+        crate::kit::element::PIANO_KEY.look().background().gamma_multiply(0.88),
     );
     for note in 12..=127 {
         let class = note % 12;
@@ -1942,12 +2090,12 @@ fn draw_piano(painter: &egui::Painter, display: Rect, height: f32) {
             painter.rect_filled(
                 Rect::from_min_size(Pos2::new(left, top), Vec2::new(right - left, height * 0.62)),
                 0.0,
-                Color32::from_rgb(0x16, 0x1B, 0x22),
+                crate::kit::element::PIANO_KEY_BLACK.look().background(),
             );
         } else if class == 0 || class == 5 {
             painter.line_segment(
                 [Pos2::new(left, top), Pos2::new(left, display.bottom())],
-                Stroke::new(0.6, Color32::from_rgb(0x7A, 0x85, 0x94)),
+                Stroke::new(0.6, crate::kit::element::PIANO_KEY_LINE.look().color()),
             );
         }
     }
@@ -2220,6 +2368,7 @@ fn draw_display(
             ui.input(|i| i.pointer.latest_pos()).filter(|_| (background.hovered() && !hovering_dot) || drawing)
         {
             super::piano_roll::draw_pencil_pointer(&painter, pointer, if big { 18.0 } else { 15.0 });
+            panel.pencil = true;
         }
     }
     // Otherwise a drag on the background draws a box; the bands whose dots it holds become the
@@ -2353,7 +2502,7 @@ fn draw_display(
                 Align2::CENTER_CENTER,
                 format!("±{range}"),
                 theme::mono_font(8.5),
-                Color32::from_rgb(0xF2, 0xA6, 0x5A),
+                crate::kit::element::warning_ink(),
             );
         },
     );
@@ -2363,18 +2512,19 @@ fn draw_display(
         panel.state.db_range = next;
     }
     // A right click lists the ranges and takes a typed one.
-    let colors = super::device_canvas::colors();
-    egui::Popup::context_menu(&range_button).frame(menu_frame(&colors)).show(|ui| {
+    egui::Popup::context_menu(&range_button).show(|ui| {
         ui.set_min_width(90.0);
         for choice in DB_RANGES {
-            if ui.selectable_label(range == choice, format!("±{choice} dB")).clicked() {
+            if crate::kit::menu::item(ui, &format!("±{choice} dB"), range == choice).clicked() {
                 panel.state.db_range = choice;
                 ui.close();
             }
         }
-        ui.separator();
+        crate::kit::menu::separator(ui);
         let mut typed = panel.state.db_range;
-        let field = ui.add(
+        let field = crate::kit::widgets::number_input(
+            ui,
+            None,
             egui::DragValue::new(&mut typed)
                 .range(DB_RANGE_TYPED.0..=DB_RANGE_TYPED.1)
                 .speed(0.1)
@@ -2412,17 +2562,12 @@ fn band_db(band: &Band, frequencies: &[f64]) -> Vec<f64> {
 /// Each heard band's response, reused from the last frame for every band whose filter sections
 /// did not change: while one dot is dragged, only that band's curve is computed again.
 fn cached_responses(ui: &egui::Ui, id: egui::Id, bands: &[Band], frequencies: &[f64]) -> Vec<Option<Vec<f64>>> {
-    let key = |band: &Band| -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        band.count.hash(&mut hasher);
-        for c in &band.sections[..band.count] {
-            format!("{c:?}").hash(&mut hasher);
-        }
-        hasher.finish()
-    };
-    let kept: Vec<Option<(u64, Arc<Vec<f64>>)>> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
-    let fresh: Vec<Option<(u64, Arc<Vec<f64>>)>> = bands
+    // A response is kept with the sections it was worked out from, and worked out again only when
+    // they change: compared as they are, with nothing formatted or hashed each frame.
+    type Key = (usize, [SvfCoefficients; 4]);
+    let key = |band: &Band| -> Key { (band.count, band.sections) };
+    let kept: Vec<Option<(Key, Arc<Vec<f64>>)>> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    let fresh: Vec<Option<(Key, Arc<Vec<f64>>)>> = bands
         .iter()
         .enumerate()
         .map(|(slot, band)| {
@@ -2695,10 +2840,16 @@ fn draw_stroke(
             gain.map(|g| Pos2::new(x, db_y(g, plot, range)))
         })
         .collect();
-    painter.add(egui::Shape::line(points, Stroke::new(1.5, Color32::from_rgb(0xF2, 0xA6, 0x5A))));
+    painter.add(egui::Shape::line(points, Stroke::new(1.5, crate::kit::element::accent_ink())));
     let columns = coarse_columns(&columns_fine);
     if !down {
         ui.ctx().data_mut(|d| d.remove::<Vec<Pos2>>(stroke_id));
+        // A press let go where it was pressed is a click, not a stroke: it makes and frees no
+        // bands, so a double-click makes the one band it does off draw mode.
+        let reach = ui.ctx().options(|o| o.input_options.max_click_dist);
+        if !path.first().is_some_and(|from| path.iter().any(|at| at.distance(*from) > reach)) {
+            return;
+        }
         let Some(span) = stroke_span(&columns) else { return };
         // The stroke is drawn where the curve is drawn, after Scale: each band's own gain is
         // what lands its curve there.
@@ -2965,28 +3116,28 @@ fn dot_position(band: &Band, scale: f64, display: Rect, plot: Rect, range: f64) 
 /// The analyser's settings menu: range, fall, tilt and freeze.
 fn spectrum_menu(ui: &mut egui::Ui, settings: &mut SpectrumSettings) {
     ui.set_min_width(140.0);
-    ui.label("Range");
+    crate::kit::menu::heading(ui, "Range");
     for range in SPECTRUM_RANGES {
-        if ui.selectable_label(settings.range == range, format!("{range} dB")).clicked() {
+        if crate::kit::menu::item(ui, &format!("{range} dB"), settings.range == range).clicked() {
             settings.range = range;
         }
     }
-    ui.separator();
-    ui.label("Fall");
+    crate::kit::menu::separator(ui);
+    crate::kit::menu::heading(ui, "Fall");
     for (name, release) in SPECTRUM_RELEASES {
-        if ui.selectable_label(settings.release == release, name).clicked() {
+        if crate::kit::menu::item(ui, name, settings.release == release).clicked() {
             settings.release = release;
         }
     }
-    ui.separator();
-    ui.label("Tilt");
+    crate::kit::menu::separator(ui);
+    crate::kit::menu::heading(ui, "Tilt");
     for tilt in SPECTRUM_TILTS {
-        if ui.selectable_label(settings.tilt == tilt, format!("{tilt} dB/oct")).clicked() {
+        if crate::kit::menu::item(ui, &format!("{tilt} dB/oct"), settings.tilt == tilt).clicked() {
             settings.tilt = tilt;
         }
     }
-    ui.separator();
-    if ui.selectable_label(settings.freeze, "Freeze").clicked() {
+    crate::kit::menu::separator(ui);
+    if crate::kit::menu::toggle(ui, "Freeze", settings.freeze).clicked() {
         settings.freeze = !settings.freeze;
     }
 }
@@ -3090,11 +3241,13 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             let tint = band_color(slot);
             let scale = value(panel.parameters, "scale");
             let base = if band.gain_editable() { band.gain * scale } else { 0.0 };
-            let end = Pos2::new(
-                at.x,
-                db_y(base + band.range * scale, plot, range).clamp(plot.top() - 4.0, plot.bottom() + 4.0),
-            );
-            let direction = if end.y >= at.y { 1.0 } else { -1.0 };
+            let reached = db_y(base + band.range * scale, plot, range).clamp(plot.top() - 4.0, plot.bottom() + 4.0);
+            // Down the display for a cut, up for a boost.
+            let direction = if band.range * scale < 0.0 { 1.0 } else { -1.0 };
+            // A range that ends under the dot has its arrow just outside it, so the arrow shows and
+            // a drag on the dot moves the band rather than taking the handle.
+            let clear = radius + 8.0;
+            let end = Pos2::new(at.x, if (reached - at.y).abs() < clear { at.y + direction * clear } else { reached });
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     end + Vec2::new(0.0, direction * 2.5),
@@ -3210,7 +3363,7 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             }
             d.get_temp::<[f64; 3]>(state_id)
         });
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.25 } else { 1.0 };
+        let moved = scaled_drag(ui, &response, 0.25);
         // The other selected bands' values as the drag began, to move them by the same steps.
         let group_id = panel.address.ids.with("eq-group-drag");
         if response.drag_started() {
@@ -3228,10 +3381,9 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             let mut edits: Vec<(usize, &str, f64)> = Vec::new();
             if response.dragged() && !others.is_empty() {
                 // Every selected band moves by the same octaves and decibels as this one.
-                let total = response.total_drag_delta().unwrap_or_default();
                 let start_frequency = x_frequency(start_x, display);
-                let octaves = (x_frequency(start_x + total.x * fine, display) / start_frequency).log2();
-                let decibels = -f64::from(total.y * fine) * db_per_point;
+                let octaves = (x_frequency(start_x + moved.x, display) / start_frequency).log2();
+                let decibels = -f64::from(moved.y) * db_per_point;
                 let mut moved = vec![(slot, start_frequency, start_gain)];
                 moved.extend(others.iter().copied());
                 for (s, frequency, gain) in moved {
@@ -3244,15 +3396,14 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                     }
                 }
             } else if response.dragged() {
-                let total = response.total_drag_delta().unwrap_or_default();
-                let frequency = x_frequency(start_x + total.x * fine, display);
+                let frequency = x_frequency(start_x + moved.x, display);
                 if frequency != band.frequency {
                     edits.push((slot, "Frequency", frequency));
                 }
                 if band.gain_editable() {
                     // Past the display's edge the gain goes on to the parameter's range, and the
                     // display widens to show it.
-                    let gain = (start_gain - f64::from(total.y * fine) * db_per_point).clamp(-30.0, 30.0);
+                    let gain = (start_gain - f64::from(moved.y) * db_per_point).clamp(-30.0, 30.0);
                     if gain != band.gain {
                         edits.push((slot, "Gain", gain));
                         panel.widen_for(gain);
@@ -3287,20 +3438,31 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
     let card_id = panel.address.ids.with("eq-card");
     let scale = value(panel.parameters, "scale");
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    let card_for = |slot: usize| {
-        panel
-            .bands
-            .get(slot)
-            .filter(|band| band.in_use)
-            .map(|band| card_rect(dot_position(band, scale, display, plot, range), radius, display))
-    };
     // A drag from the card's listen button keeps it too, wherever the pointer goes.
     let dragging = |slot: usize| {
         let grab = panel.address.ids.with(("eq-card-listen-drag", slot));
         ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)).is_some()
     };
+    let side_id = card_id.with("side");
+    let card_for = |slot: usize| {
+        let at = dot_position(panel.bands.get(slot).filter(|band| band.in_use)?, scale, display, plot, range);
+        // While its listen button is dragged the card keeps its side, so the button stays under
+        // the pointer; otherwise it keeps clear of the other bands' dots where it can.
+        let kept_side = ui.ctx().data(|d| d.get_temp::<(usize, CardSide)>(side_id));
+        if let Some((_, side)) = kept_side.filter(|(kept, _)| *kept == slot && dragging(slot)) {
+            return Some((card_at(at, radius, display, side), side));
+        }
+        let others: Vec<Pos2> = panel
+            .bands
+            .iter()
+            .enumerate()
+            .filter(|(other, band)| *other != slot && band.in_use)
+            .map(|(_, band)| dot_position(band, scale, display, plot, range))
+            .collect();
+        Some(card_rect(at, radius, display, &others))
+    };
     let kept = ui.ctx().data(|d| d.get_temp::<usize>(card_id)).filter(|&slot| {
-        card_for(slot).is_some_and(|card| {
+        card_for(slot).is_some_and(|(card, _)| {
             egui::Popup::is_any_open(ui.ctx())
                 || dragging(slot)
                 || pointer.is_some_and(|p| card.expand(8.0).contains(p))
@@ -3308,11 +3470,17 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
     });
     let shown = hovered.map(|(slot, _)| slot).or(kept);
     match shown.and_then(|slot| card_for(slot).map(|card| (slot, card))) {
-        Some((slot, card)) => {
-            ui.ctx().data_mut(|d| d.insert_temp(card_id, slot));
+        Some((slot, (card, side))) => {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(card_id, slot);
+                d.insert_temp(side_id, (slot, side));
+            });
             band_card(ui, panel, slot, card, (display, plot), big);
         }
-        None => ui.ctx().data_mut(|d| d.remove::<usize>(card_id)),
+        None => ui.ctx().data_mut(|d| {
+            d.remove::<usize>(card_id);
+            d.remove::<(usize, CardSide)>(side_id);
+        }),
     }
     hovered.is_some() || shown.is_some()
 }
@@ -3335,8 +3503,7 @@ fn drag_from_listen(
     }
     let Some([frequency, gain, per_point]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
     if listen.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.25 } else { 1.0 };
-        let total = listen.total_drag_delta().unwrap_or_default() * fine;
+        let total = scaled_drag(ui, listen, 0.25);
         let mut edits = vec![(slot, "Frequency", x_frequency(frequency_x(frequency, display) + total.x, display))];
         if band.gain_editable() {
             let gain = (gain - f64::from(total.y) * per_point).clamp(-30.0, 30.0);
@@ -3363,15 +3530,44 @@ fn drag_from_listen(
 /// The size of a band's card.
 const CARD: Vec2 = Vec2::new(124.0, 64.0);
 
-/// Where the card of a band whose dot is at `at` goes: over the dot, under it where there is no
-/// room above, kept inside the display.
-fn card_rect(at: Pos2, radius: f32, display: Rect) -> Rect {
-    let mut min = Pos2::new(at.x - CARD.x / 2.0, at.y - radius - CARD.y - 6.0);
-    if min.y < display.top() + 2.0 {
-        min.y = at.y + radius + 6.0;
-    }
-    min.x = min.x.clamp(display.left() + 4.0, (display.right() - CARD.x - 4.0).max(display.left() + 4.0));
-    Rect::from_min_size(min.round(), CARD)
+/// Where a band's card sits beside its dot, in the order [`card_rect`] tries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardSide {
+    Above,
+    Below,
+    Right,
+    Left,
+}
+
+/// The card of a band whose dot is at `at`, on `side` of it, kept inside the display.
+fn card_at(at: Pos2, radius: f32, display: Rect, side: CardSide) -> Rect {
+    let gap = radius + 6.0;
+    let min = match side {
+        CardSide::Above => Pos2::new(at.x - CARD.x / 2.0, at.y - gap - CARD.y),
+        CardSide::Below => Pos2::new(at.x - CARD.x / 2.0, at.y + gap),
+        CardSide::Right => Pos2::new(at.x + gap, at.y - CARD.y / 2.0),
+        CardSide::Left => Pos2::new(at.x - gap - CARD.x, at.y - CARD.y / 2.0),
+    };
+    let x = min.x.clamp(display.left() + 4.0, (display.right() - CARD.x - 4.0).max(display.left() + 4.0));
+    let y = min.y.clamp(display.top() + 2.0, (display.bottom() - CARD.y - 2.0).max(display.top() + 2.0));
+    Rect::from_min_size(Pos2::new(x, y).round(), CARD)
+}
+
+/// Where the card of a band whose dot is at `at` goes, and on which side: over the dot, or under
+/// it, to its right or to its left, the first of those that covers neither its own dot nor one of
+/// the `others` (the other bands' dots), so the card never hides a dot the pointer could go for.
+/// Where every place covers one, over the dot (under it where there is no room above).
+fn card_rect(at: Pos2, radius: f32, display: Rect, others: &[Pos2]) -> (Rect, CardSide) {
+    let room_above = at.y - radius - 6.0 - CARD.y >= display.top() + 2.0;
+    let covers = |card: Rect, dot: Pos2| card.expand(radius).contains(dot);
+    let clear = |card: Rect| !covers(card, at) && !others.iter().any(|dot| covers(card, *dot));
+    let first = if room_above { CardSide::Above } else { CardSide::Below };
+    [CardSide::Above, CardSide::Below, CardSide::Right, CardSide::Left]
+        .into_iter()
+        .filter(|side| *side != CardSide::Above || room_above)
+        .map(|side| (card_at(at, radius, display, side), side))
+        .find(|(card, _)| clear(*card))
+        .unwrap_or_else(|| (card_at(at, radius, display, first), first))
 }
 
 /// A band's card (docs/spec/eq.md › The panel › Dots): its on/off switch in the band's colour, its
@@ -3465,12 +3661,13 @@ fn draw_meter(ui: &mut egui::Ui, rect: Rect, peak_db: Option<f32>) {
     let level = ((peak + 48.0) / 48.0).clamp(0.0, 1.0);
     let inner = rect.shrink(1.5);
     let top = inner.bottom() - inner.height() * level;
+    // The level meters' colours: `meter-level`, `[kind="hot"]` near the top and `meter-clip` at it.
     let color = if level > 0.96 {
-        Color32::from_rgb(0xFF, 0x6B, 0x6B)
+        crate::kit::element::METER_CLIP.look().background()
     } else if level > 0.8 {
-        Color32::from_rgb(0xF2, 0xC9, 0x4C)
+        crate::kit::element::METER_LEVEL.attribute("kind", "hot").look().color()
     } else {
-        Color32::from_rgb(0x54, 0xC7, 0x9B)
+        crate::kit::element::METER_LEVEL.look().color()
     };
     painter.rect_filled(Rect::from_min_max(Pos2::new(inner.left(), top), inner.max), 0.0, color);
 }
@@ -3674,9 +3871,8 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     } else if let Some(start) = start
         && response.dragged()
     {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-        let total = response.total_drag_delta().unwrap_or_default();
-        let n = (start - f64::from(total.y) * fine / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
+        let total = scaled_drag(ui, &response, 0.1);
+        let n = (start - f64::from(total.y) / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
         let value = if logarithmic {
             (parameter.min.ln() + n * (parameter.max.ln() - parameter.min.ln())).exp()
         } else {

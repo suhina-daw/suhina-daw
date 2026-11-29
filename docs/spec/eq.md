@@ -102,8 +102,9 @@ import goes the same way (`eq_two_curves_to_slots`):
 - curve A stays bands 1–8; `b<n><Field>` becomes `a<n+8><Field>`, its automation lanes with it;
 - Left/Right places bands 1–8 Left and 9–16 Right, Mid/Side places them Mid and Side, and in
   both bands 9–16 are in use; in Stereo bands 9–16 keep curve B's values but stay unused;
-- `mode` is removed, and an automation lane of it is dropped (the mode was a plain value in EQ
-  Eight, so an import never has one).
+- `mode` is removed, and an automation lane of it becomes 24 lanes, of the bands' placements and
+  In Use flags, so the routing still changes on time (`mode_lanes` in `crates/model/src/eq_slots.rs`;
+  the mode was a plain value in EQ Eight, so an import never has one).
 
 The legacy ids tell such a device apart, so no format version marks it; an EQ saved with slots
 has none of them and is left as it is. The golden renders `left-right` and `mid-side` are the
@@ -224,11 +225,28 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   Every band decides from the input as it came in; the left/right bands are applied, then the
   mid/side ones. Scale multiplies the range. The method is the common one of spectral dynamics
   and resonance suppression (an STFT, a reference from the neighbouring spectrum, a relative
-  threshold, cuts spread across frequency, frequency-dependent timing); the values above are this
-  block's own, chosen near those of the open-source resonance-suppressor
-  (`src/dsp/Suppressor.cpp` at `db2fc4ac0de1e363938c1317f57282760985800d`,
-  https://github.com/Locbac/resonance-suppressor), whose reference, cliff, spread, power mean
-  and frequency scaling this block follows in idea. A spectral compressor's per-bin follower is
+  threshold, cuts spread across frequency, frequency-dependent timing). Eight of the values above
+  are the open-source resonance-suppressor's tuning constants, rounded, and sit in snippet tags
+  with its notice (`src/dsp/Suppressor.h`, `Tuning`, at
+  `db2fc4ac0de1e363938c1317f57282760985800d`, https://github.com/saltyeg/resonance-suppressor,
+  AGPL-3.0-only, its text in `crates/dsp/LICENSE-AGPL-3.0.txt`):
+
+  | Value here | Its constant |
+  |---|---|
+  | The neighborhood's 4.5 octaves, halved every 12.3 Detail steps | `refOctBase` 4.509, `refOctSlope` 12.27 |
+  | The spread's octave, halved every 2.3 Detail steps | `cutOctBase` 1.005, `cutOctSlope` 2.301 |
+  | The power mean's power, 8 | `cutPower` 7.997 |
+  | The 40 dB floor | `floorRange` 38.52 |
+  | The 12 dB cliff | `cliffTolerance` 11.28 |
+  | The time exponent, 0.5 | `freqExp` 0.545 |
+
+  That project fitted its constants to renders of a commercial product (its README and
+  `tools/fit.py`): measurements of a product's audio output, which CONTRIBUTING.md › Clean-room
+  allows, not material from its code. Its reference, cliff, spread, power mean, frequency scaling
+  and (1, 2, 1) / 4 smoothing of the gains are followed in idea; the stand-out step, the 6 dB
+  knee, the threshold on the band's own level, the 3 dB-per-octave weighting and the left-out lobe
+  are this block's own. The copy the first version of this text cited,
+  https://github.com/Locbac/resonance-suppressor, is a fork of that repository. A spectral compressor's per-bin follower is
   described in van der Helm's Spectral Compressor (`src/processor.cpp` at
   `6ea9563de6bbc4477ef166c30b9b8de1ac40072b`,
   https://github.com/robbert-vdh/spectral-compressor) and a threshold curve with the peaks left
@@ -236,7 +254,13 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
 - **Latency.** The transform delays the EQ's output by 2048 frames (about 43 ms at 48 kHz) while a
   band in use is Spectral, and the EQ reports it (`Device::latency`) so the chain compensates it;
   an EQ with no Spectral band adds none. The engine reads a delay when it builds, so a band's
-  Mode, In Use or Type change on an EQ takes a new graph (`crates/session`, `set_param`).
+  Mode, In Use or Type change on an EQ takes a new graph (`crates/session`, `set_param`). An
+  automation lane sets a value in the playing graph without a new one, so the EQ is built with the
+  transform, and reports its delay, when a lane of a band's Mode, In Use or Type can make it
+  Spectral: some value of its In Use (now or on the lane) on, with some value of its Mode and Type
+  that makes it Spectral (`Device::reachable`, told each lane's values when the device is built).
+  A band a lane moves to Spectral is then heard so, and the chain was compensated for it from the
+  start (#1747).
 - **Automation.** An EQ's lanes count toward the chain's 256 device lanes (`crates/engine`); a
   two-curve project's mode lane becomes 24 of them.
 - **The live gain change** of every band (a Dynamic band's, or a Spectral band's deepest cut) goes
@@ -254,11 +278,14 @@ is on), the EQ plays only the range that band works on, without its boost or cut
 a bell's or notch's frequency and Q, at a shelf's or tilt's frequency with Q 0.71; for a low cut
 what it removes (a low pass at its frequency), for a high cut a high pass. It runs on the band's
 placement (a Left band's range on the left only, a Mid band's on the mid, and so on), fades in and
-out over 10 ms, and follows the band while it is dragged. `device.audition` (track, device, band
-1–24 or 0) sends the band to the playing engine as the device's `audition` parameter without
-touching the project: nothing is saved or undone, a new graph plays the whole EQ again, and an EQ
-inside a device group cannot be auditioned yet (the command says so). Without a player nothing is
-heard.
+out over 10 ms, and follows the band while it is dragged. While a band in use is Spectral, the range
+is read from the input as late as the transform makes the output (2048 frames), so the band heard
+alone stays in time with the other tracks. `device.audition` (track, device, band 1–24 or 0) sends
+the band to the playing engine as the device's `audition` parameter without touching the project:
+nothing is saved or undone, a new graph plays the whole EQ again, and an EQ inside a device group
+cannot be auditioned yet (the command says so). Without a player nothing is heard, and the panel
+sends nothing. A panel that stops being drawn while a band is held (the track changes by a key)
+lets the band go: the window sends band 0 that frame.
 
 ## Import
 
@@ -310,7 +337,8 @@ Measurements in canvas px, `[x, y, w, h]`:
   dials and the dynamics' dials, for a Dynamic or Spectral band); then three dials, cells
   `[2, 80 + 28·i, 88, 27]`, each a dial at the left with its caption and value beside it (9.5 pt):
   Frequency, Gain and Q, or with the dynamics shown Range, Threshold and Attack (Detail for a
-  Spectral band). Every dial drags like every value in a panel (Shift for precision, double-click
+  Spectral band). Every dial drags like every value in a panel (Shift for precision, for what is moved while it
+  is held, so pressing it in the middle of a drag never makes the value jump; double-click
   resets); a click makes it the active value (#707's `value_keys`): the arrows step it, and a
   typed value is set with Enter — a frequency also as a note ("A4", "D#5 +13", "Bb3") or in "k"
   notation ("6k3" is 6.3 kHz), attack and release in ms, Detail in percent — and Escape or a click
@@ -346,7 +374,7 @@ Measurements in canvas px, `[x, y, w, h]`:
   number in the ink that reads on it; a selected band that is off keeps its dim fill with a dashed
   ring of that colour. The dots are drawn bands that are off first, then those that are on, the selected band
   last, and the dot on top takes a click: of two dots in one place (a new EQ's bands 4 and 7 both
-  sit at 5 kHz and 0 dB) a click picks the band that is heard, or selected. Dragging moves the frequency, and the gain where the type has one (Shift for precision), the
+  sit at 5 kHz and 0 dB) a click picks the band that is heard, or selected. Dragging moves the frequency, and the gain where the type has one (Shift for precision, from where it is pressed), the
   dot staying under the pointer whatever Scale is (the drag's dB are divided by Scale, as are a
   double-click's gain and a drawn curve's, and the display widens for the gain as drawn);
   dragging a band that is off turns it on. A click or a drag start selects the band; a
@@ -354,13 +382,15 @@ Measurements in canvas px, `[x, y, w, h]`:
   are counted from the wheel's own events, not from smoothed scrolling, and a step that changes
   nothing is not an edit);
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
-  making a Static band Dynamic. Hovering or dragging a dot shows the band's card over it (under it
-  where there is no room), 124 × 64: an on/off switch lit in the band's colour, the frequency, the
+  making a Static band Dynamic. Hovering or dragging a dot shows the band's card over it, 124 × 64,
+  or where that would cover another band's dot (or there is no room) under it, to its right or to
+  its left, the first of those that covers no dot: an on/off switch lit in the band's colour, the frequency, the
   nearest note and cents, the gain (the type's name for a type without gain), a shape button that
   opens the shape menu, Q and the placement, a listen button that plays the band alone while it is
   held (dragged, it moves the band as a drag of its dot does, the card following, one undo step),
   and delete. The card stays while the pointer is on it, a menu it opened is open or its listen
-  button is dragged, so its buttons can be reached; it covers the dots under it until the pointer leaves. A Dynamic or
+  button is dragged, so its buttons can be reached. Only with a dot on every side does it cover one,
+  until the pointer leaves. A Dynamic or
   Spectral band's reach and handle are drawn in the band's colour.
 - **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
   adds it to the selection or takes it out. A drag on the background draws a box, and the bands
@@ -385,7 +415,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   flat stroke clears what it crosses. Dynamic and Spectral bands, and bands on another placement,
   stay. Further bands take free slots, and with none left they are not made. Shift held as the
   stroke ends adds its bands and replaces nothing. The whole stroke is one undo step, and the bands
-  it made are selected. It is meant for a fast rough start, tuned afterwards.
+  it made are selected. A press let go within 6 points of where it was pressed (a click) draws
+  nothing and frees nothing, so a double-click makes the one band it makes outside draw mode. It is
+  meant for a fast rough start, tuned afterwards.
 - **The curve moves.** While sound plays through a Dynamic or Spectral band, the curves (the main
   one and its placement's) draw the bands as they are at that moment, from the device's readouts,
   in place of their set responses: one curve that moves, not a second one over it. A Dynamic band
@@ -393,18 +425,23 @@ Measurements in canvas px, `[x, y, w, h]`:
   the first Spectral band that runs with its live cut at every frequency (the readouts after the
   bands'); another Spectral band with its deepest cut across the frequencies it weighs.
 - **The range handle.** A small arrow where a Dynamic or Spectral band's range ends (no line to
-  it) is a handle: dragged up or down it sets the range (at the display's dB per point when the drag
+  it; where the range ends under the dot, just outside it in the range's direction, so a drag on
+  the dot still moves the band) is a handle: dragged up or down it sets the range (at the display's dB per point when the drag
   began, divided by Scale), one undo step.
 - **Making and deleting bands.** A double-click on the display's background makes a band there,
   in the first slot not in use: at the far left (the first 6 %) a Low Cut 48, at the far right a
   High Cut 48, elsewhere a bell at the pointer's gain, on, Q 0.71, Stereo; the new band is
   selected. With all 24 slots in use nothing is made. The pointer over the background shows a
-  ring where the band would go. The column's delete button, Delete while the pointer is over
-  the panel, or Delete anywhere while the EQ is the selected device and has a band selected (the
-  band goes, not the EQ; pressing a band's dot picks its EQ as the selected device, as a click
-  on its panel does), frees the selected band's slot (its In Use goes off; the other bands keep their
-  numbers, so automation stays with its band), and the selection moves to the next band. A click
-  on the background clears the selection.
+  ring where the band would go. The column's delete button, or Delete while the EQ is the
+  selected device and has a band selected (the band goes, not the EQ), frees the selected band's
+  slot (its In Use goes off; the other bands keep their numbers, so automation stays with its
+  band), and the selection moves to the next band. Selecting a band, however it is selected (its
+  dot, the column, the band list, a new band), picks its EQ as the selected device, as a click on
+  its panel does. Delete has one route, the window's: the panel does not read the key itself, so
+  with another device picked and the pointer over the EQ, Delete takes that device alone (#1747).
+  Once Delete has taken the last selected band, the next Delete does nothing until the EQ is
+  picked again (a click on its panel or a band), so a key pressed once too often does not take the
+  EQ. A click on the background clears the selection.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the
   piano keys (the frequency axis drawn as a keyboard along the display's bottom), the analyser (on
   at first; a right click opens its settings), draw mode, listen (while it is on, grabbing a band —

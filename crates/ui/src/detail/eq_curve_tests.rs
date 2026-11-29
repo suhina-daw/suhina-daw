@@ -363,3 +363,88 @@ fn the_db_lines_follow_the_range() {
     // A typed range keeps its own ends.
     assert_eq!(db_lines(7.5), [-7.5, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 7.5]);
 }
+
+/// The analyser's window is a whole Hann window: it starts and ends at nothing and peaks in the
+/// middle, where half of one ended at full weight on the newest sample and spread a tone wide.
+#[test]
+fn the_analyser_window_is_a_whole_hann_window() {
+    let window = hann();
+    assert!(window[0].abs() < 1e-6, "{}", window[0]);
+    assert!((window[RING / 2] - 1.0).abs() < 1e-6, "{}", window[RING / 2]);
+    assert!(window[RING - 1] < 1e-3, "the newest sample is weighed near nothing: {}", window[RING - 1]);
+    assert!((window[RING / 4] - window[3 * RING / 4]).abs() < 1e-5, "symmetric about the middle");
+}
+
+/// A band's card goes over its dot, and where another band's dot is there, under it or beside it
+/// instead, so it never hides a dot the pointer could go for.
+#[test]
+fn a_band_card_keeps_clear_of_the_other_dots() {
+    let display = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 200.0));
+    let at = Pos2::new(240.0, 120.0);
+    let (alone, side) = card_rect(at, 6.0, display, &[]);
+    assert_eq!(side, CardSide::Above);
+    assert!(alone.bottom() < at.y, "over its dot: {alone:?}");
+    let over = Pos2::new(250.0, 70.0);
+    let (moved, side) = card_rect(at, 6.0, display, &[over]);
+    assert_eq!(side, CardSide::Below);
+    assert!(!moved.expand(6.0).contains(over), "clear of the dot above: {moved:?}");
+    assert!(!moved.expand(6.0).contains(at), "and of its own: {moved:?}");
+    assert_eq!(card_at(at, 6.0, display, CardSide::Below), moved, "the side places it");
+    // With a dot on every side, it goes over its own dot as before.
+    let around = [over, Pos2::new(240.0, 160.0), Pos2::new(320.0, 120.0), Pos2::new(160.0, 120.0)];
+    assert_eq!(card_rect(at, 6.0, display, &around), (alone, CardSide::Above));
+}
+
+/// An EQ panel with a band heard alone that is not drawn in a frame (the track changed by a key
+/// while the band was held) has the band let go: the window sends `device.audition` with band 0
+/// while a player plays, and the panel drawn again starts with nothing heard (#1747).
+#[test]
+fn a_band_heard_alone_is_let_go_when_its_panel_is_not_drawn() {
+    let held = |playing: bool| {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let state = egui::Id::unique("test-eq-state");
+        let listening = PanelState { listening: Some(2), ..PanelState::default() };
+        ctx.data_mut(|d| {
+            d.insert_temp(state, KeptState { frame: 0, pass: 0, began: listening, state: listening });
+            let heard = Heard { state, track: TrackId(1), target: json!(0), frame: 0 };
+            d.insert_temp(egui::Id::unique(LISTENING), vec![heard]);
+            if playing {
+                d.insert_temp(egui::Id::unique("eq-spectrum"), Arc::new(MeterMonitor::default()));
+            }
+        });
+        let mut actions = Vec::new();
+        finish_listening(&ctx, &mut actions);
+        let kept = ctx.data(|d| d.get_temp::<KeptState>(state)).map(|k| (k.began.listening, k.state.listening));
+        (actions, kept)
+    };
+    let (actions, kept) = held(true);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].id, "device.audition");
+    assert_eq!(actions[0].params["band"], json!(0), "the whole EQ again");
+    assert_eq!(kept, Some((None, None)), "drawn again, nothing heard");
+    let (actions, kept) = held(false);
+    assert!(actions.is_empty(), "no player, nothing to send: {actions:?}");
+    assert_eq!(kept, Some((None, None)));
+}
+
+/// Shift pressed in the middle of a drag makes only the rest of it fine: the distance so far stays,
+/// so the value does not jump; let go, the drag goes on at full speed from there (#1747).
+#[test]
+fn shift_in_the_middle_of_a_drag_scales_only_the_rest() {
+    let (state, moved) = rescaled(None, Vec2::new(0.0, 40.0), 1.0);
+    assert_eq!(moved, Vec2::new(0.0, 40.0));
+    // Shift down at 40 points: still 40, then a tenth of what follows.
+    let (state, moved) = rescaled(Some(state), Vec2::new(0.0, 40.0), 0.1);
+    assert_eq!(moved, Vec2::new(0.0, 40.0), "no jump as Shift goes down");
+    let (state, moved) = rescaled(Some(state), Vec2::new(0.0, 60.0), 0.1);
+    assert!((moved.y - 42.0).abs() < 1e-4, "{moved:?}");
+    // The same input again (a pass run again) gives the same distance.
+    let (again, same) = rescaled(Some(state), Vec2::new(0.0, 60.0), 0.1);
+    assert_eq!((again, same), (state, moved));
+    // Shift up at 60: still 42, then full speed.
+    let (state, moved) = rescaled(Some(state), Vec2::new(0.0, 60.0), 1.0);
+    assert!((moved.y - 42.0).abs() < 1e-4, "no jump as Shift comes up: {moved:?}");
+    let (_, moved) = rescaled(Some(state), Vec2::new(0.0, 70.0), 1.0);
+    assert!((moved.y - 52.0).abs() < 1e-4, "{moved:?}");
+}

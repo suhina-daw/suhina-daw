@@ -2954,6 +2954,10 @@ impl App {
         if picked {
             self.device_focus = true;
             self.arrangement.automation.let_go();
+            // A press on an EQ picked again lets Delete take it after its last band went.
+            if let Some(ctx) = self.frame_ctx.as_ref() {
+                crate::detail::eq_curve::picked_again(ctx, track, &at);
+            }
         } else if !modifiers {
             self.pick_device(track, at, false, false);
             self.pending_device_remove = None;
@@ -3000,6 +3004,10 @@ impl App {
         self.device_focus = true;
         // The devices, not a range of automation, are what the edit keys act on now.
         self.arrangement.automation.let_go();
+        // An EQ picked again lets Delete take it after its last band went.
+        if let Some(ctx) = self.frame_ctx.as_ref() {
+            crate::detail::eq_curve::picked_again(ctx, track, &at);
+        }
         // A fresh pick says where the user is now: a removal's undo or redo no longer moves the
         // selection for them.
         self.pending_device_remove = None;
@@ -4320,6 +4328,8 @@ impl App {
         }
         self.update_title(ui.ctx());
         self.frame_trace.mark("dialogs");
+        // An EQ band heard alone whose panel was not drawn this frame is let go.
+        crate::detail::eq_curve::finish_listening(ui.ctx(), &mut actions);
         let actions: Vec<Action> = actions.into_iter().map(|action| self.remove_every_pick(action)).collect();
         // Those that look for transients take the ones found in the background, or wait for them.
         // While a dialog holds the actions, those that waited stay waiting rather than being

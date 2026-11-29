@@ -547,6 +547,51 @@ fn a_spectral_band_cuts_a_resonance_and_leaves_its_neighbours() {
     const { assert!(BANDS + SPECTRAL_READOUTS <= suhina_device_api::MAX_READOUTS) };
 }
 
+/// A lane that makes a band Spectral while the graph plays needs the transform from the start:
+/// told what the lane reaches when it is built, the EQ builds the transform and reports its delay
+/// though the band is not Spectral now (#1747). A lane of In Use that turns a Spectral band on
+/// does too; a lane of a parameter that cannot make a band Spectral changes nothing.
+#[test]
+fn a_lane_that_reaches_spectral_builds_the_transform() {
+    let frame = spectral_dynamics::FRAME as u32;
+    let mut now_static = spectral();
+    now_static.push(a(3, param::MODE, 0.0));
+    let mut e = eq(&now_static);
+    assert_eq!(e.latency(), 0, "Static now and no lane: no delay");
+    e.reachable(param::band(2, param::MODE), &[0.0, 2.0]);
+    e.reset();
+    assert_eq!(e.latency(), frame, "a Mode lane that reaches Spectral");
+    let mut gain_lane = eq(&now_static);
+    gain_lane.reachable(param::band(2, param::GAIN), &[0.0, 6.0]);
+    gain_lane.reset();
+    assert_eq!(gain_lane.latency(), 0, "a Gain lane makes nothing Spectral");
+    let mut unused = spectral();
+    unused.push(a(3, param::IN_USE, 0.0));
+    let mut off = eq(&unused);
+    assert_eq!(off.latency(), 0);
+    off.reachable(param::band(2, param::IN_USE), &[0.0, 1.0]);
+    off.reset();
+    assert_eq!(off.latency(), frame, "an In Use lane that puts a Spectral band in use");
+}
+
+/// With a Spectral band in use the output is the transform's delay late, and so is a band heard
+/// alone: it comes from the input as late, not ahead of the other tracks (#1747).
+#[test]
+fn a_band_heard_alone_is_as_late_as_the_spectral_output() {
+    let frame = spectral_dynamics::FRAME;
+    let mut settings = spectral();
+    settings.push((param::AUDITION, 3.0));
+    let mut e = eq(&settings);
+    let mut block = vec![0.0f32; 2 * (frame + 400)];
+    block[0] = 1.0;
+    block[1] = 1.0;
+    e.process(&ProcessContext::default(), &mut block);
+    let early = block[..2 * frame].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let late = block[2 * frame..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(early < 1e-6, "nothing before the delay: {early}");
+    assert!(late > 1e-3, "the band's range of the impulse after it: {late}");
+}
+
 #[test]
 fn an_eq_without_a_spectral_band_adds_no_delay() {
     assert_eq!(Eq::new().latency(), 0);

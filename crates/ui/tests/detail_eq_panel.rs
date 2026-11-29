@@ -346,6 +346,86 @@ fn a_double_click_on_the_display_makes_a_band_in_the_first_free_slot() {
     assert!(!parameter(&harness, "a9InUse").ge(&0.5), "undo frees the slot again");
 }
 
+/// In draw mode a click is a click, not a stroke: it makes no band and frees none, and a
+/// double-click makes the one band it makes off draw mode. Each press moves a few points before it
+/// is let go, as a hand does: still a click (under egui's 6 points), but a path a stroke would
+/// make a band of.
+#[test]
+fn a_click_in_draw_mode_draws_nothing_and_a_double_click_makes_one_band() {
+    let mut harness = window();
+    let in_use = |harness: &Harness<'static, App>| {
+        (1..=24).filter(|n| parameter(harness, &format!("a{n}InUse")) >= 0.5).collect::<Vec<_>>()
+    };
+    let before = in_use(&harness);
+    harness.get_by_label("Draw a curve: a drag on the display makes bands that follow it").click();
+    harness.run();
+    let display = harness.get_by_label("EQ response display").rect();
+    let at = display.min + vec2(display.width() * 0.55, display.height() * 0.3);
+    let click = |harness: &mut Harness<'static, App>| {
+        harness.drag_at(at);
+        harness.run();
+        harness.hover_at(at + vec2(4.0, 0.0));
+        harness.run();
+        harness.drop_at(at + vec2(4.0, 0.0));
+        harness.run();
+    };
+    // Half a second of frames between, so one click never counts toward the next one's double.
+    harness.run_steps(30);
+    harness.hover_at(at);
+    harness.run();
+    click(&mut harness);
+    assert_eq!(in_use(&harness), before, "a click draws no band");
+    harness.run_steps(30);
+    click(&mut harness);
+    click(&mut harness);
+    let after = in_use(&harness);
+    let made: Vec<usize> = after.iter().copied().filter(|n| !before.contains(n)).collect();
+    assert_eq!(made.len(), 1, "one band made: before {before:?}, after {after:?}");
+    assert!(before.iter().all(|n| after.contains(n)), "and none freed: {after:?}");
+}
+
+/// A Dynamic band whose range ends under its dot has its range handle just outside the dot, so a
+/// press on the dot takes the band, not the handle.
+#[test]
+fn a_small_range_keeps_its_handle_off_the_dot() {
+    let mut project = project();
+    if let Some(eq) = project.channels[0].devices.last_mut() {
+        for (id, value) in [("a3Mode", 1.0), ("a3Range", -0.5)] {
+            if let Some(param) = eq.params.iter_mut().find(|p| p.id == id) {
+                param.value = value;
+            }
+        }
+    }
+    let harness = window_with(project);
+    let dot = harness.get_by_label_contains("Band 3: ").rect();
+    let handle = harness.get_by_label("Band 3 range handle").rect();
+    assert!(!handle.contains(dot.center()), "the handle {handle:?} is off the dot {dot:?}");
+    assert!(handle.center().y > dot.center().y, "below it, where a cut goes");
+}
+
+/// Without a player nothing is heard, and holding a band to listen sends nothing: the press and
+/// the release leave no error (#1747).
+#[test]
+fn listening_without_a_player_sends_nothing() {
+    let mut harness = window();
+    // Opening the clip without a player leaves its own error: start from a plain hint.
+    harness.state_mut().set_status(suhina_ui::Status::Hint(String::new()));
+    harness.get_by_label("Audition: while it is on, holding a band's dot plays that band alone").click();
+    harness.run();
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.drag_at(dot);
+    harness.run();
+    harness.drop_at(dot);
+    harness.run();
+    assert!(
+        !matches!(harness.state().status(), suhina_ui::Status::Error(_)),
+        "no error: {:?}",
+        harness.state().status()
+    );
+}
+
 #[test]
 fn delete_frees_the_bands_slot() {
     let mut harness = window();
@@ -505,6 +585,97 @@ fn delete_with_a_band_selected_deletes_the_band_not_the_eq() {
     assert_eq!(devices.len(), 1, "the EQ stays");
     assert!(parameter(&harness, "a3InUse") < 0.5, "its selected band is gone");
     assert!(parameter(&harness, "a4InUse") >= 0.5, "the others stay");
+}
+
+/// The demo project with a Utility, then the EQ, on Drums' channel.
+fn project_with_a_utility_first() -> Project {
+    let mut project = suhina_ui::demo::demo_project();
+    let mut utility = eq_device();
+    utility.name = "Utility".into();
+    utility.kind = DeviceKind::Builtin("utility".into());
+    utility.params = vec![DeviceParam::new("gain", -3.0)];
+    project.channels[0].devices.push(utility);
+    project.channels[0].devices.push(eq_device());
+    project
+}
+
+/// A parameter of the EQ, the channel's last device.
+fn last_parameter(harness: &Harness<'static, App>, id: &str) -> f64 {
+    let devices = &harness.state().session().unwrap().project().channels[0].devices;
+    devices.last().and_then(|d| d.params.iter().find(|p| p.id == id)).map_or(f64::NAN, |p| p.value)
+}
+
+fn device_names(harness: &Harness<'static, App>) -> Vec<String> {
+    harness.state().session().unwrap().project().channels[0].devices.iter().map(|d| d.name.clone()).collect()
+}
+
+/// One route decides what Delete takes, the window's (#1747): with another device picked, the
+/// pointer resting over an EQ that has a band selected, Delete takes that device alone and the
+/// EQ keeps its band.
+#[test]
+fn delete_over_an_eq_takes_the_picked_device_alone() {
+    let mut harness = window_with(project_with_a_utility_first());
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label("Device Utility").click();
+    harness.run();
+    harness.hover_at(harness.get_by_label_contains("Band 4: ").rect().center());
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(device_names(&harness), ["EQ"], "the Utility went");
+    assert!(last_parameter(&harness, "a3InUse") >= 0.5, "the EQ's band stays");
+}
+
+/// A band picked from the column, not its dot, picks its EQ again after another device was
+/// picked, so Delete then frees the band and leaves the other device.
+#[test]
+fn a_band_picked_from_the_column_picks_its_eq_for_delete() {
+    let mut harness = window_with(project_with_a_utility_first());
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label("Device Utility").click();
+    harness.run();
+    harness.get_by_label("Next band").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(device_names(&harness), ["Utility", "EQ"], "both devices stay");
+    let freed = (1..=24).filter(|n| last_parameter(&harness, &format!("a{n}InUse")) < 0.5).count();
+    let defaults = eq_device().params.iter().filter(|p| p.id.ends_with("InUse") && p.value < 0.5).count();
+    assert_eq!(freed, defaults + 1, "one band was freed");
+}
+
+/// Delete walks the bands one by one; once the last one is gone, the next Delete holds back
+/// rather than taking the EQ, until the EQ is picked again (#1747).
+#[test]
+fn delete_after_the_last_band_holds_back_until_the_eq_is_picked_again() {
+    let mut project = project();
+    for param in &mut project.channels[0].devices[0].params {
+        if param.id.ends_with("InUse") {
+            param.value = if param.id == "a3InUse" { 1.0 } else { 0.0 };
+        }
+    }
+    let mut harness = window_with(project);
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(parameter(&harness, "a3InUse") < 0.5, "the last band went");
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(device_names(&harness), ["EQ"], "a Delete once too often keeps the EQ");
+    harness.get_by_label("Device EQ").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(device_names(&harness).is_empty(), "picked again, Delete takes the EQ");
 }
 
 #[test]

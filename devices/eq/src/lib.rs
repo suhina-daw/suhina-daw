@@ -10,7 +10,9 @@
 //! of the mid/side encoding. The bands on left and right run first, in band order, then the mid
 //! and side bands, also in band order, on state-variable filters ([`suhina_dsp::Svf`]) whose
 //! responses are the cookbook ones. Scale multiplies the gains of the types with gain; Adaptive
-//! Q narrows a bell as its gain grows past 6 dB and widens it below. The device adds no latency.
+//! Q narrows a bell as its gain grows past 6 dB and widens it below. The device adds no latency,
+//! unless a band in use is Spectral, or a lane can make one Spectral: then its short-time
+//! transform delays the output by [`spectral_dynamics::FRAME`] frames, reported to the chain.
 
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, ParamBank, ParamInfo, ProcessContext, Role, Scale, Unit,
@@ -558,11 +560,20 @@ pub struct Eq {
     audition_mix: Smoother,
     /// A band to listen to next: the output fades back to the whole EQ first, then over to it.
     audition_next: Option<usize>,
+    /// The input as late as the transform makes the output ([`spectral_dynamics::FRAME`] frames),
+    /// a ring the band heard alone is read from while the transform runs, so it stays in time with
+    /// the other tracks; and where the ring is.
+    audition_delay: Vec<[f32; 2]>,
+    audition_at: usize,
     /// The Spectral bands' short-time transform, run after the filters while a band in use is
     /// Spectral (decided when the device is built, since it adds [`spectral_dynamics::FRAME`]
     /// frames of delay the chain compensates).
     spectral: Box<SpectralDynamics>,
     spectral_on: bool,
+    /// The values the automation lanes of the bands' In Use, Type and Mode reach, by parameter
+    /// index ([`Device::reachable`]): a band one of them can make Spectral needs the transform from
+    /// the start, as the delay is decided when the device is built (#1747).
+    reached: Vec<(usize, Vec<f64>)>,
 }
 
 impl Default for Eq {
@@ -595,8 +606,11 @@ impl Eq {
             audition_filters: [Svf::default(); 2],
             audition_mix: Smoother::new(0.0, 1),
             audition_next: None,
+            audition_delay: vec![[0.0; 2]; spectral_dynamics::FRAME],
+            audition_at: 0,
             spectral: Box::new(SpectralDynamics::new(sample_rate)),
             spectral_on: false,
+            reached: Vec::new(),
         };
         eq.rebuild();
         eq
@@ -604,6 +618,23 @@ impl Eq {
 
     fn value(&self, index: usize) -> f64 {
         self.params.get(index)
+    }
+
+    /// The values band `band`'s `field` is set to or a lane of it reaches. Never allocates.
+    fn values_of(&self, band: usize, field: usize) -> impl Iterator<Item = f64> + '_ {
+        let index = param::band(band, field);
+        let reached =
+            self.reached.iter().filter(move |(i, _)| *i == index).flat_map(|(_, values)| values.iter().copied());
+        std::iter::once(self.value(index)).chain(reached)
+    }
+
+    /// Whether band `band` is Spectral while in use now, or can be once its lanes play: some value
+    /// of its In Use is on while some of its Mode and Type make it Spectral. Never allocates.
+    fn may_be_spectral(&self, band: usize) -> bool {
+        self.values_of(band, param::IN_USE).any(|in_use| in_use >= 0.5)
+            && self.values_of(band, param::MODE).any(|mode| {
+                self.values_of(band, param::TYPE).any(|kind| Mode::of(mode, Kind::from_index(kind)) == Mode::Spectral)
+            })
     }
 
     fn band_value(&self, band: usize, field: usize) -> f64 {
@@ -788,6 +819,17 @@ impl Eq {
         }
     }
 
+    /// `input` [`spectral_dynamics::FRAME`] frames ago, from the ring, which takes `input` in its
+    /// place. Never allocates.
+    fn delayed(&mut self, input: [f64; 2]) -> [f64; 2] {
+        let at = self.audition_at;
+        let Some(cell) = self.audition_delay.get_mut(at) else { return input };
+        let out = cell.map(f64::from);
+        *cell = input.map(|v| v as f32);
+        self.audition_at = (at + 1) % spectral_dynamics::FRAME;
+        out
+    }
+
     /// Clears the state of a band's filters.
     fn clear(&mut self, band: usize) {
         if let Some(filters) = self.filters.get_mut(band) {
@@ -806,12 +848,10 @@ impl Eq {
         self.filters = [[[Svf::default(); 4]; 2]; BANDS];
         self.audition_band = self.auditioned();
         self.audition_next = None;
-        self.spectral_on = (0..BANDS).any(|band| {
-            self.band_value(band, param::IN_USE) >= 0.5
-                && Mode::of(self.band_value(band, param::MODE), Kind::from_index(self.band_value(band, param::TYPE)))
-                    == Mode::Spectral
-        });
+        self.spectral_on = (0..BANDS).any(|band| self.may_be_spectral(band));
         self.spectral.reset();
+        self.audition_delay.fill([0.0; 2]);
+        self.audition_at = 0;
         self.audition_filters = [Svf::default(); 2];
         self.audition_mix = Smoother::new(if self.audition_band.is_some() { 1.0 } else { 0.0 }, fade);
         for band in 0..BANDS {
@@ -936,14 +976,17 @@ impl Eq {
 
     /// Each band's gain change now, in dB: a Dynamic band's; a Spectral band's deepest; 0 for a
     /// Static band.
-    fn gain_changes(&self) -> [f32; BANDS] {
+    /// `known` is one band's live cut already read, which it takes instead of reading it again.
+    fn gain_changes(&self, known: Option<(usize, &[f32; SPECTRAL_READOUTS])>) -> [f32; BANDS] {
+        let deepest = |live: &[f32]| live.iter().copied().fold(0.0f32, |m, g| if g.abs() > m.abs() { g } else { m });
         std::array::from_fn(|band| {
             self.bands.get(band).map_or(0.0, |b| match b.mode {
                 Mode::Static => 0.0,
                 Mode::Dynamic => b.dynamic_db as f32,
-                Mode::Spectral => {
-                    self.spectral.live(band).iter().copied().fold(0.0f32, |m, g| if g.abs() > m.abs() { g } else { m })
-                }
+                Mode::Spectral => match known {
+                    Some((at, live)) if at == band => deepest(live),
+                    _ => deepest(&self.spectral.live(band)),
+                },
             })
         })
     }
@@ -956,17 +999,28 @@ impl Device for Eq {
 
     /// Each band's gain change now, in band order, for the panel's live curve.
     fn readouts(&self) -> Option<[f32; suhina_device_api::MAX_READOUTS]> {
-        let changes = self.gain_changes();
-        // After the 24 bands, the first Spectral band's live cut (`SPECTRAL_READOUTS`).
-        let live =
-            self.bands.iter().position(|b| b.active && b.mode == Mode::Spectral).map(|band| self.spectral.live(band));
+        // After the 24 bands, the first Spectral band's live cut (`SPECTRAL_READOUTS`), read once
+        // for both.
+        let first = self.bands.iter().position(|b| b.active && b.mode == Mode::Spectral);
+        let live = first.map(|band| (band, self.spectral.live(band)));
+        let changes = self.gain_changes(live.as_ref().map(|(band, points)| (*band, points)));
         Some(std::array::from_fn(|i| match i.checked_sub(BANDS) {
             None => changes.get(i).copied().unwrap_or(0.0),
-            Some(point) => live.and_then(|l| l.get(point).copied()).unwrap_or(0.0),
+            Some(point) => live.as_ref().and_then(|(_, l)| l.get(point).copied()).unwrap_or(0.0),
         }))
     }
 
-    /// The transform's delay while a band in use is Spectral; none otherwise.
+    /// Keeps what a lane of a band's In Use, Type or Mode reaches, for [`Eq::may_be_spectral`].
+    fn reachable(&mut self, index: usize, values: &[f64]) {
+        let field = index % param::PER_BAND;
+        if index < param::OUTPUT && [param::IN_USE, param::TYPE, param::MODE].contains(&field) {
+            self.reached.retain(|(i, _)| *i != index);
+            self.reached.push((index, values.to_vec()));
+        }
+    }
+
+    /// The transform's delay while a band in use is Spectral, or a lane can make one Spectral;
+    /// none otherwise.
     fn latency(&self) -> u32 {
         if self.spectral_on { SpectralDynamics::latency() as u32 } else { 0 }
     }
@@ -1101,7 +1155,10 @@ impl Eq {
             }
             let level = f64::from(self.output.next_value());
             let mix = f64::from(self.audition_mix.next_value());
+            // While the transform runs the output is its delay late: the band heard alone comes
+            // from the input as late, so it stays in time with the rest of the mix.
             let input = frame.map(f64::from);
+            let input = if self.spectral_on { self.delayed(input) } else { input };
 
             // Audio: the bands on left and right first, then, only while a mid or side band
             // runs, the mid/side encoding with its bands, decoded again.

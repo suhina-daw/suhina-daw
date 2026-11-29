@@ -413,6 +413,14 @@ device-canvas[kind="window"] { background-color: var(--window-background); }
 device-canvas[kind="active"] { background-color: var(--control-activeBackground); }
 /* The dots of an EQ's selected bands. */
 eq-band[selected] { accent-color: var(--selection); }
+/* An EQ's bands take hues turned from eq-band's color, slot by slot, at its saturation and
+   brightness; a band placed Left, Right, Mid or Side is marked in its placement's color (Stereo in
+   the accent). */
+eq-band { color: #5FAFFA; }
+eq-band[place="left"] { color: #6FA8FF; }
+eq-band[place="right"] { color: #FF7A9A; }
+eq-band[place="mid"] { color: #F2C94C; }
+eq-band[place="side"] { color: #B58CFF; }
 
 /* The piano roll: its grid's lines and rows, its notes' inks, its ruler and loop bar, its keys and
    the strip naming them, what a drag marks and its toolbar's tools and menus. */
