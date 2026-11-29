@@ -3897,6 +3897,10 @@ impl App {
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
+            // The EQs an EQ's analyser can draw as its external spectrum, the active project's,
+            // built again when it changed (docs/spec/eq.md › The analyser › Settings).
+            let externals_key = (self.revision, self.projects.active().map(|project| project.0));
+            crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
             // The audio editor's reset dialog holds the actions only while it is drawn; the
             // detail area says so again as it draws it.

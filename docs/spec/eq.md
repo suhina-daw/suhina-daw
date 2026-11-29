@@ -501,13 +501,14 @@ Measurements in canvas px, `[x, y, w, h]`:
   piano keys (the frequency axis drawn as a keyboard along the display's bottom; while it shows, a
   dragged dot lands on the nearest note, the other selected bands keeping their distance from it,
   and the key under the pointer is lit in the accent with its name over it), the analyser (on
-  at first; a right click opens its settings), draw mode, listen (while it is on, grabbing a band —
+  at first; a right click opens its settings, a popup over the display in the compact panel and a
+  column at the display's right in the strip), draw mode, listen (while it is on, grabbing a band —
   its dot or one of its dials — plays that band alone until it is let go; the column's and the
   floating panel's listen buttons switch the same mode), then the settings (a gear). While a band is heard alone, the range it works on is shaded in its
   placement's colour.
 - **The settings page.** The gear covers the display with a page of settings, panel state like the
-  switches: the strip's floating panel Centered (the default) or Follows band, and the analyser's
-  range, fall, tilt and freeze (the same as its right-click menu). Done goes back.
+  switches: the strip's floating panel Centered (the default) or Follows band. The analyser's
+  settings are its own (a right click on its switch). Done goes back.
 - **The placement menu** lists Stereo, Left, Right, Mid and Side in their colours, then Split into
   L/R and Split into M/S: the band takes Left (or Mid) and a copy of it in the first free slot
   takes Right (or Side), one undo step. With every slot in use the splits are dimmed.
@@ -551,8 +552,7 @@ Measurements in canvas px, `[x, y, w, h]`:
   Bass Room, Mid-Side Widening, Gentle Master Tilt and Telephone. Each names every parameter, the
   bands it does not use out of use, and each has a golden render (`preset-<name>.f32` in
   `devices/eq/tests/golden`).
-- **Not yet** (#1745, #1746): the analyser's input (pre) spectrum and an external one, and the
-  Dynamic and Spectral bands' remaining settings listed above.
+- **Not yet** (#1746): the Dynamic and Spectral bands' remaining settings listed above.
 
 ### Mouse and keys
 
@@ -595,7 +595,10 @@ While sound plays through the device, the display also draws the spectrum of wha
 **output** is at that moment — the sound as the EQ shaped it — as a filled grey area behind the
 response curve, on the same frequency axis and across the display's height, so the area and the
 curve tell one story: where the curve pulls the sound down, the area follows. With nothing
-playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no area.
+playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no area. Its settings
+add the device's **input** (what went in, a lighter shade behind the output's, so a cut shows as
+the input standing over the output) and another EQ's output as an **external** outline, with the
+bands where both outputs are strong marked.
 
 - **The tap.** The chain pass on the audio thread mixes a watched device's output block to mono
   (left and right halved) and appends it to a ring of 8192 samples in the meter monitor
@@ -611,12 +614,23 @@ playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no 
   previous owner's, whose panel-claims and in-flight blocks cannot publish under the new
   owner's name (each block publishes under the watch generation its snapshot took, and a
   generation that is no longer current resets the count). When two chains of the same track
-  play at once (clips in more than one column), whichever wrote last shows. A device inside a
+  play at once (clips in more than one column), whichever wrote last shows.
+- **The input and the external tap.** While the input spectrum shows, the panel asks for the
+  device's input too (`Spectrum::hear_input`), and the chain pass appends the device's input block
+  to the row's input ring before the device runs, the same mixdown into a second table of atomics;
+  a row's new owner starts without it, so only a panel that shows the input costs the second
+  mixdown. The external spectrum has a row of its own past the panels' sixteen
+  (`spectrum::EXTERNAL_ROW`), which watches the external EQ by its track and index as a panel's row
+  does; the chain pass appends a device's output to its own row and to the external row when that
+  watches it. The row watches one device at a time, so one panel shows its external spectrum: the
+  one whose settings chose an EQ last, or, once that panel is not drawn or lets its EQ go, the
+  next that has one (the others dim the EQ's name in their settings). A device inside a
   device group's branches is not tapped yet, and its panel claims no watch — its branch-local
   index would name a top-level device's row — so it draws only the response curve (issue #1050
   keys watches by the device's path, which lifts this).
-- **The bands.** The UI reads the ring, applies a Hann window and an 8192-point FFT (rustfft,
-  already in the tree), and folds the spectrum into 256 bands spaced logarithmically over
+- **The bands.** The UI reads the ring's newest samples, as many as the resolution (8192 at
+  first), applies a Hann window of that length and an FFT (rustfft, already in the tree; a plan
+  and a window kept for each length), and folds the spectrum into 256 bands spaced logarithmically over
   10 Hz – 22 kHz, taking each band's loudest bin; a band narrower than a bin (the low end) takes
   the level between the two bins around its center, so the low end glides instead of repeating one
   bin as steps. The level is the sine's amplitude against full scale in dB. The
@@ -634,12 +648,31 @@ playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no 
   engine stops, the area holds the last shown levels. The monitor a panel reads is its own
   session's: the frame carries the active session's meter monitor, and none while that session
   has no player, so a panel never reads the previous session's engine as its own.
-- **Settings.** A right click on the analyser switch opens its settings, panel state like the
-  rest: the range at the display's bottom (60, 90 or 120 dB below full scale; 60 at first), the
-  fall (Fast 0.3 s, Medium 1.2 s, Slow 3 s), a tilt of 0, 3 or 4.5 dB per octave around 1 kHz (0 at
-  first; a mix's falling top then reads flatter), and Freeze, which holds each band's highest
-  reading until it is switched off. The input (pre) spectrum and another device's spectrum need a
-  second tap in the engine and are not there yet.
+- **Settings.** A right click on the analyser switch opens its settings: in the compact panel a
+  popup over the display (260 wide; a click outside closes it), in the strip a column 260 px wide
+  at the display's right, 6 px in from it and under the range button (another right click closes
+  it). Panel state like the rest, rows of buttons with the chosen one lit:
+  - **Spectrum:** Output (on at first) and Input, each a switch; both off draws no area.
+  - **Range:** the level at the display's bottom, 60, 90 or 120 dB below full scale (60 at first).
+  - **Resolution:** the transform's length, 1024, 2048, 4096 or 8192 points (8192 at first). A
+    shorter one follows faster and resolves less: at 1024 points a bin is about 47 Hz at 48 kHz,
+    wider than a band from about 1.5 kHz down, and a tone there reads up to about 2 dB low (the
+    window's scalloping between two bins).
+  - **Fall:** Fast 0.3 s, Medium 1.2 s, Slow 3 s.
+  - **Tilt:** 0, 3 or 4.5 dB per octave around 1 kHz (0 at first; a mix's falling top then reads
+    flatter).
+  - **Freeze:** On holds each band's highest reading until it is switched off; held down, On
+    holds the analyser for as long as it is, and a press longer than a click leaves the setting.
+  - **External:** None (at first) or another EQ on a chain's top level, named "Track · Device",
+    stepped with the arrows or a click on the name; an EQ inside a group is not tapped and not
+    offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
+    EQ's output are strong — each band within 18 dB of its own spectrum's loudest band and above
+    the display's bottom — the area under the lower of the two is marked in the theme's warning
+    ink. An EQ that leaves the project is let go. The app lists the EQs once for each change to
+    the project (`publish_externals`).
+
+  The hover readout (the frequency, with its note while the piano keys show) is the display's
+  own. Dragging the spectrum's peaks to make bands is not there yet.
 
 ## Decisions
 
@@ -669,10 +702,10 @@ Each entry: what was chosen, what it costs, why.
    renders and there is no second response implementation to drift from. Cost: about 6 000
    magnitude evaluations per curve per frame, on the UI thread, at the display's 256 points.
    The drawn bend near Nyquist is 48 kHz's wherever the project runs; only a corner above
-   20 kHz could differ at another rate. The analyser taps the device's output, not its input:
-   the line then shows what the EQ made of the sound, the same story the curve tells, and a
-   boost or cut shows on the line the moment the dot moves. The other candidate — the input,
-   what is being equalised — shows the problem rather than the effect. The tap is the meters'
+   20 kHz could differ at another rate. The analyser draws the device's output at first, not its
+   input: the line then shows what the EQ made of the sound, the same story the curve tells, and a
+   boost or cut shows on the line the moment the dot moves. The input — what is being equalised —
+   shows the problem rather than the effect, so it is a setting, drawn behind the output. The tap is the meters'
    pattern: the mono mixdown and the ring stores are the audio thread's whole cost, only while
    a panel watches, and the FFT runs on the UI thread. Audition is its own section above: it
    works on an EQ with a player, on a track's own chain or inside a device group.
@@ -714,5 +747,9 @@ tests the import, and `crates/model/src/eq_slots.rs` the move of a two-curve EQ 
 `devices/eq/src/panel.rs` tests the layout and the strip; `crates/ui/tests/detail_eq_panel.rs` the
 panel itself: the display, the dots and their drags, the column's switch, the type and placement
 menus, a band made by a double-click and a band deleted, each through the commands it writes.
-`crates/engine/src/spectrum.rs` tests the watch and the ring round trip; the panel's band
-folding in `crates/ui/src/detail/eq_curve.rs` tests a tone against its band.
+`crates/engine/src/spectrum.rs` tests the watch and the ring round trip, the input ring and the
+external row; `crates/engine/src/chain_tests.rs` the input tap ahead of the device. The panel's
+band folding in `crates/ui/src/detail/eq_curve.rs` tests a tone against its band at every
+resolution, the overlap, which panel shows its external spectrum and the EQs offered;
+`crates/ui/tests/detail_eq_panel.rs` the popup's Input reaching the engine, the external row
+watching another track's EQ, and the strip's column.

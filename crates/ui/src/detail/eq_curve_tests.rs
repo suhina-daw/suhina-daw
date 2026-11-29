@@ -129,7 +129,7 @@ fn the_analyser_folds_a_tone_onto_its_band() {
     for (n, sample) in samples.iter_mut().enumerate() {
         *sample = 0.25 * (2.0 * std::f64::consts::PI * 1000.0 * n as f64 / 48_000.0).sin() as f32;
     }
-    let window = hann();
+    let window = hann(RING);
     let sum = window.iter().sum::<f32>();
     let mut bins: Vec<rustfft::num_complex::Complex<f32>> = samples
         .iter()
@@ -368,7 +368,7 @@ fn the_db_lines_follow_the_range() {
 /// middle, where half of one ended at full weight on the newest sample and spread a tone wide.
 #[test]
 fn the_analyser_window_is_a_whole_hann_window() {
-    let window = hann();
+    let window = hann(RING);
     assert!(window[0].abs() < 1e-6, "{}", window[0]);
     assert!((window[RING / 2] - 1.0).abs() < 1e-6, "{}", window[RING / 2]);
     assert!(window[RING - 1] < 1e-3, "the newest sample is weighed near nothing: {}", window[RING - 1]);
@@ -514,4 +514,109 @@ fn a_cuts_slope_is_named_and_typed_in_db_per_octave() {
     assert_eq!(parse_field(SLOPE_FIELD, "40"), Some(5.0), "40 lands on the nearer of 36 and 48: 36");
     assert_eq!(nearest_slope(45.0), 6, "45 on 48");
     assert_eq!(nearest_slope(200.0), 8, "past the steepest, the steepest");
+}
+
+/// Every resolution the analyser offers folds a tone onto its band at its level: a shorter
+/// transform reads the newest samples alone and spreads the tone a little wider (#1745).
+#[test]
+fn every_resolution_folds_a_tone_onto_its_band() {
+    let band_of_1k =
+        ((1000.0f64 / FREQUENCY.0).ln() / (FREQUENCY.1 / FREQUENCY.0).ln() * ANALYSER_BANDS as f64).floor() as usize;
+    for points in SPECTRUM_RESOLUTIONS {
+        let window = hann(points);
+        let sum = window.iter().sum::<f32>();
+        let mut bins: Vec<rustfft::num_complex::Complex<f32>> = (0..points)
+            .zip(window.iter())
+            .map(|(n, &weight)| {
+                let sample = 0.25 * (std::f64::consts::TAU * 1000.0 * n as f64 / 48_000.0).sin() as f32;
+                rustfft::num_complex::Complex::new(sample * weight, 0.0)
+            })
+            .collect();
+        rustfft::FftPlanner::<f32>::new().plan_fft_forward(points).process(&mut bins);
+        let bands = fold(&bins, sum, 48_000.0);
+        // At 1024 and 2048 points a bin is wider than a band at 1 kHz: the band reads between the
+        // two bins around it, the window's scalloping (up to 1.4 dB) a little low.
+        let within = if points < 4096 { 2.0 } else { 1.0 };
+        assert!(
+            (bands[band_of_1k] + 12.0).abs() < within,
+            "{points} points: the 1 kHz band reads {}",
+            bands[band_of_1k]
+        );
+        for (band, level) in bands.iter().enumerate() {
+            if band.abs_diff(band_of_1k) > 6 {
+                assert!(*level < -30.0, "{points} points: band {band} is {level} dB, far from a tone at 1 kHz");
+            }
+        }
+    }
+}
+
+/// The overlap of the output and the external spectrum is marked where both are strong: within
+/// 18 dB of their own loudest band and above the display's floor (#1745).
+#[test]
+fn the_overlap_is_where_both_spectra_are_strong() {
+    let mut own = [-90.0; ANALYSER_BANDS];
+    let mut external = [-90.0; ANALYSER_BANDS];
+    own[10..30].fill(-20.0);
+    own[20] = -10.0;
+    own[26] = -40.0;
+    external[25..40].fill(-15.0);
+    external[35] = -12.0;
+    let marked = overlap(&own, &external, -60.0);
+    let at: Vec<usize> = (0..ANALYSER_BANDS).filter(|&band| marked[band]).collect();
+    assert_eq!(at, [25, 27, 28, 29], "both strong; band 26 is 30 dB under the output's loudest");
+    assert!(overlap(&[-70.0; ANALYSER_BANDS], &[-70.0; ANALYSER_BANDS], -60.0).iter().all(|m| !m), "below the floor");
+}
+
+/// One panel at a time shows its external spectrum: the external row watches one device. The
+/// panel that chose an EQ last has it; once it is no longer drawn (a frame missed) or no longer
+/// wants one, the next panel that wants one takes it (#1745).
+#[test]
+fn one_panel_at_a_time_shows_its_external_spectrum() {
+    let ctx = egui::Context::default();
+    let (a, b) = (egui::Id::unique("panel a"), egui::Id::unique("panel b"));
+    let frame = |run: &mut dyn FnMut(&egui::Context)| {
+        ctx.run_ui(egui::RawInput::default(), |ui| run(ui.ctx())).textures_delta.clear();
+    };
+    frame(&mut |ctx| {
+        assert!(external_owner(ctx, a, true), "the first that wants one");
+        assert!(!external_owner(ctx, b, true), "the second waits");
+    });
+    // Panel a is not drawn: it keeps the row for a frame, then b takes it.
+    frame(&mut |ctx| assert!(!external_owner(ctx, b, true)));
+    frame(&mut |ctx| assert!(external_owner(ctx, b, true), "a was not drawn"));
+    // Panel a chooses an EQ again: it takes the row at once.
+    frame(&mut |ctx| {
+        take_external(ctx, a);
+        assert!(shows_external(ctx, a));
+        assert!(!external_owner(ctx, b, true));
+        assert!(external_owner(ctx, a, true));
+    });
+    // Panel a lets its external EQ go: b takes the row in the same frame.
+    frame(&mut |ctx| {
+        assert!(!external_owner(ctx, a, false));
+        assert!(external_owner(ctx, b, true));
+    });
+}
+
+/// Every EQ on a chain's top level is offered as an external spectrum, named by its track and
+/// itself; a device that is no EQ is not, and the list is built again only when its key moves
+/// (#1745).
+#[test]
+fn every_top_level_eq_is_offered_as_an_external_spectrum() {
+    use suhina_engine::model::{Device, DeviceKind};
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.channels[0].devices.push(Device::new("Tone", DeviceKind::Builtin("eq".into())));
+    let track = project.tracks.iter().find(|t| t.channel == Some(project.channels[0].id)).cloned().unwrap();
+    let list = externals(&project);
+    assert_eq!(list, [External { track: track.id.0, device: 1, name: format!("{} · Tone", track.name) }]);
+    let ctx = egui::Context::default();
+    publish_externals(&ctx, Some(&project), (1, Some(0)));
+    project.channels[0].devices.clear();
+    publish_externals(&ctx, Some(&project), (1, Some(0)));
+    let kept = ctx.data(|d| d.get_temp::<ExternalList>(egui::Id::unique(EXTERNALS))).map(|(_, l)| l.len());
+    assert_eq!(kept, Some(1), "the same key keeps the list");
+    publish_externals(&ctx, Some(&project), (2, Some(0)));
+    let kept = ctx.data(|d| d.get_temp::<ExternalList>(egui::Id::unique(EXTERNALS))).map(|(_, l)| l.len());
+    assert_eq!(kept, Some(0), "a new revision builds it again");
 }

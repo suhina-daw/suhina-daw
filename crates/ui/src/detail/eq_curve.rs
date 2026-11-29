@@ -227,6 +227,11 @@ struct PanelState {
     follow: bool,
     /// Whether the settings page covers the display.
     settings: bool,
+    /// Whether the strip shows the analyser's settings in a column at the display's right.
+    spectrum_column: bool,
+    /// Whether the analyser's Freeze is held down: the analyser holds its highest reading for as
+    /// long as it is.
+    freeze_held: bool,
     /// Whether Delete took the last selected band and nothing was selected since: Delete holds
     /// back until the EQ is picked again, so a key pressed once too often does not take the EQ.
     emptied: bool,
@@ -250,33 +255,55 @@ impl Default for PanelState {
             dynamics: false,
             follow: false,
             settings: false,
+            spectrum_column: false,
+            freeze_held: false,
             emptied: false,
         }
     }
 }
 
-/// The analyser's settings, panel state like the rest: its range below full scale, how long a
-/// band takes to fall, its tilt around 1 kHz, and whether it holds its highest reading.
+/// The analyser's settings, panel state like the rest: which of the device's spectra it draws,
+/// its range below full scale, the transform's length, how long a band takes to fall, its tilt
+/// around 1 kHz, whether it holds its highest reading, and which other EQ's output it outlines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SpectrumSettings {
+    /// Draws the device's output (post); on at first.
+    output: bool,
+    /// Draws the device's input (pre), a lighter shade behind the output's.
+    input: bool,
     /// The level at the display's bottom edge, in dB below full scale: 60, 90 or 120.
     range: f64,
+    /// The transform's length in points: 1024, 2048, 4096 or 8192 (8192 at first).
+    resolution: usize,
     /// The fall, in seconds.
     release: f64,
     /// dB per octave added around 1 kHz, so a mix's falling top reads flatter.
     tilt: f64,
     /// Holds each band's highest reading until it is switched off.
     freeze: bool,
+    /// Another EQ whose output is drawn as an outline (the external spectrum): its track and its
+    /// index on that track's chain.
+    external: Option<(u32, usize)>,
 }
 
 impl Default for SpectrumSettings {
     fn default() -> Self {
-        Self { range: -ANALYSER_DB.1, release: ANALYSER_RELEASE, tilt: 0.0, freeze: false }
+        Self {
+            output: true,
+            input: false,
+            range: -ANALYSER_DB.1,
+            resolution: RING,
+            release: ANALYSER_RELEASE,
+            tilt: 0.0,
+            freeze: false,
+            external: None,
+        }
     }
 }
 
-/// The analyser's ranges, falls and tilts its menu offers.
+/// The analyser's ranges, resolutions, falls and tilts its settings offer.
 const SPECTRUM_RANGES: [f64; 3] = [60.0, 90.0, 120.0];
+const SPECTRUM_RESOLUTIONS: [usize; 4] = [1024, 2048, 4096, RING];
 const SPECTRUM_RELEASES: [(&str, f64); 3] = [("Fast", 0.3), ("Medium", ANALYSER_RELEASE), ("Slow", 3.0)];
 const SPECTRUM_TILTS: [f64; 3] = [0.0, 3.0, 4.5];
 
@@ -557,10 +584,13 @@ pub(crate) fn show(
     // panel of a device whose strip is open lists its bands instead of a second display.
     let strip = ui.layer_id().order == egui::Order::Foreground;
     let strip_open = !strip && super::detail_view::expanded(ui.ctx()).is_some_and(|(t, a)| t == track && a == *at);
-    let analyser = if panel.state.analyser || !strip {
-        watch_key(at).and_then(|device| analyser_bands(ui, track, device, panel.state.spectrum, panel.state.analyser))
+    // Freeze held down holds the analyser for as long as it is: its settings set it again in
+    // every frame they see it held.
+    let freeze_held = std::mem::take(&mut panel.state.freeze_held);
+    let spectra = if panel.state.analyser || !strip {
+        analyser_spectra(ui, track, at, panel.state, freeze_held, state_id)
     } else {
-        None
+        Spectra::default()
     };
     // The compact panel's parts run down to its bottom: a taller panel (the area dragged taller)
     // gives a taller column, display, list and meter.
@@ -574,18 +604,21 @@ pub(crate) fn show(
             Rect::from_min_max(Pos2::new(bounds.right() - 12.0, bounds.top() + 4.0), bounds.max - Vec2::new(4.0, 4.0));
         let floating = bounds.height() >= STRIP_PANEL_MIN_HEIGHT;
         let lane = if floating { FLOATING_LANE } else { 0.0 };
-        draw_display(ui, &mut panel, display, lane, true, analyser.as_ref().map(|a| &a.0));
+        draw_display(ui, &mut panel, display, lane, true, &spectra);
         if floating {
             draw_floating_panel(ui, &mut panel, display);
         }
-        draw_meter(ui, meter, analyser.as_ref().map(|a| a.1));
+        if panel.state.spectrum_column {
+            draw_spectrum_column(ui, &mut panel, display);
+        }
+        draw_meter(ui, meter, spectra.peak);
     } else if strip_open {
         draw_band_list(ui, &mut panel, rect(LIST));
-        draw_meter(ui, rect(METER), analyser.as_ref().map(|a| a.1));
+        draw_meter(ui, rect(METER), spectra.peak);
     } else {
         draw_column(ui, &mut panel, rect(COLUMN));
-        draw_display(ui, &mut panel, rect(DISPLAY), 0.0, false, analyser.as_ref().map(|a| &a.0));
-        draw_meter(ui, rect(METER), analyser.as_ref().map(|a| a.1));
+        draw_display(ui, &mut panel, rect(DISPLAY), 0.0, false, &spectra);
+        draw_meter(ui, rect(METER), spectra.peak);
     }
     // Delete removes the selected bands when the window asks: the EQ is the picked device and
     // Delete reached the window's keys ([`ask_to_delete_band`]). One route decides, the window's,
@@ -1005,79 +1038,314 @@ fn parse_number(typed: &str) -> Option<f64> {
     typed.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// The analyser's bands of this panel's device and the peak level of its output in dB, or `None`
-/// while no meter monitor is in the frame's data or nothing has played through the device yet.
-/// The panel claims its watch row here, so the engine starts appending as soon as the panel
-/// shows, and asks for the next frame while the ring's appended count moves. The bands it
-/// returns are the shown levels, gliding towards each frame's fresh reading with attack/release
-/// ballistics, so the area flows with the music instead of flickering.
-fn analyser_bands(
+/// Which of a device's signals the analyser reads: its output, its input, or another EQ's output
+/// (the external spectrum).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tap {
+    Output,
+    Input,
+    External,
+}
+
+/// What the analyser draws in a frame: the bands of the device's output, of its input and of the
+/// external EQ's output (each `None` while it is not shown or nothing has played through it yet),
+/// and the peak of the device's output in dB for the meter.
+#[derive(Clone, Default)]
+struct Spectra {
+    output: Option<[f32; ANALYSER_BANDS]>,
+    input: Option<[f32; ANALYSER_BANDS]>,
+    external: Option<[f32; ANALYSER_BANDS]>,
+    peak: Option<f32>,
+}
+
+/// The frame's spectra for the panel of the device at `at` on `track`, as `state` asks for them,
+/// none while no meter monitor is in the frame's data. The panel claims its watch row here (a
+/// device inside a group claims none, [`watch_key`]), so the engine starts appending as soon as
+/// the panel shows; it asks for the device's input while the input spectrum shows, and claims the
+/// external row for the external EQ while it is the panel that shows one ([`external_owner`]).
+/// `owner` is the panel's state key.
+fn analyser_spectra(
     ui: &mut egui::Ui,
     track: TrackId,
-    device: usize,
-    settings: SpectrumSettings,
-    spectrum_shown: bool,
-) -> Option<([f32; ANALYSER_BANDS], f32)> {
-    let monitor = ui.ctx().data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))?;
+    at: &DeviceAt,
+    state: PanelState,
+    freeze_held: bool,
+    owner: egui::Id,
+) -> Spectra {
+    let shown = state.analyser;
+    let mut settings = state.spectrum;
+    settings.freeze |= freeze_held;
+    let wants_external = settings.external.filter(|_| shown);
+    let showing_external = external_owner(ui.ctx(), owner, wants_external.is_some());
+    let Some(monitor) = ui.ctx().data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum"))) else {
+        return Spectra::default();
+    };
     let spectrum = monitor.spectrum();
-    // The watch's generation so the held levels know when the row's owner changed: a graph
-    // swap resets the watch (and the ring with it).
-    let watch_generation = spectrum.watch(device % spectrum::ROWS, track, device);
+    let mut spectra = Spectra::default();
+    if let Some(device) = watch_key(at) {
+        let row = device % spectrum::ROWS;
+        // The watch's generation, so the held levels know when the row's owner changed: a graph
+        // swap resets the watch (and the ring with it).
+        let generation = spectrum.watch(row, track, device);
+        let input = shown && settings.input;
+        spectrum.hear_input(row, input);
+        let output_shown = shown && settings.output;
+        let output = tap_bands(ui, &monitor, Tap::Output, (track, device, generation), settings, output_shown);
+        spectra.peak = output.map(|(_, peak)| peak);
+        spectra.output = output.filter(|_| output_shown).map(|(bands, _)| bands);
+        if input {
+            spectra.input = tap_bands(ui, &monitor, Tap::Input, (track, device, generation), settings, true)
+                .map(|(bands, _)| bands);
+        }
+    }
+    if let Some((external_track, external_device)) = wants_external.filter(|_| showing_external) {
+        let external_track = TrackId(external_track);
+        let generation = spectrum.watch(spectrum::EXTERNAL_ROW, external_track, external_device);
+        let watched = (external_track, external_device, generation);
+        spectra.external = tap_bands(ui, &monitor, Tap::External, watched, settings, true).map(|(bands, _)| bands);
+    }
+    spectra
+}
+
+/// A frame-data key of one tap of `(track, device)`; the output's are the keys the panel always
+/// used.
+fn tap_id(tap: Tap, what: &'static str, track: TrackId, device: usize) -> egui::Id {
+    match tap {
+        Tap::Output => egui::Id::unique((what, track.0, device)),
+        tap => egui::Id::unique((what, tap, track.0, device)),
+    }
+}
+
+/// One tap's bands and its peak in dB, or `None` while nothing has played through it yet. The
+/// ring's reading is folded once for each new append, not once a frame per panel, and while the
+/// ring's appended count moves the panel asks for the next frame. The bands it returns are the
+/// shown levels, gliding towards each fresh reading with attack/release ballistics, so the area
+/// flows with the music instead of flickering. With `shown` false only the peak is read (the
+/// meter), with no transform. `watched` is the tap's track, device and watch generation.
+fn tap_bands(
+    ui: &mut egui::Ui,
+    monitor: &Arc<MeterMonitor>,
+    tap: Tap,
+    watched: (TrackId, usize, u32),
+    settings: SpectrumSettings,
+    shown: bool,
+) -> Option<([f32; ANALYSER_BANDS], f32)> {
+    let (track, device, watch_generation) = watched;
+    let spectrum = monitor.spectrum();
+    // The input ring is appended with the output's, block by block: the output's count tells when
+    // either moved.
     let cursor = spectrum.appended(track, device).unwrap_or_default();
-    let cursor_id = egui::Id::unique(("eq-spectrum-cursor", track.0, device));
+    let cursor_id = tap_id(tap, "eq-spectrum-cursor", track, device);
     if cursor != ui.ctx().data(|d| d.get_temp::<usize>(cursor_id)).unwrap_or(0) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
     }
     ui.ctx().data_mut(|d| d.insert_temp(cursor_id, cursor));
-    // The ring's reading is folded once for each new append, not once a frame per panel: while
-    // nothing new came in (or the compact panel and the strip both ask), the last fold is reused.
-    let folded_id = egui::Id::unique(("eq-spectrum-folded", track.0, device));
-    let folded = ui.ctx().data(|d| d.get_temp::<(usize, u32, bool, Arc<[f32; ANALYSER_BANDS]>, f32)>(folded_id));
+    // While nothing new came in (or the compact panel and the strip both ask), the last fold is
+    // reused.
+    let folded_id = tap_id(tap, "eq-spectrum-folded", track, device);
+    let points = settings.resolution;
+    let folded = ui.ctx().data(|d| d.get_temp::<Folded>(folded_id));
     let (bands, peak_db) = match folded {
-        Some((at, generation, shown, bands, peak))
-            if at == cursor && generation == watch_generation && shown == spectrum_shown =>
+        Some((at, generation, was_shown, read, bands, peak))
+            if at == cursor && generation == watch_generation && was_shown == shown && read == points =>
         {
             (*bands, peak)
         }
         _ => {
-            let (bands, peak) = read_spectrum(ui, spectrum, track, device, spectrum_shown)?;
+            let (bands, peak) = read_spectrum(ui, spectrum, tap, (track, device), shown.then_some(points))?;
             ui.ctx().data_mut(|d| {
-                d.insert_temp(folded_id, (cursor, watch_generation, spectrum_shown, Arc::new(bands), peak))
+                d.insert_temp(folded_id, (cursor, watch_generation, shown, points, Arc::new(bands), peak));
             });
             (bands, peak)
         }
     };
-    if !spectrum_shown {
+    if !shown {
         return Some((bands, peak_db));
     }
-    let shown_id = egui::Id::unique(("eq-spectrum-shown", track.0, device));
+    let shown_id = tap_id(tap, "eq-spectrum-shown", track, device);
     let now = ui.input(|i| i.time);
     // The held levels belong to one monitor at one watch generation: a session switch reuses
     // the same keys, and a graph swap gives them a new owner and a reset ring.
-    let owner: std::sync::Weak<suhina_engine::MeterMonitor> = Arc::downgrade(&monitor);
+    let owner: std::sync::Weak<suhina_engine::MeterMonitor> = Arc::downgrade(monitor);
     let stored = ui.ctx().data(|d| {
         d.get_temp::<(std::sync::Weak<suhina_engine::MeterMonitor>, u32, [f32; ANALYSER_BANDS], f64)>(shown_id)
     });
     let fresh = stored.is_none();
-    let (mut shown, last) = match stored {
-        Some((kept, generation, shown, last)) if kept.ptr_eq(&owner) && generation == watch_generation => (shown, last),
+    let (mut levels, last) = match stored {
+        Some((kept, generation, levels, last)) if kept.ptr_eq(&owner) && generation == watch_generation => {
+            (levels, last)
+        }
         _ => (bands, now),
     };
     // The compact panel and the strip may both ask in one frame: the glide steps once.
     if now > last || fresh {
         let frame = 1.0 / (now - last).clamp(1.0e-3, 1.0);
         let follower = AttackRelease::new(ANALYSER_ATTACK, settings.release, frame);
-        for (shown, target) in shown.iter_mut().zip(bands.iter()) {
+        for (level, target) in levels.iter_mut().zip(bands.iter()) {
             // Frozen, a band only rises: it holds its highest reading.
-            *shown = if settings.freeze {
-                shown.max(*target)
+            *level = if settings.freeze {
+                level.max(*target)
             } else {
-                follower.rise(f64::from(*shown), f64::from(*target)).clamp(-130.0, 30.0) as f32
+                follower.rise(f64::from(*level), f64::from(*target)).clamp(-130.0, 30.0) as f32
             };
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(shown_id, (owner, watch_generation, shown, now)));
-    Some((shown, peak_db))
+    ui.ctx().data_mut(|d| d.insert_temp(shown_id, (owner, watch_generation, levels, now)));
+    Some((levels, peak_db))
+}
+
+/// A tap's last fold, kept in the frame's data: the ring's appended count it read, the watch's
+/// generation, whether the bands were read, the transform's length, the bands and the peak.
+type Folded = (usize, u32, bool, usize, Arc<[f32; ANALYSER_BANDS]>, f32);
+
+/// The frame's key for which panel shows its external spectrum, and the frame it last did.
+const EXTERNAL_OWNER: &str = "eq-external-owner";
+
+/// Whether the panel keyed `owner` shows its external spectrum, `wants` saying whether it has
+/// one to show. The external row watches one device at a time, so one panel shows its external
+/// spectrum: the one whose settings chose an EQ last ([`take_external`]) or, once that panel is
+/// no longer drawn or no longer wants it, the next that wants one.
+fn external_owner(ctx: &egui::Context, owner: egui::Id, wants: bool) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    let key = egui::Id::unique(EXTERNAL_OWNER);
+    ctx.data_mut(|d| match d.get_temp::<(egui::Id, u64)>(key) {
+        Some((held, _)) if held == owner => {
+            if wants {
+                d.insert_temp(key, (owner, frame));
+            } else {
+                d.remove::<(egui::Id, u64)>(key);
+            }
+            wants
+        }
+        Some((_, seen)) if seen + 1 >= frame => false,
+        _ if wants => {
+            d.insert_temp(key, (owner, frame));
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Whether the panel keyed `owner` is the one that shows its external spectrum.
+fn shows_external(ctx: &egui::Context, owner: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<(egui::Id, u64)>(egui::Id::unique(EXTERNAL_OWNER))).is_some_and(|(held, _)| held == owner)
+}
+
+/// Makes the panel keyed `owner` the one that shows its external spectrum: its settings chose an
+/// EQ just now.
+fn take_external(ctx: &egui::Context, owner: egui::Id) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(EXTERNAL_OWNER), (owner, frame)));
+}
+
+/// The frame's key for the EQs an analyser can show as its external spectrum
+/// ([`publish_externals`]).
+const EXTERNALS: &str = "eq-externals";
+
+/// An EQ an analyser can draw as its external spectrum: its track, its index on that track's
+/// chain, and the name its settings show ("Track · Device").
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct External {
+    pub(crate) track: u32,
+    pub(crate) device: usize,
+    pub(crate) name: String,
+}
+
+/// The published EQs, with the key they were built for.
+type ExternalList = ((u64, Option<u32>), Arc<Vec<External>>);
+
+/// Puts every EQ on a chain's top level of `project` in the frame's data, for the analysers'
+/// External setting: built again only when `key` (the project's revision, and which project)
+/// moved. A grouped EQ is not tapped ([`watch_key`]), so it is not offered.
+pub(crate) fn publish_externals(
+    ctx: &egui::Context,
+    project: Option<&suhina_engine::model::Project>,
+    key: (u64, Option<u32>),
+) {
+    let id = egui::Id::unique(EXTERNALS);
+    if ctx.data(|d| d.get_temp::<ExternalList>(id)).is_some_and(|(kept, _)| kept == key) {
+        return;
+    }
+    let list = project.map(externals).unwrap_or_default();
+    ctx.data_mut(|d| d.insert_temp(id, (key, Arc::new(list))));
+}
+
+/// Every EQ on a chain's top level of `project`, track by track.
+fn externals(project: &suhina_engine::model::Project) -> Vec<External> {
+    let mut list = Vec::new();
+    for track in &project.tracks {
+        let Some(channel) = project.channels.iter().find(|channel| Some(channel.id) == track.channel) else {
+            continue;
+        };
+        for (index, device) in channel.devices.iter().enumerate() {
+            if matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "eq") {
+                list.push(External {
+                    track: track.id.0,
+                    device: index,
+                    name: format!("{} · {}", track.name, device.name),
+                });
+            }
+        }
+    }
+    list
+}
+
+/// The pieces between two bands' centers in the analyser's smooth line.
+const ANALYSER_STEPS: usize = 4;
+/// The input spectrum's shade: the output's gray at this strength, so the two read apart where
+/// both are drawn.
+const ANALYSER_INPUT: f32 = 0.5;
+/// The strength of the overlap's mark, of the theme's warning ink.
+const ANALYSER_OVERLAP: f32 = 0.55;
+/// How far below its own loudest band a spectrum's band still counts as strong, in dB: where the
+/// output and the external spectrum are both strong, the overlap is marked.
+const OVERLAP_DB: f64 = 18.0;
+
+/// The center frequency of an analyser band.
+fn band_center(band: usize) -> f64 {
+    FREQUENCY.0 * (FREQUENCY.1 / FREQUENCY.0).powf((band as f64 + 0.5) / ANALYSER_BANDS as f64)
+}
+
+/// The analyser's bands as the display shows them: in dB at their centers, the tilt added.
+fn shown_levels(bands: &[f32; ANALYSER_BANDS], tilt: f64) -> [f64; ANALYSER_BANDS] {
+    std::array::from_fn(|band| tilted(f64::from(bands[band]), band_center(band), tilt))
+}
+
+/// The analyser's bands as points on the display: each band's center across, its shown level on
+/// the analyser's own scale.
+fn analyser_points(bands: &[f32; ANALYSER_BANDS], display: Rect, settings: SpectrumSettings) -> Vec<Pos2> {
+    shown_levels(bands, settings.tilt)
+        .iter()
+        .enumerate()
+        .map(|(band, &db)| {
+            Pos2::new(frequency_x(band_center(band), display), analyser_y_in(db, display, settings.range))
+        })
+        .collect()
+}
+
+/// Fills the area under `line` down to `bottom`, the column under each point in `color(point)`.
+fn fill_under(painter: &egui::Painter, line: &[Pos2], bottom: f32, color: impl Fn(usize) -> Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (index, point) in line.iter().enumerate() {
+        let shade = color(index);
+        mesh.colored_vertex(*point, shade);
+        mesh.colored_vertex(Pos2::new(point.x, bottom), shade);
+    }
+    for index in 1..line.len() as u32 {
+        let top = index * 2;
+        mesh.add_triangle(top - 2, top - 1, top);
+        mesh.add_triangle(top - 1, top, top + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The bands where both spectra, as shown, are strong: within [`OVERLAP_DB`] of their own loudest
+/// band, and above `floor` (the display's bottom, in dB).
+fn overlap(own: &[f64; ANALYSER_BANDS], external: &[f64; ANALYSER_BANDS], floor: f64) -> [bool; ANALYSER_BANDS] {
+    let loudest = |levels: &[f64; ANALYSER_BANDS]| levels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (own_top, external_top) = (loudest(own), loudest(external));
+    let strong = |level: f64, top: f64| level > floor && level >= top - OVERLAP_DB;
+    std::array::from_fn(|band| strong(own[band], own_top) && strong(external[band], external_top))
 }
 
 /// A Catmull-Rom curve through `points`, `steps` pieces between each two: the analyser's line
@@ -1109,33 +1377,42 @@ fn smooth(points: &[Pos2], steps: usize) -> Vec<Pos2> {
     out
 }
 
-/// The ring's newest reading: the analyser's bands (none while it is off) and the meter's peak
-/// in dB. The transform's window and plan are made once and kept.
+/// The tap's newest reading: the analyser's bands over its last `points` samples (none while
+/// `points` is `None`, the analyser off) and the peak in dB of the ring's newest tenth. The
+/// transform's window and plan are made once for each length and kept. `watched` is the tap's
+/// track and device.
 fn read_spectrum(
     ui: &egui::Ui,
     spectrum: &suhina_engine::spectrum::Spectrum,
-    track: TrackId,
-    device: usize,
-    spectrum_shown: bool,
+    tap: Tap,
+    watched: (TrackId, usize),
+    points: Option<usize>,
 ) -> Option<([f32; ANALYSER_BANDS], f32)> {
-    let (samples, _) = spectrum.samples(track, device)?;
+    let (track, device) = watched;
+    let (samples, _) = match tap {
+        Tap::Input => spectrum.input_samples(track, device)?,
+        Tap::Output | Tap::External => spectrum.samples(track, device)?,
+    };
     // The meter reads the newest tenth of the ring: its peak, in dB.
     let recent = samples.len().saturating_sub(RING / 10);
     let peak = samples.get(recent..).unwrap_or_default().iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let peak_db = (20.0 * f64::from(peak).max(1e-6).log10()) as f32;
     // With the analyser off only the meter is drawn: no transform, no fold.
-    if !spectrum_shown {
+    let Some(points) = points else {
         return Some(([ANALYSER_DB.1 as f32 * 2.0; ANALYSER_BANDS], peak_db));
-    }
-    let cache = egui::Id::unique("eq-spectrum-analyser");
+    };
+    // The newest `points` samples: a shorter transform follows faster and resolves less.
+    let points = SPECTRUM_RESOLUTIONS.iter().copied().find(|&n| n >= points).unwrap_or(RING).min(RING);
+    let newest = samples.get(RING.saturating_sub(points)..).unwrap_or(&samples);
+    let cache = egui::Id::unique(("eq-spectrum-analyser", points));
     let (window, plan) = ui.ctx().data_mut(|d| {
-        if d.get_temp::<(Arc<[f32; RING]>, Arc<dyn rustfft::Fft<f32>>)>(cache).is_none() {
-            let plan: Arc<dyn rustfft::Fft<f32>> = rustfft::FftPlanner::<f32>::new().plan_fft_forward(RING);
-            d.insert_temp(cache, (Arc::new(hann()), plan));
+        if d.get_temp::<(Arc<[f32]>, Arc<dyn rustfft::Fft<f32>>)>(cache).is_none() {
+            let plan: Arc<dyn rustfft::Fft<f32>> = rustfft::FftPlanner::<f32>::new().plan_fft_forward(points);
+            d.insert_temp(cache, (Arc::<[f32]>::from(hann(points)), plan));
         }
-        d.get_temp::<(Arc<[f32; RING]>, Arc<dyn rustfft::Fft<f32>>)>(cache)
+        d.get_temp::<(Arc<[f32]>, Arc<dyn rustfft::Fft<f32>>)>(cache)
     })?;
-    let mut bins: Vec<rustfft::num_complex::Complex<f32>> = samples
+    let mut bins: Vec<rustfft::num_complex::Complex<f32>> = newest
         .iter()
         .zip(window.iter())
         .map(|(&sample, &weight)| rustfft::num_complex::Complex::new(sample * weight, 0.0))
@@ -1146,26 +1423,23 @@ fn read_spectrum(
     Some((bands, peak_db))
 }
 
-/// The analyser's Hann window over the ring's length, `0.5 − 0.5·cos(2πn/N)`: nothing at either
-/// end and full weight in the middle, so a steady tone keeps to a few bins.
-fn hann() -> [f32; RING] {
-    let mut window = [0.0f32; RING];
-    for (n, weight) in window.iter_mut().enumerate() {
-        *weight = (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / RING as f64).cos()) as f32;
-    }
-    window
+/// The analyser's Hann window over `points` samples, `0.5 − 0.5·cos(2πn/N)`: nothing at either end
+/// and full weight in the middle, so a steady tone keeps to a few bins.
+fn hann(points: usize) -> Vec<f32> {
+    (0..points).map(|n| (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / points as f64).cos()) as f32).collect()
 }
 
 /// The transform's bins folded into the analyser's bands: each band the loudest bin in it, as
-/// a sine's amplitude against full scale in dB. `window_sum` is the Hann window's sum, `rate`
-/// the rate the ring was filled at.
+/// a sine's amplitude against full scale in dB. The transform's length is the bins' count;
+/// `window_sum` is the Hann window's sum, `rate` the rate the ring was filled at.
 fn fold(bins: &[rustfft::num_complex::Complex<f32>], window_sum: f32, rate: f64) -> [f32; ANALYSER_BANDS] {
+    let points = bins.len().max(4);
     let mut bands = [0.0; ANALYSER_BANDS];
     for (band, bands_out) in bands.iter_mut().enumerate() {
         let lo = FREQUENCY.0 * (FREQUENCY.1 / FREQUENCY.0).powf(band as f64 / ANALYSER_BANDS as f64);
         let hi = FREQUENCY.0 * (FREQUENCY.1 / FREQUENCY.0).powf((band + 1) as f64 / ANALYSER_BANDS as f64);
-        let first = (lo * RING as f64 / rate).ceil().clamp(1.0, (RING / 2 - 1) as f64) as usize;
-        let last = (hi * RING as f64 / rate).floor().clamp(0.0, (RING / 2) as f64) as usize;
+        let first = (lo * points as f64 / rate).ceil().clamp(1.0, (points / 2 - 1) as f64) as usize;
+        let last = (hi * points as f64 / rate).floor().clamp(0.0, (points / 2) as f64) as usize;
         let mut peak = 0.0f32;
         if last >= first {
             // A band holding bins: the loudest of them.
@@ -1177,7 +1451,7 @@ fn fold(bins: &[rustfft::num_complex::Complex<f32>], window_sum: f32, rate: f64)
         } else {
             // A band narrower than a bin (the low end): the level between the two bins around its
             // center, so neighboring bands glide instead of repeating one bin as a step.
-            let center = ((lo * hi).sqrt() * RING as f64 / rate).clamp(1.0, (RING / 2 - 1) as f64);
+            let center = ((lo * hi).sqrt() * points as f64 / rate).clamp(1.0, (points / 2 - 1) as f64);
             let below = center.floor() as usize;
             let t = (center - below as f64) as f32;
             let at = |i: usize| bins.get(i).map_or(0.0, |c| c.norm());
@@ -2342,14 +2616,7 @@ fn draw_piano(painter: &egui::Painter, display: Rect, height: f32, pointer: Opti
 
 /// The display: its grids, the analyser's spectrum, the curves, the dots and the switches on it.
 /// `lane` is the room under the curve left for the strip's floating panel; `big` is the strip.
-fn draw_display(
-    ui: &mut egui::Ui,
-    panel: &mut Panel<'_>,
-    display: Rect,
-    lane: f32,
-    big: bool,
-    spectrum: Option<&[f32; ANALYSER_BANDS]>,
-) {
+fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f32, big: bool, spectra: &Spectra) {
     let colors = super::device_canvas::colors();
     let painter = ui.painter_at(display);
     let range = panel.state.db_range;
@@ -2404,33 +2671,45 @@ fn draw_display(
             colors.panel_background.gamma_multiply(0.28),
         );
     }
-    // The analyser's filled gray area behind the response curves, on its own vertical scale.
-    if let Some(bands) = spectrum.filter(|_| panel.state.analyser) {
-        let boundary: Vec<Pos2> = bands
-            .iter()
-            .enumerate()
-            .map(|(band, &db)| {
-                let center =
-                    FREQUENCY.0 * (FREQUENCY.1 / FREQUENCY.0).powf((band as f64 + 0.5) / ANALYSER_BANDS as f64);
-                let db = tilted(f64::from(db), center, panel.state.spectrum.tilt);
-                Pos2::new(frequency_x(center, display), analyser_y_in(db, display, panel.state.spectrum.range))
-            })
-            .collect();
+    // The analyser behind the response curves, on its own vertical scale: the input's area a
+    // lighter shade behind the output's filled gray, then where the output and the external
+    // spectrum are both strong, then the external spectrum's outline.
+    if panel.state.analyser {
+        let settings = panel.state.spectrum;
         // A smooth line through the bands' centers, not straight pieces between them.
-        let boundary = smooth(&boundary, 4);
+        let line = |bands: &[f32; ANALYSER_BANDS]| smooth(&analyser_points(bands, display, settings), ANALYSER_STEPS);
         let gray = analyser_gray(&colors);
-        let mut mesh = egui::Mesh::default();
-        for point in boundary.iter() {
-            mesh.colored_vertex(*point, gray);
-            mesh.colored_vertex(Pos2::new(point.x, display.bottom()), gray);
+        if let Some(input) = &spectra.input {
+            let boundary = line(input);
+            fill_under(&painter, &boundary, display.bottom(), |_| gray.gamma_multiply(ANALYSER_INPUT));
+            painter.add(egui::Shape::line(boundary, Stroke::new(1.0, gray.gamma_multiply(0.8))));
         }
-        for index in 1..boundary.len() as u32 {
-            let top = index * 2;
-            mesh.add_triangle(top - 2, top - 1, top);
-            mesh.add_triangle(top - 1, top, top + 1);
+        let output = spectra.output.as_ref().map(line);
+        if let Some(boundary) = &output {
+            fill_under(&painter, boundary, display.bottom(), |_| gray);
+            painter.add(egui::Shape::line(boundary.clone(), Stroke::new(1.0, gray)));
         }
-        painter.add(egui::Shape::mesh(mesh));
-        painter.add(egui::Shape::line(boundary, Stroke::new(1.0, gray)));
+        if let Some(external) = &spectra.external {
+            let outline = line(external);
+            if let (Some(own), Some(output_bands)) = (&output, &spectra.output) {
+                let strong = overlap(
+                    &shown_levels(output_bands, settings.tilt),
+                    &shown_levels(external, settings.tilt),
+                    -settings.range,
+                );
+                let mark = crate::kit::element::warning_ink().gamma_multiply(ANALYSER_OVERLAP);
+                // Under the lower of the two lines, where both are strong.
+                let lower: Vec<Pos2> = own.iter().zip(&outline).map(|(a, b)| Pos2::new(a.x, a.y.max(b.y))).collect();
+                fill_under(&painter, &lower, display.bottom(), |point| {
+                    if strong.get(point / ANALYSER_STEPS).copied().unwrap_or(false) {
+                        mark
+                    } else {
+                        Color32::TRANSPARENT
+                    }
+                });
+            }
+            painter.add(egui::Shape::line(outline, Stroke::new(1.25, colors.text_primary)));
+        }
     }
     // The labels, over the analyser so they stay readable.
     for &db in db_lines {
@@ -2744,16 +3023,26 @@ fn draw_display(
         ui,
         Rect::from_min_size(Pos2::new(x + 20.0, y), Vec2::new(18.0, 16.0)),
         ids.with("eq-analyser"),
-        "Show the output's spectrum; right-click for its settings",
+        "Show the spectrum; right-click for its settings",
         analyser_on.then_some(colors.accent),
         |p, r, c| icon(p, r, Icon::Analyser, c),
     );
     if analyser.clicked() && once(ui, panel.address.ids.with("once-analyser")) {
         panel.state.analyser = !analyser_on;
     }
-    let mut settings = panel.state.spectrum;
-    analyser.context_menu(|ui| spectrum_menu(ui, &mut settings));
-    panel.state.spectrum = settings;
+    // A right click opens the analyser's settings: in the strip a column at the display's right,
+    // in the compact panel a popup over the display.
+    if big {
+        if analyser.secondary_clicked() && once(ui, panel.address.ids.with("once-spectrum-column")) {
+            panel.state.spectrum_column = !panel.state.spectrum_column;
+        }
+    } else {
+        egui::Popup::context_menu(&analyser).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
+            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+            draw_spectrum_settings(ui, panel, area);
+        });
+    }
     let draw_on = panel.state.draw;
     if small_button(
         ui,
@@ -3080,27 +3369,259 @@ fn draw_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) {
         panel.state.follow = i == 1;
     }
     y += 24.0;
-    let spectrum = panel.state.spectrum;
-    let range_at = SPECTRUM_RANGES.iter().position(|r| *r == spectrum.range).unwrap_or(0);
-    if let Some(i) = row(ui, y, "Analyser range", &["60 dB", "90 dB", "120 dB"], range_at) {
-        panel.state.spectrum.range = SPECTRUM_RANGES[i];
-    }
-    y += 24.0;
-    let fall_at = SPECTRUM_RELEASES.iter().position(|r| r.1 == spectrum.release).unwrap_or(1);
-    if let Some(i) = row(ui, y, "Analyser fall", &["Fast", "Medium", "Slow"], fall_at) {
-        panel.state.spectrum.release = SPECTRUM_RELEASES[i].1;
-    }
-    y += 24.0;
-    let tilt_at = SPECTRUM_TILTS.iter().position(|t| *t == spectrum.tilt).unwrap_or(0);
-    if let Some(i) = row(ui, y, "Analyser tilt", &["0 dB/oct", "3 dB/oct", "4.5 dB/oct"], tilt_at) {
-        panel.state.spectrum.tilt = SPECTRUM_TILTS[i];
-    }
-    y += 24.0;
-    if y + 18.0 < page.bottom()
-        && let Some(i) = row(ui, y, "Analyser freeze", &["Off", "On"], usize::from(spectrum.freeze))
+    painter.text(
+        Pos2::new(left, y + 9.0),
+        Align2::LEFT_CENTER,
+        "The analyser's settings: right-click its switch",
+        theme::ui_font(10.0),
+        colors.text_secondary,
+    );
+}
+
+/// The analyser's settings' width: the compact panel's popup and the strip's column.
+const SPECTRUM_SETTINGS_WIDTH: f32 = 260.0;
+/// The step from one row of the analyser's settings to the next; a row's buttons are 18 tall.
+const SPECTRUM_ROW: f32 = 22.0;
+/// How many rows the analyser's settings have.
+const SPECTRUM_ROWS: usize = 7;
+/// The width of a row's caption, before its choices.
+const SPECTRUM_CAPTION: f32 = 72.0;
+
+/// The analyser's settings' height: the title and the rows.
+fn spectrum_settings_height() -> f32 {
+    24.0 + SPECTRUM_ROWS as f32 * SPECTRUM_ROW
+}
+
+/// The strip's column of the analyser's settings, at the display's right 6 px in from it and
+/// under the range button, while a right click on the analyser's switch has it open.
+fn draw_spectrum_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) {
+    let colors = super::device_canvas::colors();
+    let top = display.top() + 26.0;
+    let height = (spectrum_settings_height() + 6.0).min(display.bottom() - 6.0 - top).max(0.0);
+    let column = Rect::from_min_size(
+        Pos2::new(display.right() - 6.0 - SPECTRUM_SETTINGS_WIDTH, top),
+        Vec2::new(SPECTRUM_SETTINGS_WIDTH, height),
+    );
+    let painter = ui.painter_at(display);
+    painter.rect_filled(column, 6.0, colors.panel_background);
+    painter.rect_stroke(column, 6.0, Stroke::new(1.0, colors.border), egui::StrokeKind::Inside);
+    // The column takes the pointer: nothing under it is clicked or dragged through it.
+    ui.interact(column, panel.address.ids.with("eq-spectrum-column"), Sense::click_and_drag());
+    draw_spectrum_settings(ui, panel, column.shrink2(Vec2::new(0.0, 3.0)));
+}
+
+/// The analyser's settings as rows of choices in `area`, under its title: which spectra show
+/// (both off hides the analyser's area), the range, the resolution, the fall, the tilt, Freeze
+/// (held down, it holds the analyser for as long as it is) and the external EQ. The compact
+/// panel's popup and the strip's column draw them; panel state, like the switches.
+fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect) {
+    let colors = super::device_canvas::colors();
+    let ids = panel.address.ids.with("eq-spectrum-settings");
+    ui.painter_at(area).text(
+        Pos2::new(area.left() + 8.0, area.top() + 10.0),
+        Align2::LEFT_CENTER,
+        "Analyser",
+        theme::ui_font(11.0),
+        colors.text_primary,
+    );
+    let row = |i: usize| {
+        Rect::from_min_size(
+            Pos2::new(area.left() + 8.0, area.top() + 24.0 + i as f32 * SPECTRUM_ROW),
+            Vec2::new(area.width() - 16.0, 18.0),
+        )
+    };
+    let named = |caption: &str, names: &[String]| -> Vec<String> {
+        names.iter().map(|name| format!("Analyser {caption}: {name}")).collect()
+    };
+    let words = |faces: &[&str], unit: &str| -> Vec<String> {
+        faces.iter().map(|face| if unit.is_empty() { (*face).to_owned() } else { format!("{face} {unit}") }).collect()
+    };
+    let settings = panel.state.spectrum;
+    // Which spectra show: each a switch of its own.
+    let faces = ["Output", "Input"];
+    let (clicked, _) =
+        choice_row(ui, row(0), ids.with("spectra"), "Spectrum", &faces, &named("spectrum", &words(&faces, "")), |i| {
+            if i == 0 { settings.output } else { settings.input }
+        });
+    if let Some(i) = clicked
+        && once(ui, ids.with(("once-spectra", i)))
     {
+        if i == 0 {
+            panel.state.spectrum.output = !settings.output;
+        } else {
+            panel.state.spectrum.input = !settings.input;
+        }
+    }
+    let faces = ["60", "90", "120"];
+    let (clicked, _) =
+        choice_row(ui, row(1), ids.with("range"), "Range dB", &faces, &named("range", &words(&faces, "dB")), |i| {
+            SPECTRUM_RANGES.get(i) == Some(&settings.range)
+        });
+    if let Some(&range) = clicked.and_then(|i| SPECTRUM_RANGES.get(i)) {
+        panel.state.spectrum.range = range;
+    }
+    let faces = ["1024", "2048", "4096", "8192"];
+    let (clicked, _) = choice_row(
+        ui,
+        row(2),
+        ids.with("resolution"),
+        "Resolution",
+        &faces,
+        &named("resolution", &words(&faces, "points")),
+        |i| SPECTRUM_RESOLUTIONS.get(i) == Some(&settings.resolution),
+    );
+    if let Some(&points) = clicked.and_then(|i| SPECTRUM_RESOLUTIONS.get(i)) {
+        panel.state.spectrum.resolution = points;
+    }
+    let faces = SPECTRUM_RELEASES.map(|(name, _)| name);
+    let (clicked, _) =
+        choice_row(ui, row(3), ids.with("fall"), "Fall", &faces, &named("fall", &words(&faces, "")), |i| {
+            SPECTRUM_RELEASES.get(i).is_some_and(|r| r.1 == settings.release)
+        });
+    if let Some(&(_, release)) = clicked.and_then(|i| SPECTRUM_RELEASES.get(i)) {
+        panel.state.spectrum.release = release;
+    }
+    let faces = ["0", "3", "4.5"];
+    let (clicked, _) = choice_row(
+        ui,
+        row(4),
+        ids.with("tilt"),
+        "Tilt dB/oct",
+        &faces,
+        &named("tilt", &words(&faces, "dB/oct")),
+        |i| SPECTRUM_TILTS.get(i) == Some(&settings.tilt),
+    );
+    if let Some(&tilt) = clicked.and_then(|i| SPECTRUM_TILTS.get(i)) {
+        panel.state.spectrum.tilt = tilt;
+    }
+    // Freeze: On holds each band's highest reading; held down, it holds the analyser for as long
+    // as it is, and a press longer than a click leaves the setting as it was.
+    let faces = ["Off", "On"];
+    let names = [String::from("Analyser freeze: Off"), String::from("Analyser freeze: On; hold to freeze while held")];
+    let (clicked, held) =
+        choice_row(ui, row(5), ids.with("freeze"), "Freeze", &faces, &names, |i| (i == 1) == settings.freeze);
+    if let Some(i) = clicked {
         panel.state.spectrum.freeze = i == 1;
     }
+    if held.is_some() {
+        panel.state.freeze_held = true;
+    }
+    draw_external_row(ui, panel, row(6), ids.with("external"));
+}
+
+/// The analyser's External row: the EQ whose output is drawn as an outline, stepped through None
+/// and every other EQ on a chain's top level with the arrows or a click on its name. Its name is
+/// dimmed while another EQ's panel shows its own external spectrum: the external row watches one
+/// device at a time ([`external_owner`]).
+fn draw_external_row(ui: &mut egui::Ui, panel: &mut Panel<'_>, row: Rect, id: egui::Id) {
+    let colors = super::device_canvas::colors();
+    ui.painter_at(row).text(
+        Pos2::new(row.left(), row.center().y),
+        Align2::LEFT_CENTER,
+        "External",
+        theme::ui_font(10.0),
+        colors.text_secondary,
+    );
+    let published = ui.ctx().data(|d| d.get_temp::<ExternalList>(egui::Id::unique(EXTERNALS)));
+    let own = watch_key(&panel.address.at).map(|device| (panel.address.track.0, device));
+    let choices: Vec<External> = published
+        .as_ref()
+        .map(|(_, list)| list.iter().filter(|e| Some((e.track, e.device)) != own).cloned().collect())
+        .unwrap_or_default();
+    let chosen = panel.state.spectrum.external;
+    let at = chosen.and_then(|chosen| choices.iter().position(|e| (e.track, e.device) == chosen));
+    // An EQ that left the project (deleted, or no longer on a chain's top level) is let go.
+    if chosen.is_some() && at.is_none() && published.is_some() {
+        panel.state.spectrum.external = None;
+    }
+    let owner = panel.address.ids.with("state");
+    let shown = chosen.is_none() || shows_external(ui.ctx(), owner);
+    let name = at.and_then(|i| choices.get(i)).map_or("None", |e| e.name.as_str()).to_owned();
+    let left = row.left() + SPECTRUM_CAPTION;
+    let previous = Rect::from_min_size(Pos2::new(left, row.top()), Vec2::new(18.0, row.height()));
+    let next = Rect::from_min_size(Pos2::new(row.right() - 18.0, row.top()), Vec2::new(18.0, row.height()));
+    let middle =
+        Rect::from_min_max(Pos2::new(previous.right() + 4.0, row.top()), Pos2::new(next.left() - 4.0, row.bottom()));
+    let mut step = 0i64;
+    if small_button(ui, previous, id.with("previous"), "Analyser external: previous", None, |p, r, c| {
+        icon(p, r, Icon::Previous, c);
+    })
+    .clicked()
+    {
+        step = -1;
+    }
+    let label = if shown {
+        format!("Analyser external: {name}")
+    } else {
+        format!("Analyser external: {name}; another EQ's panel shows its external spectrum")
+    };
+    if small_button(ui, middle, id.with("name"), &label, None, |p, r, c| {
+        let ink = if shown { c } else { c.gamma_multiply(0.5) };
+        p.with_clip_rect(r.shrink(2.0)).text(r.center(), Align2::CENTER_CENTER, &name, theme::ui_font(9.5), ink);
+    })
+    .clicked()
+    {
+        step = 1;
+    }
+    if small_button(ui, next, id.with("next"), "Analyser external: next", None, |p, r, c| {
+        icon(p, r, Icon::Next, c);
+    })
+    .clicked()
+    {
+        step = 1;
+    }
+    if step != 0 && once(ui, id.with("once")) {
+        // None, then the EQs in the project's order, around.
+        let count = choices.len() as i64 + 1;
+        let now = at.map_or(0, |i| i as i64 + 1);
+        let then = (now + step).rem_euclid(count);
+        let picked = usize::try_from(then - 1).ok().and_then(|i| choices.get(i)).map(|e| (e.track, e.device));
+        panel.state.spectrum.external = picked;
+        if picked.is_some() {
+            take_external(ui.ctx(), owner);
+        }
+    }
+}
+
+/// One row of choices: `caption` at `row`'s left, then a button for each of `faces` filling the
+/// rest, each named `names[i]` and lit where `lit` says. The choice clicked, and the one held down.
+fn choice_row(
+    ui: &mut egui::Ui,
+    row: Rect,
+    id: egui::Id,
+    caption: &str,
+    faces: &[&str],
+    names: &[String],
+    lit: impl Fn(usize) -> bool,
+) -> (Option<usize>, Option<usize>) {
+    let colors = super::device_canvas::colors();
+    ui.painter_at(row).text(
+        Pos2::new(row.left(), row.center().y),
+        Align2::LEFT_CENTER,
+        caption,
+        theme::ui_font(10.0),
+        colors.text_secondary,
+    );
+    let left = row.left() + SPECTRUM_CAPTION;
+    let gap = 4.0;
+    let count = faces.len().max(1) as f32;
+    let width = ((row.right() - left - gap * (count - 1.0)) / count).max(12.0);
+    let (mut clicked, mut held) = (None, None);
+    for (i, face) in faces.iter().enumerate() {
+        let rect =
+            Rect::from_min_size(Pos2::new(left + i as f32 * (width + gap), row.top()), Vec2::new(width, row.height()));
+        let name = names.get(i).map_or(*face, String::as_str);
+        let response = small_button(ui, rect, id.with(i), name, lit(i).then_some(colors.accent), |p, r, c| {
+            p.text(r.center(), Align2::CENTER_CENTER, *face, theme::ui_font(9.5), c);
+        });
+        if response.clicked() {
+            clicked = Some(i);
+        }
+        if response.is_pointer_button_down_on() {
+            held = Some(i);
+        }
+    }
+    (clicked, held)
 }
 
 /// The columns a drawn curve is kept in across the display: each holds the gain the stroke last
@@ -3490,35 +4011,6 @@ fn dot_position(band: &Band, scale: f64, display: Rect, plot: Rect, range: f64) 
         frequency_x(band.frequency, display).clamp(display.left() + 9.0, display.right() - 9.0),
         db_y(gain, plot, range).clamp(plot.top(), plot.bottom()),
     )
-}
-
-/// The analyser's settings menu: range, fall, tilt and freeze.
-fn spectrum_menu(ui: &mut egui::Ui, settings: &mut SpectrumSettings) {
-    ui.set_min_width(140.0);
-    crate::kit::menu::heading(ui, "Range");
-    for range in SPECTRUM_RANGES {
-        if crate::kit::menu::item(ui, &format!("{range} dB"), settings.range == range).clicked() {
-            settings.range = range;
-        }
-    }
-    crate::kit::menu::separator(ui);
-    crate::kit::menu::heading(ui, "Fall");
-    for (name, release) in SPECTRUM_RELEASES {
-        if crate::kit::menu::item(ui, name, settings.release == release).clicked() {
-            settings.release = release;
-        }
-    }
-    crate::kit::menu::separator(ui);
-    crate::kit::menu::heading(ui, "Tilt");
-    for tilt in SPECTRUM_TILTS {
-        if crate::kit::menu::item(ui, &format!("{tilt} dB/oct"), settings.tilt == tilt).clicked() {
-            settings.tilt = tilt;
-        }
-    }
-    crate::kit::menu::separator(ui);
-    if crate::kit::menu::toggle(ui, "Freeze", settings.freeze).clicked() {
-        settings.freeze = !settings.freeze;
-    }
 }
 
 /// A new band at the pointer, in the first free slot: at the far left a low cut, at the far right

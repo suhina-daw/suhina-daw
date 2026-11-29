@@ -845,6 +845,10 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    // The input spectrum, where a panel asks for it, before the device runs.
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, *stage, buffer, run, pending, device_lanes, context, key);
                     // The analyser hears the device's output, so its line shows what the
                     // device made of the sound (docs/spec/eq.md › The panel › The analyser).
@@ -1354,6 +1358,9 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, index, buffer, run, pending, device_lanes, context, key);
                     // The watch is keyed by the device's position in the project: `build`
                     // omits a disabled device, and a slot index would shift the row. `get`,
@@ -1735,7 +1742,7 @@ pub(crate) const ANSWER_SLICE: Duration = Duration::from_micros(50);
 /// overflow's flush and `complete`'s rest, whose devices run through [`Chain::run`] — so a
 /// watched device's every span is appended once, on a bus or a return too.
 struct Capture<'a> {
-    watched: [Option<spectrum::Watched>; spectrum::ROWS],
+    watched: [Option<spectrum::Watched>; spectrum::ALL_ROWS],
     spectrum: &'a spectrum::Spectrum,
     /// The transport's state for the block. While it is stopped, the chain buffer was
     /// cleared this block: no input but a live monitor's reaches it, so appends of nothing
@@ -1749,17 +1756,37 @@ impl Capture<'_> {
     /// Appends the device at top-level `position`'s output span `from..to` of `buffer` to its
     /// row's ring, after `run_device` ran it. Never allocates.
     fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
-        let row = position % spectrum::ROWS;
-        let Some(watch) =
-            self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
-        else {
-            return;
-        };
-        let output = buffer.get(from * 2..to * 2).unwrap_or(&[]);
-        if !self.running && output.iter().all(|sample| sample.abs() <= 1.0e-6) {
+        self.append_rows(position, buffer, from, to, false);
+    }
+
+    /// Appends the device at top-level `position`'s input span `from..to` of `buffer` to its rows'
+    /// input rings, before `run_device` runs it, where a panel asks for the input. Never
+    /// allocates.
+    fn append_input(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+        self.append_rows(position, buffer, from, to, true);
+    }
+
+    /// The span to every row that watches the device at `position`: its own row and the external
+    /// one; `input`, to their input rings where they ask for it.
+    fn append_rows(&self, position: usize, buffer: &[f32], from: usize, to: usize, input: bool) {
+        let span = buffer.get(from * 2..to * 2).unwrap_or(&[]);
+        if !self.running && span.iter().all(|sample| sample.abs() <= 1.0e-6) {
             return;
         }
-        self.spectrum.append(row, watch.generation, output, to - from);
+        for row in [position % spectrum::ROWS, spectrum::EXTERNAL_ROW] {
+            let Some(watch) =
+                self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
+            else {
+                continue;
+            };
+            if input {
+                if watch.input {
+                    self.spectrum.append_input(row, watch.generation, span, to - from);
+                }
+            } else {
+                self.spectrum.append(row, watch.generation, span, to - from);
+            }
+        }
     }
 }
 

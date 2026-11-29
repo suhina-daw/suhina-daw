@@ -769,14 +769,15 @@ fn a_cuts_slope_follows_the_wheel_and_alt_shift_click() {
 /// The window with a player, the EQ's clip opened and its devices showing, so listening reaches
 /// an engine; and the engine's renderer, kept while the test runs.
 fn window_with_a_player() -> (Harness<'static, App>, suhina_engine::Renderer) {
-    let mut renderer = suhina_engine::Renderer::stopped(
-        &eq_project(),
-        &suhina_engine::AudioPool::new(),
-        48_000,
-        suhina_session::devices(),
-    )
-    .expect("a renderer");
-    let mut session = Session::new(eq_project());
+    window_with_a_player_for(eq_project())
+}
+
+/// [`window_with_a_player`] for `project`, whose first channel's first device is an EQ.
+fn window_with_a_player_for(project: Project) -> (Harness<'static, App>, suhina_engine::Renderer) {
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&project, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
+            .expect("a renderer");
+    let mut session = Session::new(project);
     session.attach_player(suhina_session::Player::new(renderer.controller(), None));
     let mut app = App::new();
     app.set_browser_open(false);
@@ -1230,4 +1231,101 @@ fn the_dynamics_button_makes_a_band_dynamic_and_shows_its_dials() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(parameter(&harness, "a3Mode"), 1.0, "undo takes the mode back");
+}
+
+/// The frame's meter monitor, as the EQ panels read it.
+fn monitor(harness: &Harness<'static, App>) -> std::sync::Arc<suhina_engine::MeterMonitor> {
+    harness
+        .ctx
+        .data(|d| d.get_temp::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum")))
+        .expect("the frame carries the player's meter monitor")
+}
+
+const ANALYSER: &str = "Show the spectrum; right-click for its settings";
+
+/// A right click on the analyser's switch opens its settings in a popup over the display, which
+/// stays open while its choices are clicked; its Input switch has the engine append the EQ's
+/// input to the input ring while the transport plays (#1745).
+#[test]
+fn the_analysers_popup_switches_the_input_spectrum_on() {
+    let (mut harness, mut renderer) = window_with_a_player();
+    assert!(harness.query_by_label("Analyser spectrum: Input").is_none(), "no settings before the right click");
+    harness.get_by_label(ANALYSER).click_secondary();
+    harness.run();
+    harness.get_by_label("Analyser spectrum: Input").click();
+    harness.run();
+    harness.get_by_label("Analyser resolution: 2048 points").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_some(), "the popup stays open");
+    assert!(monitor(&harness).spectrum().input_samples(TrackId(1), 0).is_none(), "nothing played yet");
+    harness.get_by_label("Play").click();
+    harness.run_steps(2);
+    let mut block = [0.0f32; 2 * 256];
+    for _ in 0..8 {
+        renderer.process(&mut block);
+    }
+    harness.run_steps(2);
+    let (_, valid) = monitor(&harness).spectrum().input_samples(TrackId(1), 0).expect("the EQ's input ring");
+    assert!(valid >= 8 * 256, "the engine appended the input of every block: {valid}");
+}
+
+/// Drums' EQ first, and a second EQ on another track: the external spectrum's choice; the second
+/// EQ's track, its index and its name in the settings.
+fn two_eqs() -> (Project, TrackId, usize, String) {
+    let mut project = eq_project();
+    let first = project.channels[0].id;
+    let other = project
+        .tracks
+        .iter()
+        .find(|t| t.channel.is_some_and(|c| c != first) && !t.folder)
+        .cloned()
+        .expect("another track with a channel");
+    let channel = project.channels.iter_mut().find(|c| Some(c.id) == other.channel).expect("its channel");
+    let mut eq = eq_device();
+    eq.name = "EQ Two".into();
+    channel.devices.push(eq);
+    let index = channel.devices.len() - 1;
+    (project, other.id, index, format!("{} · EQ Two", other.name))
+}
+
+/// The External row steps to another track's EQ: the external row of the spectrum rings watches
+/// it, so its output is drawn as an outline over the panel's own (#1745).
+#[test]
+fn the_analysers_external_spectrum_watches_another_eq() {
+    let (project, other, device, name) = two_eqs();
+    let (mut harness, _renderer) = window_with_a_player_for(project);
+    harness.get_by_label(ANALYSER).click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Analyser external: None").is_some());
+    assert!(monitor(&harness).spectrum().appended(other, device).is_none(), "nothing watches it yet");
+    harness.get_by_label("Analyser external: next").click();
+    harness.run();
+    assert!(harness.query_by_label(&format!("Analyser external: {name}")).is_some(), "the other EQ is chosen");
+    assert!(monitor(&harness).spectrum().appended(other, device).is_some(), "the external row watches it");
+    harness.get_by_label("Analyser external: next").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser external: None").is_some(), "around to None");
+}
+
+/// In the strip, a right click on the analyser's switch opens its settings as a column at the
+/// display's right, and another closes it (#1745).
+#[test]
+fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    harness.get_by_label(ANALYSER).click_secondary();
+    harness.run();
+    let display = harness.get_by_label("EQ response display").rect();
+    let range = harness.get_by_label("Analyser range: 120 dB").rect();
+    assert!(
+        range.right() <= display.right() - 6.0 && range.right() > display.right() - 30.0,
+        "{range:?} in {display:?}"
+    );
+    harness.get_by_label("Analyser range: 120 dB").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 120 dB").is_some(), "the column stays open");
+    harness.get_by_label(ANALYSER).click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 120 dB").is_none(), "a second right click closes it");
 }

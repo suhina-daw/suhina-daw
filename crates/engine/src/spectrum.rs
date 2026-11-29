@@ -8,12 +8,17 @@
 //! so the audio thread's whole cost is the mixdown and the stores, and only while a panel
 //! watches. Nothing here allocates, locks or waits.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use suhina_model::TrackId;
 
 /// How many devices can be watched at once: a panel claims the row `device index mod ROWS`.
 pub const ROWS: usize = 16;
+/// The row a panel claims for another device's output it draws beside its own (the EQ's external
+/// spectrum), apart from the rows panels claim for their own devices.
+pub const EXTERNAL_ROW: usize = ROWS;
+/// Every row: the panels' own and the external one.
+pub(crate) const ALL_ROWS: usize = ROWS + 1;
 /// The ring's length in frames, mono: about 170 ms at 48 kHz, so the panel's transform resolves
 /// the low end (a bin is about 5.9 Hz at 48 kHz).
 pub const RING: usize = 8192;
@@ -28,6 +33,9 @@ struct Watch {
     track: AtomicU32,
     device: AtomicU32,
     generation: AtomicU32,
+    /// Whether the device's input is appended too (the EQ's input spectrum), to its row's input
+    /// ring: only while a panel shows it, so the audio thread mixes it down only then.
+    input: AtomicBool,
 }
 
 /// One row's watch, as the audio thread's snapshot for a block: the device index it watches
@@ -36,6 +44,8 @@ struct Watch {
 pub(crate) struct Watched {
     pub device: usize,
     pub generation: u32,
+    /// Whether the device's input is wanted too ([`Spectrum::hear_input`]).
+    pub input: bool,
 }
 
 /// One row's ring: the mono samples of the watched device's output, as `f32` bits, and the
@@ -52,6 +62,8 @@ struct Ring {
 pub struct Spectrum {
     watches: Box<[Watch]>,
     rings: Box<[Ring]>,
+    /// The watched devices' input, row by row, while a panel asks for it.
+    inputs: Box<[Ring]>,
     /// The rate the rings are filled at, as the engine's renderer was built with; 0 before it
     /// is set.
     rate: AtomicU32,
@@ -60,15 +72,20 @@ pub struct Spectrum {
 impl Spectrum {
     /// The rings and watches, empty and unclaimed: one per row.
     pub(crate) fn new() -> Self {
-        let watch =
-            || Watch { track: AtomicU32::new(NO_WATCH), device: AtomicU32::new(0), generation: AtomicU32::new(0) };
+        let watch = || Watch {
+            track: AtomicU32::new(NO_WATCH),
+            device: AtomicU32::new(0),
+            generation: AtomicU32::new(0),
+            input: AtomicBool::new(false),
+        };
         let ring = || Ring {
             written: AtomicUsize::new(0),
             samples: std::iter::repeat_with(|| AtomicU32::new(0.0f32.to_bits())).take(RING).collect(),
         };
         Self {
-            watches: (0..ROWS).map(|_| watch()).collect(),
-            rings: (0..ROWS).map(|_| ring()).collect(),
+            watches: (0..ALL_ROWS).map(|_| watch()).collect(),
+            rings: (0..ALL_ROWS).map(|_| ring()).collect(),
+            inputs: (0..ALL_ROWS).map(|_| ring()).collect(),
             rate: AtomicU32::new(0),
         }
     }
@@ -100,29 +117,43 @@ impl Spectrum {
     /// (the audio thread's append re-checks and puts the count back to zero).
     pub fn watch(&self, row: usize, track: TrackId, device: usize) -> u32 {
         let Ok(device) = u32::try_from(device) else { return 0 };
-        let Some(watch) = self.watches.get(row % ROWS) else { return 0 };
+        let Some(watch) = self.watches.get(row % ALL_ROWS) else { return 0 };
         if watch.track.load(Ordering::Relaxed) == track.0 && watch.device.load(Ordering::Relaxed) == device {
             return watch.generation.load(Ordering::Relaxed);
         }
         watch.track.store(track.0, Ordering::Relaxed);
         watch.device.store(device, Ordering::Relaxed);
+        // A new owner starts without the input: its panel asks for it again if it shows it.
+        watch.input.store(false, Ordering::Relaxed);
         let generation = watch.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if let Some(ring) = self.rings.get(row % ROWS) {
-            ring.written.store(0, Ordering::Release);
+        for rings in [&self.rings, &self.inputs] {
+            if let Some(ring) = rings.get(row % ALL_ROWS) {
+                ring.written.store(0, Ordering::Release);
+            }
         }
         generation
+    }
+
+    /// The UI asks for `row`'s device's input too, or no longer: while it is on, the audio thread
+    /// appends the device's input block to the row's input ring before the device runs.
+    pub fn hear_input(&self, row: usize, on: bool) {
+        if let Some(watch) = self.watches.get(row % ALL_ROWS) {
+            watch.input.store(on, Ordering::Relaxed);
+        }
     }
 
     /// The rows that watch devices of `track`'s chain, as the audio thread's snapshot for one
     /// block: row `i` holds the device it watches and the watch's generation. A row that
     /// watches another track reads as `None`.
-    pub(crate) fn watched(&self, track: TrackId) -> [Option<Watched>; ROWS] {
-        let mut rows = [None; ROWS];
-        for (index, watch) in self.watches.iter().enumerate() {
+    pub(crate) fn watched(&self, track: TrackId) -> [Option<Watched>; ALL_ROWS] {
+        let mut rows = [None; ALL_ROWS];
+        for (row, watch) in rows.iter_mut().zip(self.watches.iter()) {
             if watch.track.load(Ordering::Relaxed) == track.0 {
-                rows[index] = usize::try_from(watch.device.load(Ordering::Relaxed))
-                    .ok()
-                    .map(|device| Watched { device, generation: watch.generation.load(Ordering::Relaxed) });
+                *row = usize::try_from(watch.device.load(Ordering::Relaxed)).ok().map(|device| Watched {
+                    device,
+                    generation: watch.generation.load(Ordering::Relaxed),
+                    input: watch.input.load(Ordering::Relaxed),
+                });
             }
         }
         rows
@@ -137,8 +168,18 @@ impl Spectrum {
     /// its count put back to zero, so the new owner's ring never holds the previous owner's
     /// samples under its own name.
     pub(crate) fn append(&self, row: usize, generation: u32, block: &[f32], frames: usize) {
-        let Some(ring) = self.rings.get(row % ROWS) else { return };
-        let Some(watch) = self.watches.get(row % ROWS) else { return };
+        self.append_to(&self.rings, row, generation, block, frames);
+    }
+
+    /// [`Self::append`] for the device's input, to `row`'s input ring. Never allocates.
+    pub(crate) fn append_input(&self, row: usize, generation: u32, block: &[f32], frames: usize) {
+        self.append_to(&self.inputs, row, generation, block, frames);
+    }
+
+    /// Appends `block`, mixed to mono, to `row`'s ring among `rings`, as [`Self::append`] says.
+    fn append_to(&self, rings: &[Ring], row: usize, generation: u32, block: &[f32], frames: usize) {
+        let Some(ring) = rings.get(row % ALL_ROWS) else { return };
+        let Some(watch) = self.watches.get(row % ALL_ROWS) else { return };
         if watch.generation.load(Ordering::Relaxed) != generation {
             return;
         }
@@ -182,7 +223,17 @@ impl Spectrum {
     /// `None` while nothing watches `(track, device)` or nothing was appended yet.
     pub fn samples(&self, track: TrackId, device: usize) -> Option<([f32; RING], usize)> {
         let device = u32::try_from(device).ok()?;
-        let ring = self.rings.get(self.row_of(track, device)?)?;
+        Self::read(self.rings.get(self.row_of(track, device)?)?)
+    }
+
+    /// [`Self::samples`] of the device's input, while a panel asks for it ([`Self::hear_input`]).
+    pub fn input_samples(&self, track: TrackId, device: usize) -> Option<([f32; RING], usize)> {
+        let device = u32::try_from(device).ok()?;
+        Self::read(self.inputs.get(self.row_of(track, device)?)?)
+    }
+
+    /// A ring's last `RING` samples, oldest first, and how many are real.
+    fn read(ring: &Ring) -> Option<([f32; RING], usize)> {
         let count = ring.written.load(Ordering::Acquire);
         let written = count.min(RING);
         if written == 0 {
@@ -209,17 +260,43 @@ impl Spectrum {
 mod tests {
     use super::*;
 
+    /// The input ring fills only while a panel asks for it, beside the output ring of the same
+    /// row; the external row watches another device apart from the panels' own rows (#1745).
+    #[test]
+    fn the_input_ring_and_the_external_row() {
+        let spectrum = Spectrum::new();
+        let generation = spectrum.watch(2, TrackId(1), 2);
+        spectrum.hear_input(2, true);
+        assert!(spectrum.watched(TrackId(1))[2].is_some_and(|w| w.input), "the snapshot carries the ask");
+        spectrum.append_input(2, generation, &[0.5, 0.5, 0.25, 0.25], 2);
+        spectrum.append(2, generation, &[0.1, 0.1, 0.1, 0.1], 2);
+        let (input, real) = spectrum.input_samples(TrackId(1), 2).unwrap_or(([0.0; RING], 0));
+        assert_eq!(real, 2);
+        assert_eq!(&input[RING - 2..], &[0.5, 0.25]);
+        let (output, _) = spectrum.samples(TrackId(1), 2).unwrap_or(([0.0; RING], 0));
+        assert_eq!(&output[RING - 2..], &[0.1, 0.1], "the output ring is apart");
+        // The external row watches a device of another track, beside the panel's own row.
+        let external = spectrum.watch(EXTERNAL_ROW, TrackId(5), 2);
+        spectrum.append(EXTERNAL_ROW, external, &[0.75, 0.75], 1);
+        assert!(spectrum.samples(TrackId(5), 2).is_some(), "the external device's own ring");
+        assert!(spectrum.watched(TrackId(5))[EXTERNAL_ROW].is_some());
+        assert!(spectrum.samples(TrackId(1), 2).is_some(), "and the panel's row still its own");
+        // A new owner of the row starts without the input: its panel asks for it again.
+        spectrum.watch(2, TrackId(9), 2);
+        assert!(spectrum.watched(TrackId(9))[2].is_some_and(|w| !w.input), "the new owner's snapshot");
+    }
+
     #[test]
     fn a_watch_scopes_the_ring_to_its_track_and_device() {
         let spectrum = Spectrum::new();
         assert!(spectrum.samples(TrackId(7), 2).is_none(), "nothing watched yet");
         spectrum.watch(0, TrackId(7), 2);
         assert_eq!(spectrum.watched(TrackId(7)), {
-            let mut r = [None; ROWS];
-            r[0] = Some(Watched { device: 2, generation: 1 });
+            let mut r = [None; ALL_ROWS];
+            r[0] = Some(Watched { device: 2, generation: 1, input: false });
             r
         });
-        assert_eq!(spectrum.watched(TrackId(8)), [None; ROWS]);
+        assert_eq!(spectrum.watched(TrackId(8)), [None; ALL_ROWS]);
         assert!(spectrum.samples(TrackId(8), 2).is_none(), "another track reads nothing");
         assert!(spectrum.samples(TrackId(7), 3).is_none(), "another device reads nothing");
         // A second claim of the row takes it over.
@@ -310,6 +387,6 @@ mod tests {
         let spectrum = Spectrum::new();
         spectrum.watch(2, TrackId(7), 5);
         spectrum.clear();
-        assert_eq!(spectrum.watched(TrackId(7)), [None; ROWS]);
+        assert_eq!(spectrum.watched(TrackId(7)), [None; ALL_ROWS]);
     }
 }
