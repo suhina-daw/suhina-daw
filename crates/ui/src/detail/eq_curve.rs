@@ -53,8 +53,11 @@ const METER: [f32; 4] = [550.0, 2.0, 8.0, 164.0];
 const STRIP_PANEL_MIN_HEIGHT: f32 = 340.0;
 /// The floating band panel's size in the strip.
 const FLOATING: Vec2 = Vec2::new(428.0, 84.0);
-/// How much wider the floating panel is while it shows the band's dynamics.
-const FLOATING_DYNAMICS: f32 = 214.0;
+/// How much wider the floating panel is while it shows the band's dynamics: 50 for each of their
+/// dials ([`dynamics_fields`]) and 14 around them.
+fn floating_dynamics(band: &Band) -> f32 {
+    14.0 + 50.0 * dynamics_fields(band).len() as f32
+}
 /// The lane under the strip's curve the floating panel sits in.
 const FLOATING_LANE: f32 = 100.0;
 /// How far a vertical drag on a listen button moves the listening level, in dB a point.
@@ -124,6 +127,13 @@ struct Band {
     range: f64,
     /// Whether its detector hears the device's key.
     keyed: bool,
+    /// Whether its threshold and its attack and release follow the band, whether its detector
+    /// has a free range, and a Spectral band's Soft way and tilt.
+    auto_threshold: bool,
+    auto_times: bool,
+    free: bool,
+    soft: bool,
+    tilt: bool,
     /// A cut's steepness, in `SLOPE_NAMES` order.
     slope: usize,
     sections: [SvfCoefficients; MAX_SECTIONS],
@@ -221,8 +231,12 @@ struct PanelState {
     sent_level: f64,
     /// The band list's first row.
     list_scroll: usize,
-    /// Whether the column shows the selected band's dynamics instead of its Frequency, Gain and Q.
+    /// Whether the column shows the selected band's dynamics instead of its Frequency, Gain and Q,
+    /// and which page of them, when they take more rows than the column has.
     dynamics: bool,
+    dynamics_page: usize,
+    /// How many dials the compact column last had rows for.
+    column_rows: usize,
     /// Whether the strip's floating panel follows its band (it sits in the middle otherwise).
     follow: bool,
     /// Whether the settings page covers the display.
@@ -253,6 +267,8 @@ impl Default for PanelState {
             sent_level: 0.0,
             list_scroll: 0,
             dynamics: false,
+            dynamics_page: 0,
+            column_rows: 3,
             follow: false,
             settings: false,
             spectrum_column: false,
@@ -755,7 +771,7 @@ fn parameter_by_field<'a>(parameters: &'a [GraphParameter], slot: usize, field: 
 }
 
 /// A band's parameters' fields in the device's order (`suhina_device_eq::param`).
-const BAND_FIELDS: [&str; 15] = [
+const BAND_FIELDS: [&str; 22] = [
     "On",
     "Type",
     "Frequency",
@@ -771,6 +787,13 @@ const BAND_FIELDS: [&str; 15] = [
     "Detail",
     "Trigger",
     "Slope",
+    "AutoThreshold",
+    "AutoTimes",
+    "Detector",
+    "DetectLow",
+    "DetectHigh",
+    "Tilt",
+    "Soft",
 ];
 
 /// Every band slot, in use or not, from the panel's parameters.
@@ -797,6 +820,11 @@ fn bands(parameters: &[GraphParameter]) -> Vec<Band> {
                 mode: effective_mode(named("Mode"), kind),
                 range: named("Range"),
                 keyed: named("Trigger") >= 0.5,
+                auto_threshold: named("AutoThreshold") >= 0.5,
+                auto_times: named("AutoTimes") >= 0.5,
+                free: named("Detector") >= 0.5,
+                soft: named("Soft") >= 0.5,
+                tilt: named("Tilt") >= 0.5,
                 slope,
                 sections,
                 count,
@@ -1860,7 +1888,22 @@ fn paste_bands(ctx: &egui::Context, panel: &mut Panel<'_>) {
 }
 
 /// The dynamics' parameters, which a new band takes at their defaults and a split copies.
-const DYNAMICS_FIELDS: [&str; 6] = ["Mode", "Range", "Threshold", "Attack", "Release", "Detail"];
+const DYNAMICS_FIELDS: [&str; 14] = [
+    "Mode",
+    "Range",
+    "Threshold",
+    "Attack",
+    "Release",
+    "Detail",
+    "Trigger",
+    "AutoThreshold",
+    "AutoTimes",
+    "Detector",
+    "DetectLow",
+    "DetectHigh",
+    "Tilt",
+    "Soft",
+];
 
 /// The edits that put band `slot`'s mode and dynamics at their defaults, for a band made anew in
 /// a slot that may have held a Dynamic or Spectral band before.
@@ -1926,8 +1969,13 @@ enum DialLayout {
 }
 
 /// The band values a dial edits, in this order: the static three, then the dynamics.
-const FIELDS: [&str; 9] = ["Frequency", "Gain", "Q", "Range", "Threshold", "Attack", "Release", "Detail", "Slope"];
-const CAPTIONS: [&str; 9] = ["Freq", "Gain", "Q", "Range", "Thresh", "Attack", "Release", "Detail", "Slope"];
+const FIELDS: [&str; 11] =
+    ["Frequency", "Gain", "Q", "Range", "Threshold", "Attack", "Release", "Detail", "Slope", "DetectLow", "DetectHigh"];
+const CAPTIONS: [&str; 11] =
+    ["Freq", "Gain", "Q", "Range", "Thresh", "Attack", "Release", "Detail", "Slope", "Low", "High"];
+/// A free detector range's low and high edges.
+const DETECT_LOW: usize = 9;
+const DETECT_HIGH: usize = 10;
 /// A cut's steepness, which a cut's dials and card show in the Gain's place.
 const SLOPE_FIELD: usize = 8;
 const RANGE: usize = 3;
@@ -1939,7 +1987,7 @@ const DETAIL: usize = 7;
 /// A dial's value as the panel reads it.
 fn field_text(field: usize, value: f64) -> String {
     match field {
-        0 => frequency_text(value),
+        0 | DETECT_LOW | DETECT_HIGH => frequency_text(value),
         1 | RANGE => gain_text(value),
         THRESHOLD => format!("{value:.0} dB"),
         ATTACK | RELEASE => {
@@ -1950,6 +1998,42 @@ fn field_text(field: usize, value: f64) -> String {
         SLOPE_FIELD => SLOPE_NAMES.get(value.round().max(0.0) as usize).copied().unwrap_or_default().to_string(),
         _ => format!("{value:.2}"),
     }
+}
+
+/// Whether the band does not use `field`'s value now: a threshold while it follows the band
+/// (Auto Threshold, or a Soft Spectral band, which has none), attack and release while they follow
+/// the band.
+fn unused_value(field: usize, band: &Band) -> bool {
+    match field {
+        THRESHOLD => band.auto_threshold || (band.mode == 2 && band.soft),
+        ATTACK | RELEASE => band.auto_times,
+        _ => false,
+    }
+}
+
+/// A dial's value as it shows: "Auto" or "Soft" where the band does not use the value
+/// ([`unused_value`]), the value in its unit otherwise.
+fn dial_text(field: usize, value: f64, band: &Band) -> String {
+    match field {
+        THRESHOLD if band.mode == 2 && band.soft => "Soft".to_owned(),
+        THRESHOLD if band.auto_threshold => "Auto".to_owned(),
+        ATTACK | RELEASE if band.auto_times => "Auto".to_owned(),
+        _ => field_text(field, value),
+    }
+}
+
+/// The dials of a Dynamic or Spectral band's dynamics, in order: Range, Threshold, Detail (a
+/// Spectral band), Attack and Release, then a free detector's Low and High.
+fn dynamics_fields(band: &Band) -> Vec<usize> {
+    let mut fields = vec![RANGE, THRESHOLD];
+    if band.mode == 2 {
+        fields.push(DETAIL);
+    }
+    fields.extend([ATTACK, RELEASE]);
+    if band.free {
+        fields.extend([DETECT_LOW, DETECT_HIGH]);
+    }
+    fields
 }
 
 /// The Slope nearest to `db` dB/octave, as its index in `SLOPES_DB`.
@@ -1965,7 +2049,7 @@ fn nearest_slope(db: f64) -> usize {
 /// release in milliseconds, Detail in percent, anything else a number.
 fn parse_field(field: usize, typed: &str) -> Option<f64> {
     match field {
-        0 => parse_frequency(typed),
+        0 | DETECT_LOW | DETECT_HIGH => parse_frequency(typed),
         ATTACK | RELEASE => parse_number(typed).map(|ms| ms / 1000.0),
         DETAIL => parse_number(typed).map(|percent| percent / 100.0),
         // A slope is typed in dB/octave and lands on the nearest one there is.
@@ -1984,18 +2068,21 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     let stepped = field == SLOPE_FIELD;
     let Some(&field_name) = FIELDS.get(field) else { return };
     let Some(parameter) = panel.parameter(slot, field_name).cloned() else { return };
-    let dynamics = field >= RANGE;
+    // A cut's Slope stands in the Gain's place and is no dynamics' value.
+    let dynamics = field != SLOPE_FIELD && field >= RANGE;
     let inactive = !band.on
         || (field == 1 && !band.gain_editable())
         || (dynamics && band.mode == 0)
-        || (field == DETAIL && band.mode != 2);
-    let logarithmic = matches!(field, 0 | 2 | ATTACK | RELEASE);
+        || (field == DETAIL && band.mode != 2)
+        || (matches!(field, DETECT_LOW | DETECT_HIGH) && !band.free)
+        || unused_value(field, &band);
+    let logarithmic = matches!(field, 0 | 2 | ATTACK | RELEASE | DETECT_LOW | DETECT_HIGH);
     let colors = super::device_canvas::colors();
     let painter = ui.painter_at(cell);
     if layout == DialLayout::Beside {
         painter.rect_filled(cell, 3.0, colors.window_background.gamma_multiply(0.45));
     }
-    let text = field_text(field, parameter.value);
+    let text = dial_text(field, parameter.value, &band);
     let caption = CAPTIONS.get(field).copied().unwrap_or_default();
     let (ink, value_ink) = if inactive {
         (colors.text_secondary.gamma_multiply(0.6), colors.text_secondary.gamma_multiply(0.6))
@@ -2100,8 +2187,11 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     });
     // A click makes it the active value: the arrows step it, and what is typed is set with Enter
     // (a frequency also as a note or in "k" notation); Escape or a click elsewhere lets it go.
-    let accept: fn(char) -> bool =
-        if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
+    let accept: fn(char) -> bool = if matches!(field, 0 | DETECT_LOW | DETECT_HIGH) {
+        frequency_char
+    } else {
+        |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
+    };
     let field_name = FIELDS.get(field).copied().unwrap_or("Frequency");
     let (keys, key_fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
     let key_fine = if key_fine { 0.1 } else { 1.0 };
@@ -2322,17 +2412,28 @@ fn draw_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, column: Rect) {
         return;
     }
     // Row 4: the mode's menu, and the switch between the main dials and the dynamics' dials.
+    panel.state.column_rows = column_rows(column);
     mode_menu(ui, panel, at(2.0, 62.0, 64.0, 16.0), slot, band);
     dials_switch(ui, panel, at(68.0, 62.0, 22.0, 16.0), slot, band);
-    // The dials: Frequency, Gain and Q, or the band's dynamics while they are open.
+    // The dials: Frequency, Gain and Q, or the band's dynamics while they are open, as many as
+    // the column has rows for, page by page.
+    let rows = column_rows(column);
     let fields = if panel.state.dynamics && band.mode > 0 {
-        [RANGE, THRESHOLD, if band.mode == 2 { DETAIL } else { ATTACK }]
+        let all = dynamics_fields(&band);
+        let page = panel.state.dynamics_page.min(all.len().saturating_sub(1) / rows);
+        all.into_iter().skip(page * rows).take(rows).collect()
     } else {
-        [0, 1, 2]
+        vec![0, 1, 2]
     };
     for (row, field) in fields.into_iter().enumerate() {
         value_dial(ui, panel, at(2.0, 80.0 + row as f32 * 28.0, 88.0, 27.0), slot, field, DialLayout::Beside);
     }
+}
+
+/// How many dials the compact column has rows for under its buttons: three at its own height,
+/// more in a taller panel.
+fn column_rows(column: Rect) -> usize {
+    (((column.height() - 80.0) / 28.0).floor() as usize).max(3)
 }
 
 /// The mode's menu button: the band's mode written out in its colour, and a menu of Static,
@@ -2365,8 +2466,9 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
     );
     let mut picked = None;
     let mut keyed = None;
+    let mut switched: Option<(&'static str, bool)> = None;
     egui::Popup::menu(&response).show(|ui| {
-        ui.set_min_width(180.0);
+        ui.set_min_width(200.0);
         for (mode, name) in MODE_NAMES.iter().enumerate() {
             let allowed = effective_mode(mode as f64, band.kind) == mode;
             if crate::kit::menu::Entry::new(name).chosen(band.mode == mode).enabled(allowed).show(ui).clicked() {
@@ -2386,7 +2488,23 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
         {
             keyed = Some(!band.keyed);
         }
+        // The dynamics' own switches (docs/spec/eq.md › Dynamic and Spectral bands).
+        let switches: [(&'static str, &str, bool, bool, &str); 5] = [
+            ("AutoThreshold", "Auto threshold", band.auto_threshold, can, "The threshold follows the band's own level"),
+            ("AutoTimes", "Auto attack and release", band.auto_times, can, "The attack and release follow the band"),
+            ("Detector", "Free detector range", band.free, can, "The detector hears its own Low to High range"),
+            ("Tilt", "Tilt", band.tilt, band.mode == 2, "The detector weighs the highs by 3 dB per octave"),
+            ("Soft", "Soft", band.soft, band.mode == 2, "How far a frequency stands out decides its cut, at any level"),
+        ];
+        for (field, name, on, enabled, help) in switches {
+            if crate::kit::menu::Entry::new(name).check(on).enabled(enabled).show(ui).on_hover_text(help).clicked() {
+                switched = Some((field, !on));
+            }
+        }
     });
+    if let Some((field, on)) = switched {
+        panel.edit(&[(slot, field, if on { 1.0 } else { 0.0 })], "eq-curve-dynamics");
+    }
     if let Some(mode) = picked {
         if mode != band.mode {
             panel.edit(&[(slot, "Mode", mode as f64)], "eq-curve-mode");
@@ -2429,7 +2547,19 @@ fn dials_switch(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usiz
     )
     .on_hover_text(if open { "Show the band's frequency, gain and Q" } else { "Show the band's dynamics" });
     if response.clicked() && band.mode > 0 && once(ui, panel.address.ids.with("once-dials")) {
-        panel.state.dynamics = !open;
+        // The column steps through its pages of dynamics' dials, then back to the main dials; the
+        // floating panel shows them all at once.
+        let rows = if wide { usize::MAX } else { panel.state.column_rows.max(3) };
+        let pages = dynamics_fields(&band).len().div_ceil(rows.max(1));
+        if !open {
+            panel.state.dynamics = true;
+            panel.state.dynamics_page = 0;
+        } else if panel.state.dynamics_page + 1 < pages {
+            panel.state.dynamics_page += 1;
+        } else {
+            panel.state.dynamics = false;
+            panel.state.dynamics_page = 0;
+        }
     }
 }
 
@@ -2454,7 +2584,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
     let colors = super::device_canvas::colors();
     let color = band_color(slot);
     let dynamics = panel.state.dynamics && band.mode > 0;
-    let size = if dynamics { FLOATING + Vec2::new(FLOATING_DYNAMICS, 0.0) } else { FLOATING };
+    let size = if dynamics { FLOATING + Vec2::new(floating_dynamics(&band), 0.0) } else { FLOATING };
     let wanted = if panel.state.follow {
         frequency_x(band.frequency, display) - size.x / 2.0
     } else {
@@ -2551,9 +2681,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
             [rect.min + Vec2::new(FLOATING.x + 2.0, 8.0), rect.min + Vec2::new(FLOATING.x + 2.0, FLOATING.y - 8.0)],
             Stroke::new(1.0, colors.border),
         );
-        let fields =
-            if band.mode == 2 { [RANGE, THRESHOLD, DETAIL, ATTACK] } else { [RANGE, THRESHOLD, ATTACK, RELEASE] };
-        for (i, field) in fields.into_iter().enumerate() {
+        for (i, field) in dynamics_fields(&band).into_iter().enumerate() {
             let cell = at(FLOATING.x + 8.0 + i as f32 * 50.0, 4.0, 48.0, FLOATING.y - 8.0);
             value_dial(ui, panel, cell, slot, field, DialLayout::Above);
         }
@@ -4690,8 +4818,11 @@ fn card_value(
         crate::kit::widgets::activate_value(ui.ctx(), if back { previous } else { next });
         return;
     }
-    let accept: fn(char) -> bool =
-        if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
+    let accept: fn(char) -> bool = if matches!(field, 0 | DETECT_LOW | DETECT_HIGH) {
+        frequency_char
+    } else {
+        |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
+    };
     let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
     if let Some(value) = typed.as_deref().and_then(|typed| parse_field(field, typed)) {
         set(panel, value);
@@ -4932,8 +5063,11 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     };
     // A click makes it the active value, as every value is: the arrows step it (Shift a tenth as
     // far), and what is typed is set with Enter (a frequency also as a note or in "k" notation).
-    let accept: fn(char) -> bool =
-        if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
+    let accept: fn(char) -> bool = if matches!(field, 0 | DETECT_LOW | DETECT_HIGH) {
+        frequency_char
+    } else {
+        |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
+    };
     let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
     let keyed = typed
         .as_deref()

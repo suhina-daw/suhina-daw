@@ -38,8 +38,8 @@ It is designed so that Live's EQ Eight imports into it parameter for parameter
 
 ## Parameters
 
-Values are plain values in their unit (ADR 0004). Ids are stable. Every band slot has fifteen
-parameters, ids `a<n><Field>` for band n = 1 … 24 (group "Band n"), indices `(n − 1) × 15 + field`.
+Values are plain values in their unit (ADR 0004). Ids are stable. Every band slot has twenty-two
+parameters, ids `a<n><Field>` for band n = 1 … 24 (group "Band n"), indices `(n − 1) × 22 + field`.
 Bands 1–8 keep the ids the EQ always had, so a project, its automation and an import address them
 unchanged.
 
@@ -60,6 +60,13 @@ unchanged.
 | 12 | `a1Detail` | Band 1 Detail | 0 – 100 %, default 50 % | percent, linear |
 | 13 | `a1Trigger` | Band 1 Trigger | Band, Key | choice |
 | 14 | `a1Slope` | Band 1 Slope | 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, default 12 | choice |
+| 15 | `a1AutoThreshold` | Band 1 Auto Threshold | off/on, default off | toggle |
+| 16 | `a1AutoTimes` | Band 1 Auto Attack/Release | off/on, default off | toggle |
+| 17 | `a1Detector` | Band 1 Detector | Band, Free | choice |
+| 18 | `a1DetectLow` | Band 1 Detector Low | 10 Hz – 22 kHz, default 20 Hz | hertz, logarithmic |
+| 19 | `a1DetectHigh` | Band 1 Detector High | 10 Hz – 22 kHz, default 20 kHz | hertz, logarithmic |
+| 20 | `a1Tilt` | Band 1 Tilt | off/on, default on | toggle |
+| 21 | `a1Soft` | Band 1 Soft | off/on, default off | toggle |
 
 A cut's steepness is its Slope: the Low Cut and the High Cut are one type each, as steep as their
 band's Slope (*Cut slopes* under Behaviour). Projects, presets and imports from before the slopes
@@ -67,11 +74,11 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 
 | # | Id | Name | Range | Default | Unit, scale |
 |---|---|---|---|---|---|
-| 360 | `output` | Output | −12 – +12 dB | 0 dB | decibels, linear |
-| 361 | `scale` | Scale | −200 – +200 % | 100 % | percent, linear |
-| 362 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
-| 363 | `audition` | Audition | 0 – 24 | 0 | whole number |
-| 364 | `auditionLevel` | Audition Level | −30 – +12 dB | 0 dB | decibels, linear |
+| 528 | `output` | Output | −12 – +12 dB | 0 dB | decibels, linear |
+| 529 | `scale` | Scale | −200 – +200 % | 100 % | percent, linear |
+| 530 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
+| 531 | `audition` | Audition | 0 – 24 | 0 | whole number |
+| 532 | `auditionLevel` | Audition Level | −30 – +12 dB | 0 dB | decibels, linear |
 
 `audition` and `auditionLevel` are never stored: `device.setParam` refuses them, a project and an
 import never hold them, and only `device.audition` sets them, through the engine (*Audition*
@@ -201,11 +208,27 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   hears the key's mid or side). A keyed band of an EQ with no key connected hears its own sound;
   a frame the key does not cover is silence, as the compressor reads it. Through its filter: a band pass at a bell's frequency and Q, a low pass under a
   low shelf's frequency, a high pass over a high shelf's, a broad band pass (Q 0.3) for a tilt.
+  With Detector on Free it hears a range of its own instead: a high pass at Detector Low and a low
+  pass at Detector High (12 dB/octave each, Q 0.71; a range given the wrong way round is read the
+  right way round), so a band can move with what happens elsewhere in the sound (a bell at 300 Hz
+  turned down while 4 – 9 kHz is loud).
 - **The follower** follows its level in dB with the band's Attack and Release (the compressor's
-  `AttackRelease`).
+  `AttackRelease`). With Auto Attack/Release on, the times follow the band instead: the attack is
+  two periods of the band's frequency, held to 0.5 – 50 ms (2 ms at 1 kHz, 20 ms at 100 Hz), so a
+  low band does not follow its own waveform; the release is fifteen times that, at least 20 ms,
+  and up to four times as long while the band keeps over its threshold (the share of time it was
+  over, averaged over 0.5 s, stretches it), so a short sound lets go quickly and a held one does
+  not pump. The times are worked out again every 64 frames.
 - **The gain change** is none below the threshold's knee, the whole Range 12 dB over the
   threshold, and a 6 dB soft knee around it: `Range · clamp(over / 12, 0, 1)`, `over` softened in
   the knee. Negative Range turns the band down as it gets louder, positive turns it up.
+- **Auto Threshold** puts the threshold over the band's own level instead of the Threshold value:
+  the detector's mean square averaged over 1 s, read as the level a sine of that mean square peaks
+  at, plus 3 dB, and never under −60 dB (so silence moves nothing). What rises over the band's
+  usual level moves it, at any playing level: a sound's onset, or a louder passage, is turned down
+  while the average catches up, and a steady sound is left alone once it has. Off at first, so a
+  band keeps the threshold it shows; the panel shows "Auto" in place of the threshold while it is
+  on.
 - **Dynamic:** the band's gain is its set gain plus the gain change, and its filter is retuned
   every 16 frames while the change moves by more than 0.01 dB. A Dynamic band with no gain of its
   own still runs, since its gain can move.
@@ -215,10 +238,9 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   frequencies inside the band that stand out move: a resonance is turned down (or up, with a
   positive range) and the rest of the band is left alone. What stands out is decided against the
   material around it, not a fixed level, so the threshold follows the sound. For each transform:
-  - *Level.* Each bin's level, of the band's placement or of the key, weighted 3 dB per octave
-    around 1 kHz so the highs trigger a little more. Bins more than 40 dB below the frame's
-    loudest count as being at that floor, so silence between tones never makes a quiet tone stand
-    out.
+  - *Level.* Each bin's level, of the band's placement or of the key. Bins more than 40 dB below
+    the frame's loudest count as being at that floor, so silence between tones never makes a quiet
+    tone stand out.
   - *Reference.* The mean power (in dB) of a neighbourhood on each side of the bin, a mean of
     the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
     harmonic series) do not pull it down and make every tone over them stand out; the bin and
@@ -227,19 +249,29 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     side less 12 dB, so a steep slope never reads as a peak. At a spectrum's edge the one side
     there is decides.
   - *Threshold* is the band's own level, not a bin's: the power of the bins of its placement (or
-    of the key), each weighed by how much of it the band holds, read as a sine of that amplitude
-    reads, so it is the level a Dynamic band's detector reads. The band's bins move while that
-    level passes the Threshold, opening over a 6 dB knee around it (a smooth step); under it
-    nothing moves, and at −60 dB the band is nearly always open. A single bin of a mix lies tens of
-    dB under the band's level, so a threshold on each bin would leave a mix's band untouched.
-  - *Cut.* A bin moves as a Dynamic band would, by how far it is over the Threshold (the whole
-    Range 12 dB over it, in the Dynamic bands' 6 dB soft knee), its level being the band's raised
-    by how much the bin rises over its reference; and only as much as it stands out: not at all
-    under 6 dB over its reference, in full from 12 dB, a smooth step between. So with the band
-    far over a low Threshold a resonance takes the whole Range, and the bins that do not stand out
-    (a noisy spectrum's own ripple, a few dB over the mean now and then) stay. This is how spectral
-    dynamics usually behave: the band is many narrow areas, each moving by how far it is over the
-    threshold, up to the range, and the selectivity decides which areas count.
+    of the key), each weighed by how much of it the band holds (or, with a free detector, by how
+    much of it the free range hears: a 2nd-order high pass's power at Detector Low times a
+    2nd-order low pass's at Detector High), read as a sine of that amplitude reads, so it is the
+    level a Dynamic band's detector reads. With Tilt on (at first) each bin's power is weighted
+    3 dB per octave around 1 kHz, so the highs trigger a little more. The band's bins move while
+    that level passes the Threshold (with Auto Threshold, the band's own level averaged over 1 s
+    plus 3 dB, as a Dynamic band's), opening over a 6 dB knee around it (a smooth step); under it
+    nothing moves, and at −60 dB the band is nearly always open. A single bin of a mix lies tens
+    of dB under the band's level, so a threshold on each bin would leave a mix's band untouched.
+    A Soft band has no threshold: it is open while its own level is over −90 dB.
+  - *Cut.* Hard (Soft off, at first): a bin moves as a Dynamic band would, by how far it is over
+    the Threshold (the whole Range 12 dB over it, in the Dynamic bands' 6 dB soft knee), its level
+    being the band's raised by how much the bin rises over its reference; and only as much as it
+    stands out: not at all under 6 dB over its reference, in full from 12 dB, a smooth step
+    between. So with the band far over a low Threshold a resonance takes the whole Range, and the
+    bins that do not stand out (a noisy spectrum's own ripple, a few dB over the mean now and then)
+    stay. This is how spectral dynamics usually behave: the band is many narrow areas, each moving
+    by how far it is over the threshold, up to the range, and the selectivity decides which areas
+    count. Soft: how far a bin stands out alone decides, the whole Range times that same step, at
+    any level, so the band behaves the same played loud or quiet (the panel shows "Soft" in place
+    of the threshold); with Tilt on, the step a bin must rise to stand out is lowered by half the
+    tilt's weight there (1.5 dB an octave above 1 kHz, raised as much below it). Soft is off at
+    first, so a band saved before it keeps its sound.
   - *Detail* sets the selectivity. The neighbourhood is 4.5 · 2^(−d / 12.3) octaves wide in all
     and a cut spreads over 2^(−d / 2.3) octaves, d being Detail on a 0 – 10 scale: 4.5 and one
     octave at 0 % (broad humps move, wide cuts), 2.6 and a twentieth of one at 100 % (narrow
@@ -249,7 +281,10 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     (a band pass's power for a bell, a 4th-order low or high pass's for a shelf).
   - *Time.* Each bin follows its cut with the band's Attack and Release, set at 1 kHz and scaled
     by (1 kHz / f)^0.5 (held below 40 Hz): about three times as fast at 10 kHz, three times as
-    slow at 100 Hz, so the highs follow quickly and the lows do not pump.
+    slow at 100 Hz, so the highs follow quickly and the lows do not pump. With Auto Attack/Release
+    the times at 1 kHz are 5 ms and 80 ms, the release up to four times as long while the band
+    keeps asking for a cut of more than 1 dB somewhere (the share of time it did, averaged over
+    0.5 s).
   - *Smoothing.* The gains are smoothed (1, 2, 1) / 4 across bins, so a notch has no hard edges.
 
   Every band decides from the input as it came in; the left/right bands are applied, then the
@@ -297,9 +332,7 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   to the panel as the device's readouts (ADR 0032, 128 readouts since its amendment), one per band
   in band order; after them, the first Spectral band's live cut at 100 frequencies spread over
   10 Hz – 22 kHz (`SPECTRAL_READOUTS`).
-- **Not yet:** an automatic threshold and attack/release for Dynamic, a free trigger with its own
-  range, a switch for the Spectral tilt (always on), and a choice of the transform's resolution
-  (issue #1169 keeps them).
+- **Not yet** (#1746): a choice of the transform's resolution and of how the cuts are made.
 
 ### Audition
 
@@ -371,13 +404,20 @@ Measurements in canvas px, `[x, y, w, h]`:
   slopes under them); the placement menu `[2, 42, 44, 18]` (its name in its colour), listen `[48, 42, 20, 18]`
   (the listen mode's switch) and delete `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
   (the mode written out, Static, Dynamic or Spectral, in the band's colour; the menu lists the
-  three, a mode the type cannot take dimmed, then "Detector hears the sidechain"; picking Dynamic
-  or Spectral shows the dynamics' dials) and the dials' switch `[68, 62, 22, 16]` (between the main
-  dials and the dynamics' dials, for a Dynamic or Spectral band); then three dials, cells
+  three, a mode the type cannot take dimmed, then "Detector hears the sidechain", "Auto
+  threshold", "Auto attack and release", "Free detector range" and, for a Spectral band, "Tilt"
+  and "Soft", each a switch of its parameter, dimmed for a Static band; picking Dynamic or Spectral
+  shows the dynamics' dials) and the dials' switch `[68, 62, 22, 16]` (between the main dials and
+  the dynamics' dials, for a Dynamic or Spectral band; while the dynamics take more rows than the
+  column has, it steps through their pages first); then three dials (more in a taller panel, one
+  for each 28 points), cells
   `[2, 80 + 28·i, 88, 27]`, each a dial at the left with its caption and value beside it (9.5 pt):
   Frequency, Gain and Q (for a cut, Slope in the Gain's place: stepped from one slope to the next,
   the arrows a slope a press, a slope typed in dB/octave landing on the nearest one), or with the
-  dynamics shown Range, Threshold and Attack (Detail for a Spectral band). The card's Gain and the
+  dynamics shown Range, Threshold, Detail (a Spectral band), Attack and Release, then a free
+  detector's Low and High, as many as fit, page by page. A threshold the band does not use reads
+  "Auto" (Auto Threshold) or "Soft" (a Soft Spectral band), an attack or release "Auto", dimmed;
+  a free range's Low and High are dimmed while the detector follows the band. The card's Gain and the
   band list's Gain cell are a cut's Slope the same way. Every dial drags like every value in a panel (Shift for precision, for what is moved while it
   is held, so pressing it in the middle of a drag never makes the value jump; double-click
   resets); a click makes it the active value (#707's `value_keys`): the arrows step it, and a
@@ -529,8 +569,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   and placement menus `[8, 8 … 77]`, the Frequency, Gain and Q dials `[108, 176, 250]` (dial on
   top, caption and value under it), the mode's menu `[318, 8, 74, 21]` and the dynamics' switch
   ("Dynamics", "Dynamics · SC" while the detector hears the sidechain) `[318, 32, 74, 21]`, then
-  delete, previous and next. With the dynamics shown it is 214 px wider: Range, Threshold, Attack
-  and Release (Range, Threshold, Detail and Attack for a Spectral band), 50 px apart. The widget tells the strip from the compact panel by the layer it is
+  delete, previous and next. With the dynamics shown it is wider by 50 px for each of their dials
+  and 14 around them: Range, Threshold, Detail (a Spectral band), Attack and Release, then a free
+  detector's Low and High. The widget tells the strip from the compact panel by the layer it is
   drawn in (the strip's is the foreground).
 - **The band list.** While the strip is open, the compact panel shows a list of the bands in use
   in place of the column and the display, `[2, 2, 480, 164]`, with a header row and rows of 20

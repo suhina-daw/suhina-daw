@@ -694,3 +694,50 @@ fn every_slope_takes_the_bands_q_at_its_corner() {
         assert!(at(4.0) > at(DEFAULT_Q) + 1.0, "{db} dB/oct: Q 4 {} against {}", at(4.0), at(DEFAULT_Q));
     }
 }
+
+/// With Auto Threshold a Dynamic bell's threshold sits over the band's own averaged level: a
+/// steady tone is cut at its onset and left alone once the average has caught up (#1746).
+#[test]
+fn an_automatic_threshold_cuts_the_onset_and_leaves_a_steady_band() {
+    let mut settings = moving(3, 1.0, 1.0);
+    settings.push(a(3, param::AUTO_THRESHOLD, 1.0));
+    let mut e = eq(&settings);
+    let mut onset = sine(1_000.0, 0.1, 0.1, 4_410);
+    e.process(&ProcessContext::default(), &mut onset);
+    let early = 20.0 * (level(&onset, 1_000.0, 0) / 0.1).log10();
+    assert!(early < -3.0, "the onset is over the band's average: {early}");
+    let mut held = sine(1_000.0, 0.1, 0.1, 10 * 44_100);
+    e.process(&ProcessContext::default(), &mut held);
+    let late = 20.0 * (level(&held, 1_000.0, 0) / 0.1).log10();
+    assert!(late.abs() < 0.5, "seconds on, the steady band is left alone: {late}");
+}
+
+/// A free detector moves a Dynamic band from its own range: a loud tone in the band alone moves
+/// nothing, and a loud tone in the free range cuts the band (#1746).
+#[test]
+fn a_free_detector_moves_the_band_from_its_own_range() {
+    let mut settings = moving(3, 1.0, 1.0);
+    settings.extend([a(3, param::DETECTOR, 1.0), a(3, param::DETECT_LOW, 4_000.0), a(3, param::DETECT_HIGH, 9_000.0)]);
+    let alone = gain_at(&mut eq(&settings), 1_000.0, 0.1);
+    assert!(alone.abs() < 0.5, "nothing in 4 – 9 kHz: the band is left alone, {alone}");
+    let mut both: Vec<f32> =
+        sine(1_000.0, 0.1, 0.1, 44_100).iter().zip(sine(6_000.0, 0.3, 0.3, 44_100)).map(|(a, b)| a + b).collect();
+    eq(&settings).process(&ProcessContext::default(), &mut both);
+    let cut = 20.0 * (level(&both, 1_000.0, 0) / 0.1).log10();
+    assert!(cut < -6.0, "a loud 6 kHz tone cuts the band at 1 kHz: {cut}");
+}
+
+/// A Soft Spectral band cuts by how far a frequency stands out alone: with a threshold the band
+/// never passes, Hard moves nothing and Soft still cuts the resonance (#1746).
+#[test]
+fn a_soft_spectral_band_cuts_by_how_far_a_frequency_stands_out() {
+    let mut hard = spectral();
+    hard.push(a(3, param::THRESHOLD, 0.0));
+    let (untouched, _) = resonance_through(&mut eq(&hard), 2_200.0);
+    assert!(untouched > -0.5, "Hard, under its threshold: {untouched}");
+    let mut soft = hard.clone();
+    soft.push(a(3, param::SOFT, 1.0));
+    let (cut, neighbour) = resonance_through(&mut eq(&soft), 2_200.0);
+    assert!(cut < -6.0, "Soft cuts the resonance: {cut}");
+    assert!(neighbour > -2.0, "and leaves the quiet neighbour: {neighbour}");
+}

@@ -21,7 +21,10 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
-use crate::band_dynamics::{FULL_RANGE_OVER_DB, KNEE_DB, softened};
+use crate::band_dynamics::{
+    AUTO_AVERAGE_SECONDS, AUTO_SUSTAIN_SECONDS, AUTO_SUSTAIN_STRETCH, FULL_RANGE_OVER_DB, KNEE_DB, auto_threshold,
+    softened,
+};
 
 /// The transform's length in frames: the delay it adds (about 43 ms at 48 kHz).
 pub const FRAME: usize = 2048;
@@ -41,6 +44,18 @@ pub const LIVE_RANGE: (f64, f64) = (10.0, 22_000.0);
 const STANDS_OUT_DB: (f64, f64) = (6.0, 12.0);
 /// The bins next to a bin that its reference leaves out, each side (a tone's main lobe).
 const GAP_BINS: usize = 2;
+/// The tilt's weight on a bin's power: `(f / 1 kHz)^this` is 3 dB per octave.
+const TILT_POWER: f64 = 0.3 / std::f64::consts::LOG10_2;
+/// A Soft band's own level must pass this, in dB, for its bins to move: near silence moves
+/// nothing.
+const SOFT_FLOOR_DB: f64 = -90.0;
+/// The automatic attack and release at 1 kHz, in seconds (a bin's own times scale with its
+/// frequency); the release stretches while the band keeps cutting, as a Dynamic band's does.
+const AUTO_ATTACK_SECONDS: f64 = 0.005;
+const AUTO_RELEASE_SECONDS: f64 = 0.08;
+/// A band asking for a cut of more than this, in dB, somewhere, counts as cutting for its
+/// sustain.
+const CUTTING_DB: f32 = 1.0;
 
 // SPDX-SnippetBegin
 // SPDX-SnippetCopyrightText: 2026 Michael Chen (saltyeg)
@@ -104,11 +119,24 @@ pub struct Settings {
     /// 0 to 1: how selective the detector is; low compares each bin with a wide neighbourhood and
     /// spreads its cut wide (broad humps move), high with a narrower one and cuts narrow notches.
     pub density: f64,
-    /// Weights the detector by 3 dB per octave around 1 kHz, so the highs trigger a little more.
+    /// Weights the detector by 3 dB per octave around 1 kHz, so the highs trigger a little more:
+    /// the band's own level is read so weighted, and a Soft band's step to stand out is lowered
+    /// by half that weight.
     pub tilt: bool,
     pub place: Place,
     /// Whether the detector hears the key instead of the band's own signal.
     pub keyed: bool,
+    /// The threshold follows the band's own averaged level instead of `threshold`.
+    pub auto_threshold: bool,
+    /// The attack and release follow the band instead of `attack` and `release`.
+    pub auto_times: bool,
+    /// Soft: how far a bin stands out from its neighbours alone decides its cut, at any level
+    /// (no threshold); Hard (false): its level over the threshold does, the band opening only
+    /// while its own level passes it.
+    pub soft: bool,
+    /// A free detector range, low and high in hertz: the band's own level is read there instead
+    /// of over the band's shape.
+    pub detect: Option<(f64, f64)>,
 }
 
 impl Default for Settings {
@@ -126,14 +154,22 @@ impl Default for Settings {
             tilt: true,
             place: Place::Stereo,
             keyed: false,
+            auto_threshold: false,
+            auto_times: false,
+            soft: false,
+            detect: None,
         }
     }
 }
 
-/// One band's state: its settings and every bin's gain change now, in dB.
+/// One band's state: its settings, every bin's gain change now (dB), its own level averaged (as a
+/// sine's mean square, for the automatic threshold) and the share of time it cut lately (for the
+/// automatic release).
 struct Band {
     settings: Settings,
     gains: Vec<f32>,
+    average: f64,
+    sustain: f64,
 }
 
 /// The block: up to [`BANDS`] spectral bands over one stereo signal.
@@ -197,7 +233,9 @@ impl SpectralDynamics {
             sums: vec![0.0; BINS + 1],
             cuts: vec![0.0; BINS],
             cut_sums: vec![0.0; BINS + 1],
-            bands: (0..BANDS).map(|_| Band { settings: Settings::default(), gains: vec![0.0; BINS] }).collect(),
+            bands: (0..BANDS)
+                .map(|_| Band { settings: Settings::default(), gains: vec![0.0; BINS], average: 0.0, sustain: 0.0 })
+                .collect(),
             frequencies: (0..BINS).map(|k| k as f64 * sample_rate / FRAME as f64).collect(),
             live_bins: std::array::from_fn(|i| {
                 let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(i as f64 / (LIVE_POINTS - 1) as f64);
@@ -216,6 +254,8 @@ impl SpectralDynamics {
         if let Some(b) = self.bands.get_mut(band) {
             if !settings.on && b.settings.on {
                 b.gains.iter_mut().for_each(|g| *g = 0.0);
+                b.average = 0.0;
+                b.sustain = 0.0;
             }
             b.settings = settings;
         }
@@ -228,6 +268,8 @@ impl SpectralDynamics {
         }
         for band in &mut self.bands {
             band.gains.iter_mut().for_each(|g| *g = 0.0);
+            band.average = 0.0;
+            band.sustain = 0.0;
         }
         self.at = 0;
         self.since_hop = 0;
@@ -339,10 +381,15 @@ impl SpectralDynamics {
             };
             let f = self.frequencies.get(k).copied().unwrap_or(1.0).max(1.0);
             if k > 0 {
-                power += shape_weight(settings.shape, f, settings.frequency, settings.q) * f64::from(magnitude).powi(2);
+                let heard = match settings.detect {
+                    Some((low, high)) => free_weight(f, low, high),
+                    None => shape_weight(settings.shape, f, settings.frequency, settings.q),
+                };
+                // The tilt weighs the detector: 3 dB per octave around 1 kHz.
+                let tilt = if settings.tilt { (f / 1000.0).powf(TILT_POWER) } else { 1.0 };
+                power += heard * tilt * f64::from(magnitude).powi(2);
             }
-            let tilt = if settings.tilt { 3.0 * (f / 1000.0).log2() } else { 0.0 };
-            let level = 20.0 * (2.0 * f64::from(magnitude) / window_sum).max(1e-9).log10() + tilt;
+            let level = 20.0 * (2.0 * f64::from(magnitude) / window_sum).max(1e-9).log10();
             if k > 0 {
                 loudest = loudest.max(level);
             }
@@ -352,7 +399,17 @@ impl SpectralDynamics {
         }
         let floor = loudest - FLOOR_DB;
         let band_db = 10.0 * (8.0 * power / (FRAME * FRAME) as f64).max(1e-18).log10();
-        let open = opening(band_db - settings.threshold);
+        // The band's own level averaged as a sine's mean square (half its squared amplitude), for
+        // the automatic threshold.
+        let mean_square = 0.5 * 10f64.powf(band_db / 10.0);
+        let average_step = (-hop_seconds / AUTO_AVERAGE_SECONDS).exp();
+        let average = self.bands.get(index).map_or(0.0, |b| b.average);
+        let average = mean_square + (average - mean_square) * average_step;
+        if let Some(band) = self.bands.get_mut(index) {
+            band.average = average;
+        }
+        let threshold = if settings.auto_threshold { auto_threshold(average) } else { settings.threshold };
+        let open = if settings.soft { opening(band_db - SOFT_FLOOR_DB) } else { opening(band_db - threshold) };
         // Running sums of the floored levels' powers, so a neighbourhood's mean is one
         // subtraction. The mean is of the powers, not of the dB: dips between close tones (a
         // dense mix, a rich harmonic series) would pull a mean of dB far down and make every
@@ -393,13 +450,20 @@ impl SpectralDynamics {
                     (Some(one), None) | (None, Some(one)) => one,
                     (None, None) => level,
                 };
-                // How much the bin stands out, 0 to 1, times how far it moves: as a Dynamic band
-                // moves, by how far its level (the band's, raised by how much the bin rises over
-                // its neighbours) is over the threshold, the whole range 12 dB over it.
+                // How much the bin stands out, 0 to 1, times how far it moves: Hard, as a Dynamic
+                // band moves, by how far its level (the band's, tilted, raised by how much the bin
+                // rises over its neighbours) is over the threshold, the whole range 12 dB over it;
+                // Soft, the whole range, so how far it stands out alone decides, the tilt lowering
+                // the step in the highs by half its weight.
                 let rise = level - reference;
-                let over = band_db + rise.max(0.0) - settings.threshold;
-                let depth = (softened(over) / FULL_RANGE_OVER_DB).clamp(0.0, 1.0) * settings.range.abs();
-                open * stands_out(rise) * depth
+                if settings.soft {
+                    let tilt = if settings.tilt { 3.0 * (f.max(1.0) / 1000.0).log2() } else { 0.0 };
+                    open * stands_out(rise + tilt / 2.0) * settings.range.abs()
+                } else {
+                    let over = band_db + rise.max(0.0) - threshold;
+                    let depth = (softened(over) / FULL_RANGE_OVER_DB).clamp(0.0, 1.0) * settings.range.abs();
+                    open * stands_out(rise) * depth
+                }
             };
             if let Some(cell) = self.cuts.get_mut(k) {
                 *cell = cut;
@@ -419,6 +483,13 @@ impl SpectralDynamics {
         let sign = settings.range.signum();
         let most = settings.range.abs();
         let Some(band) = self.bands.get_mut(index) else { return };
+        // The automatic times: short at 1 kHz, the release stretched while the band keeps cutting.
+        let (attack_1k, release_1k) = if settings.auto_times {
+            (AUTO_ATTACK_SECONDS, AUTO_RELEASE_SECONDS * (1.0 + AUTO_SUSTAIN_STRETCH * band.sustain))
+        } else {
+            (settings.attack, settings.release)
+        };
+        let mut asked = 0.0f64;
         for k in 1..BINS {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);
             let weight = shape_weight(settings.shape, f, settings.frequency, settings.q);
@@ -427,14 +498,19 @@ impl SpectralDynamics {
             let spread_cut =
                 mean(&self.cut_sums, lo, hi).map_or(0.0, |m| m.max(0.0).powf(1.0 / f64::from(SPREAD_POWER)));
             let target = (sign * spread_cut.min(most) * weight) as f32;
-            let attack = (-hop_seconds / bin_time(settings.attack, f).max(1e-4)).exp() as f32;
-            let release = (-hop_seconds / bin_time(settings.release, f).max(1e-3)).exp() as f32;
+            asked = asked.max(f64::from(target.abs()));
+            let attack = (-hop_seconds / bin_time(attack_1k, f).max(1e-4)).exp() as f32;
+            let release = (-hop_seconds / bin_time(release_1k, f).max(1e-3)).exp() as f32;
             if let Some(gain) = band.gains.get_mut(k) {
                 let keep = if target.abs() > gain.abs() { attack } else { release };
                 *gain = target + (*gain - target) * keep;
             }
         }
         smooth_across(&mut band.gains);
+        // The band keeps cutting while it asks for a cut, not while a cut it no longer asks for
+        // lets go.
+        let cutting = if asked > f64::from(CUTTING_DB) { 1.0 } else { 0.0 };
+        band.sustain = cutting + (band.sustain - cutting) * (-hop_seconds / AUTO_SUSTAIN_SECONDS).exp();
     }
 
     /// Every band's gains on the spectra: the left/right bands first, then the mid/side ones.
@@ -532,6 +608,13 @@ fn smooth_across(gains: &mut [f32]) {
         }
         previous = here;
     }
+}
+
+/// How much of a bin at `f` a free detector range from `low` to `high` hears, 0 to 1: a 2nd-order
+/// high pass's power at `low` times a 2nd-order low pass's at `high`.
+pub fn free_weight(f: f64, low: f64, high: f64) -> f64 {
+    let f = f.max(1e-9);
+    1.0 / (1.0 + (low.max(1.0) / f).powi(4)) / (1.0 + (f / high.max(1.0)).powi(4))
 }
 
 /// How much of a bin at `f` belongs to a band of `shape` at `center` and `q`, 0 to 1: a band

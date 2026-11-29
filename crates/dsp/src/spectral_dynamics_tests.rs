@@ -194,3 +194,87 @@ fn shapes_weigh_their_own_bins() {
     assert!(shape_weight(Shape::LowShelf, 100.0, 1_000.0, 1.0) > 0.99);
     assert!(shape_weight(Shape::HighShelf, 100.0, 1_000.0, 1.0) < 0.01);
 }
+
+/// Soft decides by how far a bin stands out alone: the same mix 40 dB quieter has its resonance
+/// cut as deep, where Hard, with its threshold over the quiet band, moves nothing (#1746).
+#[test]
+fn soft_cuts_a_resonance_at_any_level_and_hard_by_its_threshold() {
+    let cut = |soft: bool, gain: f64| {
+        let mut block = SpectralDynamics::new(RATE);
+        block.set(0, Settings { soft, ..mix_band(-30.0) });
+        let out = run(&mut block, 96_000, |n| gain * mix(n));
+        20.0 * (level(&out, 2_210.0) / (0.06 * gain)).log10()
+    };
+    let (loud, quiet) = (cut(true, 1.0), cut(true, 0.01));
+    assert!(loud < -9.0 && quiet < -9.0, "Soft: the whole range at either level, {loud} and {quiet} dB");
+    assert!(cut(false, 0.01) > -0.5, "Hard: the quiet band is under its threshold");
+}
+
+/// A free detector reads the band's level over its own range: with nothing there the band stays
+/// shut, and a loud tone there opens it, so the resonance in the band is cut (#1746).
+#[test]
+fn a_free_detector_opens_the_band_from_its_own_range() {
+    let cut = |with_low_tone: bool| {
+        let mut block = SpectralDynamics::new(RATE);
+        block.set(0, Settings { detect: Some((100.0, 300.0)), ..mix_band(-30.0) });
+        let low = if with_low_tone { 0.3 } else { 0.0 };
+        let out = run(&mut block, 96_000, |n| mix(n) + tone(200.0, low, n));
+        20.0 * (level(&out, 2_210.0) / 0.06).log10()
+    };
+    assert!(cut(false) > -0.5, "nothing in 100 – 300 Hz: the band stays shut");
+    assert!(cut(true) < -3.0, "a loud tone there opens it");
+}
+
+/// The automatic threshold sits over the band's own averaged level: the mix's onset is cut, and
+/// once the average has caught up the steady band is under it (#1746).
+#[test]
+fn the_automatic_threshold_follows_the_bands_level() {
+    let mut block = SpectralDynamics::new(RATE);
+    block.set(0, Settings { auto_threshold: true, ..mix_band(0.0) });
+    let early = run(&mut block, 9_600, mix);
+    assert!(block.live(0).iter().any(|g| *g < -3.0), "the onset is far over the band's average");
+    let late = run(&mut block, 480_000, |n| mix(n + early.len()));
+    assert!(block.live(0).iter().all(|g| g.abs() < 0.5), "ten seconds on, nothing moves");
+    assert!((20.0 * (level(&late, 2_210.0) / 0.06).log10()).abs() < 0.5);
+}
+
+/// The automatic times let a cut go faster than a long release set by hand (#1746).
+#[test]
+fn the_automatic_times_let_go_faster_than_a_long_release() {
+    let after = |auto_times: bool| {
+        let mut block = SpectralDynamics::new(RATE);
+        block.set(0, Settings { auto_times, release: 2.0, ..mix_band(-60.0) });
+        run(&mut block, 48_000, mix);
+        // The resonance stops: how deep the cut still is half a second on.
+        run(&mut block, 24_000, |n| mix(n) - tone(2_210.0, 0.06, n));
+        // The live points around 2.21 kHz.
+        let at =
+            ((2_210.0f64 / LIVE_RANGE.0).ln() / (LIVE_RANGE.1 / LIVE_RANGE.0).ln() * (LIVE_POINTS - 1) as f64) as usize;
+        block.live(0)[at - 1..=at + 1].iter().copied().fold(0.0f32, f32::min)
+    };
+    let (auto, manual) = (after(true), after(false));
+    assert!(auto > manual + 3.0, "auto has let go ({auto} dB), a 2 s release has not ({manual} dB)");
+}
+
+#[test]
+fn a_free_range_hears_its_own_bins() {
+    assert!(free_weight(1_000.0, 200.0, 5_000.0) > 0.99);
+    assert!(free_weight(50.0, 200.0, 5_000.0) < 0.01);
+    assert!(free_weight(20_000.0, 200.0, 5_000.0) < 0.01);
+    assert!((free_weight(200.0, 200.0, 5_000.0) - 0.5).abs() < 0.01, "half the power at the corner");
+}
+
+/// The tilt weighs the detector by 3 dB per octave around 1 kHz: a Hard band at 8 kHz, under
+/// its threshold without it, is over it with its 9 dB, and its resonance is cut (#1746).
+#[test]
+fn the_tilt_makes_the_highs_move_more() {
+    let bed = |n: usize| (0..100).map(|i| tone(6_000.0 + 37.0 * i as f64 + 3.0, 0.01, n)).sum::<f64>();
+    let cut = |tilt: bool| {
+        let mut block = SpectralDynamics::new(RATE);
+        block.set(0, Settings { frequency: 8_000.0, threshold: -15.0, tilt, ..mix_band(0.0) });
+        let out = run(&mut block, 96_000, |n| bed(n) + tone(8_210.0, 0.06, n));
+        20.0 * (level(&out, 8_210.0) / 0.06).log10()
+    };
+    let (with, without) = (cut(true), cut(false));
+    assert!(with < without - 3.0, "tilted {with} dB against {without} dB");
+}

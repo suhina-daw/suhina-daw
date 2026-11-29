@@ -1233,6 +1233,46 @@ fn the_dynamics_button_makes_a_band_dynamic_and_shows_its_dials() {
     assert_eq!(parameter(&harness, "a3Mode"), 1.0, "undo takes the mode back");
 }
 
+/// The mode's menu switches a band's automatic threshold and times, its free detector range, and
+/// a Spectral band's tilt and Soft way. A value the band does not use reads "Auto" or "Soft", a
+/// free range adds its Low and High dials, and the column pages through the dials it has no room
+/// for (#1746).
+#[test]
+fn the_mode_menu_switches_the_dynamics_settings() {
+    let mut harness = window();
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    let pick = |harness: &mut Harness<'static, App>, entry: &str| {
+        harness.get_by_label("Band 3 mode").click();
+        harness.run();
+        harness.get_by_label(entry).click();
+        harness.run();
+    };
+    pick(&mut harness, "Dynamic");
+    pick(&mut harness, "Auto threshold");
+    assert_eq!(parameter(&harness, "a3AutoThreshold"), 1.0);
+    assert_eq!(harness.get_by_label("Band 3 Threshold").value().as_deref(), Some("Auto"));
+    pick(&mut harness, "Auto attack and release");
+    assert_eq!(parameter(&harness, "a3AutoTimes"), 1.0);
+    assert_eq!(harness.get_by_label("Band 3 Attack").value().as_deref(), Some("Auto"));
+    pick(&mut harness, "Free detector range");
+    assert_eq!(parameter(&harness, "a3Detector"), 1.0);
+    // Range, Threshold and Attack on the first page; Release, Low and High on the second.
+    assert!(harness.query_by_label("Band 3 Detector Low").is_none());
+    harness.get_by_label("Band 3 dynamics").click();
+    harness.run();
+    assert!(harness.query_by_label("Band 3 Detector Low").is_some(), "the second page");
+    assert!(harness.query_by_label("Band 3 Detector High").is_some());
+    harness.get_by_label("Band 3 dynamics").click();
+    harness.run();
+    assert!(harness.query_by_label("Band 3 Frequency").is_some(), "then back to the main dials");
+    pick(&mut harness, "Spectral");
+    pick(&mut harness, "Soft");
+    assert_eq!(parameter(&harness, "a3Soft"), 1.0);
+    pick(&mut harness, "Tilt");
+    assert_eq!(parameter(&harness, "a3Tilt"), 0.0, "the tilt, on at first, goes off");
+}
+
 /// The frame's meter monitor, as the EQ panels read it.
 fn monitor(harness: &Harness<'static, App>) -> std::sync::Arc<suhina_engine::MeterMonitor> {
     harness

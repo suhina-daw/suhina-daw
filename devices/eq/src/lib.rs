@@ -97,6 +97,10 @@ pub const MODE_NAMES: [&str; 3] = ["Static", "Dynamic", "Spectral"];
 /// What a Dynamic or Spectral band's detector hears, in [`param::TRIGGER`] order: the sound coming
 /// into the band, or the device's key (its sidechain) through the band's own detector filter.
 pub const TRIGGER_NAMES: [&str; 2] = ["Band", "Key"];
+/// What a Dynamic or Spectral band's detector hears: the band's own range, or a free one.
+pub const DETECTOR_NAMES: [&str; 2] = ["Band", "Free"];
+/// The free detector range's defaults, in hertz: the whole audible range.
+pub const DETECT_RANGE: (f64, f64) = (20.0, 20_000.0);
 /// The readouts after the 24 bands' gain changes: the first Spectral band's live cut at
 /// [`spectral_dynamics::LIVE_POINTS`] frequencies (`spectral_dynamics::LIVE_RANGE`).
 pub const SPECTRAL_READOUTS: usize = spectral_dynamics::LIVE_POINTS;
@@ -134,7 +138,20 @@ pub mod param {
     pub const TRIGGER: usize = 13;
     /// A cut's steepness, in [`super::SLOPE_NAMES`] order.
     pub const SLOPE: usize = 14;
-    pub(crate) const PER_BAND: usize = 15;
+    /// The threshold follows the band's own averaged level (Dynamic and Spectral).
+    pub const AUTO_THRESHOLD: usize = 15;
+    /// The attack and release follow the band (Dynamic and Spectral).
+    pub const AUTO_TIMES: usize = 16;
+    /// The detector hears the band's own range, or a free range of its own (`DETECTOR_NAMES`).
+    pub const DETECTOR: usize = 17;
+    /// The free detector range's low and high edge, in hertz.
+    pub const DETECT_LOW: usize = 18;
+    pub const DETECT_HIGH: usize = 19;
+    /// A Spectral band's detector weighted by 3 dB per octave around 1 kHz.
+    pub const TILT: usize = 20;
+    /// A Spectral band's Soft way: how far a frequency stands out alone decides its cut.
+    pub const SOFT: usize = 21;
+    pub(crate) const PER_BAND: usize = 22;
 
     /// The index of `field` (one of the constants above) of band `band` (from 0).
     pub const fn band(band: usize, field: usize) -> usize {
@@ -263,6 +280,48 @@ macro_rules! params {
                     concat!("Band ", $n, " Slope"),
                     &SLOPE_NAMES,
                     DEFAULT_SLOPE,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).toggle(
+                    concat!("a", $n, "AutoThreshold"),
+                    concat!("Band ", $n, " Auto Threshold"),
+                    false,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).toggle(
+                    concat!("a", $n, "AutoTimes"),
+                    concat!("Band ", $n, " Auto Attack/Release"),
+                    false,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).choice(
+                    concat!("a", $n, "Detector"),
+                    concat!("Band ", $n, " Detector"),
+                    &DETECTOR_NAMES,
+                    0,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).continuous(
+                    concat!("a", $n, "DetectLow"),
+                    concat!("Band ", $n, " Detector Low"),
+                    FREQUENCY,
+                    DETECT_RANGE.0,
+                    Unit::Hertz,
+                    Scale::Logarithmic,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).continuous(
+                    concat!("a", $n, "DetectHigh"),
+                    concat!("Band ", $n, " Detector High"),
+                    FREQUENCY,
+                    DETECT_RANGE.1,
+                    Unit::Hertz,
+                    Scale::Logarithmic,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).toggle(
+                    concat!("a", $n, "Tilt"),
+                    concat!("Band ", $n, " Tilt"),
+                    true,
+                ),
+                ParamInfo::in_group(concat!("Band ", $n)).toggle(
+                    concat!("a", $n, "Soft"),
+                    concat!("Band ", $n, " Soft"),
+                    false,
                 ),
             )*
             ParamInfo::continuous("output", "Output", (-12.0, 12.0), 0.0, Unit::Decibels, Scale::Linear),
@@ -586,6 +645,11 @@ struct Band {
     detail: f64,
     /// Whether its detector hears the device's key instead of the band's own sound.
     keyed: bool,
+    /// Whether its threshold and its times follow the band, and its free detector range (low and
+    /// high, in hertz) when the detector has one.
+    auto_threshold: bool,
+    auto_times: bool,
+    free: Option<(f64, f64)>,
     /// Frames to the next retune of a Dynamic or Spectral band's moving gain.
     dynamic_in: u32,
 }
@@ -612,6 +676,9 @@ impl Band {
             threshold: -24.0,
             detail: 0.5,
             keyed: false,
+            auto_threshold: false,
+            auto_times: false,
+            free: None,
             dynamic_in: 0,
         }
     }
@@ -764,19 +831,27 @@ impl Eq {
         let keyed = self.band_value(band, param::TRIGGER) >= 0.5;
         let attack = self.band_value(band, param::ATTACK);
         let release = self.band_value(band, param::RELEASE);
+        let auto_threshold = self.band_value(band, param::AUTO_THRESHOLD) >= 0.5;
+        let auto_times = self.band_value(band, param::AUTO_TIMES) >= 0.5;
+        // A free range given the wrong way round is read the right way round.
+        let (low, high) = (self.band_value(band, param::DETECT_LOW), self.band_value(band, param::DETECT_HIGH));
+        let free = (self.band_value(band, param::DETECTOR) >= 0.5).then(|| (low.min(high), low.max(high)));
         if let Some(b) = self.bands.get_mut(band) {
             b.range = range;
             b.threshold = threshold;
             b.detail = detail;
             b.keyed = keyed;
+            b.auto_threshold = auto_threshold;
+            b.auto_times = auto_times;
+            b.free = free;
             b.dynamics.set_times(attack, release, sr);
         }
     }
 
     /// Points a band's detector, and its spectral parts, at the range it works on now: a band
     /// pass at a bell's frequency and Q, a low pass under a low shelf's frequency, a high pass
-    /// over a high shelf's, a broad band pass for a tilt. The parts spread over the bell's width,
-    /// or the three octaves a shelf lifts.
+    /// over a high shelf's, a broad band pass for a tilt; or, with a free detector, a high pass at
+    /// its low edge and a low pass at its high edge. The automatic times follow the frequency.
     fn aim_dynamics(&mut self, band: usize, frequency: f64, q: f64) {
         let sr = self.sample_rate;
         let Some(b) = self.bands.get_mut(band) else { return };
@@ -785,13 +860,20 @@ impl Eq {
         }
         let top = sr * 0.45;
         let frequency = frequency.min(top);
-        let detector = match b.kind {
-            Kind::LowShelf => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
-            Kind::HighShelf => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
-            Kind::Bell => SvfCoefficients::bandpass(sr, frequency, q),
-            _ => SvfCoefficients::bandpass(sr, frequency, 0.3),
-        };
-        b.dynamics.set_detector(detector);
+        match b.free {
+            Some((low, high)) => b.dynamics.set_detectors(
+                SvfCoefficients::highpass(sr, low.min(top), DEFAULT_Q),
+                SvfCoefficients::lowpass(sr, high.min(top), DEFAULT_Q),
+            ),
+            None => b.dynamics.set_detector(match b.kind {
+                Kind::LowShelf => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
+                Kind::HighShelf => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
+                Kind::Bell => SvfCoefficients::bandpass(sr, frequency, q),
+                _ => SvfCoefficients::bandpass(sr, frequency, 0.3),
+            }),
+        }
+        let auto_times = b.auto_times.then_some(frequency);
+        b.dynamics.set_auto(b.auto_threshold, auto_times);
     }
 
     /// Hands a Spectral band's settings to the transform (anything else is off there).
@@ -821,9 +903,13 @@ impl Eq {
             attack: self.band_value(band, param::ATTACK),
             release: self.band_value(band, param::RELEASE),
             density: b.detail,
-            tilt: true,
+            tilt: self.band_value(band, param::TILT) >= 0.5,
             place,
             keyed: b.keyed,
+            auto_threshold: b.auto_threshold,
+            auto_times: b.auto_times,
+            soft: self.band_value(band, param::SOFT) >= 0.5,
+            detect: b.free,
         };
         self.spectral.set(band, settings);
     }
@@ -1191,7 +1277,14 @@ impl Device for Eq {
                     | param::ATTACK
                     | param::RELEASE
                     | param::DETAIL
-                    | param::TRIGGER => {
+                    | param::TRIGGER
+                    | param::AUTO_THRESHOLD
+                    | param::AUTO_TIMES
+                    | param::DETECTOR
+                    | param::DETECT_LOW
+                    | param::DETECT_HIGH
+                    | param::TILT
+                    | param::SOFT => {
                         self.configure_dynamics(band);
                         self.tune(band);
                     }
