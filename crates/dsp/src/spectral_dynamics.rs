@@ -6,8 +6,9 @@
 //! short-time Fourier transform (a square-root Hann window, an eighth-frame hop, overlap-add). For
 //! each band whose own level passes its threshold, every bin's level is compared with a reference
 //! made of the spectrum around it (the mean level of a neighbourhood on each side, the bin itself
-//! left out), so a resonance that rises above its neighbours is turned down (or, with a positive
-//! range, up) by as much as it rises too far, and the rest of the band is left alone; each cut
+//! left out): a bin that stands out from its neighbours moves as a Dynamic band would, by as much
+//! as it is over the threshold, up to the whole range (down, or up with a positive range), and the
+//! rest of the band is left alone; each cut
 //! is spread over the bins next to it and follows the band's attack and release, faster in the
 //! highs than in the lows. The output is the input delayed by [`FRAME`] frames where nothing
 //! moves.
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
-use crate::band_dynamics::{KNEE_DB, softened};
+use crate::band_dynamics::{FULL_RANGE_OVER_DB, KNEE_DB, softened};
 
 /// The transform's length in frames: the delay it adds (about 43 ms at 48 kHz).
 pub const FRAME: usize = 2048;
@@ -34,9 +35,10 @@ pub const BANDS: usize = 24;
 pub const LIVE_POINTS: usize = 100;
 /// The live points' frequency range.
 pub const LIVE_RANGE: (f64, f64) = (10.0, 22_000.0);
-/// How far above its reference a bin may rise, in dB: what rises further is cut back to it (up to
-/// the range), in a soft knee. Far enough that a noisy spectrum's own ripple stays under it.
-const STANDS_OUT_DB: f64 = 9.0;
+/// How far above its reference a bin must rise, in dB, to stand out at all, and how far to stand
+/// out in full: between the two it moves part of what it would. A noisy spectrum's own ripple, a
+/// bin now and then a few dB over the mean, stays under the first.
+const STANDS_OUT_DB: (f64, f64) = (6.0, 12.0);
 /// Where the two sides of a bin's neighbourhood differ by more than this, in dB (a cliff in the
 /// spectrum), the reference is the louder side less this, so a slope never reads as a peak.
 const CLIFF_DB: f64 = 12.0;
@@ -367,7 +369,13 @@ impl SpectralDynamics {
                     (Some(one), None) | (None, Some(one)) => one,
                     (None, None) => level,
                 };
-                open * softened(level - reference - STANDS_OUT_DB)
+                // How much the bin stands out, 0 to 1, times how far it moves: as a Dynamic band
+                // moves, by how far its level (the band's, raised by how much the bin rises over
+                // its neighbours) is over the threshold, the whole range 12 dB over it.
+                let rise = level - reference;
+                let over = band_db + rise.max(0.0) - settings.threshold;
+                let depth = (softened(over) / FULL_RANGE_OVER_DB).clamp(0.0, 1.0) * settings.range.abs();
+                open * stands_out(rise) * depth
             };
             if let Some(cell) = self.cuts.get_mut(k) {
                 *cell = cut;
@@ -462,6 +470,14 @@ impl SpectralDynamics {
             }
         }
     }
+}
+
+/// How much a bin rising `rise` dB over its reference stands out, 0 to 1: not at all under
+/// [`STANDS_OUT_DB`]'s first, in full from its second, a smooth step between.
+fn stands_out(rise: f64) -> f64 {
+    let (from, full) = STANDS_OUT_DB;
+    let t = ((rise - from) / (full - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// How open a band is, 0 to 1, with its level `over` dB over its threshold: shut under the knee,

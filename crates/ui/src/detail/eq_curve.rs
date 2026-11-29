@@ -56,7 +56,9 @@ const FLOATING_DYNAMICS: f32 = 214.0;
 const FLOATING_LANE: f32 = 100.0;
 /// The display's dB ranges, top to bottom ±this; a click on the range button steps through them,
 /// and a band dragged past the range widens it.
-const DB_RANGES: [f64; 4] = [6.0, 12.0, 15.0, 30.0];
+const DB_RANGES: [f64; 5] = [3.0, 6.0, 12.0, 15.0, 30.0];
+/// The display's range a right click on its button can type, in dB.
+const DB_RANGE_TYPED: (f64, f64) = (1.0, 30.0);
 /// The frequency axis: the frequency parameter's full range, left to right.
 const FREQUENCY: (f64, f64) = (10.0, 22_000.0);
 /// The curve's points across the display.
@@ -643,6 +645,20 @@ fn x_frequency(x: f32, display: Rect) -> f64 {
 /// top, 0 in the middle.
 fn db_y(db: f64, display: Rect, range: f64) -> f32 {
     display.bottom() - ((db / range) + 1.0) as f32 / 2.0 * display.height()
+}
+
+/// The dB lines of a display of ±`range` dB: every multiple of the smallest of 0.5, 1, 2, 3, 6
+/// and 10 dB that makes at most four on each side, and the range's own ends.
+fn db_lines(range: f64) -> Vec<f64> {
+    let range = range.clamp(0.5, 60.0);
+    let step = [0.5, 1.0, 2.0, 3.0, 6.0, 10.0].into_iter().find(|step| range / step <= 4.0).unwrap_or(10.0);
+    let most = (range / step).floor() as i32;
+    let mut lines: Vec<f64> = (-most..=most).map(|i| f64::from(i) * step).collect();
+    if (range / step).fract() > 1e-9 {
+        lines.insert(0, -range);
+        lines.push(range);
+    }
+    lines
 }
 
 /// The level in dB at a y, clamped to the display's range.
@@ -1973,12 +1989,8 @@ fn draw_display(
                 .line_segment([Pos2::new(x, display.top()), Pos2::new(x, display.bottom())], Stroke::new(1.0, color));
         }
     }
-    let db_lines: &[f64] = match range as u32 {
-        0..=6 => &[-6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0],
-        7..=12 => &[-12.0, -9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0, 12.0],
-        13..=15 => &[-15.0, -12.0, -6.0, 0.0, 6.0, 12.0, 15.0],
-        _ => &[-30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0],
-    };
+    let db_lines = db_lines(range);
+    let db_lines = db_lines.as_slice();
     for &db in db_lines {
         let y = db_y(db, plot, range).round() + 0.5;
         let color = if db == 0.0 { colors.text_secondary } else { colors.border };
@@ -2324,7 +2336,7 @@ fn draw_display(
         ui,
         range_rect,
         ids.with("eq-range"),
-        "The display's range: click for the next",
+        "The display's range: click for the next, right-click to choose or type one",
         None,
         |p, r, _| {
             p.text(
@@ -2336,12 +2348,36 @@ fn draw_display(
             );
         },
     );
-    if range_button.clicked() {
-        let at = DB_RANGES.iter().position(|r| *r == range).unwrap_or(2);
-        if once(ui, panel.address.ids.with("once-range")) {
-            panel.state.db_range = DB_RANGES[(at + 1) % DB_RANGES.len()];
-        }
+    if range_button.clicked() && once(ui, panel.address.ids.with("once-range")) {
+        // A typed range steps to the next of the list above it.
+        let next = DB_RANGES.iter().copied().find(|r| *r > range).unwrap_or(DB_RANGES[0]);
+        panel.state.db_range = next;
     }
+    // A right click lists the ranges and takes a typed one.
+    let colors = super::device_canvas::colors();
+    egui::Popup::context_menu(&range_button).frame(menu_frame(&colors)).show(|ui| {
+        ui.set_min_width(90.0);
+        for choice in DB_RANGES {
+            if ui.selectable_label(range == choice, format!("±{choice} dB")).clicked() {
+                panel.state.db_range = choice;
+                ui.close();
+            }
+        }
+        ui.separator();
+        let mut typed = panel.state.db_range;
+        let field = ui.add(
+            egui::DragValue::new(&mut typed)
+                .range(DB_RANGE_TYPED.0..=DB_RANGE_TYPED.1)
+                .speed(0.1)
+                .max_decimals(1)
+                .prefix("±")
+                .suffix(" dB"),
+        );
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "The display's range in dB"));
+        if typed != panel.state.db_range {
+            panel.state.db_range = typed.clamp(DB_RANGE_TYPED.0, DB_RANGE_TYPED.1);
+        }
+    });
     if panel.state.settings {
         draw_settings(ui, panel, display);
     }

@@ -199,10 +199,14 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     level passes the Threshold, opening over a 6 dB knee around it (a smooth step); under it
     nothing moves, and at −60 dB the band is nearly always open. A single bin of a mix lies tens of
     dB under the band's level, so a threshold on each bin would leave a mix's band untouched.
-  - *Cut.* A bin that rises more than 9 dB over its reference is cut back by how far it rises past
-    that, in a 6 dB soft knee (the Dynamic bands' knee), and at most by the Range: a resonance
-    15 dB over its neighbours is cut by 6 dB. 9 dB keeps a noisy spectrum's own ripple, a bin
-    now and then a few dB over the mean, under the knee.
+  - *Cut.* A bin moves as a Dynamic band would, by how far it is over the Threshold (the whole
+    Range 12 dB over it, in the Dynamic bands' 6 dB soft knee), its level being the band's raised
+    by how much the bin rises over its reference; and only as much as it stands out: not at all
+    under 6 dB over its reference, in full from 12 dB, a smooth step between. So with the band
+    far over a low Threshold a resonance takes the whole Range, and the bins that do not stand out
+    (a noisy spectrum's own ripple, a few dB over the mean now and then) stay. This is how spectral
+    dynamics usually behave: the band is many narrow areas, each moving by how far it is over the
+    threshold, up to the range, and the selectivity decides which areas count.
   - *Detail* sets the selectivity. The neighbourhood is 4.5 · 2^(−d / 12.3) octaves wide in all
     and a cut spreads over 2^(−d / 2.3) octaves, d being Detail on a 0 – 10 scale: 4.5 and one
     octave at 0 % (broad humps move, wide cuts), 2.6 and a twentieth of one at 100 % (narrow
@@ -312,9 +316,11 @@ Measurements in canvas px, `[x, y, w, h]`:
   dial of a Static band is dimmed. With no band selected the column stays and reads "No band
   selected", so the display keeps its width.
 - **The display** `[98, 2, 384, 164]`: frequency 10 Hz – 22 kHz logarithmically, gain ± the
-  display's range (6, 12, 15 or 30 dB; 15 at first), a dB line at the range's steps, the decades
-  and the lines between them, labels at 50 … 10k. The range button on its top right steps through
-  the ranges, and a gain dragged or set past the range widens it. The curves:
+  display's range (3, 6, 12, 15 or 30 dB, or one typed from 1 to 30 dB; 15 at first), a dB line
+  at every multiple of the smallest of 0.5, 1, 2, 3, 6 and 10 dB that makes at most four on each
+  side and at the range's ends, the decades and the lines between them, labels at 50 … 10k. The
+  range button on its top right steps to the next range of the list; a right click on it lists
+  them and takes a typed one. A gain dragged or set past the range widens it. The curves:
   - the main curve, the stereo bands' summed response, the one strong line, in the accent colour;
   - for each placement with a band that is heard, the curve that side hears (the stereo bands and
     its own), thin and faint under the main curve, in the placement's colour: Left blue, Right

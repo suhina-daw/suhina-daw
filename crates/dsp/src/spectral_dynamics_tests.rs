@@ -96,6 +96,26 @@ fn the_threshold_is_the_bands_level_not_a_bins() {
     assert!(resonance < -3.0, "the resonance is cut with the band over its threshold: {resonance} dB");
 }
 
+/// With the band far over a low threshold, a resonance is cut by about the whole range: the
+/// range is how far it goes, not how far the resonance rises past its neighbours.
+#[test]
+fn far_over_a_low_threshold_a_resonance_takes_the_whole_range() {
+    let mut block = SpectralDynamics::new(RATE);
+    block.set(0, Settings { range: -18.0, ..mix_band(-60.0) });
+    let out = run(&mut block, 96_000, mix);
+    let resonance = 20.0 * (level(&out, 2_210.0) / 0.06).log10();
+    assert!(resonance < -12.0, "the resonance goes most of the 18 dB: {resonance} dB");
+    let bed = 20.0 * (level(&out, 1_299.0) / 0.01).log10();
+    assert!(bed > -3.0, "the bed, which does not stand out, stays near where it was: {bed} dB");
+}
+
+#[test]
+fn a_bin_stands_out_over_a_soft_step() {
+    assert_eq!(stands_out(3.0), 0.0, "a few dB over the mean is ripple");
+    assert_eq!(stands_out(14.0), 1.0);
+    assert!(stands_out(8.0) < stands_out(10.0));
+}
+
 #[test]
 fn a_band_under_its_threshold_moves_nothing() {
     let mut block = SpectralDynamics::new(RATE);

@@ -352,3 +352,14 @@ fn a_stroke_fills_the_columns_it_passes_and_redraws_what_it_crosses_again() {
     assert_eq!(coarse.len(), STROKE_COLUMNS);
     assert!(coarse[0].is_some() && coarse[STROKE_COLUMNS - 1].is_none());
 }
+
+#[test]
+fn the_db_lines_follow_the_range() {
+    assert_eq!(db_lines(3.0), [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(db_lines(6.0), [-6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0]);
+    assert_eq!(db_lines(12.0), [-12.0, -9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0, 12.0]);
+    assert_eq!(db_lines(15.0), [-15.0, -12.0, -6.0, 0.0, 6.0, 12.0, 15.0]);
+    assert_eq!(db_lines(30.0), [-30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0]);
+    // A typed range keeps its own ends.
+    assert_eq!(db_lines(7.5), [-7.5, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 7.5]);
+}
