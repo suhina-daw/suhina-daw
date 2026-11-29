@@ -56,7 +56,13 @@ fn install_audio(
         return Ok(Arc::clone(old));
     }
     session.add_audio(key.clone(), data);
-    session.audio.pool.files.get(&key).cloned().ok_or_else(|| CommandError::new("prepared source was not retained"))
+    session
+        .audio
+        .pool
+        .files
+        .get(&key)
+        .cloned()
+        .ok_or_else(|| CommandError::new("prepared source was not retained".into()))
 }
 
 /// Reads the chosen Instrument source once for both identity and decoder input.
@@ -78,7 +84,7 @@ pub(crate) fn prepare(
     device: &mut Device,
 ) -> Result<Option<String>, CommandError> {
     if let Some(profile) = &preset.profile {
-        device.set_instrument_modal_profile(&profile.encode()).map_err(CommandError::new)?;
+        device.set_instrument_modal_profile(&profile.encode()).map_err(|e| CommandError::new(e.into()))?;
     }
     let Some(sample) = &preset.sample else { return Ok(None) };
     let root = match sample.scope {
