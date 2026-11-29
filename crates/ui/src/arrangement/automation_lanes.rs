@@ -573,6 +573,32 @@ impl Params {
         }
     }
 
+    /// Takes the devices' parameter values and their lanes' on/off from `project` again, for
+    /// `track` (every track for `None`), without building anything: what a call of
+    /// `suhina_session::VALUE_EDITS` changes, so a drag of a device's values keeps the timeline
+    /// (#1724's trace: building it again cost every frame of the drag).
+    pub fn follow_values(&mut self, project: &Project, track: Option<TrackId>) {
+        for (&at, params) in &mut self.tracks {
+            if track.is_some_and(|t| t != at) {
+                continue;
+            }
+            let Some(channel) = project.channel_of_track(at) else { continue };
+            for param in params.iter_mut() {
+                let Some(device) = param.key.device.and_then(|index| channel.devices.get(index)) else { continue };
+                let id = param.key.param.as_str();
+                // A plug-in's parameter may be kept under another spelling of its number.
+                let number = id.parse::<u32>().ok();
+                let same = |kept: &str| kept == id || (number.is_some() && kept.parse::<u32>().ok() == number);
+                if let Some(stored) = device.params.iter().find(|p| same(&p.id)) {
+                    param.current = stored.value;
+                }
+                if let Some(lane) = device.automation.iter().find(|l| same(&l.param)) {
+                    param.enabled = lane.enabled;
+                }
+            }
+        }
+    }
+
     /// [`Params::build`], with each hosted plug-in's parameters from `plugins` after the
     /// built-in and `.sd` devices' (#1205).
     pub fn build_with(project: &Project, plugins: PluginLists) -> Self {
