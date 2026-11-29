@@ -58,7 +58,8 @@ color, and the outline follows the arrows (`surface.setWindow`).
 The device control section follows the selection the window, commands and agents share
 (`project.selection`, #1679): the eight knobs turn the selected device's dials — the page its
 panel shows, left to right and top to bottom, then the dials that stay on every page, then the
-other pages' — in banks of eight (`device.setParam`, one gesture each), Device left/right step
+other pages', then the continuous parameters the panel leaves unplaced — in banks of eight
+(`device.setParam`, one gesture each), Device left/right step
 along the chain (`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or
 previous eight dials, and Device On/Off switches the device (`device.setEnabled`). A knob sends
 its dial's normalized position, so a logarithmic time or frequency moves with the panel's dial,

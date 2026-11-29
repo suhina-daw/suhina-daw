@@ -12,11 +12,11 @@
   "license_source": "https://creativecommons.org/publicdomain/zero/1.0/",
   "license_checked": "2026-11-21",
   "source": "https://github.com/suhina-daw/suhina-daw",
-  "protocol": 1,
+  "protocol": 2,
   "programs": [
     {
       "path": "script.lua",
-      "sha256": "5999ef4c652bc7bd010a4d5c9b2237b6e764160da0516d5acc3ac2f7bffa1104"
+      "sha256": "162fd685ccdf67e27ea520e920e7b64624d1c3d981f03c9ae02b89fc1c2d3e2d"
     }
   ],
   "ports": [

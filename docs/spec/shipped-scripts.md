@@ -3,7 +3,7 @@ description: How Suhina ships a surface program's script inside the app — wher
 read_when: shipped script, bundled script, Suhina scripts folder, Scripts folder, Scripts/MIDI, unpack, starter script, controller script on first launch, APC40
 type: spec
 status: planned
-last_verified: 2026-11-26
+last_verified: 2026-11-29
 covers:
   - apps/suhina/src/pack_materialize.rs
   - crates/session/src/extensions.rs
