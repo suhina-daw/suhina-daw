@@ -33,6 +33,9 @@ enum Behavior {
     /// Plays 1.0 on both sides for its first this many frames, then silence, whatever comes in:
     /// an ARA renderer playing its regions (#990).
     Render(usize),
+    /// Plays 1.0 on both sides from the first frame to before the second, silence elsewhere: an
+    /// ARA renderer whose region is there.
+    RenderSpan(usize, usize),
 }
 
 struct Stand {
@@ -117,6 +120,12 @@ impl PluginProcessor for Stand {
             Behavior::Render(until) => {
                 for (frame, pair) in buffer.chunks_mut(2).enumerate() {
                     let value = if self.frames + frame < until { 1.0 } else { 0.0 };
+                    pair.iter_mut().for_each(|s| *s = value);
+                }
+            }
+            Behavior::RenderSpan(from, until) => {
+                for (frame, pair) in buffer.chunks_mut(2).enumerate() {
+                    let value = if (from..until).contains(&(self.frames + frame)) { 1.0 } else { 0.0 };
                     pair.iter_mut().for_each(|s| *s = value);
                 }
             }
@@ -1563,33 +1572,38 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
 }
 
 /// Two clip hosts lead the chain, each with the clips that name it (ADR 0033 › Amendment: several
-/// ARA plug-ins on a track): a clip that names the second plays through it, at its gains, while the
-/// first renders nothing; each runs on silence, so their outputs add up rather than one feeding
-/// the other, and the plain clip still goes past both.
+/// ARA plug-ins on a track): two clips of one track play through two hosts, the first beat's
+/// through the first and the second beat's through the second, each at its own clip's gains. Each
+/// runs on silence and their outputs add up, rather than one feeding the other.
 #[test]
-fn a_clip_plays_through_the_clip_host_it_names_among_several() {
+fn two_clips_play_through_two_clip_hosts() {
     let mut first = plug(vst3());
     first.clip_host = true;
     let second = first.clone();
     let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
     p.assign_ids().unwrap();
-    let named = p.channels[0].devices[1].id;
-    assert!(named.is_some() && named != p.channels[0].devices[0].id);
-    p.arrangement.lanes[0].clips[0].ara = Some(named);
-    let silent = Stand::new(Behavior::Render(0));
-    let renders = Stand::new(Behavior::Render(BEAT));
+    let (a, b) = (p.channels[0].devices[0].id, p.channels[0].devices[1].id);
+    assert!(a.is_some() && b.is_some() && a != b);
+    p.arrangement.lanes[0].clips[0].ara = Some(a);
+    p.arrangement.lanes[0].clips[1].ara = Some(b);
     let out = left(
         &render_offline_from(
             &p,
-            RenderInputs::from_audio(&pool, suhina_device_registry::factory())
-                .with_plugins(plugins(&p, vec![(silent, EFFECT), (renders, EFFECT)])),
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::RenderSpan(0, BEAT)), EFFECT),
+                    (Stand::new(Behavior::RenderSpan(BEAT, BEAT * 2)), EFFECT),
+                ],
+            )),
             SR,
             512,
             None,
         )
         .unwrap(),
     );
-    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, false);
+    // Both clips played as they are from a file of 1.0: what each host's 1.0 is scaled to.
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
     let full = left(
         &render_offline_from(
             &reference,
@@ -1600,22 +1614,10 @@ fn a_clip_plays_through_the_clip_host_it_names_among_several() {
         )
         .unwrap(),
     );
-    let middle = BEAT / 2;
-    assert!(full[middle] > 0.0);
-    assert!((out[middle] - full[middle]).abs() < 1e-5, "{} vs {}", out[middle], full[middle]);
-    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
-    let raw = left(
-        &render_offline_from(
-            &plain,
-            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
-            SR,
-            512,
-            None,
-        )
-        .unwrap(),
-    );
-    let later = BEAT + BEAT / 2;
-    assert!((out[later] - raw[later]).abs() < 1e-5, "{} vs {}", out[later], raw[later]);
+    for at in [BEAT / 2, BEAT + BEAT / 2] {
+        assert!(full[at] > 0.0);
+        assert!((out[at] - full[at]).abs() < 1e-5, "frame {at}: {} vs {}", out[at], full[at]);
+    }
 }
 
 #[test]
