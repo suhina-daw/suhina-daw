@@ -31,6 +31,7 @@ class ReleasePackageTests(unittest.TestCase):
         source = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("  RUNNER: suhina-lua-runner\n", source)
         self.assertEqual(source.count('for bin in "$BIN" "$APP" "$HOST" "$RUNNER"; do'), 3)
+        self.assertIn('if [ ! -f "$binary" ]; then', source)
 
     def test_the_test_build_package_copies_the_runner(self):
         source = (ROOT / ".github/workflows/test-build.yml").read_text(encoding="utf-8")

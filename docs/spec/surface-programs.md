@@ -24,8 +24,8 @@ from this tree, which runs one surface program's Lua script in a process of its 
 it from beside its own executable, so every package carries `suhina-lua-runner` next to `suhina`.
 The runner is not an extension and not a surface program; the script's folder is both. A runner
 process that crashes or hangs costs that program a restart, the way a plug-in host's process is
-restarted ([ADR 0006](../decisions/0006-plug-in-hosting.md)); its ports fall back to their profiles
-meanwhile.
+restarted ([ADR 0006](../decisions/0006-plug-in-hosting.md)): its ports fall back to their profiles
+while it is down, and the replacement hears the same ports again at its handshake.
 
 ## Transport
 
@@ -177,8 +177,9 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   with nothing heard from it (Suhina pings a running program at the plug-in host's health
   rhythm, every 250 ms, and any byte from it counts — a ping's answer, a send-back, a command
   or a read, whole or still arriving: a runner streaming megabytes of send-backs is alive even
-  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
-  their profiles meanwhile. A handler that runs longer than the deadline is such a hang — the
+  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program,
+  its ports on their profiles meanwhile; the replacement hears the same ports again at its
+  handshake. A handler that runs longer than the deadline is such a hang — the
   amendment's price for a script whose stopping nobody can know in advance.
 - **The process's end, not the socket's silence, is the crash signal.** The host's reads take
   the control socket nonblocking, and a read that answers at once with nothing is "nothing now",

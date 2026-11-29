@@ -242,6 +242,10 @@ jobs:
           # The desktop app needs a window, so only its libraries are checked; the runner must be
           # there too, or a surface program (and the controller it drives) never starts.
           for binary in "$exe" "$app" "$host" "$runner"; do
+            if [ ! -f "$binary" ]; then
+              echo "::error::$binary is missing from the package"
+              exit 1
+            fi
             case "$RUNNER_OS" in
               Linux)
                 # Only system libraries: libasound is the one a user may have to install.
