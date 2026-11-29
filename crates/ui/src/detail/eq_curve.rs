@@ -2763,7 +2763,7 @@ fn adds_to_selection(ui: &egui::Ui) -> bool {
 /// go on after the wheel stopped. A wheel that reports lines gives one notch a line; a touchpad's
 /// points give one a 40-point stretch, counted across frames.
 fn wheel_notches(ui: &egui::Ui) -> i32 {
-    let id = egui::Id::new("eq-wheel-points");
+    let id = egui::Id::unique("eq-wheel-points");
     let (lines, points) = ui.input(|i| {
         i.events.iter().fold((0.0f32, 0.0f32), |(lines, points), event| match event {
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => (lines, points + delta.y),
@@ -2771,14 +2771,13 @@ fn wheel_notches(ui: &egui::Ui) -> i32 {
             _ => (lines, points),
         })
     });
+    // The wheel over the control never scrolls what holds it, in this frame or in the frames
+    // egui spreads a notch over.
+    ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
     // The panel can be drawn more than once in a pass; the events count in the first.
     if (lines == 0.0 && points == 0.0) || !once(ui, id.with("pass")) {
         return 0;
     }
-    ui.input_mut(|i| {
-        i.smooth_scroll_delta = Vec2::ZERO;
-        i.raw_scroll_delta = Vec2::ZERO;
-    });
     let held = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) + points;
     let from_points = (held / 40.0).trunc();
     ui.ctx().data_mut(|d| d.insert_temp(id, held - from_points * 40.0));
