@@ -16,9 +16,10 @@ color where that reads on the dark face and in a light ink where it does not (in
 The panel's own style sheet (`ui.style` in `panel.json`) gives the EQ, HQ and Mono buttons their
 look, a dark bezel lit in the theme's accent while on, with `image: none` so no theme's button
 artwork replaces it. The theme's accent (`var(--accent)`) also colors the knobs' value arcs; the
-head's black and cream are the device's own. The originals' dark slots marked where each control
-sits; they are filled with the grille here, and the panel draws the other controls' boxes in the
-theme's colors.
+head's black and cream are the device's own. Because a panel's sheet is scoped to its device, the
+Cab Loader's panel sheet repeats these shared rules; the two are kept in step. The originals' dark
+slots marked where each control sits; they are filled with the grille here, and the panel draws the
+other controls' boxes in the theme's colors.
 
 ## Provenance
 

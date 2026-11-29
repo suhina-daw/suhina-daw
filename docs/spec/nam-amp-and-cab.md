@@ -425,13 +425,13 @@ sit in the panel's own colors, in light and dark. The knobs keep the device's ow
 their pointer line takes `knob-pointer { color }` where the theme gives one. EQ, HQ and Mono are
 the canvas's buttons, styled by the panel's own sheet (`ui.style`,
 [sd-device-format.md](sd-device-format.md) › Panel style sheets): a dark bezel with a cream
-label, lit in the theme's accent while on (`button[checked]`, `var(--accent)`), and `image:
-none`, so no theme's button artwork replaces that look. The knobs' value arcs take the theme's
-accent (`accent-color`) and the rest of the track the sheet's warm grey `border-color`. The
-dropdowns and the Mid Freq field sit in boxes of the panel's own colors; the file steppers take
-the buttons' bezel. The sheet sets every text's `font-size`, so a theme with larger text does not
-push the captions past their boxes. The head
-has two looks, chosen by the color scheme the theme variant declares
+label, lit in the theme's accent while on (`button[checked]`, `var(--accent)`), and
+`image: none`, so no theme's button artwork replaces that look. The knobs' value arcs take the
+theme's accent (`accent-color`) and the rest of the track the sheet's warm grey `border-color`.
+The dropdowns and the Mid Freq field sit in boxes of the panel's own colors; the file steppers
+take the buttons' bezel. The sheet sets every text's `font-size`, so a theme with larger text does
+not push the captions past their boxes. The head has two looks, chosen by the color scheme the
+theme variant declares
 ([theme-skins.md](theme-skins.md)): black tolex with dark boxes, cream text and dark grey buttons
 for a dark theme; cream tolex, a light grille and a bright plate with cream boxes, dark text and
 light metal buttons for a light one. The sheet hides the other look's artwork and boxes with
@@ -476,11 +476,13 @@ The Cab Loader's canvas draws the speaker cabinet its IR captures: its artwork
 the canvas's points. It is the Amp Modeler's panel in a cabinet: black tolex with a dark grille and
 cream text and dark bezels in a dark theme, cream tolex with a light grille and dark text and light
 metal in a light one; the sheet hides the other look's artwork and boxes with
-`@media (prefers-color-scheme: …)` and `light-dark()`. The pack and file boxes, the Phase and HP
-buttons, the knobs and the Volume lane take the Amp Modeler's sheet: `image: none` keeps a theme's
-button artwork off, a lit button is `button[checked]` in the theme's accent (`var(--accent)`), the
-knobs keep the device's own face and draw their value arcs in that accent, and the Volume lane's
-handle takes it too. Top to bottom:
+`@media (prefers-color-scheme: …)` and `light-dark()`. The pack and file boxes are the panel's own
+drawings; the Phase and HP buttons, the knobs and the Volume lane follow the Amp Modeler's sheet
+rules: `image: none` keeps a theme's button artwork off, a lit button is `button[checked]` in the
+theme's accent (`var(--accent)`), the knobs keep the device's own face and draw their value arcs in
+that accent, and the Volume lane's dark rail carries a handle in that accent. A panel's sheet is
+scoped to its device, so the Cab Loader's sheet repeats the Amp Modeler's rules; the two are kept
+in step. Top to bottom:
 
 1. **The file row** — in the grille's top slots, left to right:
    - **The pack**: a dropdown over the folder's packs with **previous pack** and **next pack**

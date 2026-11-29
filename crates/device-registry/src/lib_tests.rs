@@ -640,6 +640,30 @@ fn the_cab_loaders_artwork_is_embedded_from_its_files() {
     assert!(layout_errors().is_empty(), "{:?}", layout_errors());
 }
 
+/// A panel's sheet is scoped to its device, so the Cab Loader repeats the Amp Modeler's rules.
+/// This holds the shared look together: the rules both panels use are identical, and a change to
+/// one that is meant for both has to change the other too.
+#[test]
+fn the_nam_panels_keep_the_same_shared_style_rules() {
+    fn sheet(id: &str) -> &'static str {
+        let panel = panel(id).unwrap();
+        panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet")
+    }
+    fn shared(sheet: &str) -> (String, String) {
+        let buttons = sheet
+            .find("button {")
+            .and_then(|start| sheet.find(" dropdown {").map(|end| sheet[start..end].to_owned()))
+            .unwrap_or_default();
+        let knobs = sheet.find("knob {").map(|start| sheet[start..].to_owned()).unwrap_or_default();
+        (buttons, knobs)
+    }
+    assert_eq!(
+        shared(sheet("nam-amp-modeler")),
+        shared(sheet("nam-cab-loader")),
+        "the NAM panels' shared style rules differ"
+    );
+}
+
 /// A controller's knobs follow the compact panel's dials left to right and top to bottom, not
 /// the parameter order; a generated panel follows the parameter order.
 #[test]
