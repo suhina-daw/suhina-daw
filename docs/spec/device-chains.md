@@ -83,6 +83,14 @@ moved when the key was pressed, it lit the device beside them for a frame while 
 panels and the chain's scroll still stood. With none left, nothing is picked. An undo of a single
 device's removal picks that device again.
 
+The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V) and the mute key 0 act on the picked devices
+while a device's panel was pressed last: one in the chain, or the device's expanded panel
+anywhere on it (its display, a band, its header). A press on a menu or popup, one a panel
+opened among them, keeps them there; a press on a view (the Arrangement, the Launcher, the chain's
+empty part, a clip) gives them back to what it pressed, though the device stays picked. So with
+a clip shown and a device picked, a click on the clip and 0 turn the clip off, not the device,
+and a click in an EQ's expanded panel and Delete delete its selected band, not the clip.
+
 ## Instruments and their notes
 
 `DeviceInfo::role` says whether a device is an `Effect` or an `Instrument`; an instrument writes its output over the buffer. `Device::event` hands it a

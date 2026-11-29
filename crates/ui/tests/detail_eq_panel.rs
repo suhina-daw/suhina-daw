@@ -1090,6 +1090,124 @@ fn delete_with_a_band_selected_deletes_the_band_not_the_eq() {
     assert!(parameter(&harness, "a4InUse") >= 0.5, "the others stay");
 }
 
+/// A band pressed in the open strip picks the EQ as one pressed in the chain does: Delete and
+/// the mute key then act on the EQ and its band, never on the clip the detail area shows.
+#[test]
+fn keys_after_a_press_in_the_strip_act_on_the_eq_not_the_clip() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let clips = |harness: &Harness<'static, App>| {
+        harness.state().session().unwrap().project().arrangement.lanes.iter().map(|l| l.clips.len()).sum::<usize>()
+    };
+    let before = clips(&harness);
+    let dots: Vec<egui::Rect> = harness.query_all_by_label_contains("Band 3: ").map(|n| n.rect()).collect();
+    let strip_dot = dots.iter().copied().max_by(|a, b| a.width().total_cmp(&b.width())).expect("band 3's dot");
+    harness.hover_at(strip_dot.center());
+    harness.run();
+    harness.drag_at(strip_dot.center());
+    harness.run();
+    harness.drop_at(strip_dot.center());
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(clips(&harness), before, "the clip stays");
+    assert!(parameter(&harness, "a3InUse") < 0.5, "the band is gone");
+    harness.key_press(Key::Num0);
+    harness.run();
+    assert!(
+        !harness.state().session().unwrap().project().channels[0].devices[0].enabled,
+        "the mute key turned the EQ off"
+    );
+}
+
+/// A press on the strip's display where no band is picks the EQ too: the mute key turns the EQ
+/// off, not the clip the detail area shows.
+#[test]
+fn the_mute_key_after_a_press_on_the_strips_background_turns_the_eq_off() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let displays: Vec<egui::Rect> = harness.query_all_by_label("EQ response display").map(|n| n.rect()).collect();
+    let strip = displays.iter().copied().max_by(|a, b| a.width().total_cmp(&b.width())).expect("the strip's display");
+    let empty = egui::pos2(strip.left() + 40.0, strip.top() + 12.0);
+    harness.hover_at(empty);
+    harness.run();
+    harness.drag_at(empty);
+    harness.run();
+    harness.drop_at(empty);
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Num0);
+    harness.run();
+    let project = harness.state().session().unwrap().project();
+    assert!(!project.channels[0].devices[0].enabled, "the EQ is off");
+    let muted = project.arrangement.lanes.iter().flat_map(|l| &l.clips).filter(|c| !c.enabled).count();
+    assert_eq!(muted, 0, "no clip was muted");
+}
+
+/// With the devices on show and the EQ selected, a click on a clip gives the mute key back to
+/// the clip: it turns the clip off, not the EQ that stays selected.
+#[test]
+fn the_mute_key_after_a_click_on_a_clip_turns_the_clip_off_not_the_device() {
+    let mut harness = window();
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label(CLIP).click();
+    harness.run();
+    harness.key_press(Key::Num0);
+    harness.run();
+    let project = harness.state().session().unwrap().project();
+    assert!(project.channels[0].devices[0].enabled, "the EQ stays on");
+    let off = project.arrangement.lanes.iter().flat_map(|l| &l.clips).filter(|c| !c.enabled).count();
+    assert_eq!(off, 1, "the clip is off");
+}
+
+/// A pick in a menu the strip opened keeps the keys with the EQ: Delete after it deletes the
+/// band, not the clip the detail area shows.
+#[test]
+fn a_menu_the_strip_opened_keeps_the_keys_with_the_eq() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let clips = |harness: &Harness<'static, App>| {
+        harness.state().session().unwrap().project().arrangement.lanes.iter().map(|l| l.clips.len()).sum::<usize>()
+    };
+    let before = clips(&harness);
+    let dots: Vec<egui::Rect> = harness.query_all_by_label_contains("Band 3: ").map(|n| n.rect()).collect();
+    let strip_dot = dots.iter().copied().max_by(|a, b| a.width().total_cmp(&b.width())).expect("band 3's dot");
+    harness.hover_at(strip_dot.center());
+    harness.run();
+    harness.drag_at(strip_dot.center());
+    harness.run();
+    harness.drop_at(strip_dot.center());
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: strip_dot.center(),
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: strip_dot.center(),
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    harness.get_by_label("Copy").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(clips(&harness), before, "the clip stays");
+    assert!(parameter(&harness, "a3InUse") < 0.5, "the band is gone");
+}
+
 /// The demo project with a Utility, then the EQ, on Drums' channel.
 fn project_with_a_utility_first() -> Project {
     let mut project = suhina_ui::demo::demo_project();

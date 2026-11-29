@@ -1262,16 +1262,6 @@ impl App {
         self.piano_clip(clip).map(|c| c.address)
     }
 
-    /// Whether the detail area shows a track's device chain — not a clip's properties and
-    /// notes: the selected device's Delete key applies only while its panel is on show.
-    pub(super) fn detail_shows_devices(&self) -> bool {
-        let clip = match self.shown {
-            View::Session => self.view.selected_slot.map(|(t, s)| detail_view::ClipRef::Slot(t, s)),
-            View::Arrangement => self.arrangement.selected_clip().map(|(t, i)| detail_view::ClipRef::Arrangement(t, i)),
-        };
-        clip.is_none() || self.detail_showing == detail_view::Showing::Devices
-    }
-
     /// Whether the keyboard is the piano roll's: it was pressed last and shows one clip's notes.
     /// Then an edit key acts on those notes or on nothing, and never on the clip or the view
     /// behind; only a press in another view takes the keyboard from it.

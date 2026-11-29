@@ -713,9 +713,10 @@ impl App {
                 }
             }
             "selection.mute" => {
-                // A device panel clicked last: the key turns that device off or on again, as its
-                // header's square does.
-                if (self.detail_shows_devices() || self.device_focus)
+                // A device panel pressed last: the key turns that device off or on again, as its
+                // header's square does. A device that stays selected while a clip or a track was
+                // pressed since is not: the key acts on what was pressed, as Delete does.
+                if self.device_focus
                     && let Some((track, at)) = self.selected_device.clone()
                     && let Some(enabled) = self.session().and_then(|s| {
                         // Main's chain too (#690).

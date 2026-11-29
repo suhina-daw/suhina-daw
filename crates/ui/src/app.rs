@@ -3545,9 +3545,15 @@ impl App {
             self.arrangement.tool_keys =
                 arrangement_view::TOOL_ACTIONS.iter().map(|id| self.keymap.label(id)).collect();
         }
-        // Any press ends a device panel's hold on Delete and the mute key; a click on a panel
-        // takes it again when the button comes up, whether or not the detail area is shown.
-        if ui.input(|i| i.pointer.primary_pressed()) {
+        // A press on a view ends a device panel's hold on Delete and the mute key, as a press in
+        // another view takes the piano roll's; a click on a panel (the chain's, or the expanded
+        // one's) takes it again. A press on a menu or popup (one a panel opened, say) keeps it.
+        if let Some(at) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
+            && ui
+                .ctx()
+                .layer_id_at(at)
+                .is_none_or(|layer| matches!(layer.order, egui::Order::Background | egui::Order::Middle))
+        {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
@@ -4289,7 +4295,13 @@ impl App {
                 && !self.settings_open
                 && !self.dialog_holds_actions()
             {
-                detail_view::show_expanded(ui, inner, track, &device, &mut actions);
+                // A press on it picks its device as a press on its panel in the chain does: the
+                // edit keys and the mute key then act on the device, not on the clip shown.
+                if detail_view::show_expanded(ui, inner, track, &device, &mut actions) {
+                    let picks = self.device_picks();
+                    let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.press_device(track, device.at.clone(), &picks, modifiers);
+                }
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui

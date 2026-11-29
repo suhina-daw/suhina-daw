@@ -107,7 +107,7 @@ The zoom level is remembered the next time Suhina starts.
 | Ctrl+V | `selection.paste` | Selection | Pastes what you copied. Clips go right after the selected clip, or at the playhead on the selected track. Notes go right after the selected notes, or at the playhead when it is inside the clip. |
 | Ctrl+D | `selection.duplicate` | Selection | Puts a copy of the selected clips or notes right after them. With the Draw-first preset this is Ctrl+B. |
 | Delete or Backspace | `selection.delete` | Selection | Deletes the selected clips, or in the piano roll the selected notes. |
-| 0 | `selection.mute` | Selection | Mutes the selected clips, or unmutes them if they are muted. A muted clip stays in place but makes no sound. In the piano roll (after a click in it) it mutes or unmutes the selected notes. |
+| 0 | `selection.mute` | Selection | Mutes the selected clips, or unmutes them if they are muted. A muted clip stays in place but makes no sound. In the piano roll (after a click in it) it mutes or unmutes the selected notes. After a click on a device's panel (in the chain or its expanded panel) it turns the picked devices off or on. |
 | Ctrl+A | `selection.selectAll` | Anywhere | Selects every clip in the arrangement. In the piano roll, after a click in it, selects every note instead. |
 | Ctrl+E | `selection.split` | Selection | Splits the selected clip in two where you clicked inside it, while playing too. It never splits at the playhead. |
 | Ctrl+J | `selection.consolidate` | Selection | Joins the selected clips on the track of the clip clicked last, and the space between them, into one new clip. With a time selection, consolidates the selected time on each of its tracks. |
