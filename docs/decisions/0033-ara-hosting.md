@@ -27,7 +27,8 @@ covers:
 
 - **Date:** 2026-10-17; the plug-in belongs to the clip 2026-10-25 (#990, decisions 2 and 5);
   what is built moved to [ARA hosting](../spec/ara-hosting.md) 2026-11-02 (#759); an ARA
-  plug-in in a chain is an insert 2026-11-24 (amendment)
+  plug-in in a chain is an insert 2026-11-24 (amendment); several ARA plug-ins on a track
+  2026-11-29 (amendment, #1723 and #1710)
 - **Epic:** [#587](https://github.com/suhina-daw/suhina-daw/issues/587), under plug-in hosting
   ([#30](https://github.com/suhina-daw/suhina-daw/issues/30))
 
@@ -258,9 +259,41 @@ twice, once as an ordinary effect and once bound to the clips, or leave it to a 
 - **Live and offline the same:** the session decides it in one place for the live rack and the
   offline render (AGENTS.md rule 4).
 
-Still to come, each its own change: the browser lists a plug-in that supports ARA twice (an insert
-and one that edits clips), and a device can be switched between the two with a command, its
-archive kept in its state so switching back brings the edits back.
+Still to come: the browser lists a plug-in that supports ARA twice (an insert and one that edits
+clips). Switching a device between the two is in the amendment below.
+
+## Amendment: several ARA plug-ins on a track (2026-11-29)
+
+Decision 2 left a track's clips one ARA plug-in, its clip host first in the chain. That is the
+limit that hurts most in use: one vocal clip wants a pitch editor, the next one a pitch
+corrector's ARA mode, on the same track, and a host that offers one ARA plug-in per track makes
+the user split the clips over tracks. Now:
+
+- **A clip names its own ARA plug-in.** `Clip::ara` is the device id of the clip host it plays
+  through, not a flag. `clip.setAra {clips, on, plugin?}` makes each clip play through `plugin`'s
+  clip host on its track, adding one when the track has none of that plug-in. A clip names one ARA
+  plug-in: an ARA plug-in reads the clip's audio from its source, not from the plug-in before it,
+  so two in a row would not hear each other.
+- **A channel can have several clip hosts,** one for each ARA plug-in its clips name, all first in
+  the chain, before every other device, in the order they were added. Each is bound to a document
+  of only the clips that name it (decision 5's regions), in its plug-in's process (decision 2).
+- **Each runs on its own.** The engine runs each clip host on silence, so it renders only its own
+  regions; its output takes its own clips' gains and fades frame by frame, and the hosts' outputs
+  are summed, with the track's other clips added after them, before the first ordinary device.
+- **The clip's menu lists them.** **ARA ›** in an audio clip's menu lists every plug-in that
+  supports ARA (the catalog's mark, or a host that found it); picking one is `clip.setAra` with it.
+  An edited clip keeps **Open in** and **Stop editing with** its own plug-in.
+- **The device area shows them apart.** A track with clip hosts and other devices shows an **ARA**
+  tab (its clip hosts, each with the clips that play through it) and a **Devices** tab (the chain
+  as before) on the left edge of the device area.
+- **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`). On, the device
+  moves first in the chain and the track's audio clips that name no ARA plug-in play through it.
+  Off, its clips stop naming it and it is an insert again, at the end of the effects; its ARA
+  archive is kept for when it is switched on again. Since an archive in a device's state binds it
+  (the amendment above), the archive moves out of the state into one of the device's extensions,
+  which nothing binds by, and back into the state when it is switched on.
+- **Old projects** open as before: a clip saved with the flag names its channel's clip host, the
+  first one.
 
 ## Sources
 
