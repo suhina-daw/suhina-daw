@@ -450,6 +450,39 @@ fn an_audio_take_is_written_to_a_file_and_becomes_a_clip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A track that is not heard, another track soloed or itself muted, records its input as one
+/// heard does: the take was empty and nothing was kept (seen in use with a track soloed).
+#[test]
+fn a_track_not_heard_records_its_input() {
+    for (case, solo_keys, mute_mic) in [("another track soloed", true, false), ("muted", false, true)] {
+        let dir = std::env::temp_dir().join(format!("suhina-recording-unheard-{}-{solo_keys}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = project();
+        p.channels[0].solo = solo_keys;
+        p.channels[1].mute = mute_mic;
+        let mut rig = rig(p);
+        rig.session.save(&dir.join("song.suhina"), false).unwrap();
+        rig.run("track.setArm", json!({ "track": 2, "armed": true })).unwrap();
+        rig.run("transport.play", json!({})).unwrap();
+        rig.render_to(BEAT, 0.25);
+        rig.run("transport.record", json!({ "on": true })).unwrap();
+        rig.render_to(BEAT * 3, 0.25);
+        rig.run("transport.record", json!({ "on": false })).unwrap();
+        rig.render_to(BEAT * 3 + BLOCK * 4, 0.25);
+        let notices = rig.settle();
+        assert!(notices.is_empty(), "{case}: {notices:?}");
+        let p = rig.session.project();
+        let lane = p.arrangement.lanes.iter().find(|l| l.track == Some(TrackId(2))).expect("a lane");
+        assert_eq!(lane.clips.len(), 1, "{case}: the take is kept");
+        let file = dir.join("Recorded").join("Mic bar 1.wav");
+        let samples: Vec<f32> =
+            hound::WavReader::open(&file).unwrap().into_samples::<f32>().map(Result::unwrap).collect();
+        assert!(!samples.is_empty() && samples.iter().all(|s| *s == 0.25), "{case}: the input's level");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn sampler_recording_replaces_source_without_creating_a_clip() {
     let dir = std::env::temp_dir().join(format!("suhina-sampler-recording-{}", std::process::id()));

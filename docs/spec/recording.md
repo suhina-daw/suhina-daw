@@ -37,7 +37,9 @@ names no other program's behaviour.
     (`track.setMidiInput`), as a MIDI clip;
   - a track with an audio input (`track.setAudioInput`) records the input's channel or pair,
     before the track's devices and mixer, as an audio clip. Monitoring (In, Auto, Off) changes
-    only what is heard while recording, not what is recorded. An audio track armed
+    only what is heard while recording, not what is recorded, and so does a mute or another
+    track's solo: a track that is not heard records its input all the same, only silent. An
+    audio track armed
     while it hears no input (`track.setArm`, from the window or MCP) gets the default track input
     of the audio device chosen (Settings › Audio, `audio.setTrackInput`, ADR 0017; each audio
     device keeps its own with its Input), or with none chosen for it the device's first
