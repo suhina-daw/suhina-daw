@@ -3238,3 +3238,17 @@ fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
     let drawings = button.drawings_with_palette(&widget_palette());
     assert_eq!(readout_line(&button, &drawings, bounds, &values), None, "a button is its own text");
 }
+
+/// A number typed into a control is read in the unit its value shows in: 50 on a percentage is
+/// 50 %, 30 on a balance 30 to one side, 250 on seconds shown as milliseconds 250 ms (#1745: a
+/// typed Scale of 50 set 200 %).
+#[test]
+fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
+    use suhina_device_sdk::ui::TextFormat;
+    assert_eq!(typed_in_shown_unit(50.0, TextFormat::Percent, 1.0), 0.5);
+    assert_eq!(typed_in_shown_unit(-30.0, TextFormat::Balance, 0.0), -0.3);
+    assert_eq!(typed_in_shown_unit(250.0, TextFormat::Seconds, 0.1), 0.25);
+    assert_eq!(typed_in_shown_unit(2.0, TextFormat::Seconds, 1.5), 2.0, "shown in seconds, typed in seconds");
+    assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
+    assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
+}

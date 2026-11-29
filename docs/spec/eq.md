@@ -377,8 +377,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   sit at 5 kHz and 0 dB) a click picks the band that is heard, or selected. Dragging moves the frequency, and the gain where the type has one (Shift for precision, from where it is pressed), the
   dot staying under the pointer whatever Scale is (the drag's dB are divided by Scale, as are a
   double-click's gain and a drawn curve's, and the display widens for the gain as drawn);
-  dragging a band that is off turns it on. A click or a drag start selects the band; a
-  double-click switches it on or off; the wheel over it sets its Q (12 % a notch, 3 % with Shift; the notches
+  dragging a band that is off turns it on. A click or a drag start selects the band; Alt+click
+  switches it on or off; a double-click selects it and readies its Frequency on its card for
+  typing (what is typed next goes there, Enter sets it); the wheel over it sets its Q (12 % a notch, 3 % with Shift; the notches
   are counted from the wheel's own events, not from smoothed scrolling, and a step that changes
   nothing is not an edit);
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
@@ -388,8 +389,12 @@ Measurements in canvas px, `[x, y, w, h]`:
   nearest note and cents, the gain (the type's name for a type without gain), a shape button that
   opens the shape menu, Q and the placement, a listen button that plays the band alone while it is
   held (dragged, it moves the band as a drag of its dot does, the card following, one undo step),
-  and delete. The card stays while the pointer is on it, a menu it opened is open or its listen
-  button is dragged, so its buttons can be reached. Only with a dot on every side does it cover one,
+  and delete. The card's frequency, gain (for a type with gain) and Q take typing as every value
+  does: a click makes one the active value, the arrows step it, Enter sets what is typed (a
+  frequency also as a note or in "k" notation), and Tab sets it and goes on to the next, Frequency →
+  Gain → Q and round again (Shift+Tab back). The card stays while the pointer is on it, a menu it
+  opened is open, its listen button is dragged or one of its values takes typing, so its buttons
+  can be reached. Only with a dot on every side does it cover one,
   until the pointer leaves. A Dynamic or
   Spectral band's reach and handle are drawn in the band's colour.
 - **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
@@ -429,10 +434,13 @@ Measurements in canvas px, `[x, y, w, h]`:
   the dot still moves the band) is a handle: dragged up or down it sets the range (at the display's dB per point when the drag
   began, divided by Scale), one undo step.
 - **Making and deleting bands.** A double-click on the display's background makes a band there,
-  in the first slot not in use: at the far left (the first 6 %) a Low Cut 48, at the far right a
-  High Cut 48, elsewhere a bell at the pointer's gain, on, Q 0.71, Stereo; the new band is
-  selected. With all 24 slots in use nothing is made. The pointer over the background shows a
-  ring where the band would go. The column's delete button, or Delete while the EQ is the
+  in the first slot not in use, its shape by the place: at the far left (the first 6 %) a Low Cut
+  48 and at the far right (the last 6 %) a High Cut 48; in the next 9 % in from either end a low or
+  a high shelf at the pointer's gain; in the lowest 15 % of the curve's area (a deep cut) a notch;
+  elsewhere a bell at the pointer's gain; on, Q 0.71, Stereo; the new band is selected. With all
+  24 slots in use nothing is made. The pointer over the background shows a ring where the band
+  would go and that band's curve, faint, dashed while bands are selected (a click then clears them
+  rather than making one). The column's delete button, or Delete while the EQ is the
   selected device and has a band selected (the band goes, not the EQ), frees the selected band's
   slot (its In Use goes off; the other bands keep their numbers, so automation stays with its
   band), and the selection moves to the next band. Selecting a band, however it is selected (its
@@ -443,7 +451,9 @@ Measurements in canvas px, `[x, y, w, h]`:
   picked again (a click on its panel or a band), so a key pressed once too often does not take the
   EQ. A click on the background clears the selection.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the
-  piano keys (the frequency axis drawn as a keyboard along the display's bottom), the analyser (on
+  piano keys (the frequency axis drawn as a keyboard along the display's bottom; while it shows, a
+  dragged dot lands on the nearest note, the other selected bands keeping their distance from it,
+  and the key under the pointer is lit in the accent with its name over it), the analyser (on
   at first; a right click opens its settings), draw mode, listen (while it is on, grabbing a band —
   its dot or one of its dials — plays that band alone until it is let go; the column's and the
   floating panel's listen buttons switch the same mode), then the settings (a gear). While a band is heard alone, the range it works on is shaded in its
@@ -479,15 +489,18 @@ Measurements in canvas px, `[x, y, w, h]`:
   (seven visible; the wheel scrolls). Columns, `[x, w]`: # `[0, 32]`, Shape `[34, 132]`, Freq
   `[166, 84]`, Gain `[250, 72]`, Q `[322, 54]`, Stereo `[376, 52]`, Mode `[428, 52]`. A click on a
   row selects its band; its number switches it on or off; Shape and Stereo open their menus;
-  Mode steps to the next mode the type takes; Freq, Gain and Q drag vertically and reset with a
-  double-click.
+  Mode steps to the next mode the type takes; Freq, Gain and Q drag vertically, reset with a
+  double-click and take typing as every value does (a click, the digits, Enter; a frequency also
+  as a note or in "k" notation).
 - **Panel state.** The selected bands, the display's range, the switches, the analyser's settings,
   whether the dynamics are open and the list's scroll are panel state, kept per device while the app runs and shared by the compact
   panel and the strip: they are not parameters, they are not saved in a project, and undo does not
   take them back.
-- **Not yet** (#1168, #1169): typed values for Scale and Output and in the band list, the
-  analyser's input (pre) spectrum and an external one, stock presets (they need #1140's loader),
-  and the Dynamic and Spectral bands' remaining settings listed above.
+- **Scale and Output** take typing as every value of a device's panel does, in the unit they show:
+  50 typed into Scale is 50 %, −6 into Output −6 dB (`device_canvas`, `typed_in_shown_unit`: a
+  percentage or a balance is typed in hundredths, seconds shown as milliseconds in milliseconds).
+- **Not yet** (#1745, #1746): the analyser's input (pre) spectrum and an external one, stock
+  presets, and the Dynamic and Spectral bands' remaining settings listed above.
 
 ### The analyser
 

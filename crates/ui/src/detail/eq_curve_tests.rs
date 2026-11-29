@@ -448,3 +448,33 @@ fn shift_in_the_middle_of_a_drag_scales_only_the_rest() {
     let (_, moved) = rescaled(Some(state), Vec2::new(0.0, 70.0), 1.0);
     assert!((moved.y - 52.0).abs() < 1e-4, "{moved:?}");
 }
+
+/// A double-click makes a band whose shape follows the place: a cut at either end, a shelf just in
+/// from it, a notch low in the curve's area, a bell elsewhere at the pointer's gain (#1745).
+#[test]
+fn a_new_bands_shape_follows_its_place() {
+    let display = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 200.0));
+    let plot = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 180.0));
+    let at = |x: f32, y: f32| new_band_at(Pos2::new(x, y), display, plot, 12.0, 1.0);
+    let kind = |x: f32, y: f32| at(x, y).0;
+    assert_eq!(kind(30.0, 90.0), 0, "the far left: a low cut");
+    assert_eq!(kind(970.0, 90.0), 7, "the far right: a high cut");
+    assert_eq!(kind(100.0, 60.0), 2, "just in from the left: a low shelf");
+    assert_eq!(kind(900.0, 60.0), 5, "just in from the right: a high shelf");
+    assert_eq!(kind(500.0, 170.0), 4, "low in the curve's area: a notch");
+    let (bell, _, gain) = at(500.0, 45.0);
+    assert_eq!(bell, 3, "elsewhere a bell");
+    assert!((gain - 6.0).abs() < 1e-9, "at the pointer's gain: {gain}");
+    assert_eq!(at(100.0, 45.0).2, 6.0, "a shelf takes the pointer's gain too");
+    assert_eq!(at(500.0, 170.0).2, 0.0, "a notch has none");
+}
+
+/// With the piano axis shown a dragged dot lands on the nearest note (#1745).
+#[test]
+fn a_frequency_snaps_to_the_nearest_note_on_the_piano_axis() {
+    assert!((nearest_note(445.0) - 440.0).abs() < 1e-9);
+    assert!((nearest_note(460.0) - 466.163_761_518).abs() < 1e-6, "A#4");
+    assert!((nearest_note(1_000.0) - 987.766_602_512).abs() < 1e-6, "B5");
+    assert_eq!(on_note(445.0, false), 445.0, "without the piano, as it is");
+    assert!((on_note(445.0, true) - 440.0).abs() < 1e-9);
+}

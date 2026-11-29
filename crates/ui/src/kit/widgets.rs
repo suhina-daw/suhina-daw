@@ -1177,6 +1177,7 @@ pub fn value_active(ctx: &egui::Context) -> bool {
                                 | egui::Key::Enter
                                 | egui::Key::Escape
                                 | egui::Key::Backspace
+                                | egui::Key::Tab
                         ) || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
@@ -1185,6 +1186,59 @@ pub fn value_active(ctx: &egui::Context) -> bool {
                 _ => false,
             })
         })
+}
+
+/// Makes the value control `id` the one that takes the keys, as a click on it does: what is typed
+/// next goes to it, with nothing typed yet (a double-click on an EQ's dot readies its Frequency,
+/// Tab hands the keys to the next value).
+pub(crate) fn activate_value(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(ACTIVE_VALUE), (id, pass));
+        d.remove::<bool>(egui::Id::unique(SEPARATORS));
+        d.remove::<String>(id.with("typed"));
+    });
+}
+
+/// Whether the value control `id` takes the keys now: it is the active one, and it was drawn in
+/// the last passes.
+pub(crate) fn is_active_value(ctx: &egui::Context, id: egui::Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)))
+        .is_some_and(|(active, drawn)| active == id && pass.saturating_sub(drawn) <= 2)
+}
+
+/// Tab, or Shift+Tab, pressed while the value control `response` takes the keys: it lets them go,
+/// and this gives what was typed into it (empty when nothing was) and whether Shift was held, for
+/// the caller to set the value and hand the keys on with [`activate_value`]. `None` otherwise.
+/// Read before the control's own keys ([`value_keys`]).
+pub(crate) fn value_tab(ui: &Ui, response: &Response) -> Option<(bool, String)> {
+    let ctx = ui.ctx();
+    let key = egui::Id::unique(ACTIVE_VALUE);
+    if !ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id) {
+        return None;
+    }
+    let mut back = None;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.command && back.is_none() =>
+            {
+                back = Some(modifiers.shift);
+                false
+            }
+            _ => true,
+        });
+    });
+    let back = back?;
+    let typed_id = response.id.with("typed");
+    let typed = ctx.data_mut(|d| {
+        let typed = d.get_temp::<String>(typed_id).unwrap_or_default();
+        d.remove::<(egui::Id, u64)>(key);
+        d.remove::<String>(typed_id);
+        typed
+    });
+    Some((back, typed))
 }
 
 /// Whether the control holding the keys reads `/` and Space as separators: see [`hold_value_keys`].

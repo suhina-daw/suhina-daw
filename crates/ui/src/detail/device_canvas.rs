@@ -2280,6 +2280,33 @@ fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values
     (line.is_finite() && line.height() > 0.0).then_some(line)
 }
 
+/// The format a control shows its value in: a number field's own, else that of the readout line
+/// bound to its parameter, else a plain number.
+fn shown_format(control: &CustomControl, drawings: &[Draw]) -> TextFormat {
+    if let Some(Widget::Number { format, .. }) = &control.widget {
+        return *format;
+    }
+    let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
+    drawings
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// A number typed into a control, read in the unit its value is shown in (`current` is the value
+/// now): a percentage or a balance in hundredths, seconds in milliseconds while they show as
+/// milliseconds; anything else as it is.
+pub(crate) fn typed_in_shown_unit(typed: f64, format: TextFormat, current: f64) -> f64 {
+    match format {
+        TextFormat::Percent | TextFormat::Balance => typed / 100.0,
+        TextFormat::Seconds if current < 1.0 => typed / 1000.0,
+        _ => typed,
+    }
+}
+
 /// The sampler's mode buttons: a drawn glyph over the caption, both in the accent on a lighter
 /// face for the chosen mode, in the dimmer text color for the others.
 fn paint_sample_mode(
@@ -2901,6 +2928,8 @@ pub(crate) fn show(
         let (held_steps, held_shift, typed) =
             if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
         let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
+        // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
+        let shown = shown_format(control, drawings);
         let (mut dx, mut dy, button, fine) = ui.input(|i| {
             (
                 i32::from(focused && i.key_pressed(egui::Key::ArrowRight))
@@ -3163,7 +3192,7 @@ pub(crate) fn show(
             let primary = (axis == 1) == control.y.is_some();
             let typed_here = typed_value.filter(|v| primary && v.is_finite());
             if let Some(typed) = typed_here {
-                value = typed.clamp(p.min, p.max);
+                value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
             }
             // Reuse the SDK's discrete/range rules through the shared command.
             let changed = next != old || response.double_clicked() || step_click != 0 || typed_here.is_some();

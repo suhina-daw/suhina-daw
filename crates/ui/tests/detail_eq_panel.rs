@@ -426,6 +426,126 @@ fn listening_without_a_player_sends_nothing() {
     );
 }
 
+/// A double-click on a dot readies the band's Frequency on its card: what is typed next and Enter
+/// set it, and the band stays on (#1745).
+#[test]
+fn a_double_click_on_a_dot_readies_its_frequency_for_typing() {
+    let mut harness = window();
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    for _ in 0..2 {
+        harness.drag_at(dot);
+        harness.run();
+        harness.drop_at(dot);
+        harness.run();
+    }
+    harness.event(egui::Event::Text("440".into()));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!((parameter(&harness, "a3Frequency") - 440.0).abs() < 0.01, "{}", parameter(&harness, "a3Frequency"));
+    assert!(parameter(&harness, "a3On") >= 0.5, "a double-click no longer switches the band off");
+}
+
+/// Tab sets what is typed into a card's value and goes on to the next: Frequency, Gain, Q (#1745).
+#[test]
+fn tab_steps_through_a_cards_values() {
+    let mut harness = window();
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    for _ in 0..2 {
+        harness.drag_at(dot);
+        harness.run();
+        harness.drop_at(dot);
+        harness.run();
+    }
+    for (typed, last) in [("500", false), ("3", false), ("2", true)] {
+        harness.event(egui::Event::Text(typed.into()));
+        harness.run();
+        harness.key_press(if last { Key::Enter } else { Key::Tab });
+        harness.run();
+    }
+    assert!((parameter(&harness, "a3Frequency") - 500.0).abs() < 0.01);
+    assert!((parameter(&harness, "a3Gain") - 3.0).abs() < 1e-9, "{}", parameter(&harness, "a3Gain"));
+    assert!((parameter(&harness, "a3Q") - 2.0).abs() < 1e-9, "{}", parameter(&harness, "a3Q"));
+}
+
+/// Alt+click on a dot switches its band off and on again (#1745).
+#[test]
+fn alt_click_switches_a_band_on_or_off() {
+    let mut harness = window();
+    assert!(parameter(&harness, "a3On") >= 0.5);
+    harness.get_by_label_contains("Band 3: ").click_modifiers(Modifiers::ALT);
+    harness.run();
+    assert!(parameter(&harness, "a3On") < 0.5, "off");
+    harness.get_by_label_contains("Band 3: ").click_modifiers(Modifiers::ALT);
+    harness.run();
+    assert!(parameter(&harness, "a3On") >= 0.5, "on again");
+}
+
+/// Scale and Output take a typed value in the unit they show: 50 on Scale is 50 %, −6 on Output
+/// −6 dB (#1745).
+#[test]
+fn scale_and_output_take_typed_values() {
+    let mut harness = window();
+    for (label, typed, id, wanted) in [("Scale", "50", "scale", 0.5), ("Output", "-6", "output", -6.0)] {
+        harness.get_by_label(label).click();
+        harness.run();
+        harness.event(egui::Event::Text(typed.into()));
+        harness.run();
+        harness.key_press(Key::Enter);
+        harness.run();
+        assert!((parameter(&harness, id) - wanted).abs() < 1e-9, "{label}: {}", parameter(&harness, id));
+    }
+}
+
+/// While the strip is open, the band list's Freq, Gain and Q cells take a typed value as every
+/// value does: a click, the digits, Enter (#1745).
+#[test]
+fn the_band_lists_cells_take_typed_values() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    for (label, typed, id, wanted) in [
+        ("Band 3 Frequency in the list", "2k", "a3Frequency", 2000.0),
+        ("Band 3 Gain in the list", "-4.5", "a3Gain", -4.5),
+        ("Band 3 Q in the list", "1.5", "a3Q", 1.5),
+    ] {
+        harness.get_by_label(label).click();
+        harness.run();
+        harness.event(egui::Event::Text(typed.into()));
+        harness.run();
+        harness.key_press(Key::Enter);
+        harness.run();
+        assert!((parameter(&harness, id) - wanted).abs() < 1e-6, "{label}: {}", parameter(&harness, id));
+    }
+}
+
+/// With the piano axis shown a dot dragged sideways lands on a note (#1745).
+#[test]
+fn a_dot_dragged_on_the_piano_axis_lands_on_a_note() {
+    let mut harness = window();
+    harness.get_by_label("Show the frequency axis as piano keys").click();
+    harness.run();
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.drag_at(dot);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(dot + vec2(7.0 * step as f32, 0.0));
+        harness.run();
+    }
+    harness.drop_at(dot + vec2(28.0, 0.0));
+    harness.run();
+    let frequency = parameter(&harness, "a3Frequency");
+    let midi = 69.0 + 12.0 * (frequency / 440.0).log2();
+    assert!((midi - midi.round()).abs() < 1e-6, "{frequency} Hz is a note");
+    assert!(frequency > 1_000.0, "it moved up: {frequency}");
+}
+
 #[test]
 fn delete_frees_the_bands_slot() {
     let mut harness = window();

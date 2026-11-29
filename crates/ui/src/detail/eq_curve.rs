@@ -896,6 +896,17 @@ fn note_text(frequency: f64) -> String {
     format!("{name}{octave} {}{cents}", if cents >= 0 { "+" } else { "" })
 }
 
+/// The frequency of the equal-tempered note nearest to `frequency` (A4 at 440 Hz).
+fn nearest_note(frequency: f64) -> f64 {
+    let midi = (69.0 + 12.0 * (frequency.max(1.0) / 440.0).log2()).round();
+    440.0 * 2f64.powf((midi - 69.0) / 12.0)
+}
+
+/// `frequency` on the nearest note while the piano axis shows (`piano`), else as it is.
+fn on_note(frequency: f64, piano: bool) -> f64 {
+    if piano { nearest_note(frequency).clamp(FREQUENCY.0, FREQUENCY.1) } else { frequency }
+}
+
 /// Whether a character can be part of a typed frequency: a number, "k" notation or a note name.
 fn frequency_char(c: char) -> bool {
     c.is_ascii_digit()
@@ -2071,7 +2082,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
 }
 
 /// The piano keys along the bottom of the display, `height` tall.
-fn draw_piano(painter: &egui::Painter, display: Rect, height: f32) {
+fn draw_piano(painter: &egui::Painter, display: Rect, height: f32, pointer: Option<Pos2>) {
     let top = display.bottom() - height;
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(display.left(), top), display.max),
@@ -2099,6 +2110,29 @@ fn draw_piano(painter: &egui::Painter, display: Rect, height: f32) {
             );
         }
     }
+    // The key under the pointer, anywhere over the display, lit in the accent with its name over
+    // the keys, so a dot can be brought onto a note by eye.
+    let Some(pointer) = pointer.filter(|p| display.x_range().contains(p.x) && display.y_range().contains(p.y)) else {
+        return;
+    };
+    let note = nearest_note(x_frequency(pointer.x, display));
+    let (left, right) =
+        (frequency_x(note / 2f64.powf(1.0 / 24.0), display), frequency_x(note * 2f64.powf(1.0 / 24.0), display));
+    let accent = crate::kit::element::accent_ink();
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(left, top), Pos2::new(right.max(left + 1.0), display.bottom())),
+        0.0,
+        accent.gamma_multiply(0.7),
+    );
+    let name = note_text(note);
+    let name = name.split_whitespace().next().unwrap_or_default().to_string();
+    painter.text(
+        Pos2::new((left + right) / 2.0, top - 2.0),
+        Align2::CENTER_BOTTOM,
+        name,
+        theme::mono_font(8.5),
+        accent,
+    );
 }
 
 /// The display: its grids, the analyser's spectrum, the curves, the dots and the switches on it.
@@ -2232,7 +2266,7 @@ fn draw_display(
         );
     }
     if piano > 0.0 {
-        draw_piano(&painter, display, piano);
+        draw_piano(&painter, display, piano, ui.input(|i| i.pointer.hover_pos()));
     }
 
     // While a band is heard alone, the range it works on is shaded.
@@ -2322,7 +2356,23 @@ fn draw_display(
     let hovering_dot = draw_dots(ui, panel, display, plot, big);
     if let Some(pointer) = background.hover_pos().filter(|_| !hovering_dot) {
         if !panel.state.draw {
-            painter.circle_stroke(pointer, 4.5, Stroke::new(1.0, colors.text_secondary.gamma_multiply(0.5)));
+            let faint = colors.text_secondary.gamma_multiply(0.5);
+            painter.circle_stroke(pointer, 4.5, Stroke::new(1.0, faint));
+            // The band a double-click would make, its curve faint (dashed while bands are selected,
+            // as a click then clears them rather than making one); nothing with every slot in use.
+            if panel.bands.iter().any(|band| !band.in_use) {
+                let (kind, frequency, gain) =
+                    new_band_at(pointer, display, plot, range, gain_divisor(panel.parameters));
+                let (sections, count) =
+                    band_sections(kind, DRAWN_RATE, frequency, gain, suhina_device_eq::DEFAULT_Q, scale, adaptive);
+                let preview = to_points(&sections_db(&sections[..count.min(sections.len())], &frequencies));
+                let stroke = Stroke::new(1.0, faint);
+                if panel.state.selected.is_some() {
+                    curves.extend(egui::Shape::dashed_line(&preview, stroke, 4.0, 3.0));
+                } else {
+                    curves.add(egui::Shape::line(preview, stroke));
+                }
+            }
         }
         if big {
             let hud = Rect::from_min_size(Pos2::new(display.left() + 8.0, plot.bottom() - 46.0), Vec2::new(78.0, 38.0));
@@ -2549,11 +2599,15 @@ fn grid() -> Vec<f64> {
 
 /// A band's response in dB at each of `frequencies`, from its own filter sections.
 fn band_db(band: &Band, frequencies: &[f64]) -> Vec<f64> {
+    sections_db(&band.sections[..band.count.min(band.sections.len())], frequencies)
+}
+
+/// The response of filter `sections` in a row at each of `frequencies`, in dB.
+fn sections_db(sections: &[SvfCoefficients], frequencies: &[f64]) -> Vec<f64> {
     frequencies
         .iter()
         .map(|&frequency| {
-            let magnitude: f64 =
-                band.sections[..band.count].iter().map(|c| c.magnitude(DRAWN_RATE, frequency)).product();
+            let magnitude: f64 = sections.iter().map(|c| c.magnitude(DRAWN_RATE, frequency)).product();
             20.0 * magnitude.max(1.0e-6).log10()
         })
         .collect()
@@ -3146,16 +3200,9 @@ fn spectrum_menu(ui: &mut egui::Ui, settings: &mut SpectrumSettings) {
 /// a high cut, elsewhere a bell at the pointer's gain.
 fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
     let Some(slot) = panel.bands.iter().position(|band| !band.in_use) else { return };
-    let along = (pointer.x - display.left()) / display.width();
-    let frequency = x_frequency(pointer.x, display);
-    let gain = (y_db(pointer.y, plot, panel.state.db_range) / gain_divisor(panel.parameters)).clamp(-30.0, 30.0);
-    let (kind, gain) = if along < 0.06 {
-        (0.0, 0.0)
-    } else if along > 0.94 {
-        (7.0, 0.0)
-    } else {
-        (3.0, (gain * 10.0).round() / 10.0)
-    };
+    let (kind, frequency, gain) =
+        new_band_at(pointer, display, plot, panel.state.db_range, gain_divisor(panel.parameters));
+    let kind = kind as f64;
     // A slot freed by a delete keeps its old values: the new band takes the defaults of its mode
     // and dynamics, so it is Static whatever the slot held before.
     let mut edits = vec![
@@ -3172,10 +3219,31 @@ fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
     panel.select(slot);
 }
 
+/// The band a double-click at `pointer` makes, by where it is: in the first 6 % of the display a
+/// Low Cut 48 and in the last 6 % a High Cut 48, in the next 9 % in from either end a low or a
+/// high shelf at the pointer's gain, in the lowest 15 % of the curve's area (a deep cut) a notch,
+/// elsewhere a bell at the pointer's gain. Gives its type, frequency and own gain: the gain drawn
+/// at the pointer divided by `divisor` (Scale, [`gain_divisor`]), to a tenth of a dB.
+fn new_band_at(pointer: Pos2, display: Rect, plot: Rect, range: f64, divisor: f64) -> (usize, f64, f64) {
+    let along = (pointer.x - display.left()) / display.width();
+    let frequency = x_frequency(pointer.x, display);
+    let gain = ((y_db(pointer.y, plot, range) / divisor).clamp(-30.0, 30.0) * 10.0).round() / 10.0;
+    let deep = (plot.bottom() - pointer.y) < plot.height() * 0.15;
+    match along {
+        a if a < 0.06 => (0, frequency, 0.0),
+        a if a > 0.94 => (7, frequency, 0.0),
+        a if a < 0.15 => (2, frequency, gain),
+        a if a > 0.85 => (5, frequency, gain),
+        _ if deep => (4, frequency, 0.0),
+        _ => (3, frequency, gain),
+    }
+}
+
 /// The bands' dots: a numbered circle at each band's frequency and gain in its placement's
 /// colour. Clicking or dragging selects the band; dragging moves its frequency (and its gain
-/// where its type has one); a double click switches it on or off; the wheel sets its Q (Shift
-/// for finer steps); a right click opens its shape menu. Returns whether the pointer is on one.
+/// where its type has one); Alt+click switches it on or off; a double click readies its Frequency
+/// on its card for typing; the wheel sets its Q (Shift for finer steps); a right click opens its
+/// shape menu. Returns whether the pointer is on one.
 fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect, big: bool) -> bool {
     let colors = super::device_canvas::colors();
     let painter = ui.painter_at(display);
@@ -3287,6 +3355,13 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("eq-picked"), picked));
         }
         // A click selects the band alone; with Ctrl or Shift it joins the selection or leaves it.
+        // Alt+click switches the band on or off (it is picked too).
+        if response.clicked()
+            && ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift)
+            && once(ui, panel.address.ids.with(("once-on", slot)))
+        {
+            panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
+        }
         // A drag on a band already selected keeps the others, so they move together.
         let adding = adds_to_selection(ui);
         if response.clicked() && adding {
@@ -3315,8 +3390,12 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                 }
             }
         });
-        if response.double_clicked() {
-            panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
+        // A double-click picks the band and readies its Frequency on its card for typing. egui counts
+        // a second click as a third when a click elsewhere came just before the first, so a third
+        // does the same (readying it again changes nothing).
+        if response.double_clicked() || response.triple_clicked() {
+            panel.select(slot);
+            crate::kit::widgets::activate_value(ui.ctx(), card_value_id(panel.address.ids, slot, 0));
             continue;
         }
         // The wheel over a dot sets the band's Q and does not scroll the panel: one step a notch,
@@ -3382,7 +3461,10 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             if response.dragged() && !others.is_empty() {
                 // Every selected band moves by the same octaves and decibels as this one.
                 let start_frequency = x_frequency(start_x, display);
-                let octaves = (x_frequency(start_x + moved.x, display) / start_frequency).log2();
+                // With the piano axis shown, this band lands on a note and the others keep their
+                // distance from it.
+                let octaves =
+                    (on_note(x_frequency(start_x + moved.x, display), panel.state.piano) / start_frequency).log2();
                 let decibels = -f64::from(moved.y) * db_per_point;
                 let mut moved = vec![(slot, start_frequency, start_gain)];
                 moved.extend(others.iter().copied());
@@ -3396,7 +3478,7 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                     }
                 }
             } else if response.dragged() {
-                let frequency = x_frequency(start_x + moved.x, display);
+                let frequency = on_note(x_frequency(start_x + moved.x, display), panel.state.piano);
                 if frequency != band.frequency {
                     edits.push((slot, "Frequency", frequency));
                 }
@@ -3465,6 +3547,9 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
         card_for(slot).is_some_and(|(card, _)| {
             egui::Popup::is_any_open(ui.ctx())
                 || dragging(slot)
+                || (0..3).any(|field| {
+                    crate::kit::widgets::is_active_value(ui.ctx(), card_value_id(panel.address.ids, slot, field))
+                })
                 || pointer.is_some_and(|p| card.expand(8.0).contains(p))
         })
     });
@@ -3504,7 +3589,8 @@ fn drag_from_listen(
     let Some([frequency, gain, per_point]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
     if listen.dragged() {
         let total = scaled_drag(ui, listen, 0.25);
-        let mut edits = vec![(slot, "Frequency", x_frequency(frequency_x(frequency, display) + total.x, display))];
+        let moved = x_frequency(frequency_x(frequency, display) + total.x, display);
+        let mut edits = vec![(slot, "Frequency", on_note(moved, panel.state.piano))];
         if band.gain_editable() {
             let gain = (gain - f64::from(total.y) * per_point).clamp(-30.0, 30.0);
             panel.widen_for(gain);
@@ -3648,6 +3734,84 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
     line(2.0, gain, colors.text_primary);
     let place = PLACE_NAMES.get(band.place).copied().unwrap_or_default();
     line(3.0, format!("Q {:.2}  {place}", band.q), colors.text_primary);
+    // The frequency, the gain (where the type has one) and Q take typing: a click on one, or a
+    // double-click on the dot for the frequency, makes it the active value; Enter sets what is
+    // typed, and Tab sets it and goes on to the next (Shift+Tab back).
+    let row = |row: f32, width: f32| {
+        Rect::from_min_size(card.min + Vec2::new(24.0, 4.0 + row * 14.0), Vec2::new(width, 14.0))
+    };
+    let mut fields = vec![(0, row(0.0, CARD.x - 70.0))];
+    if band.gain_editable() {
+        fields.push((1, row(2.0, 64.0)));
+    }
+    fields.push((2, row(3.0, 42.0)));
+    for (at, &(field, rect)) in fields.iter().enumerate() {
+        let neighbor = |step: usize| {
+            let (next, _) = fields[(at + step) % fields.len()];
+            card_value_id(panel.address.ids, slot, next)
+        };
+        let (next, previous) = (neighbor(1), neighbor(fields.len() - 1));
+        card_value(ui, panel, slot, field, rect, (next, previous));
+    }
+}
+
+/// The id of the value control for `field` (0 Frequency, 1 Gain, 2 Q) on band `slot`'s card.
+fn card_value_id(ids: egui::Id, slot: usize, field: usize) -> egui::Id {
+    ids.with(("eq-card", slot)).with(("value", field))
+}
+
+/// One of a card's values over `rect`, as a value control: a click makes it take the keys, the
+/// arrows step it, Enter sets what is typed (a frequency also as a note or in "k" notation), and Tab
+/// or Shift+Tab sets it and hands the keys to `next` or `previous`.
+fn card_value(
+    ui: &mut egui::Ui,
+    panel: &mut Panel<'_>,
+    slot: usize,
+    field: usize,
+    rect: Rect,
+    (next, previous): (egui::Id, egui::Id),
+) {
+    let Some(&name) = FIELDS.get(field) else { return };
+    let Some(parameter) = panel.parameter(slot, name).cloned() else { return };
+    let id = card_value_id(panel.address.ids, slot, field);
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_text(format!("{}: click and type a value, then Enter; Tab goes on to the next", parameter.name));
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::SpinButton, true, format!("Band {} {name} on its card", slot + 1));
+        info.current_text_value = Some(field_text(field, parameter.value));
+        info
+    });
+    let set = |panel: &mut Panel<'_>, value: f64| {
+        let value = value.clamp(parameter.min, parameter.max);
+        if field == 1 {
+            panel.widen_for(value);
+        }
+        panel.edit(&[(slot, name, value)], "eq-curve-typed");
+    };
+    if let Some((back, typed)) = crate::kit::widgets::value_tab(ui, &response) {
+        if let Some(value) = parse_field(field, &typed) {
+            set(panel, value);
+        }
+        crate::kit::widgets::activate_value(ui.ctx(), if back { previous } else { next });
+        return;
+    }
+    let accept: fn(char) -> bool =
+        if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
+    let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
+    if let Some(value) = typed.as_deref().and_then(|typed| parse_field(field, typed)) {
+        set(panel, value);
+    } else if steps != 0 {
+        // A hundredth of the range a step (a thousandth with Shift), on the dial's scale.
+        let logarithmic = field != 1 && parameter.min > 0.0;
+        let (low, high) =
+            if logarithmic { (parameter.min.ln(), parameter.max.ln()) } else { (parameter.min, parameter.max) };
+        let at = if logarithmic { parameter.value.max(parameter.min).ln() } else { parameter.value };
+        let step = (high - low) * 0.01 * if fine { 0.1 } else { 1.0 };
+        let moved = (at + f64::from(steps) * step).clamp(low, high);
+        set(panel, if logarithmic { moved.exp() } else { moved });
+    }
 }
 
 /// The output meter: the peak of the device's output from the analyser's ring, green to red at
@@ -3674,7 +3838,7 @@ fn draw_meter(ui: &mut egui::Ui, rect: Rect, peak_db: Option<f32>) {
 
 /// The band list the compact panel shows while the strip is open: a row for every band in use,
 /// its values written out. A click on a row selects its band; the On cell switches it, the Shape
-/// and Stereo cells open their menus, and the Freq, Gain and Q cells drag.
+/// and Stereo cells open their menus, and the Freq, Gain and Q cells drag and take typing.
 fn draw_band_list(ui: &mut egui::Ui, panel: &mut Panel<'_>, list: Rect) {
     let colors = super::device_canvas::colors();
     let painter = ui.painter_at(list);
@@ -3841,8 +4005,21 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     }
     let response = ui
         .interact(rect, panel.address.ids.with(("eq-list-value", slot, field)), Sense::click_and_drag())
-        .on_hover_text(format!("{}: drag; Shift for precision; double-click resets.", parameter.name))
+        .on_hover_text(format!(
+            "{}: drag; Shift for precision; double-click resets; click and type a value, then Enter{}.",
+            parameter.name,
+            if field == 0 { " (also a note, A4, or 6k3)" } else { "" }
+        ))
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(
+            egui::Role::SpinButton,
+            true,
+            format!("Band {} {field_name} in the list", slot + 1),
+        );
+        info.current_text_value = Some(field_text(field, parameter.value));
+        info
+    });
     if response.clicked() || response.drag_started() {
         panel.select(slot);
     }
@@ -3854,6 +4031,29 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
             (v - parameter.min) / (parameter.max - parameter.min)
         }
     };
+    // A click makes it the active value, as every value is: the arrows step it (Shift a tenth as
+    // far), and what is typed is set with Enter (a frequency also as a note or in "k" notation).
+    let accept: fn(char) -> bool =
+        if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
+    let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
+    let keyed = typed.as_deref().and_then(|typed| parse_field(field, typed)).or_else(|| {
+        (steps != 0).then(|| {
+            let n = (norm(parameter.value) + f64::from(steps) * 0.01 * if fine { 0.1 } else { 1.0 }).clamp(0.0, 1.0);
+            if logarithmic {
+                (parameter.min.ln() + n * (parameter.max.ln() - parameter.min.ln())).exp()
+            } else {
+                parameter.min + n * (parameter.max - parameter.min)
+            }
+        })
+    });
+    if let Some(value) = keyed {
+        let value = value.clamp(parameter.min, parameter.max);
+        if field == 1 {
+            panel.widen_for(value);
+        }
+        panel.edit(&[(slot, field_name, value)], "eq-curve-typed");
+        return;
+    }
     let state_id = response.id.with("start");
     let held = response.is_pointer_button_down_on();
     let start = ui.ctx().data_mut(|d| {
