@@ -373,6 +373,11 @@ refused or suspended, never by losing its edits.
   view, stay as they are. A double-click on a clip opens its editor; a double-click on a track
   header shows its devices.
 
+- 32-bit Windows plug-ins (VST2, VST3, CLAP) run in 64-bit Suhina through a 32-bit plug-in host
+  installed beside the 64-bit one (`suhina-plugin-host-32.exe`): they are scanned, loaded,
+  saved and shown with their editors like any other, each in its own sandboxed process. ARA is
+  not available to 32-bit plug-ins.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
