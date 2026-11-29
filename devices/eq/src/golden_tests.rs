@@ -72,34 +72,36 @@ const SCENARIOS: &[Scenario] = &[
             QUIET[2],
             QUIET[3],
             at(1, param::ON, 1.0),
-            at(1, param::TYPE, 0.0),
+            at(1, param::TYPE, LOW_CUT as f64),
+            at(1, param::SLOPE, STEEP_SLOPE as f64),
             at(1, param::FREQUENCY, 60.0),
             at(2, param::ON, 1.0),
-            at(2, param::TYPE, 1.0),
+            at(2, param::TYPE, LOW_CUT as f64),
             at(2, param::FREQUENCY, 120.0),
             at(2, param::Q, 3.0),
             at(3, param::ON, 1.0),
-            at(3, param::TYPE, 2.0),
+            at(3, param::TYPE, 1.0),
             at(3, param::FREQUENCY, 250.0),
             at(3, param::GAIN, 6.0),
             at(4, param::ON, 1.0),
-            at(4, param::TYPE, 3.0),
+            at(4, param::TYPE, 2.0),
             at(4, param::FREQUENCY, 900.0),
             at(4, param::GAIN, -9.0),
             at(5, param::ON, 1.0),
-            at(5, param::TYPE, 4.0),
+            at(5, param::TYPE, 3.0),
             at(5, param::FREQUENCY, 2_500.0),
             at(5, param::Q, 4.0),
             at(6, param::ON, 1.0),
-            at(6, param::TYPE, 5.0),
+            at(6, param::TYPE, 4.0),
             at(6, param::FREQUENCY, 6_000.0),
             at(6, param::GAIN, 4.0),
             at(7, param::ON, 1.0),
-            at(7, param::TYPE, 6.0),
+            at(7, param::TYPE, HIGH_CUT as f64),
             at(7, param::FREQUENCY, 14_000.0),
             at(7, param::Q, 2.0),
             at(8, param::ON, 1.0),
-            at(8, param::TYPE, 7.0),
+            at(8, param::TYPE, HIGH_CUT as f64),
+            at(8, param::SLOPE, STEEP_SLOPE as f64),
             at(8, param::FREQUENCY, 18_000.0),
         ],
         split: None,
@@ -147,7 +149,8 @@ const SCENARIOS: &[Scenario] = &[
         split: None,
         changes: &[
             (0.1, param::band(2, param::FREQUENCY), 4_000.0),
-            (0.2, param::band(2, param::TYPE), 7.0),
+            (0.2, param::band(2, param::SLOPE), STEEP_SLOPE as f64),
+            (0.2, param::band(2, param::TYPE), HIGH_CUT as f64),
             (0.3, param::band(1, param::ON), 0.0),
             (0.4, param::band(0, param::PLACE), MID),
             (0.4, param::band(1, param::PLACE), MID),
@@ -169,11 +172,11 @@ const SCENARIOS: &[Scenario] = &[
             QUIET[2],
             QUIET[3],
             at(5, param::ON, 1.0),
-            at(5, param::TYPE, 8.0),
+            at(5, param::TYPE, 6.0),
             at(5, param::FREQUENCY, 800.0),
             at(5, param::GAIN, 9.0),
             at(6, param::ON, 1.0),
-            at(6, param::TYPE, 9.0),
+            at(6, param::TYPE, 7.0),
             at(6, param::FREQUENCY, 2_000.0),
             at(6, param::GAIN, -12.0),
             at(17, param::IN_USE, 1.0),
@@ -209,6 +212,11 @@ fn noise_bed(_sample_rate: f64, frame: usize) -> [f32; 2] {
 
 /// The scenario rendered, interleaved, every `keep`-th frame.
 fn render(s: &Scenario) -> Vec<f32> {
+    render_with(s, s.settings)
+}
+
+/// [`render`] with `settings` in place of the scenario's own.
+fn render_with(s: &Scenario, settings: &[(usize, f64)]) -> Vec<f32> {
     let mut d = Eq::new();
     if let Some((first, second)) = s.split {
         for band in 0..8 {
@@ -217,7 +225,7 @@ fn render(s: &Scenario) -> Vec<f32> {
             d.set_param(param::band(band + 8, param::IN_USE), 1.0);
         }
     }
-    for &(index, value) in s.settings {
+    for &(index, value) in settings {
         d.set_param(index, value);
     }
     d.prepare(s.sample_rate).unwrap();
@@ -288,7 +296,78 @@ fn every_scenario_has_its_own_file() {
     let mut files: Vec<String> = std::fs::read_dir(golden_dir())
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".f32").map(str::to_owned))
+        .filter(|name| !name.starts_with(PRESET_PREFIX))
         .collect();
     files.sort_unstable();
     assert_eq!(files, names, "a golden file without its scenario, or the other way round");
+}
+
+/// The golden files of the stock presets are named this, then the preset's name.
+const PRESET_PREFIX: &str = "preset-";
+
+/// The stock presets of `presets/eq`, by name, each with its values by index, as their files hold
+/// them (Audition, which a preset holds at 0, is never set).
+fn stock_presets() -> Vec<(String, Vec<(usize, f64)>)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/eq");
+    let mut presets: Vec<(String, Vec<(usize, f64)>)> = std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| {
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+            let values = file["params"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter_map(|(id, value)| Some((INFO.param_index(id)?, value.as_f64()?)))
+                .filter(|(index, _)| *index != param::AUDITION)
+                .collect();
+            (file["name"].as_str().unwrap().to_string(), values)
+        })
+        .collect();
+    presets.sort_by(|a, b| a.0.cmp(&b.0));
+    presets
+}
+
+/// Each stock preset renders like its golden file: the noise bed through it, 0.2 s at 48 kHz
+/// (ADR 0014 › 5: a render of each preset where the device has golden renders). A preset without
+/// its file, or a file without its preset, fails too.
+#[test]
+fn every_stock_preset_renders_like_its_golden_file() {
+    let bless = std::env::var_os("SUHINA_BLESS").is_some();
+    let presets = stock_presets();
+    assert!(!presets.is_empty(), "the EQ ships presets");
+    for (name, values) in &presets {
+        let scenario = Scenario {
+            name: "preset",
+            sample_rate: 48_000.0,
+            seconds: 0.2,
+            keep: 12,
+            input: noise_bed,
+            settings: &[],
+            split: None,
+            changes: &[],
+        };
+        let ours = render_with(&scenario, values);
+        assert!(ours.iter().all(|v| v.is_finite()) && ours.iter().any(|v| v.abs() > 0.01), "{name}");
+        let path = golden_dir().join(format!("{PRESET_PREFIX}{name}.f32"));
+        if bless {
+            std::fs::write(&path, ours.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}; run with SUHINA_BLESS=1", path.display()));
+        let theirs: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        assert_eq!(theirs.len(), ours.len(), "{name}");
+        let worst = ours.iter().zip(&theirs).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= TOLERANCE, "{name}: differs by {worst}");
+    }
+    let mut files: Vec<String> = std::fs::read_dir(golden_dir())
+        .unwrap()
+        .filter_map(|e| {
+            e.ok()?.file_name().to_str()?.strip_prefix(PRESET_PREFIX)?.strip_suffix(".f32").map(str::to_owned)
+        })
+        .collect();
+    files.sort_unstable();
+    let names: Vec<String> = presets.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(files, names, "a preset's golden file without its preset, or the other way round");
 }

@@ -233,7 +233,7 @@ fn a_drawn_hump_becomes_a_bell_at_its_peak() {
     let bands = stroke_bands(&columns);
     assert_eq!(bands.len(), 1, "{bands:?}");
     let (kind, frequency, gain, q) = bands[0];
-    assert_eq!(kind, 3);
+    assert_eq!(kind, 2, "a bell");
     assert!((frequency - column_frequency(peak)).abs() < 1.0);
     assert!((gain - 9.0).abs() < 0.01);
     assert!(q > 0.3 && q < 12.0, "{q}");
@@ -305,9 +305,9 @@ fn a_drawn_curve_covers_out_to_an_edge_it_starts_near() {
 #[test]
 fn a_drawn_curve_from_an_edge_is_a_shelf_or_a_cut() {
     let shelf = stroke_bands(&stroke(|c| if c < 40 { 6.0 } else { 0.0 }));
-    assert_eq!(shelf.iter().map(|b| b.0).collect::<Vec<_>>(), [2], "a low shelf");
+    assert_eq!(shelf.iter().map(|b| b.0).collect::<Vec<_>>(), [1], "a low shelf");
     let cut = stroke_bands(&stroke(|c| if c > 110 { -24.0 } else { 0.0 }));
-    assert_eq!(cut.iter().map(|b| b.0).collect::<Vec<_>>(), [7], "a high cut");
+    assert_eq!(cut.iter().map(|b| b.0).collect::<Vec<_>>(), [HIGH_CUT], "a high cut");
     assert!(stroke_bands(&vec![None; STROKE_COLUMNS]).is_empty(), "nothing drawn, nothing made");
     assert!(stroke_bands(&stroke(|_| 0.5)).is_empty(), "a flat curve makes nothing");
 }
@@ -457,13 +457,13 @@ fn a_new_bands_shape_follows_its_place() {
     let plot = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 180.0));
     let at = |x: f32, y: f32| new_band_at(Pos2::new(x, y), display, plot, 12.0, 1.0);
     let kind = |x: f32, y: f32| at(x, y).0;
-    assert_eq!(kind(30.0, 90.0), 0, "the far left: a low cut");
-    assert_eq!(kind(970.0, 90.0), 7, "the far right: a high cut");
-    assert_eq!(kind(100.0, 60.0), 2, "just in from the left: a low shelf");
-    assert_eq!(kind(900.0, 60.0), 5, "just in from the right: a high shelf");
-    assert_eq!(kind(500.0, 170.0), 4, "low in the curve's area: a notch");
+    assert_eq!(kind(30.0, 90.0), LOW_CUT, "the far left: a low cut");
+    assert_eq!(kind(970.0, 90.0), HIGH_CUT, "the far right: a high cut");
+    assert_eq!(kind(100.0, 60.0), 1, "just in from the left: a low shelf");
+    assert_eq!(kind(900.0, 60.0), 4, "just in from the right: a high shelf");
+    assert_eq!(kind(500.0, 170.0), 3, "low in the curve's area: a notch");
     let (bell, _, gain) = at(500.0, 45.0);
-    assert_eq!(bell, 3, "elsewhere a bell");
+    assert_eq!(bell, 2, "elsewhere a bell");
     assert!((gain - 6.0).abs() < 1e-9, "at the pointer's gain: {gain}");
     assert_eq!(at(100.0, 45.0).2, 6.0, "a shelf takes the pointer's gain too");
     assert_eq!(at(500.0, 170.0).2, 0.0, "a notch has none");
@@ -497,4 +497,21 @@ fn a_shift_click_selects_the_bands_between_two_frequencies() {
     assert_eq!(range_between(&bands, 0, 4), 0b10101, "bands 1, 3 and 5 (100 – 900 Hz); 4 is not in use");
     assert_eq!(range_between(&bands, 4, 0), 0b10101, "either way round");
     assert_eq!(range_between(&bands, 2, 2), 0b00100, "one band alone");
+}
+
+/// A cut's name carries its slope, a cut's Gain field is its Slope, typed in dB/octave onto the
+/// nearest one there is (#1745).
+#[test]
+fn a_cuts_slope_is_named_and_typed_in_db_per_octave() {
+    let mut parameters = panel_parameters();
+    set(&mut parameters, "a1Type", LOW_CUT as f64);
+    set(&mut parameters, "a1Slope", 7.0);
+    let band = bands(&parameters)[0];
+    assert_eq!(shape_name(&band), "Low Cut 72");
+    assert_eq!(shape_name(&bands(&panel_parameters())[2]), "Bell", "a bell has no slope in its name");
+    assert_eq!(field_text(SLOPE_FIELD, 6.0), "48 dB/oct");
+    assert_eq!(parse_field(SLOPE_FIELD, "24"), Some(3.0));
+    assert_eq!(parse_field(SLOPE_FIELD, "40"), Some(5.0), "40 lands on the nearer of 36 and 48: 36");
+    assert_eq!(nearest_slope(45.0), 6, "45 on 48");
+    assert_eq!(nearest_slope(200.0), 8, "past the steepest, the steepest");
 }

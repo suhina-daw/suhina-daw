@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 18;
+pub const VERSION: u64 = 19;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -1261,6 +1261,15 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // A stale `next_id` moves past the ids in use. Markers, automation points and tempo changes
     // got new ids as their lists were built: the file holds none (#763 › 1).
     project.assign_ids().map_err(|e| ProjectFileError(format!("project: {e}")))?;
+    // Before version 19 the EQ's cuts were four types of fixed steepness (Low Cut 48 and 12, High
+    // Cut 12 and 48): its bands and their type lanes move onto the types as they are now and the
+    // cuts' Slope, so each band sounds as it did (docs/spec/eq.md › Projects saved before the cut
+    // slopes).
+    if version < 19 {
+        for channel in &mut project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
     Ok(project)
 }
 

@@ -50,23 +50,43 @@ const FREQUENCY: (f64, f64) = (10.0, 22_000.0);
 const GAIN: (f64, f64) = (-30.0, 30.0);
 const Q_RANGE: (f64, f64) = (0.1, 18.0);
 
-/// The band types, in [`param::TYPE`] order. The first eight are the ones the EQ always had,
-/// at the same indices, so a saved or imported band keeps its type.
-pub const TYPE_NAMES: [&str; 10] = [
-    "Low Cut 48",
-    "Low Cut 12",
-    "Low Shelf",
-    "Bell",
-    "Notch",
-    "High Shelf",
-    "High Cut 12",
-    "High Cut 48",
-    "Tilt Shelf",
-    "Flat Tilt",
-];
+/// The band types, in [`param::TYPE`] order. A cut's steepness is its band's Slope
+/// ([`SLOPE_NAMES`]). Projects and imports from before the slopes (version 18 and older, whose
+/// types were Low Cut 48, Low Cut 12, …, High Cut 12, High Cut 48, Tilt Shelf, Flat Tilt) are
+/// moved onto these with `suhina_model::eq_legacy_type`.
+pub const TYPE_NAMES: [&str; 8] =
+    ["Low Cut", "Low Shelf", "Bell", "Notch", "High Shelf", "High Cut", "Tilt Shelf", "Flat Tilt"];
 /// The types whose gain shapes the response: the shelves, the bell and the two tilts. The cuts
 /// and the notch have no gain.
-pub const GAIN_TYPES: [usize; 5] = [2, 3, 5, 8, 9];
+pub const GAIN_TYPES: [usize; 5] = [1, 2, 4, 6, 7];
+/// The two cuts' indices in [`TYPE_NAMES`]: their steepness is the band's Slope.
+pub const LOW_CUT: usize = 0;
+pub const HIGH_CUT: usize = 5;
+/// A cut's steepnesses, in [`param::SLOPE`] order, and their dB per octave: 6 dB for each order
+/// of the filter, from a first-order filter to a sixteenth-order one.
+pub const SLOPE_NAMES: [&str; 9] = [
+    "6 dB/oct",
+    "12 dB/oct",
+    "18 dB/oct",
+    "24 dB/oct",
+    "30 dB/oct",
+    "36 dB/oct",
+    "48 dB/oct",
+    "72 dB/oct",
+    "96 dB/oct",
+];
+pub const SLOPES_DB: [u32; 9] = [6, 12, 18, 24, 30, 36, 48, 72, 96];
+/// A band's Slope at first: 12 dB/octave, the band types' 12 dB cuts as they were.
+pub const DEFAULT_SLOPE: usize = 1;
+/// The 48 dB/octave Slope, the steep cut a band made at either end of the display takes.
+pub const STEEP_SLOPE: usize = 6;
+/// The most filter sections a band runs: a 96 dB/octave cut's eight.
+pub const MAX_SECTIONS: usize = 8;
+
+/// Whether a type is one of the two cuts, whose steepness is the band's Slope.
+pub fn is_cut(type_index: usize) -> bool {
+    type_index == LOW_CUT || type_index == HIGH_CUT
+}
 /// Where a band works in the stereo image, in [`param::PLACE`] order.
 pub const PLACE_NAMES: [&str; 5] = ["Stereo", "Left", "Right", "Mid", "Side"];
 /// A band's modes, in [`param::MODE`] order: Static as the EQ always was, Dynamic (its gain moves
@@ -110,7 +130,9 @@ pub mod param {
     pub const RELEASE: usize = 11;
     pub const DETAIL: usize = 12;
     pub const TRIGGER: usize = 13;
-    pub(crate) const PER_BAND: usize = 14;
+    /// A cut's steepness, in [`super::SLOPE_NAMES`] order.
+    pub const SLOPE: usize = 14;
+    pub(crate) const PER_BAND: usize = 15;
 
     /// The index of `field` (one of the constants above) of band `band` (from 0).
     pub const fn band(band: usize, field: usize) -> usize {
@@ -231,6 +253,12 @@ macro_rules! params {
                     &TRIGGER_NAMES,
                     0,
                 ),
+                ParamInfo::in_group(concat!("Band ", $n)).choice(
+                    concat!("a", $n, "Slope"),
+                    concat!("Band ", $n, " Slope"),
+                    &SLOPE_NAMES,
+                    DEFAULT_SLOPE,
+                ),
             )*
             ParamInfo::continuous("output", "Output", (-12.0, 12.0), 0.0, Unit::Decibels, Scale::Linear),
             ParamInfo::continuous("scale", "Scale", (-2.0, 2.0), 1.0, Unit::Percent, Scale::Linear),
@@ -243,31 +271,33 @@ macro_rules! params {
 /// Bands 1 to 8 keep the defaults the EQ always had; 9 to 16 take the old curve B's, so a
 /// project saved with two curves renders the same once its curve B lands there (docs/spec/eq.md ›
 /// Projects saved with two curves); 17 to 24 are bells at 1 kHz.
+// The defaults are the types they always were: a low shelf, bells, a high shelf, 12 dB cuts (the
+// default Slope) for bands 8, 9 and 16. A project keeps only the values that differ from them.
 static PARAMS: [ParamInfo; param::COUNT] = params![
-    1: true, 2, 30.0, true;
-    2: true, 3, 200.0, true;
-    3: true, 3, 1000.0, true;
-    4: true, 5, 5000.0, true;
-    5: false, 3, 100.0, true;
-    6: false, 3, 10000.0, true;
-    7: false, 3, 5000.0, true;
-    8: false, 6, 18000.0, true;
-    9: false, 1, 40.0, false;
-    10: false, 2, 200.0, false;
-    11: true, 3, 100.0, false;
-    12: true, 3, 500.0, false;
-    13: true, 3, 2000.0, false;
-    14: true, 3, 10000.0, false;
-    15: false, 5, 5000.0, false;
-    16: false, 6, 18000.0, false;
-    17: true, 3, 1000.0, false;
-    18: true, 3, 1000.0, false;
-    19: true, 3, 1000.0, false;
-    20: true, 3, 1000.0, false;
-    21: true, 3, 1000.0, false;
-    22: true, 3, 1000.0, false;
-    23: true, 3, 1000.0, false;
-    24: true, 3, 1000.0, false;
+    1: true, 1, 30.0, true;
+    2: true, 2, 200.0, true;
+    3: true, 2, 1000.0, true;
+    4: true, 4, 5000.0, true;
+    5: false, 2, 100.0, true;
+    6: false, 2, 10000.0, true;
+    7: false, 2, 5000.0, true;
+    8: false, 5, 18000.0, true;
+    9: false, 0, 40.0, false;
+    10: false, 1, 200.0, false;
+    11: true, 2, 100.0, false;
+    12: true, 2, 500.0, false;
+    13: true, 2, 2000.0, false;
+    14: true, 2, 10000.0, false;
+    15: false, 4, 5000.0, false;
+    16: false, 5, 18000.0, false;
+    17: true, 2, 1000.0, false;
+    18: true, 2, 1000.0, false;
+    19: true, 2, 1000.0, false;
+    20: true, 2, 1000.0, false;
+    21: true, 2, 1000.0, false;
+    22: true, 2, 1000.0, false;
+    23: true, 2, 1000.0, false;
+    24: true, 2, 1000.0, false;
 ];
 
 pub static INFO: DeviceInfo = DeviceInfo::new("eq", "EQ", Role::Effect, &PARAMS);
@@ -280,14 +310,13 @@ pub const NEW_DEVICE: [(&str, f64); 1] = [("adaptiveQ", 0.0)];
 /// One of the band types of [`TYPE_NAMES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    LowCut48,
-    LowCut12,
+    /// A cut of this order: 6 dB/octave for each.
+    LowCut(usize),
     LowShelf,
     Bell,
     Notch,
     HighShelf,
-    HighCut12,
-    HighCut48,
+    HighCut(usize),
     TiltShelf,
     FlatTilt,
 }
@@ -299,17 +328,17 @@ const FLAT_TILT_OCTAVES: [f64; 4] = [-3.75, -1.25, 1.25, 3.75];
 const FLAT_TILT_Q: f64 = 0.4;
 
 impl Kind {
-    fn from_index(index: f64) -> Self {
+    /// The type at `index` in [`TYPE_NAMES`], a cut as steep as the Slope at `slope`.
+    fn of(index: f64, slope: f64) -> Self {
+        let order = SLOPES_DB.get(slope.max(0.0) as usize).map_or(2, |db| (*db / 6) as usize);
         match index as usize {
-            0 => Self::LowCut48,
-            1 => Self::LowCut12,
-            2 => Self::LowShelf,
-            4 => Self::Notch,
-            5 => Self::HighShelf,
-            6 => Self::HighCut12,
-            7 => Self::HighCut48,
-            8 => Self::TiltShelf,
-            9 => Self::FlatTilt,
+            LOW_CUT => Self::LowCut(order),
+            1 => Self::LowShelf,
+            3 => Self::Notch,
+            4 => Self::HighShelf,
+            HIGH_CUT => Self::HighCut(order),
+            6 => Self::TiltShelf,
+            7 => Self::FlatTilt,
             _ => Self::Bell,
         }
     }
@@ -321,28 +350,18 @@ impl Kind {
     }
 
     /// The sections this type runs for a frequency, gain (Scale applied) and Q, and how many.
-    fn sections(self, sr: f64, frequency: f64, gain: f64, q: f64, adaptive: bool) -> ([SvfCoefficients; 4], usize) {
-        let mut out = [SvfCoefficients::IDENTITY; 4];
+    fn sections(
+        self,
+        sr: f64,
+        frequency: f64,
+        gain: f64,
+        q: f64,
+        adaptive: bool,
+    ) -> ([SvfCoefficients; MAX_SECTIONS], usize) {
+        let mut out = [SvfCoefficients::IDENTITY; MAX_SECTIONS];
         let count = match self {
-            Self::LowCut48 | Self::HighCut48 => {
-                let factor = (1.0 + CUT_48_Q_SLOPE * (q / DEFAULT_Q).ln()).max(0.1);
-                for (section, base) in out.iter_mut().zip(BUTTERWORTH_8) {
-                    *section = if self == Self::LowCut48 {
-                        SvfCoefficients::highpass(sr, frequency, base * factor)
-                    } else {
-                        SvfCoefficients::lowpass(sr, frequency, base * factor)
-                    };
-                }
-                4
-            }
-            Self::LowCut12 => {
-                out[0] = SvfCoefficients::highpass(sr, frequency, q);
-                1
-            }
-            Self::HighCut12 => {
-                out[0] = SvfCoefficients::lowpass(sr, frequency, q);
-                1
-            }
+            Self::LowCut(order) => cut_sections(&mut out, true, order, sr, frequency, q),
+            Self::HighCut(order) => cut_sections(&mut out, false, order, sr, frequency, q),
             Self::LowShelf => {
                 out[0] = SvfCoefficients::low_shelf(sr, frequency, shelf_q(q), gain);
                 1
@@ -385,27 +404,89 @@ impl Kind {
     }
 }
 
+/// A cut of `order` (6 dB/octave each) into `out`, a high-pass for a low cut: as many 12 dB
+/// sections as the order has pairs, and a 6 dB one for an odd order. Gives how many it used.
+///
+/// A 12 dB cut is one section at the band's Q, as it always was. A steeper one is a Butterworth
+/// filter of its order at the default Q, each section's Q grown by `1 + 0.263 · ln(Q / Q₀)` as
+/// the 48 dB cut's always were (docs/spec/eq.md › the 48 dB cuts' Q), so the band's Q makes a
+/// corner of any slope sharper or softer alike.
+fn cut_sections(
+    out: &mut [SvfCoefficients; MAX_SECTIONS],
+    low_cut: bool,
+    order: usize,
+    sr: f64,
+    frequency: f64,
+    q: f64,
+) -> usize {
+    let second = |q: f64| {
+        if low_cut { SvfCoefficients::highpass(sr, frequency, q) } else { SvfCoefficients::lowpass(sr, frequency, q) }
+    };
+    let order = order.clamp(1, 2 * MAX_SECTIONS);
+    if order == 2 {
+        out[0] = second(q);
+        return 1;
+    }
+    let factor = (1.0 + CUT_48_Q_SLOPE * (q / DEFAULT_Q).ln()).max(0.1);
+    let mut used = 0;
+    for (pair, section) in out.iter_mut().take(order / 2).enumerate() {
+        // The 8th order's Qs as they were measured; any other order's from its pole angles.
+        let base =
+            if order == 8 { BUTTERWORTH_8.get(pair).copied().unwrap_or(DEFAULT_Q) } else { butterworth_q(order, pair) };
+        *section = second(base * factor);
+        used += 1;
+    }
+    if !order.is_multiple_of(2)
+        && let Some(section) = out.get_mut(used)
+    {
+        *section = if low_cut {
+            SvfCoefficients::highpass_first_order(sr, frequency)
+        } else {
+            SvfCoefficients::lowpass_first_order(sr, frequency)
+        };
+        used += 1;
+    }
+    used
+}
+
+/// The Q of section `pair` (from 0, lowest Q first) of a Butterworth filter of `order`: its pole
+/// pair's angle from the real axis is `(2k − 1)·π / 2n` for an even order, `k·π / n` for an odd one
+/// (k from 1), and its Q `1 / (2 cos θ)`.
+fn butterworth_q(order: usize, pair: usize) -> f64 {
+    let n = order.max(1) as f64;
+    let k = pair as f64 + 1.0;
+    let angle = if order.is_multiple_of(2) {
+        (2.0 * k - 1.0) * std::f64::consts::PI / (2.0 * n)
+    } else {
+        k * std::f64::consts::PI / n
+    };
+    1.0 / (2.0 * angle.cos()).max(1e-9)
+}
+
 /// The cookbook Q that gives a shelf the shape its Q control has.
 fn shelf_q(q: f64) -> f64 {
     SHELF_Q_OFFSET + SHELF_Q_SLOPE * (q / SHELF_Q_KNEE).ln_1p()
 }
 
 /// The filter sections the band with these values runs, for a panel drawing the response
-/// curve (docs/spec/eq.md › Behavior): the type's index in [`TYPE_NAMES`] order, the
+/// curve (docs/spec/eq.md › Behavior): the type's index in [`TYPE_NAMES`] order, its Slope's in
+/// [`SLOPE_NAMES`] order, the
 /// frequency in Hz, the gain in decibels before Scale, the Q, the Scale factor (1 is 100 %)
 /// and whether Adaptive Q is on. The first `count` of the sections are the band's filters;
 /// the rest are identity. The panel multiplies the sections' magnitudes to draw the band's
 /// response, so the curve is the device's own maths, never a second copy of it.
+#[allow(clippy::too_many_arguments)]
 pub fn band_sections(
     type_index: usize,
+    slope_index: usize,
     sample_rate: f64,
     frequency: f64,
     gain_db: f64,
     q: f64,
     scale: f64,
     adaptive: bool,
-) -> ([SvfCoefficients; 4], usize) {
-    Kind::from_index(type_index as f64).sections(sample_rate, frequency, gain_db * scale, q, adaptive)
+) -> ([SvfCoefficients; MAX_SECTIONS], usize) {
+    Kind::of(type_index as f64, slope_index as f64).sections(sample_rate, frequency, gain_db * scale, q, adaptive)
 }
 
 /// Where a band runs: on both sides of the left/right signal, on one of them, or on the mid or
@@ -483,7 +564,7 @@ struct Band {
     pending: bool,
     /// Whether it runs at all (on and in use, or still fading out).
     active: bool,
-    sections: [SvfCoefficients; 4],
+    sections: [SvfCoefficients; MAX_SECTIONS],
     count: usize,
     /// A band of a type with gain and no gain passes the sound unchanged, so it is skipped.
     flat: bool,
@@ -514,7 +595,7 @@ impl Band {
             amount: Smoother::new(0.0, 1),
             pending: false,
             active: false,
-            sections: [SvfCoefficients::IDENTITY; 4],
+            sections: [SvfCoefficients::IDENTITY; MAX_SECTIONS],
             count: 0,
             flat: true,
             retune_in: 0,
@@ -550,7 +631,7 @@ pub struct Eq {
     bands: [Band; BANDS],
     /// Each band's filters for the two channels of its signal (left and right, or mid and
     /// side).
-    filters: [[[Svf; 4]; 2]; BANDS],
+    filters: [[[Svf; MAX_SECTIONS]; 2]; BANDS],
     output: Smoother,
     scale: Smoother,
     /// The band heard alone while it is auditioned (from 0), the filter that picks out the
@@ -599,7 +680,7 @@ impl Eq {
             sample_rate,
             params: ParamBank::new(&PARAMS),
             bands: [Band::new(); BANDS],
-            filters: [[[Svf::default(); 4]; 2]; BANDS],
+            filters: [[[Svf::default(); MAX_SECTIONS]; 2]; BANDS],
             output: Smoother::new(1.0, 1),
             scale: Smoother::new(1.0, 1),
             audition_band: None,
@@ -633,12 +714,18 @@ impl Eq {
     fn may_be_spectral(&self, band: usize) -> bool {
         self.values_of(band, param::IN_USE).any(|in_use| in_use >= 0.5)
             && self.values_of(band, param::MODE).any(|mode| {
-                self.values_of(band, param::TYPE).any(|kind| Mode::of(mode, Kind::from_index(kind)) == Mode::Spectral)
+                self.values_of(band, param::TYPE)
+                    .any(|kind| Mode::of(mode, Kind::of(kind, DEFAULT_SLOPE as f64)) == Mode::Spectral)
             })
     }
 
     fn band_value(&self, band: usize, field: usize) -> f64 {
         self.value(param::band(band, field))
+    }
+
+    /// The type band `band` is set to, a cut as steep as its Slope.
+    fn kind_of(&self, band: usize) -> Kind {
+        Kind::of(self.band_value(band, param::TYPE), self.band_value(band, param::SLOPE))
     }
 
     /// Whether the band should be heard: switched on, and its slot in use.
@@ -790,8 +877,8 @@ impl Eq {
         let frequency = 2f64.powf(f64::from(b.octave.current())).min(sr * 0.49);
         let q = f64::from(b.log_q.current()).exp();
         let coefficients = match b.kind {
-            Kind::LowCut12 | Kind::LowCut48 => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
-            Kind::HighCut12 | Kind::HighCut48 => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
+            Kind::LowCut(_) => SvfCoefficients::lowpass(sr, frequency, DEFAULT_Q),
+            Kind::HighCut(_) => SvfCoefficients::highpass(sr, frequency, DEFAULT_Q),
             Kind::Bell | Kind::Notch => SvfCoefficients::bandpass(sr, frequency, q),
             _ => SvfCoefficients::bandpass(sr, frequency, DEFAULT_Q),
         };
@@ -845,7 +932,7 @@ impl Eq {
         let fade = Smoother::ramp_frames(FADE_SECONDS, sr);
         self.output = Smoother::new(db_to_gain(self.value(param::OUTPUT) as f32), ramp);
         self.scale = Smoother::new(self.value(param::SCALE) as f32, ramp);
-        self.filters = [[[Svf::default(); 4]; 2]; BANDS];
+        self.filters = [[[Svf::default(); MAX_SECTIONS]; 2]; BANDS];
         self.audition_band = self.auditioned();
         self.audition_next = None;
         self.spectral_on = (0..BANDS).any(|band| self.may_be_spectral(band));
@@ -856,7 +943,7 @@ impl Eq {
         self.audition_mix = Smoother::new(if self.audition_band.is_some() { 1.0 } else { 0.0 }, fade);
         for band in 0..BANDS {
             let on = self.band_wanted(band);
-            let kind = Kind::from_index(self.band_value(band, param::TYPE));
+            let kind = self.kind_of(band);
             let place = Place::from_index(self.band_value(band, param::PLACE));
             let octave = self.band_value(band, param::FREQUENCY).log2() as f32;
             let gain = self.band_value(band, param::GAIN) as f32;
@@ -881,10 +968,10 @@ impl Eq {
         }
     }
 
-    /// After a band's On, In Use, Type or Placement changed: fade it to the new state.
+    /// After a band's On, In Use, Type, Slope or Placement changed: fade it to the new state.
     fn switch_band(&mut self, band: usize) {
         let on = self.band_wanted(band);
-        let kind = Kind::from_index(self.band_value(band, param::TYPE));
+        let kind = self.kind_of(band);
         let place = Place::from_index(self.band_value(band, param::PLACE));
         let mode = Mode::of(self.band_value(band, param::MODE), kind);
         let Some(b) = self.bands.get_mut(band) else {
@@ -911,7 +998,7 @@ impl Eq {
     /// is on.
     fn settle_band(&mut self, band: usize) {
         let on = self.band_wanted(band);
-        let kind = Kind::from_index(self.band_value(band, param::TYPE));
+        let kind = self.kind_of(band);
         let place = Place::from_index(self.band_value(band, param::PLACE));
         let mode = Mode::of(self.band_value(band, param::MODE), kind);
         if let Some(b) = self.bands.get_mut(band) {
@@ -1083,7 +1170,9 @@ impl Device for Eq {
                     self.audition_mix.set_target(0.0);
                 }
                 match field {
-                    param::ON | param::TYPE | param::IN_USE | param::PLACE | param::MODE => self.switch_band(band),
+                    param::ON | param::TYPE | param::SLOPE | param::IN_USE | param::PLACE | param::MODE => {
+                        self.switch_band(band)
+                    }
                     param::RANGE
                     | param::THRESHOLD
                     | param::ATTACK

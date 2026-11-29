@@ -1545,6 +1545,14 @@ fn every_feature() -> Project {
         Device::new("Lost synth", DeviceKind::Foreign { format: "flp".into(), id: "Lost synth".into() });
     placeholder.mark_missing_instrument();
     project.channels[0].devices.push(placeholder);
+    // Version 19: an EQ whose band 1 is a 96 dB/octave low cut, its type moved by a lane.
+    let mut eq = Device::new("Cut EQ", DeviceKind::Builtin("eq".into()));
+    eq.params = vec![DeviceParam::new("a1Type", 0.0), DeviceParam::new("a1Slope", 8.0)];
+    let mut lane = AutomationLane::new("a1Type");
+    lane.insert(AutomationPoint::new(0.0, 0.0));
+    lane.insert(AutomationPoint::new(8.0, 2.0));
+    eq.automation.push(lane);
+    project.channels[0].devices.push(eq);
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1639,6 +1647,10 @@ fn a_file_of_every_version_reads() {
             // Folded devices came with version 18 (#1082).
             expected.collapsed_devices.clear();
         }
+        if version < 19 {
+            // The EQ's cut slopes came with version 19.
+            expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
         if version < 16 {
             // The stretch modes' settings came with version 16.
             for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
@@ -1679,6 +1691,28 @@ fn what_is_written_is_the_current_versions_file() {
          in docs/spec/suhina-format.md › Versions",
         VERSION + 1
     );
+}
+
+/// An EQ saved before version 19 moves onto the types as they are now: a 48 dB low cut becomes a
+/// Low Cut with a 48 dB/octave Slope, a bell the bell's new index, a lane of a type its points'
+/// types, a 12 dB cut keeps the default Slope (docs/spec/eq.md › Projects saved before the cut
+/// slopes).
+#[test]
+fn an_eq_before_version_19_takes_the_cut_slopes() {
+    let text = r#"{ "format": "suhina", "version": 18, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "a1Type", "value": 0 }, { "id": "a2Type", "value": 3 }, { "id": "a9Type", "value": 1 } ],
+        "automation": [ { "param": "a2Type", "points": [ { "beat": 0, "value": 3 }, { "beat": 4, "value": 7 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("a version 18 file reads");
+    let eq = &project.channels[0].devices[0];
+    let value = |id: &str| eq.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("a1Type"), value("a1Slope")), (Some(0.0), Some(6.0)), "Low Cut 48");
+    assert_eq!(value("a2Type"), Some(2.0), "Bell");
+    assert_eq!((value("a9Type"), value("a9Slope")), (Some(0.0), Some(1.0)), "Low Cut 12");
+    let lane: Vec<f64> = eq.automation[0].points.iter().map(|p| p.value).collect();
+    assert_eq!(lane, [2.0, 5.0], "a bell, then a high cut");
+    assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
 }
 
 #[test]

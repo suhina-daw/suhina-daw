@@ -337,7 +337,7 @@ fn a_double_click_on_the_display_makes_a_band_in_the_first_free_slot() {
     }
     assert!(parameter(&harness, "a9InUse").ge(&0.5), "band 9 is in use");
     assert!(parameter(&harness, "a9On").ge(&0.5), "and on");
-    assert_eq!(parameter(&harness, "a9Type"), 3.0, "a bell, in the middle of the display");
+    assert_eq!(parameter(&harness, "a9Type"), 2.0, "a bell, in the middle of the display");
     assert!(parameter(&harness, "a9Gain") > 1.0, "at the pointer's gain, above 0 dB");
     assert!(harness.query_by_label("Band 9 Frequency").is_some(), "the new band is selected");
     // One undo takes the whole band back.
@@ -733,6 +733,39 @@ fn an_alt_drag_draws_one_stroke_outside_draw_mode() {
     assert_eq!(bands(&harness), after, "a plain drag is a box");
 }
 
+/// A cut's slope (#1745): the wheel over its dot steps it, Alt+Shift+click steps it round, and the
+/// column shows a Slope dial in the Gain's place.
+#[test]
+fn a_cuts_slope_follows_the_wheel_and_alt_shift_click() {
+    let mut project = project();
+    if let Some(eq) = project.channels[0].devices.last_mut()
+        && let Some(param) = eq.params.iter_mut().find(|p| p.id == "a1Type")
+    {
+        param.value = 0.0;
+    }
+    let mut harness = window_with(project);
+    assert_eq!(parameter(&harness, "a1Slope"), 1.0, "12 dB/octave at first");
+    let dot = harness.get_by_label_contains("Band 1: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 2.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+    assert_eq!(parameter(&harness, "a1Slope"), 3.0, "two notches up: 24 dB/octave");
+    harness.get_by_label_contains("Band 1: ").click_modifiers(Modifiers::ALT | Modifiers::SHIFT);
+    harness.run();
+    assert_eq!(parameter(&harness, "a1Slope"), 4.0, "Alt+Shift+click: 30 dB/octave");
+    harness.get_by_label_contains("Band 1: ").click();
+    harness.run();
+    assert!(harness.query_by_label("Band 1 Slope").is_some(), "the column's Slope dial");
+    assert!(harness.query_by_label_contains("Band 1: Low Cut 30").is_some(), "the dot names its slope");
+}
+
 #[test]
 fn delete_frees_the_bands_slot() {
     let mut harness = window();
@@ -788,17 +821,25 @@ fn a_dots_drag_moves_its_bands_frequency_and_gain() {
 #[test]
 fn the_type_menu_sets_the_bands_type() {
     let mut harness = window();
-    assert_eq!(parameter(&harness, "a1Type"), 2.0, "band 1 is a low shelf at the defaults");
+    assert_eq!(parameter(&harness, "a1Type"), 1.0, "band 1 is a low shelf at the defaults");
     harness.get_by_label_contains("Band 1: ").click();
     harness.run();
     harness.get_by_label("Band 1 type").click();
     harness.run();
-    harness.get_by_label("Low Cut 48").click();
+    harness.get_by_label("Low Cut").click();
     harness.run();
-    assert_eq!(parameter(&harness, "a1Type"), 0.0, "the menu picked Low Cut 48");
+    assert_eq!(parameter(&harness, "a1Type"), 0.0, "the menu picked Low Cut");
+    // A cut's menu lists its slopes too.
+    harness.get_by_label("Band 1 type").click();
+    harness.run();
+    harness.get_by_label("96 dB/oct").click();
+    harness.run();
+    assert_eq!(parameter(&harness, "a1Slope"), 8.0, "the menu picked 96 dB/octave");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
-    assert_eq!(parameter(&harness, "a1Type"), 2.0, "undo takes the type back");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(parameter(&harness, "a1Type"), 1.0, "undo takes the slope and then the type back");
 }
 
 /// Renders the window with the EQ's panel showing to `target/ui-snapshots/eq-panel.png`,

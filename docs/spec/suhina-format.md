@@ -104,6 +104,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 16 | The stretch modes' settings: a clip audio's `warp_settings` `{ slice, tail, envelope, grain, scatter }` ([clip panel](clip-panel.md) › Warp mode settings); an earlier file has none, every clip at the defaults | — |
 | 17 | The mixer's `crossfader` and a track's `crossfade_assign` ([crossfader](crossfader.md)); an earlier file is centered with every track off | #1678 |
 | 18 | The project's `collapsed_devices`: the devices folded to a strip in their chain ([device chains](device-chains.md) › Folding a device); an earlier file has none, every device open | #1082 |
+| 19 | The built-in EQ's cut slopes: a band's `a<n>Slope`, and its types Low Cut, Low Shelf, Bell, Notch, High Shelf, High Cut, Tilt Shelf, Flat Tilt; an earlier file's EQ types (Low Cut 48 and 12, High Cut 12 and 48 among them) and their lanes move onto these and the cuts' Slope ([EQ](eq.md) › Projects saved before the cut slopes) | #1745 |
 
 ## Parts
 

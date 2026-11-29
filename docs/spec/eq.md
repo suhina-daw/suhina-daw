@@ -1,6 +1,6 @@
 ---
-description: The built-in parametric EQ of up to 24 bands - its parameters, the band slots, the band types and their responses (tilts included), the 48 dB cuts' Q, Adaptive Q, Scale, each band's stereo placement, projects saved with two curves, the panel's band column, display, band list and expanded strip, the output spectrum's analyser, how Live's EQ Eight imports into it, and how close it comes to Live's renders
-read_when: eq, equaliser, equalizer, parametric eq, 24 bands, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
+description: The built-in parametric EQ of up to 24 bands - its parameters, the band slots, the band types and their responses (tilts included), the cuts' slopes and the 48 dB cuts' Q, Adaptive Q, Scale, each band's stereo placement, projects saved with two curves, the panel's band column, display, band list and expanded strip, the output spectrum's analyser, how Live's EQ Eight imports into it, and how close it comes to Live's renders
+read_when: eq, equaliser, equalizer, parametric eq, 24 bands, cut slope, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
 type: spec
 status: current
 last_verified: 2026-11-03
@@ -38,15 +38,15 @@ It is designed so that Live's EQ Eight imports into it parameter for parameter
 
 ## Parameters
 
-Values are plain values in their unit (ADR 0004). Ids are stable. Every band slot has fourteen
-parameters, ids `a<n><Field>` for band n = 1 … 24 (group "Band n"), indices `(n − 1) × 14 + field`.
+Values are plain values in their unit (ADR 0004). Ids are stable. Every band slot has fifteen
+parameters, ids `a<n><Field>` for band n = 1 … 24 (group "Band n"), indices `(n − 1) × 15 + field`.
 Bands 1–8 keep the ids the EQ always had, so a project, its automation and an import address them
 unchanged.
 
 | Field | Id (band 1) | Name | Range | Unit, scale |
 |---|---|---|---|---|
 | 0 | `a1On` | Band 1 On | off/on | toggle |
-| 1 | `a1Type` | Band 1 Type | Low Cut 48, Low Cut 12, Low Shelf, Bell, Notch, High Shelf, High Cut 12, High Cut 48, Tilt Shelf, Flat Tilt | choice |
+| 1 | `a1Type` | Band 1 Type | Low Cut, Low Shelf, Bell, Notch, High Shelf, High Cut, Tilt Shelf, Flat Tilt | choice |
 | 2 | `a1Frequency` | Band 1 Frequency | 10 Hz – 22 kHz | hertz, logarithmic |
 | 3 | `a1Gain` | Band 1 Gain | −30 – +30 dB | decibels, linear |
 | 4 | `a1Q` | Band 1 Q | 0.1 – 18, default 0.71 (1/√2) | none, logarithmic |
@@ -59,15 +59,18 @@ unchanged.
 | 11 | `a1Release` | Band 1 Release | 10 ms – 2 s, default 120 ms | seconds, logarithmic |
 | 12 | `a1Detail` | Band 1 Detail | 0 – 100 %, default 50 % | percent, linear |
 | 13 | `a1Trigger` | Band 1 Trigger | Band, Key | choice |
+| 14 | `a1Slope` | Band 1 Slope | 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, default 12 | choice |
 
-The first eight types keep their indices, so a saved or imported type is the same type. Then:
+A cut's steepness is its Slope: the Low Cut and the High Cut are one type each, as steep as their
+band's Slope (*Cut slopes* under Behaviour). Projects, presets and imports from before the slopes
+held four cut types of fixed steepness (*Projects saved before the cut slopes*). Then:
 
 | # | Id | Name | Range | Default | Unit, scale |
 |---|---|---|---|---|---|
-| 336 | `output` | Output | −12 – +12 dB | 0 dB | decibels, linear |
-| 337 | `scale` | Scale | −200 – +200 % | 100 % | percent, linear |
-| 338 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
-| 339 | `audition` | Audition | 0 – 24 | 0 | whole number |
+| 360 | `output` | Output | −12 – +12 dB | 0 dB | decibels, linear |
+| 361 | `scale` | Scale | −200 – +200 % | 100 % | percent, linear |
+| 362 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
+| 363 | `audition` | Audition | 0 – 24 | 0 | whole number |
 
 `audition` is never stored: `device.setParam` refuses it, a project and an import never hold it,
 and only `device.audition` sets it, through the engine (*Audition* below).
@@ -83,14 +86,14 @@ Bell, 1 kHz:
 
 | Band | On, type, frequency | Band | On, type, frequency |
 |---|---|---|---|
-| 1 | on, Low Shelf, 30 Hz | 9 | off, Low Cut 12, 40 Hz |
+| 1 | on, Low Shelf, 30 Hz | 9 | off, Low Cut (12 dB), 40 Hz |
 | 2 | on, Bell, 200 Hz | 10 | off, Low Shelf, 200 Hz |
 | 3 | on, Bell, 1 kHz | 11 | on, Bell, 100 Hz |
 | 4 | on, High Shelf, 5 kHz | 12 | on, Bell, 500 Hz |
 | 5 | off, Bell, 100 Hz | 13 | on, Bell, 2 kHz |
 | 6 | off, Bell, 10 kHz | 14 | on, Bell, 10 kHz |
 | 7 | off, Bell, 5 kHz | 15 | off, High Shelf, 5 kHz |
-| 8 | off, High Cut 12, 18 kHz | 16 | off, High Cut 12, 18 kHz |
+| 8 | off, High Cut (12 dB), 18 kHz | 16 | off, High Cut (12 dB), 18 kHz |
 
 ### Projects saved with two curves
 
@@ -109,6 +112,20 @@ import goes the same way (`eq_two_curves_to_slots`):
 The legacy ids tell such a device apart, so no format version marks it; an EQ saved with slots
 has none of them and is left as it is. The golden renders `left-right` and `mid-side` are the
 renders of the two-curve EQ, unchanged.
+
+### Projects saved before the cut slopes
+
+Before the slopes the types were Low Cut 48, Low Cut 12, Low Shelf, Bell, Notch, High Shelf, High
+Cut 12, High Cut 48, Tilt Shelf and Flat Tilt (EQ Eight's own order for the first eight). A project
+of version 18 or older (`crates/project-file`), a preset of version 1 (`crates/device-registry`)
+and an EQ Eight import (`crates/als`) move them onto the types as they are now with
+`suhina_model::eq_legacy_type`: Low Cut 48 is a Low Cut with Slope 48 dB/octave, Low Cut 12 one
+with 12, High Cut 12 and 48 likewise, and the other types their own. A lane of a band's type
+(`eq_device_legacy_types`) takes the types its points are now; where its cuts' steepness differs
+from the band's Slope, the Slope follows them: it is set to theirs when they are all one steepness
+and the band is no cut by itself, else a lane of the Slope with the same points goes beside it.
+Bands 8, 9 and 16, 12 dB cuts by default, need nothing: the default Slope is 12 dB/octave. The
+golden renders are the same with the new types.
 
 ## Behaviour
 
@@ -137,15 +154,26 @@ skipped too (a Dynamic or Spectral band runs, since its gain can move).
   Q 6 to 1.50, Q 18 to 1.96). The cookbook shelf with the Q itself overshoots by up to 11 dB at
   Q 6. The constants are a fit to the 14 measured Qs (largest error 0.004 in Q); between them it
   is an interpolation.
-- **48 dB cuts.** Four sections at the frequency with the Qs of an 8th-order Butterworth filter
-  (0.510, 0.601, 0.900, 2.563), each multiplied by `1 + 0.263 · ln(Q / 0.7071)` (at least 0.1):
-  a Butterworth at the default Q, and a resonant corner as Q rises.
+- **48 dB cuts.** A cut of Slope 48 dB/octave is four sections at the frequency with the Qs of an
+  8th-order Butterworth filter (0.510, 0.601, 0.900, 2.563), each multiplied by
+  `1 + 0.263 · ln(Q / 0.7071)` (at least 0.1): a Butterworth at the default Q, and a resonant
+  corner as Q rises. The other slopes follow the same law (*Cut slopes*).
 - **Tilts** (a decision of this device's own, built from the same shelves). A **Tilt Shelf** is a
   low shelf of −gain/2 and a high shelf of +gain/2 at the band's frequency, with the shelves' Q
   mapping: the spectrum tips around the frequency by the whole gain. A **Flat Tilt** is two low
   shelves of −gain/4 at 3.75 and 1.25 octaves below the frequency and two high shelves of +gain/4
   at 1.25 and 3.75 octaves above, Q 0.4: −gain/2 far below, +gain/2 far above, and an even slope of
   about the same dB per octave over the ten octaves between. Its Q does nothing.
+- **Cut slopes.** A Low or High Cut is as steep as its band's Slope, 6 dB/octave for each order of
+  the filter, from a first-order filter (6) to a sixteenth-order one (96): a high-pass or low-pass
+  section of 12 dB for each pair of orders and, for an odd order, a 6 dB section, which is an SVF
+  section whose two poles coincide (Q ½) with one cancelled by its mix
+  (`SvfCoefficients::highpass_first_order`, `lowpass_first_order`). A 12 dB cut is one section at
+  the band's Q, as it always was. A steeper one is a Butterworth filter of its order (section `k`'s
+  Q `1 / (2 cos θ)`, θ = `(2k − 1)π / 2n` for an even order, `kπ / n` for an odd one; the 8th order's
+  four as measured), each section's Q grown by `1 + 0.263 · ln(Q / 0.71)` as the 48 dB cut's always
+  were, so the band's Q sharpens or softens a corner of every slope alike. The 12 and 48 dB/octave
+  cuts are the cuts the EQ always had, sample for sample. A band runs up to eight sections.
 - **Scale** multiplies the gain of the types with gain (0 % flat, negative inverts); cuts and
   notches have no gain.
 - **Adaptive Q** multiplies a bell's Q by `1.12^(|gain| − 6)` (gain after Scale): narrower above
@@ -301,7 +329,7 @@ Live's EQ Eight is the element `Eq8` ([`als-format.md`](als-format.md) › Devic
 | `Mode@Value` (plain, on the device) | 0 Stereo, 1 L/R, 2 M/S | the placements of bands 1–16 (*Projects saved with two curves*) |
 | `Bands.n/ParameterA/…`, `Bands.n/ParameterB/…` (n = 0 … 7) | | band n + 1, band n + 9 |
 | `…/IsOn/Manual` | true/false | `…On` |
-| `…/Mode/Manual` | 0 … 7, in the order of the type list | `…Type` |
+| `…/Mode/Manual` | 0 … 7: Low Cut 48, Low Cut 12, Low Shelf, Bell, Notch, High Shelf, High Cut 12, High Cut 48 | `…Type`, and a cut's `…Slope` (12 or 48 dB/octave): `eq_legacy_type` |
 | `…/Freq/Manual`, `…/Gain/Manual`, `…/Q/Manual` | Hz, dB, Q | `…Frequency`, `…Gain`, `…Q` |
 
 A type or mode outside its list is left at the default with a warning. `Precision` other than 0
@@ -332,15 +360,18 @@ Measurements in canvas px, `[x, y, w, h]`:
   power button —, a right click lists the bands in use to pick another), on/off beside it
   `[26, 2, 20, 18]`, previous and next
   `[50, 2, 19, 18]`, `[71, 2, 19, 18]`; the shape menu `[2, 22, 88, 18]` (the type's glyph and
-  name); the placement menu `[2, 42, 44, 18]` (its name in its colour), listen `[48, 42, 20, 18]`
+  name, a cut's with its slope, "Low Cut 48"; the menu lists the types and, for a cut, its nine
+  slopes under them); the placement menu `[2, 42, 44, 18]` (its name in its colour), listen `[48, 42, 20, 18]`
   (the listen mode's switch) and delete `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
   (the mode written out, Static, Dynamic or Spectral, in the band's colour; the menu lists the
   three, a mode the type cannot take dimmed, then "Detector hears the sidechain"; picking Dynamic
   or Spectral shows the dynamics' dials) and the dials' switch `[68, 62, 22, 16]` (between the main
   dials and the dynamics' dials, for a Dynamic or Spectral band); then three dials, cells
   `[2, 80 + 28·i, 88, 27]`, each a dial at the left with its caption and value beside it (9.5 pt):
-  Frequency, Gain and Q, or with the dynamics shown Range, Threshold and Attack (Detail for a
-  Spectral band). Every dial drags like every value in a panel (Shift for precision, for what is moved while it
+  Frequency, Gain and Q (for a cut, Slope in the Gain's place: stepped from one slope to the next,
+  the arrows a slope a press, a slope typed in dB/octave landing on the nearest one), or with the
+  dynamics shown Range, Threshold and Attack (Detail for a Spectral band). The card's Gain and the
+  band list's Gain cell are a cut's Slope the same way. Every dial drags like every value in a panel (Shift for precision, for what is moved while it
   is held, so pressing it in the middle of a drag never makes the value jump; double-click
   resets); a click makes it the active value (#707's `value_keys`): the arrows step it, and a
   typed value is set with Enter — a frequency also as a note ("A4", "D#5 +13", "Bb3") or in "k"
@@ -382,7 +413,7 @@ Measurements in canvas px, `[x, y, w, h]`:
   double-click's gain and a drawn curve's, and the display widens for the gain as drawn);
   dragging a band that is off turns it on. A click or a drag start selects the band; Alt+click
   switches it on or off; a double-click selects it and readies its Frequency on its card for
-  typing (what is typed next goes there, Enter sets it); the wheel over it sets its Q (12 % a notch, 3 % with Shift; the notches
+  typing (what is typed next goes there, Enter sets it); the wheel over it sets its Q (12 % a notch, 3 % with Shift; on a cut it steps the slope, and Shift with it sets the Q; the notches
   are counted from the wheel's own events, not from smoothed scrolling, and a step that changes
   nothing is not an edit);
   a right click opens its shape menu; Alt and the wheel set its dynamic range (0.5 dB a step),
@@ -442,7 +473,8 @@ Measurements in canvas px, `[x, y, w, h]`:
   began, divided by Scale), one undo step.
 - **Making and deleting bands.** A double-click on the display's background makes a band there,
   in the first slot not in use, its shape by the place: at the far left (the first 6 %) a Low Cut
-  48 and at the far right (the last 6 %) a High Cut 48; in the next 9 % in from either end a low or
+  and at the far right (the last 6 %) a High Cut, both of Slope 48 dB/octave; in the next 9 % in
+  from either end a low or
   a high shelf at the pointer's gain; in the lowest 15 % of the curve's area (a deep cut) a notch;
   elsewhere a bell at the pointer's gain; on, Q 0.71, Stereo; the new band is selected. With all
   24 slots in use nothing is made. The pointer over the background shows a ring where the band
@@ -506,8 +538,13 @@ Measurements in canvas px, `[x, y, w, h]`:
 - **Scale and Output** take typing as every value of a device's panel does, in the unit they show:
   50 typed into Scale is 50 %, −6 into Output −6 dB (`device_canvas`, `typed_in_shown_unit`: a
   percentage or a balance is typed in hundredths, seconds shown as milliseconds in milliseconds).
-- **Not yet** (#1745, #1746): the analyser's input (pre) spectrum and an external one, stock
-  presets, and the Dynamic and Spectral bands' remaining settings listed above.
+- **Stock presets.** Six starting points ship in `presets/eq/` (CC0, ADR 0014), added with
+  `device.add {stock}` and listed under the browser's stock presets: Vocal Clean-Up, Kick Punch,
+  Bass Room, Mid-Side Widening, Gentle Master Tilt and Telephone. Each names every parameter, the
+  bands it does not use out of use, and each has a golden render (`preset-<name>.f32` in
+  `devices/eq/tests/golden`).
+- **Not yet** (#1745, #1746): the analyser's input (pre) spectrum and an external one, and the
+  Dynamic and Spectral bands' remaining settings listed above.
 
 ### Mouse and keys
 
@@ -528,16 +565,17 @@ double-click time and distance, whatever was clicked just before, and a third st
 | Dot | Ctrl+click | adds the band to the selection or takes it out |
 | Dot | Alt+click | switches the band on or off |
 | Dot | Ctrl+Alt+click | steps its shape to the next type |
+| Dot | Alt+Shift+click | steps a cut's slope to the next, round to the gentlest after the steepest |
 | Dot | double-click | readies its Frequency on its card for typing |
 | Dot | drag | moves the frequency and gain of every selected band (Shift: a quarter as far, for what is moved while it is held) |
 | Dot | Alt+drag | the same along one axis: the frequency or the gain, whichever it went furthest along |
 | Dot | Ctrl+drag (Ctrl as it begins) | sets Q, every selected band's by the same factor: up narrows, an octave of Q every 60 points |
-| Dot | wheel | Q, 12 % a notch (3 % with Shift) |
+| Dot | wheel | Q, 12 % a notch (3 % with Shift); on a cut, its slope a notch (Shift: its Q) |
 | Dot | Ctrl+wheel | gain, 0.5 dB a notch (0.1 dB with Shift) |
 | Dot | Alt+wheel | the dynamic range, 0.5 dB a notch, making a Static band Dynamic |
-| Dot | right-click | the band's menu: shapes, placements, Split into L/R and M/S, modes, Copy (the selected bands when it is one of them), Delete |
+| Dot | right-click | the band's menu: shapes (a cut's slopes under them), placements, Split into L/R and M/S, modes, Copy (the selected bands when it is one of them), Delete |
 | Card, column, list | click on a value | it takes the keys: the arrows step it (Shift a tenth as far), digits and Enter set it (a frequency also as a note or "6k3"), Escape lets it go |
-| Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain → Q |
+| Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain (a cut's Slope) → Q |
 | Column, list | drag a value | sets it (Shift for precision); a double-click resets it |
 | Listen button | hold | plays the band alone; dragged, it moves the band |
 | Keys | Delete, Backspace | removes the selected bands while the EQ is the picked device |

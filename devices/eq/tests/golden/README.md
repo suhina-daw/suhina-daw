@@ -11,7 +11,8 @@ different on each side) in blocks of 256 frames, and may move a control part way
 splits its block):
 
 - `defaults`: every control at its default (four bands on, none with gain), at 48 kHz.
-- `every-type`: the first eight bands, one of each of the first eight types, at 44.1 kHz.
+- `every-type`: the first eight bands, one of each of the eight types the EQ always had (a 48 and
+  a 12 dB low cut, the shelves, the bell, the notch, a 12 and a 48 dB high cut), at 44.1 kHz.
 - `adaptive-q-and-scale`: three bells with gain, Adaptive Q on, Scale at -150 %.
 - `left-right`: bells on bands 1 to 8 placed Left and 9 to 16 placed Right, as a project saved
   in Left/Right loads.
@@ -35,3 +36,11 @@ SUHINA_BLESS=1 cargo test -p suhina-device-eq renders_like_the_golden_files
 
 A new scenario gets its file the same way; `every_scenario_has_its_own_file` fails while a
 scenario has no file or a file no scenario.
+
+## The stock presets
+
+`every_stock_preset_renders_like_its_golden_file` renders the same noise through each preset of
+`presets/eq` (0.2 s at 48 kHz, every 12th frame) and compares it with `preset-<name>.f32` here
+(ADR 0014 › 5). A new preset gets its file with
+`SUHINA_BLESS=1 cargo test -p suhina-device-eq every_stock_preset`; the test fails while a preset
+has no file or a file no preset.

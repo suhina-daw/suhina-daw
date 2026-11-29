@@ -5640,6 +5640,7 @@ dependencies = [
 name = "suhina-device-eq"
 version = "0.0.1"
 dependencies = [
+ "serde_json",
  "suhina-device-api",
  "suhina-device-sdk",
  "suhina-dsp",
@@ -5742,6 +5743,7 @@ dependencies = [
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
  "suhina-dsp",
+ "suhina-model",
 ]
 
 [[package]]

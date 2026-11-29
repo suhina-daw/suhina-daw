@@ -26,7 +26,10 @@ use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Stroke, Vec2};
 use serde_json::json;
 use std::sync::Arc;
 use suhina_device_api::DEFAULT_SAMPLE_RATE;
-use suhina_device_eq::{BANDS, MODE_NAMES, PLACE_LETTERS, PLACE_NAMES, TYPE_NAMES, band_sections, has_gain};
+use suhina_device_eq::{
+    BANDS, DEFAULT_SLOPE, HIGH_CUT, LOW_CUT, MAX_SECTIONS, MODE_NAMES, PLACE_LETTERS, PLACE_NAMES, SLOPE_NAMES,
+    SLOPES_DB, STEEP_SLOPE, TYPE_NAMES, band_sections, has_gain, is_cut,
+};
 use suhina_dsp::{AttackRelease, SvfCoefficients};
 use suhina_engine::MeterMonitor;
 use suhina_engine::model::TrackId;
@@ -117,7 +120,9 @@ struct Band {
     range: f64,
     /// Whether its detector hears the device's key.
     keyed: bool,
-    sections: [SvfCoefficients; 4],
+    /// A cut's steepness, in `SLOPE_NAMES` order.
+    slope: usize,
+    sections: [SvfCoefficients; MAX_SECTIONS],
     count: usize,
 }
 
@@ -126,7 +131,7 @@ struct Band {
 fn effective_mode(asked: f64, kind: usize) -> usize {
     match asked.round() as usize {
         1 if has_gain(kind) => 1,
-        2 if matches!(kind, 2 | 3 | 5) => 2,
+        2 if matches!(kind, 1 | 2 | 4) => 2,
         _ => 0,
     }
 }
@@ -709,7 +714,7 @@ fn parameter_by_field<'a>(parameters: &'a [GraphParameter], slot: usize, field: 
 }
 
 /// A band's parameters' fields in the device's order (`suhina_device_eq::param`).
-const BAND_FIELDS: [&str; 14] = [
+const BAND_FIELDS: [&str; 15] = [
     "On",
     "Type",
     "Frequency",
@@ -724,6 +729,7 @@ const BAND_FIELDS: [&str; 14] = [
     "Release",
     "Detail",
     "Trigger",
+    "Slope",
 ];
 
 /// Every band slot, in use or not, from the panel's parameters.
@@ -734,10 +740,11 @@ fn bands(parameters: &[GraphParameter]) -> Vec<Band> {
         .map(|n| {
             let named = |field: &str| parameter_by_field(parameters, n - 1, field).map_or(0.0, |p| p.value);
             let kind = named("Type").round().clamp(0.0, (TYPE_NAMES.len() - 1) as f64) as usize;
+            let slope = named("Slope").round().clamp(0.0, (SLOPE_NAMES.len() - 1) as f64) as usize;
             let frequency = named("Frequency").clamp(FREQUENCY.0, FREQUENCY.1);
             let gain = named("Gain");
             let q = named("Q").max(0.01);
-            let (sections, count) = band_sections(kind, DRAWN_RATE, frequency, gain, q, scale, adaptive);
+            let (sections, count) = band_sections(kind, slope, DRAWN_RATE, frequency, gain, q, scale, adaptive);
             Band {
                 in_use: named("InUse") >= 0.5,
                 on: named("On") >= 0.5,
@@ -749,6 +756,7 @@ fn bands(parameters: &[GraphParameter]) -> Vec<Band> {
                 mode: effective_mode(named("Mode"), kind),
                 range: named("Range"),
                 keyed: named("Trigger") >= 0.5,
+                slope,
                 sections,
                 count,
             }
@@ -1324,27 +1332,56 @@ fn icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
 fn glyph(painter: &egui::Painter, rect: Rect, kind: usize, color: Color32) {
     let at = |x: f32, y: f32| Pos2::new(rect.left() + x * rect.width(), rect.bottom() - y * rect.height());
     let shape: &[(f32, f32)] = match kind {
-        0 => &[(0.0, 0.05), (0.3, 0.1), (0.5, 0.5), (0.65, 0.9), (1.0, 0.9)],
-        1 => &[(0.0, 0.2), (0.35, 0.35), (0.6, 0.6), (0.8, 0.9), (1.0, 0.9)],
-        2 => &[(0.0, 0.9), (0.4, 0.85), (0.6, 0.5), (0.8, 0.2), (1.0, 0.15)],
-        3 => &[(0.0, 0.5), (0.3, 0.52), (0.45, 0.75), (0.5, 0.85), (0.55, 0.75), (0.7, 0.52), (1.0, 0.5)],
-        4 => &[(0.0, 0.5), (0.35, 0.48), (0.45, 0.25), (0.5, 0.15), (0.55, 0.25), (0.65, 0.48), (1.0, 0.5)],
-        5 => &[(0.0, 0.15), (0.2, 0.2), (0.4, 0.5), (0.6, 0.85), (1.0, 0.9)],
-        6 => &[(0.0, 0.9), (0.2, 0.9), (0.4, 0.6), (0.65, 0.35), (1.0, 0.2)],
-        7 => &[(0.0, 0.9), (0.35, 0.9), (0.5, 0.5), (0.7, 0.1), (1.0, 0.05)],
-        8 => &[(0.0, 0.2), (0.3, 0.2), (0.5, 0.5), (0.7, 0.8), (1.0, 0.8)],
+        LOW_CUT => &[(0.0, 0.05), (0.3, 0.1), (0.5, 0.5), (0.65, 0.9), (1.0, 0.9)],
+        1 => &[(0.0, 0.9), (0.4, 0.85), (0.6, 0.5), (0.8, 0.2), (1.0, 0.15)],
+        2 => &[(0.0, 0.5), (0.3, 0.52), (0.45, 0.75), (0.5, 0.85), (0.55, 0.75), (0.7, 0.52), (1.0, 0.5)],
+        3 => &[(0.0, 0.5), (0.35, 0.48), (0.45, 0.25), (0.5, 0.15), (0.55, 0.25), (0.65, 0.48), (1.0, 0.5)],
+        4 => &[(0.0, 0.15), (0.2, 0.2), (0.4, 0.5), (0.6, 0.85), (1.0, 0.9)],
+        HIGH_CUT => &[(0.0, 0.9), (0.35, 0.9), (0.5, 0.5), (0.7, 0.1), (1.0, 0.05)],
+        6 => &[(0.0, 0.2), (0.3, 0.2), (0.5, 0.5), (0.7, 0.8), (1.0, 0.8)],
         _ => &[(0.0, 0.1), (1.0, 0.9)],
     };
     let points: Vec<Pos2> = shape.iter().map(|(x, y)| at(*x, *y)).collect();
     painter.add(egui::Shape::line(points, Stroke::new(1.2, color)));
 }
 
-/// The shape menu of band `slot`, opened from `response`: every type with its glyph.
+/// The shape menu of band `slot`, opened from `response`: every type with its glyph, and a cut's
+/// slopes.
 fn shape_menu(panel: &mut Panel<'_>, response: &Response, slot: usize, band: Band) {
     let mut picked = None;
-    egui::Popup::menu(response).show(|ui| shape_items(ui, band.kind, &mut picked));
+    let mut slope = None;
+    egui::Popup::menu(response).show(|ui| {
+        shape_items(ui, band.kind, &mut picked);
+        slope_items(ui, band, &mut slope);
+    });
     if let Some(kind) = picked.filter(|kind| *kind != band.kind) {
         panel.edit(&[(slot, "Type", kind as f64)], "eq-curve-type");
+    }
+    if let Some(slope) = slope.filter(|slope| *slope != band.slope) {
+        panel.edit(&[(slot, "Slope", slope as f64)], "eq-curve-slope");
+    }
+}
+
+/// A cut's slopes under the shapes, its own lit; nothing for a band of another type.
+fn slope_items(ui: &mut egui::Ui, band: Band, picked: &mut Option<usize>) {
+    if !is_cut(band.kind) {
+        return;
+    }
+    crate::kit::menu::separator(ui);
+    crate::kit::menu::heading(ui, "Slope");
+    for (slope, name) in SLOPE_NAMES.iter().enumerate() {
+        if crate::kit::menu::item(ui, name, slope == band.slope).clicked() {
+            *picked = Some(slope);
+        }
+    }
+}
+
+/// The name of a band's shape as the panel writes it: a cut with its steepness ("Low Cut 48").
+fn shape_name(band: &Band) -> String {
+    let name = TYPE_NAMES.get(band.kind).copied().unwrap_or_default();
+    match SLOPES_DB.get(band.slope).filter(|_| is_cut(band.kind)) {
+        Some(db) => format!("{name} {db}"),
+        None => name.to_string(),
     }
 }
 
@@ -1408,6 +1445,7 @@ fn place_menu(panel: &mut Panel<'_>, response: &Response, slot: usize, band: Ban
 #[derive(Clone, Copy)]
 enum BandChoice {
     Shape(usize),
+    Slope(usize),
     Place(usize),
     Split((usize, usize)),
     Mode(usize),
@@ -1424,6 +1462,11 @@ fn band_menu_items(ui: &mut egui::Ui, panel: &Panel<'_>, band: Band) -> Option<B
     shape_items(ui, band.kind, &mut shape);
     if let Some(kind) = shape {
         chosen = Some(BandChoice::Shape(kind));
+    }
+    let mut slope = None;
+    slope_items(ui, band, &mut slope);
+    if let Some(slope) = slope {
+        chosen = Some(BandChoice::Slope(slope));
     }
     crate::kit::menu::separator(ui);
     for (place, name) in PLACE_NAMES.iter().enumerate() {
@@ -1463,6 +1506,9 @@ fn band_menu_items(ui: &mut egui::Ui, panel: &Panel<'_>, band: Band) -> Option<B
 fn band_menu_choice(ctx: &egui::Context, panel: &mut Panel<'_>, slot: usize, band: Band, choice: BandChoice) {
     match choice {
         BandChoice::Shape(kind) if kind != band.kind => panel.edit(&[(slot, "Type", kind as f64)], "eq-curve-type"),
+        BandChoice::Slope(slope) if slope != band.slope => {
+            panel.edit(&[(slot, "Slope", slope as f64)], "eq-curve-slope")
+        }
         BandChoice::Place(place) if place != band.place => {
             panel.edit(&[(slot, "Place", place as f64)], "eq-curve-place")
         }
@@ -1550,6 +1596,7 @@ fn split_band(panel: &mut Panel<'_>, slot: usize, band: Band, pair: (usize, usiz
             (copy, "InUse", 1.0),
             (copy, "On", if band.on { 1.0 } else { 0.0 }),
             (copy, "Type", band.kind as f64),
+            (copy, "Slope", band.slope as f64),
             (copy, "Frequency", band.frequency),
             (copy, "Gain", band.gain),
             (copy, "Q", band.q),
@@ -1573,7 +1620,7 @@ fn band_menu(panel: &mut Panel<'_>, response: &Response) {
             let text = format!(
                 "{}. {} · {} · {}{}",
                 slot + 1,
-                TYPE_NAMES[band.kind],
+                shape_name(band),
                 frequency_text(band.frequency),
                 PLACE_LETTERS[band.place],
                 if band.on { "" } else { " (off)" }
@@ -1597,8 +1644,10 @@ enum DialLayout {
 }
 
 /// The band values a dial edits, in this order: the static three, then the dynamics.
-const FIELDS: [&str; 8] = ["Frequency", "Gain", "Q", "Range", "Threshold", "Attack", "Release", "Detail"];
-const CAPTIONS: [&str; 8] = ["Freq", "Gain", "Q", "Range", "Thresh", "Attack", "Release", "Detail"];
+const FIELDS: [&str; 9] = ["Frequency", "Gain", "Q", "Range", "Threshold", "Attack", "Release", "Detail", "Slope"];
+const CAPTIONS: [&str; 9] = ["Freq", "Gain", "Q", "Range", "Thresh", "Attack", "Release", "Detail", "Slope"];
+/// A cut's steepness, which a cut's dials and card show in the Gain's place.
+const SLOPE_FIELD: usize = 8;
 const RANGE: usize = 3;
 const THRESHOLD: usize = 4;
 const ATTACK: usize = 5;
@@ -1616,8 +1665,18 @@ fn field_text(field: usize, value: f64) -> String {
             if ms < 10.0 { format!("{ms:.1} ms") } else { format!("{ms:.0} ms") }
         }
         DETAIL => format!("{:.0} %", value * 100.0),
+        SLOPE_FIELD => SLOPE_NAMES.get(value.round().max(0.0) as usize).copied().unwrap_or_default().to_string(),
         _ => format!("{value:.2}"),
     }
+}
+
+/// The Slope nearest to `db` dB/octave, as its index in `SLOPES_DB`.
+fn nearest_slope(db: f64) -> usize {
+    SLOPES_DB
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (f64::from(*a.1) - db).abs().total_cmp(&(f64::from(*b.1) - db).abs()))
+        .map_or(DEFAULT_SLOPE, |(index, _)| index)
 }
 
 /// A typed value of a dial in its parameter's unit: a frequency (also a note or "k"), attack and
@@ -1627,6 +1686,8 @@ fn parse_field(field: usize, typed: &str) -> Option<f64> {
         0 => parse_frequency(typed),
         ATTACK | RELEASE => parse_number(typed).map(|ms| ms / 1000.0),
         DETAIL => parse_number(typed).map(|percent| percent / 100.0),
+        // A slope is typed in dB/octave and lands on the nearest one there is.
+        SLOPE_FIELD => parse_number(typed).map(|db| nearest_slope(db) as f64),
         _ => parse_number(typed),
     }
 }
@@ -1635,9 +1696,12 @@ fn parse_field(field: usize, typed: &str) -> Option<f64> {
 /// value (Shift for precision); a double click resets it; a click makes it the active value, so
 /// the arrows step it and a typed value is set with Enter.
 fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize, field: usize, layout: DialLayout) {
+    let Some(band) = panel.bands.get(slot).copied() else { return };
+    // A cut has no gain: its Gain dial is its Slope, stepped from one slope to the next.
+    let field = if field == 1 && is_cut(band.kind) { SLOPE_FIELD } else { field };
+    let stepped = field == SLOPE_FIELD;
     let Some(&field_name) = FIELDS.get(field) else { return };
     let Some(parameter) = panel.parameter(slot, field_name).cloned() else { return };
-    let Some(band) = panel.bands.get(slot).copied() else { return };
     let dynamics = field >= RANGE;
     let inactive = !band.on
         || (field == 1 && !band.gain_editable())
@@ -1765,7 +1829,9 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
     if response.dragged() {
         next = (next - f64::from(moved.y) / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
     }
-    next = (next + f64::from(keys) * 0.01 * key_fine).clamp(0.0, 1.0);
+    // A stepped value's arrow moves one step, whatever Shift says.
+    let key_step = if stepped { 1.0 / (parameter.max - parameter.min).max(1.0) } else { 0.01 * key_fine };
+    next = (next + f64::from(keys) * key_step).clamp(0.0, 1.0);
     if let Some(value) = typed_value {
         let value = value.clamp(parameter.min, parameter.max);
         if field == 1 {
@@ -1777,10 +1843,13 @@ fn value_dial(ui: &mut egui::Ui, panel: &mut Panel<'_>, cell: Rect, slot: usize,
         panel.edit(&[(slot, field_name, parameter.value)], "eq-curve-dial");
     } else if next != at || response.double_clicked() {
         let value = if response.double_clicked() { parameter.default } else { denormalized(next) };
+        let value = if stepped { value.round() } else { value };
         if field == 1 {
             panel.widen_for(value);
         }
-        panel.edit(&[(slot, field_name, value)], "eq-curve-dial");
+        if value != parameter.value || response.double_clicked() {
+            panel.edit(&[(slot, field_name, value)], "eq-curve-dial");
+        }
     }
     if !held {
         ui.ctx().data_mut(|d| d.remove::<f64>(state_id));
@@ -1936,7 +2005,7 @@ fn draw_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, column: Rect) {
             p.text(
                 r.left_center() + Vec2::new(22.0, 0.0),
                 Align2::LEFT_CENTER,
-                TYPE_NAMES.get(band.kind).copied().unwrap_or_default(),
+                shape_name(&band),
                 theme::ui_font(9.5),
                 colors.text_primary,
             );
@@ -2142,7 +2211,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
             p.text(
                 r.left_center() + Vec2::new(25.0, 0.0),
                 Align2::LEFT_CENTER,
-                TYPE_NAMES[band.kind],
+                shape_name(&band),
                 theme::ui_font(10.0),
                 colors.text_primary,
             );
@@ -2406,10 +2475,10 @@ fn draw_display(
     // While a band is heard alone, the range it works on is shaded.
     if let Some((heard_slot, band)) = panel.state.listening.and_then(|slot| panel.bands.get(slot).map(|b| (slot, *b))) {
         let (low, high) = match band.kind {
-            0 | 1 => (FREQUENCY.0, band.frequency),
-            6 | 7 => (band.frequency, FREQUENCY.1),
+            LOW_CUT => (FREQUENCY.0, band.frequency),
+            HIGH_CUT => (band.frequency, FREQUENCY.1),
             _ => {
-                let q = if matches!(band.kind, 3 | 4) { band.q } else { suhina_device_eq::DEFAULT_Q };
+                let q = if matches!(band.kind, 2 | 3) { band.q } else { suhina_device_eq::DEFAULT_Q };
                 let octaves = 2.0 * (1.0 / (2.0 * q)).asinh() / std::f64::consts::LN_2;
                 (band.frequency / 2f64.powf(octaves / 2.0), band.frequency * 2f64.powf(octaves / 2.0))
             }
@@ -2497,8 +2566,17 @@ fn draw_display(
             if panel.bands.iter().any(|band| !band.in_use) {
                 let (kind, frequency, gain) =
                     new_band_at(pointer, display, plot, range, gain_divisor(panel.parameters));
-                let (sections, count) =
-                    band_sections(kind, DRAWN_RATE, frequency, gain, suhina_device_eq::DEFAULT_Q, scale, adaptive);
+                let slope = if is_cut(kind) { STEEP_SLOPE } else { DEFAULT_SLOPE };
+                let (sections, count) = band_sections(
+                    kind,
+                    slope,
+                    DRAWN_RATE,
+                    frequency,
+                    gain,
+                    suhina_device_eq::DEFAULT_Q,
+                    scale,
+                    adaptive,
+                );
                 let preview = to_points(&sections_db(&sections[..count.min(sections.len())], &frequencies));
                 let stroke = Stroke::new(1.0, faint);
                 if panel.state.selected.is_some() {
@@ -2783,7 +2861,7 @@ fn sections_db(sections: &[SvfCoefficients], frequencies: &[f64]) -> Vec<f64> {
 fn cached_responses(ui: &egui::Ui, id: egui::Id, bands: &[Band], frequencies: &[f64]) -> Vec<Option<Vec<f64>>> {
     // A response is kept with the sections it was worked out from, and worked out again only when
     // they change: compared as they are, with nothing formatted or hashed each frame.
-    type Key = (usize, [SvfCoefficients; 4]);
+    type Key = (usize, [SvfCoefficients; MAX_SECTIONS]);
     let key = |band: &Band| -> Key { (band.count, band.sections) };
     let kept: Vec<Option<(Key, Arc<Vec<f64>>)>> = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
     let fresh: Vec<Option<(Key, Arc<Vec<f64>>)>> = bands
@@ -2848,8 +2926,8 @@ fn fill_between(painter: &egui::Painter, a: &[Pos2], b: &[Pos2], color: Color32)
 fn spectral_weight(band: &Band, frequency: f64) -> f64 {
     use suhina_dsp::spectral_dynamics::{Shape, shape_weight};
     let shape = match band.kind {
-        2 => Shape::LowShelf,
-        5 => Shape::HighShelf,
+        1 => Shape::LowShelf,
+        4 => Shape::HighShelf,
         _ => Shape::Bell,
     };
     shape_weight(shape, frequency, band.frequency, band.q)
@@ -2867,8 +2945,16 @@ fn reached(band: &Band, frequencies: &[f64], scale: f64, adaptive: bool) -> Vec<
             .collect();
     }
     let mut moved = *band;
-    (moved.sections, moved.count) =
-        band_sections(moved.kind, DRAWN_RATE, moved.frequency, band.gain + band.range, moved.q, scale, adaptive);
+    (moved.sections, moved.count) = band_sections(
+        moved.kind,
+        moved.slope,
+        DRAWN_RATE,
+        moved.frequency,
+        band.gain + band.range,
+        moved.q,
+        scale,
+        adaptive,
+    );
     band_db(&moved, frequencies)
 }
 
@@ -2909,8 +2995,16 @@ fn live_db(
             .collect();
     }
     let mut moved = *band;
-    (moved.sections, moved.count) =
-        band_sections(moved.kind, DRAWN_RATE, moved.frequency, band.gain + f64::from(value), moved.q, scale, adaptive);
+    (moved.sections, moved.count) = band_sections(
+        moved.kind,
+        moved.slope,
+        DRAWN_RATE,
+        moved.frequency,
+        band.gain + f64::from(value),
+        moved.q,
+        scale,
+        adaptive,
+    );
     band_db(&moved, frequencies)
 }
 
@@ -3097,6 +3191,10 @@ fn draw_stroke(
                 (slot, "Q", q),
                 (slot, "Place", 0.0),
             ]);
+            // A drawn cut is the 48 dB one.
+            if is_cut(kind) {
+                edits.push((slot, "Slope", STEEP_SLOPE as f64));
+            }
             let defaults = dynamics_defaults(panel, slot);
             edits.extend(defaults);
             made.push(slot);
@@ -3245,17 +3343,17 @@ fn stroke_bands(columns: &[Option<f64>]) -> Vec<(usize, f64, f64, f64)> {
             let corner = right.unwrap_or(run.last().map_or(peak_column, |r| r.0));
             let gain = run.first().map_or(peak, |&r| r.1);
             if gain <= STROKE_CUT_DB {
-                bands.push((0, column_frequency(corner), 0.0, suhina_device_eq::DEFAULT_Q));
+                bands.push((LOW_CUT, column_frequency(corner), 0.0, suhina_device_eq::DEFAULT_Q));
             } else {
-                bands.push((2, column_frequency(corner), gain.clamp(-30.0, 30.0), suhina_device_eq::DEFAULT_Q));
+                bands.push((1, column_frequency(corner), gain.clamp(-30.0, 30.0), suhina_device_eq::DEFAULT_Q));
             }
         } else if high_end && !low_end {
             let corner = left.unwrap_or(run.first().map_or(peak_column, |r| r.0));
             let gain = run.last().map_or(peak, |&r| r.1);
             if gain <= STROKE_CUT_DB {
-                bands.push((7, column_frequency(corner), 0.0, suhina_device_eq::DEFAULT_Q));
+                bands.push((HIGH_CUT, column_frequency(corner), 0.0, suhina_device_eq::DEFAULT_Q));
             } else {
-                bands.push((5, column_frequency(corner), gain.clamp(-30.0, 30.0), suhina_device_eq::DEFAULT_Q));
+                bands.push((4, column_frequency(corner), gain.clamp(-30.0, 30.0), suhina_device_eq::DEFAULT_Q));
             }
         } else {
             let from = left.unwrap_or(run.first().map_or(peak_column, |r| r.0));
@@ -3263,7 +3361,7 @@ fn stroke_bands(columns: &[Option<f64>]) -> Vec<(usize, f64, f64, f64)> {
             let width = ((to.saturating_sub(from)) as f64 + 1.0) * octaves_per_column;
             let ratio = 2f64.powf(width.max(0.05));
             let q = (ratio.sqrt() / (ratio - 1.0)).clamp(0.3, 12.0);
-            bands.push((3, column_frequency(peak_column), peak.clamp(-30.0, 30.0), q));
+            bands.push((2, column_frequency(peak_column), peak.clamp(-30.0, 30.0), q));
         }
     }
     bands
@@ -3412,6 +3510,8 @@ fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
     let Some(slot) = panel.bands.iter().position(|band| !band.in_use) else { return };
     let (kind, frequency, gain) =
         new_band_at(pointer, display, plot, panel.state.db_range, gain_divisor(panel.parameters));
+    // A cut made at an end of the display is the 48 dB one.
+    let slope = if is_cut(kind) { STEEP_SLOPE } else { DEFAULT_SLOPE };
     let kind = kind as f64;
     // A slot freed by a delete keeps its old values: the new band takes the defaults of its mode
     // and dynamics, so it is Static whatever the slot held before.
@@ -3423,6 +3523,7 @@ fn add_band(panel: &mut Panel<'_>, pointer: Pos2, display: Rect, plot: Rect) {
         (slot, "Gain", gain),
         (slot, "Q", suhina_device_eq::DEFAULT_Q),
         (slot, "Place", 0.0),
+        (slot, "Slope", slope as f64),
     ];
     edits.extend(dynamics_defaults(panel, slot));
     panel.edit(&edits, "eq-curve-add");
@@ -3440,12 +3541,12 @@ fn new_band_at(pointer: Pos2, display: Rect, plot: Rect, range: f64, divisor: f6
     let gain = ((y_db(pointer.y, plot, range) / divisor).clamp(-30.0, 30.0) * 10.0).round() / 10.0;
     let deep = (plot.bottom() - pointer.y) < plot.height() * 0.15;
     match along {
-        a if a < 0.06 => (0, frequency, 0.0),
-        a if a > 0.94 => (7, frequency, 0.0),
-        a if a < 0.15 => (2, frequency, gain),
-        a if a > 0.85 => (5, frequency, gain),
-        _ if deep => (4, frequency, 0.0),
-        _ => (3, frequency, gain),
+        a if a < 0.06 => (LOW_CUT, frequency, 0.0),
+        a if a > 0.94 => (HIGH_CUT, frequency, 0.0),
+        a if a < 0.15 => (1, frequency, gain),
+        a if a > 0.85 => (4, frequency, gain),
+        _ if deep => (3, frequency, 0.0),
+        _ => (2, frequency, gain),
     }
 }
 
@@ -3473,7 +3574,7 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
         let caption = format!(
             "Band {}: {} at {}, {}, Q {:.2}, {}",
             slot + 1,
-            TYPE_NAMES[band.kind],
+            shape_name(&band),
             frequency_text(band.frequency),
             gain_text(band.gain),
             band.q,
@@ -3576,6 +3677,11 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
             if once(ui, panel.address.ids.with(("once-alt", slot))) {
                 if clicked_with(ui, |m| m.command) {
                     panel.edit(&[(slot, "Type", ((band.kind + 1) % TYPE_NAMES.len()) as f64)], "eq-curve-type");
+                } else if clicked_with(ui, |m| m.shift) {
+                    // Alt+Shift+click steps a cut's slope, round to the gentlest after the steepest.
+                    if is_cut(band.kind) {
+                        panel.edit(&[(slot, "Slope", ((band.slope + 1) % SLOPE_NAMES.len()) as f64)], "eq-curve-slope");
+                    }
                 } else {
                     panel.edit(&[(slot, "On", if band.on { 0.0 } else { 1.0 })], "eq-curve-on");
                 }
@@ -3647,6 +3753,12 @@ fn draw_dots(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, plot: Rect
                     }
                     if range != band.range || edits.len() > 1 {
                         panel.edit(&edits, "eq-curve-range");
+                    }
+                } else if is_cut(band.kind) && !ui.input(|i| i.modifiers.shift) {
+                    // On a cut the wheel steps its slope; Shift and the wheel set its Q.
+                    let slope = (band.slope as i32 + notches).clamp(0, SLOPE_NAMES.len() as i32 - 1);
+                    if slope != band.slope as i32 {
+                        panel.edit(&[(slot, "Slope", f64::from(slope))], "eq-curve-slope");
                     }
                 } else {
                     let step: f64 = if ui.input(|i| i.modifiers.shift) { 1.03 } else { 1.12 };
@@ -3976,7 +4088,7 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
         ui,
         button(4.0, CARD.y - 20.0),
         ids.with("shape"),
-        &format!("Band {number} shape: {}", TYPE_NAMES.get(band.kind).copied().unwrap_or_default()),
+        &format!("Band {number} shape: {}", shape_name(&band)),
         None,
         |p, r, c| glyph(p, r.shrink(2.0), band.kind, c),
     );
@@ -3990,6 +4102,8 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
     line(1.0, note_text(band.frequency), colors.text_secondary);
     let gain = if band.gain_editable() {
         gain_text(band.gain)
+    } else if is_cut(band.kind) {
+        SLOPE_NAMES.get(band.slope).copied().unwrap_or_default().to_string()
     } else {
         TYPE_NAMES.get(band.kind).copied().unwrap_or_default().to_string()
     };
@@ -4005,6 +4119,8 @@ fn band_card(ui: &mut egui::Ui, panel: &mut Panel<'_>, slot: usize, card: Rect, 
     let mut fields = vec![(0, row(0.0, CARD.x - 70.0))];
     if band.gain_editable() {
         fields.push((1, row(2.0, 64.0)));
+    } else if is_cut(band.kind) {
+        fields.push((SLOPE_FIELD, row(2.0, 64.0)));
     }
     fields.push((2, row(3.0, 42.0)));
     for (at, &(field, rect)) in fields.iter().enumerate() {
@@ -4047,6 +4163,7 @@ fn card_value(
     });
     let set = |panel: &mut Panel<'_>, value: f64| {
         let value = value.clamp(parameter.min, parameter.max);
+        let value = if field == SLOPE_FIELD { value.round() } else { value };
         if field == 1 {
             panel.widen_for(value);
         }
@@ -4064,6 +4181,8 @@ fn card_value(
     let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
     if let Some(value) = typed.as_deref().and_then(|typed| parse_field(field, typed)) {
         set(panel, value);
+    } else if steps != 0 && field == SLOPE_FIELD {
+        set(panel, parameter.value + f64::from(steps));
     } else if steps != 0 {
         // A hundredth of the range a step (a thousandth with Shift), on the dial's scale.
         let logarithmic = field != 1 && parameter.min > 0.0;
@@ -4194,7 +4313,7 @@ fn draw_band_list(ui: &mut egui::Ui, panel: &mut Panel<'_>, list: Rect) {
                 p.text(
                     r.left_center() + Vec2::new(21.0, 0.0),
                     Align2::LEFT_CENTER,
-                    TYPE_NAMES[band.kind],
+                    shape_name(&band),
                     theme::ui_font(9.5),
                     ink,
                 );
@@ -4245,13 +4364,17 @@ fn draw_band_list(ui: &mut egui::Ui, panel: &mut Panel<'_>, list: Rect) {
 /// A Freq, Gain or Q cell of the band list: its value, which drags vertically like a dial.
 fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, band: Band, field: usize) {
     let colors = super::device_canvas::colors();
-    let field_name = ["Frequency", "Gain", "Q"][field];
+    // A cut's Gain cell is its Slope, stepped from one slope to the next.
+    let field = if field == 1 && is_cut(band.kind) { SLOPE_FIELD } else { field };
+    let stepped = field == SLOPE_FIELD;
+    let Some(&field_name) = FIELDS.get(field) else { return };
     let Some(parameter) = panel.parameter(slot, field_name).cloned() else { return };
     let editable = field != 1 || band.gain_editable();
     let text = match field {
         0 => frequency_text(band.frequency),
         1 if editable => gain_text(band.gain),
         1 => "—".to_string(),
+        SLOPE_FIELD => field_text(SLOPE_FIELD, parameter.value),
         _ => format!("{:.2}", band.q),
     };
     let ink = if band.on && editable { colors.text_value } else { colors.text_secondary };
@@ -4285,7 +4408,7 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     if response.clicked() || response.drag_started() {
         panel.select(slot);
     }
-    let logarithmic = field != 1;
+    let logarithmic = matches!(field, 0 | 2);
     let norm = |v: f64| {
         if logarithmic {
             (v.max(parameter.min).ln() - parameter.min.ln()) / (parameter.max.ln() - parameter.min.ln())
@@ -4298,7 +4421,11 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     let accept: fn(char) -> bool =
         if field == 0 { frequency_char } else { |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',') };
     let (steps, fine, typed) = crate::kit::widgets::value_keys_accepting(ui, &response, accept);
-    let keyed = typed.as_deref().and_then(|typed| parse_field(field, typed)).or_else(|| {
+    let keyed = typed
+        .as_deref()
+        .and_then(|typed| parse_field(field, typed))
+        .or_else(|| (steps != 0 && stepped).then(|| parameter.value + f64::from(steps)));
+    let keyed = keyed.or_else(|| {
         (steps != 0).then(|| {
             let n = (norm(parameter.value) + f64::from(steps) * 0.01 * if fine { 0.1 } else { 1.0 }).clamp(0.0, 1.0);
             if logarithmic {
@@ -4310,6 +4437,7 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     });
     if let Some(value) = keyed {
         let value = value.clamp(parameter.min, parameter.max);
+        let value = if stepped { value.round() } else { value };
         if field == 1 {
             panel.widen_for(value);
         }
@@ -4340,10 +4468,13 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
         } else {
             parameter.min + n * (parameter.max - parameter.min)
         };
+        let value = if stepped { value.round() } else { value };
         if field == 1 {
             panel.widen_for(value);
         }
-        panel.edit(&[(slot, field_name, value)], "eq-curve-list");
+        if value != parameter.value {
+            panel.edit(&[(slot, field_name, value)], "eq-curve-list");
+        }
     }
     if !held {
         ui.ctx().data_mut(|d| d.remove::<f64>(state_id));

@@ -17,12 +17,46 @@ fn all_off() -> Vec<(usize, f64)> {
     (1..=BANDS).map(|n| a(n, param::ON, 0.0)).collect()
 }
 
-/// Only band 3 of curve A on, as the measurements were made: `kind` at 1 kHz, Q and gain.
+/// The types before the cut slopes, the imported EQ's own order: the measurements below name
+/// their bands by these.
+const LEGACY_NAMES: [&str; 10] = [
+    "Low Cut 48",
+    "Low Cut 12",
+    "Low Shelf",
+    "Bell",
+    "Notch",
+    "High Shelf",
+    "High Cut 12",
+    "High Cut 48",
+    "Tilt Shelf",
+    "Flat Tilt",
+];
+
+/// Band `band` set to the type `kind` of [`LEGACY_NAMES`]: its type now and, for a cut, its Slope
+/// (`suhina_model::eq_legacy_type`).
+fn kind_of(band: usize, kind: usize) -> [(usize, f64); 2] {
+    let (type_index, slope) = match kind {
+        0 => (LOW_CUT, STEEP_SLOPE),
+        1 => (LOW_CUT, DEFAULT_SLOPE),
+        2 => (1, DEFAULT_SLOPE),
+        4 => (3, DEFAULT_SLOPE),
+        5 => (4, DEFAULT_SLOPE),
+        6 => (HIGH_CUT, DEFAULT_SLOPE),
+        7 => (HIGH_CUT, STEEP_SLOPE),
+        8 => (6, DEFAULT_SLOPE),
+        9 => (7, DEFAULT_SLOPE),
+        _ => (2, DEFAULT_SLOPE),
+    };
+    [a(band, param::TYPE, type_index as f64), a(band, param::SLOPE, slope as f64)]
+}
+
+/// Only band 3 of curve A on, as the measurements were made: `kind` (of [`LEGACY_NAMES`]) at
+/// 1 kHz, Q and gain.
 fn single(kind: usize, q: f64, gain: f64) -> Vec<(usize, f64)> {
     let mut s = all_off();
+    s.extend(kind_of(3, kind));
     s.extend([
         a(3, param::ON, 1.0),
-        a(3, param::TYPE, kind as f64),
         a(3, param::FREQUENCY, 1_000.0),
         a(3, param::Q, q),
         a(3, param::GAIN, gain),
@@ -96,7 +130,7 @@ fn every_type_has_the_measured_response() {
             let got = gain_db(&mut eq(&single(kind, DEFAULT_Q, 12.0)), *f);
             // The table's own rounding, and a little more far down the steep cuts.
             let tolerance = if expected < -40.0 { 0.6 } else { 0.1 };
-            assert!((got - expected).abs() < tolerance, "{} at {f} Hz: {got} against {expected}", TYPE_NAMES[kind]);
+            assert!((got - expected).abs() < tolerance, "{} at {f} Hz: {got} against {expected}", LEGACY_NAMES[kind]);
         }
     }
 }
@@ -116,7 +150,7 @@ fn shelf_q_has_the_measured_shape() {
     for (kind, q, row) in measured {
         for (f, expected) in hz.iter().zip(row) {
             let got = gain_db(&mut eq(&single(kind, q, 12.0)), *f);
-            assert!((got - expected).abs() < 0.35, "{} at Q {q}, {f} Hz: {got} against {expected}", TYPE_NAMES[kind]);
+            assert!((got - expected).abs() < 0.35, "{} at Q {q}, {f} Hz: {got} against {expected}", LEGACY_NAMES[kind]);
         }
     }
 }
@@ -177,12 +211,8 @@ fn a_band_switched_on_after_scale_moved_plays_at_the_new_scale() {
     // Band 3 is off while Scale moves and settles, so nothing retunes it; switching it on must
     // tune it with the settled Scale before it fades in.
     let mut off = all_off();
-    off.extend([
-        a(3, param::TYPE, 3.0),
-        a(3, param::FREQUENCY, 1_000.0),
-        a(3, param::Q, 0.71),
-        a(3, param::GAIN, 12.0),
-    ]);
+    off.extend(kind_of(3, 3));
+    off.extend([a(3, param::FREQUENCY, 1_000.0), a(3, param::Q, 0.71), a(3, param::GAIN, 12.0)]);
     let mut e = eq(&off);
     e.set_param(param::SCALE, 0.0);
     let mut settle = vec![[0.0f32; 2]; 4_096].concat();
@@ -211,10 +241,10 @@ fn each_placement_runs_where_it_says() {
     // Band 9, in use, a bell of +12 dB at 1 kHz, placed in turn.
     let placed = |place: f64| {
         let mut s = all_off();
+        s.extend(kind_of(9, 3));
         s.extend([
             a(9, param::IN_USE, 1.0),
             a(9, param::ON, 1.0),
-            a(9, param::TYPE, 3.0),
             a(9, param::FREQUENCY, 1_000.0),
             a(9, param::GAIN, 12.0),
             a(9, param::PLACE, place),
@@ -272,9 +302,9 @@ fn the_tilts_tip_the_spectrum_around_their_frequency() {
     for kind in [8, 9] {
         let e = |hz| gain_db(&mut eq(&single(kind, DEFAULT_Q, 12.0)), hz);
         let (low, middle, high) = (e(30.0), e(1_000.0), e(16_000.0));
-        assert!(low < -4.0 && high > 4.0, "{}: {low} {high}", TYPE_NAMES[kind]);
-        assert!(middle.abs() < 1.0, "{}: {middle}", TYPE_NAMES[kind]);
-        assert!(has_gain(kind));
+        assert!(low < -4.0 && high > 4.0, "{}: {low} {high}", LEGACY_NAMES[kind]);
+        assert!(middle.abs() < 1.0, "{}: {middle}", LEGACY_NAMES[kind]);
+        assert!(has_gain(kind - 2), "the tilts are 6 and 7 now");
     }
     let flat = |hz| gain_db(&mut eq(&single(9, DEFAULT_Q, 12.0)), hz);
     let (octave_up, two_up) = (flat(2_000.0), flat(4_000.0));
@@ -299,9 +329,10 @@ fn changes_while_playing_do_not_click() {
         (param::band(2, param::Q), 0.3),
         (param::band(2, param::ON), 0.0),
         (param::band(2, param::IN_USE), 0.0),
+        (param::band(2, param::TYPE), HIGH_CUT as f64),
+        (param::band(2, param::SLOPE), 8.0),
+        (param::band(2, param::TYPE), 1.0),
         (param::band(2, param::TYPE), 7.0),
-        (param::band(2, param::TYPE), 2.0),
-        (param::band(2, param::TYPE), 9.0),
         (param::band(2, param::PLACE), 3.0),
         (param::band(2, param::PLACE), 1.0),
         (param::SCALE, -1.0),
@@ -353,6 +384,7 @@ fn extreme_settings_stay_stable() {
             a(n, param::IN_USE, 1.0),
             a(n, param::ON, 1.0),
             a(n, param::TYPE, ((n - 1) % TYPE_NAMES.len()) as f64),
+            a(n, param::SLOPE, ((n - 1) % SLOPE_NAMES.len()) as f64),
             a(n, param::PLACE, ((n - 1) % PLACE_NAMES.len()) as f64),
             a(n, param::FREQUENCY, if n % 2 == 0 { 10.0 } else { 22_000.0 }),
             a(n, param::Q, 18.0),
@@ -386,7 +418,8 @@ fn cost() {
             [
                 a(n, param::IN_USE, 1.0),
                 a(n, param::ON, 1.0),
-                a(n, param::TYPE, if n % 2 == 0 { 0.0 } else { 7.0 }),
+                a(n, param::TYPE, if n % 2 == 0 { LOW_CUT as f64 } else { HIGH_CUT as f64 }),
+                a(n, param::SLOPE, STEEP_SLOPE as f64),
                 a(n, param::PLACE, if n > 12 { 3.0 + (n % 2) as f64 } else { 0.0 }),
             ]
         })
@@ -470,7 +503,7 @@ fn a_cut_or_notch_stays_static_whatever_its_mode() {
     for kind in [0, 4, 7] {
         let still = gain_at(&mut eq(&single(kind, DEFAULT_Q, 0.0)), 2_000.0, 0.1);
         let asked = gain_at(&mut eq(&moving(kind, 1.0, DEFAULT_Q)), 2_000.0, 0.1);
-        assert!((still - asked).abs() < 1e-9, "{}: {still} against {asked}", TYPE_NAMES[kind]);
+        assert!((still - asked).abs() < 1e-9, "{}: {still} against {asked}", LEGACY_NAMES[kind]);
     }
 }
 
@@ -608,4 +641,52 @@ fn scale_multiplies_a_spectral_bands_range() {
     zero.push((param::SCALE, 0.0));
     let (resonance, _) = resonance_through(&mut eq(&zero), 2_200.0);
     assert!(resonance.abs() < 0.5, "at Scale 0 % nothing moves: {resonance}");
+}
+
+/// A cut's Slope sets its steepness: an octave beyond its corner it is about as many dB down as
+/// the Slope says (a little less, as the corner is still near), and two octaves on twice that,
+/// every slope from 6 to 96 dB/octave, at the default Q 3 dB down at the corner (#1745).
+#[test]
+fn a_cuts_slope_sets_how_steeply_it_falls() {
+    for (slope, db) in SLOPES_DB.iter().enumerate() {
+        let mut settings = all_off();
+        settings.extend([
+            a(3, param::ON, 1.0),
+            a(3, param::TYPE, HIGH_CUT as f64),
+            a(3, param::SLOPE, slope as f64),
+            a(3, param::FREQUENCY, 1_000.0),
+            a(3, param::Q, DEFAULT_Q),
+        ]);
+        let at = |hz| gain_db(&mut eq(&settings), hz);
+        let (corner, one, two) = (at(1_000.0), at(2_000.0), at(4_000.0));
+        let db = f64::from(*db);
+        assert!((corner + 3.01).abs() < 0.1, "{db} dB/oct at the corner: {corner}");
+        assert!(one < -(db - 3.5) && one > -(db + 1.5), "{db} dB/oct an octave on: {one}");
+        // The next octave falls by the whole slope (the bilinear transform steepens it a little).
+        let step = one - two;
+        assert!(step > db - 1.0 && step < db * 1.06 + 1.0, "{db} dB/oct: the second octave falls {step} dB");
+    }
+}
+
+/// The 12 and 48 dB/octave cuts are exactly the cuts the EQ always had: the measured responses of
+/// `the_types_have_the_measured_responses` hold, and a 12 dB cut keeps its Q as its one section's,
+/// so its corner rises 20 log₁₀ Q at it (`cut_q_raises_a_peak_at_the_corner`).
+#[test]
+fn every_slope_takes_the_bands_q_at_its_corner() {
+    // A higher Q sharpens the corner of every slope steeper than 6 dB: the response just below
+    // the corner of a high cut rises.
+    for (slope, db) in SLOPES_DB.iter().enumerate().skip(1) {
+        let at = |q: f64| {
+            let mut settings = all_off();
+            settings.extend([
+                a(3, param::ON, 1.0),
+                a(3, param::TYPE, HIGH_CUT as f64),
+                a(3, param::SLOPE, slope as f64),
+                a(3, param::FREQUENCY, 1_000.0),
+                a(3, param::Q, q),
+            ]);
+            gain_db(&mut eq(&settings), 900.0)
+        };
+        assert!(at(4.0) > at(DEFAULT_Q) + 1.0, "{db} dB/oct: Q 4 {} against {}", at(4.0), at(DEFAULT_Q));
+    }
 }
