@@ -414,10 +414,14 @@ fn continuation_ready(
     line_in(ui, look, block(26.0, 16.0), &short, 10.5, Some(&summary));
     row(ui, look, block(74.0, 16.0), false, |ui| {
         if button(ui, look, "Accept continuation", "Accept", true, true).on_hover_text(&summary).clicked() {
-            actions.push(Action::new("instrument.acceptContinuation",json!({"track":track,"device":device,"job":view.job})));
+            actions.push(Action::new(
+                "instrument.acceptContinuation",
+                json!({"track":track,"device":device,"job":view.job}),
+            ));
         }
         if button(ui, look, "Discard proposal", "Discard", false, true).clicked() {
-            actions.push(Action::new("instrument.cancelAnalysis",json!({"track":track,"device":device,"job":view.job})));
+            actions
+                .push(Action::new("instrument.cancelAnalysis", json!({"track":track,"device":device,"job":view.job})));
         }
     });
 }

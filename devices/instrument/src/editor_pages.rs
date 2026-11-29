@@ -75,7 +75,14 @@ pub(super) fn sample_page(ui: &mut Canvas) {
         (0_u16, "Gate", "GATE", 440.0, 40.0, "Plays while the key is held"),
         (1, "One shot", "ONE SHOT", 502.0, 78.0, "Plays to the end once struck"),
         (2, "Loop", "LOOP", 602.0, 41.0, "Repeats the loop while the key is held"),
-        (3, "Sustain", "SUSTAIN", 665.0, 64.0, "Holds the sound's held part in segments of the loop while the key is held"),
+        (
+            3,
+            "Sustain",
+            "SUSTAIN",
+            665.0,
+            64.0,
+            "Holds the sound's held part in segments of the loop while the key is held",
+        ),
         (
             4,
             "Continue",
@@ -345,7 +352,13 @@ pub(super) fn hold_page(ui: &mut Canvas) {
             TextFormat::Number,
             "The vibrato's depth as a factor of the recorded; beyond 1 every partial follows it fully",
         ),
-        ("vibrato_rate", "Vibrato rate", "Rate", TextFormat::Frequency, "The vibrato's rate in Hz; 0 keeps the recorded rate"),
+        (
+            "vibrato_rate",
+            "Vibrato rate",
+            "Rate",
+            TextFormat::Frequency,
+            "The vibrato's rate in Hz; 0 keeps the recorded rate",
+        ),
         (
             "continuation_morph",
             "Hold morph",
