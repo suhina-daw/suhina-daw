@@ -3,7 +3,7 @@ description: The built-in parametric EQ of up to 24 bands - its parameters, the 
 read_when: eq, equaliser, equalizer, parametric eq, 24 bands, cut slope, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
 type: spec
 status: current
-last_verified: 2026-11-03
+last_verified: 2026-11-29
 covers:
   - devices/eq/**
   - crates/dsp/src/svf.rs

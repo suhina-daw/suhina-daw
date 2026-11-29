@@ -18,9 +18,10 @@ count-in-menu suhina-studio@light 88f832db3bf2447e
 cpu suhina-studio@light 7287ddfd36d920bc
 detail-beside suhina-studio@light 91068cfbafdf8d4a
 device-group suhina-studio@light 43eb44a5d4ca82c6
-devices suhina-studio@light c173114036948cfd
+devices suhina-studio@light f4583fe1e5dbef38
 empty-space-menu suhina-studio@light 7cdefa8ff52a0e73
 expanded-delay suhina-studio@light 971e1e8912b973fb
+expanded-eq suhina-studio@light ced4ac7f6ef5d4d6
 expanded-fm-synth suhina-studio@light 6a3e5ec92ed63080
 expanded-instrument suhina-studio@light 40fb4eb2b6c4a48c
 expanded-instrument-model suhina-studio@light ffc23bec9554f231

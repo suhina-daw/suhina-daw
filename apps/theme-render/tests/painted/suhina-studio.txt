@@ -18,9 +18,10 @@ count-in-menu suhina-studio f3681c207de6c6b9
 cpu suhina-studio 8cd10a7843fb2ae1
 detail-beside suhina-studio 47869bffd404cd95
 device-group suhina-studio c0f612bcfd2c1d39
-devices suhina-studio c6be57b1c9f039ec
+devices suhina-studio 40eef3e6454da236
 empty-space-menu suhina-studio 5ad2998335d04a01
 expanded-delay suhina-studio 187e2d329c213a54
+expanded-eq suhina-studio f8a09084701e5a54
 expanded-fm-synth suhina-studio fdbb00137cbd49e7
 expanded-instrument suhina-studio 16d5286fd2a5cd3c
 expanded-instrument-model suhina-studio eb67d713c542d198

@@ -2,8 +2,13 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-studio devices: clipped "-60"
+suhina-studio devices: clipped "0.00 ms"
 suhina-studio detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 suhina-studio devices: clipped "Analog Clip"
+suhina-studio devices: clipped "Choose a cab file…"
+suhina-studio devices: clipped "NAM Cab Loader"
+suhina-studio devices: clipped "No IR"
+suhina-studio devices: clipped "Output"
 suhina-studio devices: clipped "Slope"
 suhina-studio detail-beside: shortened "0.00 balance" as "0.00 bala…"
 suhina-studio agent-dialog: shortened "122.000" as "122.0…"
