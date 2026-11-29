@@ -546,6 +546,193 @@ fn a_dot_dragged_on_the_piano_axis_lands_on_a_note() {
     assert!(frequency > 1_000.0, "it moved up: {frequency}");
 }
 
+/// The detail area dragged taller (the devices of a clip) gives the EQ a taller display: the
+/// panel follows its room rather than leaving it empty (#1745).
+#[test]
+fn a_taller_detail_area_gives_a_taller_display() {
+    let mut harness = window();
+    let before = harness.get_by_label("EQ response display").rect();
+    let splitter = harness.get_by_label("Detail area splitter").rect().center();
+    harness.hover_at(splitter);
+    harness.run();
+    harness.drag_at(splitter);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(splitter - vec2(0.0, 25.0 * step as f32));
+        harness.run();
+    }
+    harness.drop_at(splitter - vec2(0.0, 150.0));
+    harness.run();
+    let after = harness.get_by_label("EQ response display").rect();
+    assert!(after.height() > before.height() + 100.0, "{before:?} grew to {after:?}");
+    assert!((after.width() - before.width()).abs() < 0.5, "as wide as before");
+}
+
+/// A drag on band 3's dot by `by` with `modifiers` held throughout, in steps.
+fn drag_dot(harness: &mut Harness<'static, App>, by: egui::Vec2, modifiers: Modifiers) {
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.hover_at(dot);
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: dot,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers,
+    });
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(dot + by * (step as f32 / 4.0));
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: dot + by,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers,
+    });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+/// The dot's key map (#1745): Ctrl and the wheel set the gain, an Alt drag keeps to one axis, a
+/// Ctrl drag sets Q, and Ctrl+Alt+click steps the shape.
+#[test]
+fn the_dots_modifiers_set_gain_q_and_shape() {
+    let mut harness = window();
+    let (frequency, gain, q) =
+        (parameter(&harness, "a3Frequency"), parameter(&harness, "a3Gain"), parameter(&harness, "a3Q"));
+    // Ctrl and the wheel: half a dB a notch.
+    let dot = harness.get_by_label_contains("Band 3: ").rect().center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 2.0),
+        modifiers: Modifiers::COMMAND,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    assert!((parameter(&harness, "a3Gain") - (gain + 1.0)).abs() < 1e-9, "{}", parameter(&harness, "a3Gain"));
+    assert!((parameter(&harness, "a3Q") - q).abs() < 1e-9, "the wheel alone sets Q, not with Ctrl");
+    // An Alt drag mostly sideways moves the frequency alone.
+    let gain = parameter(&harness, "a3Gain");
+    drag_dot(&mut harness, vec2(40.0, 10.0), Modifiers::ALT);
+    assert!(parameter(&harness, "a3Frequency") > frequency * 1.05, "the frequency moved");
+    assert!((parameter(&harness, "a3Gain") - gain).abs() < 1e-9, "the gain stayed: {}", parameter(&harness, "a3Gain"));
+    // A Ctrl drag up narrows Q and leaves the frequency and gain.
+    let frequency = parameter(&harness, "a3Frequency");
+    drag_dot(&mut harness, vec2(0.0, -60.0), Modifiers::COMMAND);
+    assert!((parameter(&harness, "a3Q") - q * 2.0).abs() < 0.05, "an octave of Q: {}", parameter(&harness, "a3Q"));
+    assert!((parameter(&harness, "a3Frequency") - frequency).abs() < 1e-9);
+    assert!((parameter(&harness, "a3Gain") - gain).abs() < 1e-9);
+    // Ctrl+Alt+click steps the shape to the next type.
+    let kind = parameter(&harness, "a3Type");
+    harness.get_by_label_contains("Band 3: ").click_modifiers(Modifiers::COMMAND | Modifiers::ALT);
+    harness.run();
+    assert_eq!(parameter(&harness, "a3Type"), kind + 1.0);
+    assert!(parameter(&harness, "a3On") >= 0.5, "and stays on");
+}
+
+/// A band's right-click menu copies and deletes it, and the background's pastes the copy into the
+/// first free slot (#1745).
+#[test]
+fn a_bands_menu_copies_and_deletes_and_the_background_pastes() {
+    let mut harness = window();
+    let frequency = parameter(&harness, "a2Frequency");
+    harness.get_by_label_contains("Band 2: ").click_secondary();
+    harness.run();
+    harness.get_by_label("Copy").click();
+    harness.run();
+    harness.get_by_label_contains("Band 3: ").click_secondary();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(parameter(&harness, "a3InUse") < 0.5, "band 3 deleted");
+    let display = harness.get_by_label("EQ response display").rect();
+    harness.hover_at(display.min + vec2(display.width() * 0.5, display.height() * 0.5));
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: display.min + vec2(display.width() * 0.5, display.height() * 0.5),
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: display.min + vec2(display.width() * 0.5, display.height() * 0.5),
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    harness.get_by_label("Paste band").click();
+    harness.run();
+    assert!(parameter(&harness, "a3InUse") >= 0.5, "pasted into the free slot 3");
+    assert!(
+        (parameter(&harness, "a3Frequency") - frequency).abs() < 1e-9,
+        "as band 2: {}",
+        parameter(&harness, "a3Frequency")
+    );
+}
+
+/// Outside draw mode a drag that begins with Alt held draws one stroke: its bands follow it, as in
+/// draw mode, where a plain drag draws a box (#1745).
+#[test]
+fn an_alt_drag_draws_one_stroke_outside_draw_mode() {
+    let mut harness = window();
+    let bands = |harness: &Harness<'static, App>| {
+        (1..=24)
+            .map(|n| {
+                ["InUse", "Type", "Frequency", "Gain"]
+                    .map(|field| parameter(harness, &format!("a{n}{field}")).to_bits())
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = bands(&harness);
+    let display = harness.get_by_label("EQ response display").rect();
+    let at = |x: f32, y: f32| display.min + vec2(display.width() * x, display.height() * y);
+    harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    harness.hover_at(at(0.35, 0.5));
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: at(0.35, 0.5),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::ALT,
+    });
+    harness.run();
+    for (x, y) in [(0.4, 0.3), (0.45, 0.15), (0.5, 0.15), (0.55, 0.3), (0.6, 0.5)] {
+        harness.hover_at(at(x, y));
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: at(0.6, 0.5),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::ALT,
+    });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    assert_ne!(bands(&harness), before, "the stroke made bands");
+    // A plain drag after it draws a box again: it changes no band.
+    let after = bands(&harness);
+    harness.hover_at(at(0.3, 0.9));
+    harness.run();
+    harness.drag_at(at(0.3, 0.9));
+    harness.run();
+    harness.hover_at(at(0.7, 0.8));
+    harness.run();
+    harness.drop_at(at(0.7, 0.8));
+    harness.run();
+    assert_eq!(bands(&harness), after, "a plain drag is a box");
+}
+
 #[test]
 fn delete_frees_the_bands_slot() {
     let mut harness = window();

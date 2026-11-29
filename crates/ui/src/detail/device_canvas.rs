@@ -2375,16 +2375,35 @@ fn paint_sample_mode(
     );
 }
 
-/// The native sampler gives up waveform height before its fixed-size controls scroll.
+/// The native sampler gives up waveform height before its fixed-size controls scroll; a canvas
+/// with a display that follows its room ([`follows_room`], the EQ's) grows to the height it is
+/// given, up to [`MAX_ROOM`].
 pub(super) fn fitted_size(canvas: &DeviceUi, available_height: f32) -> Vec2 {
     let sampler =
         canvas.size == [900., 220.] && canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleWaveform)));
-    Vec2::new(canvas.size[0], if sampler { available_height.clamp(168., 220.) } else { canvas.size[1] })
+    let height = if sampler {
+        available_height.clamp(168., 220.)
+    } else if follows_room(canvas) {
+        available_height.clamp(canvas.size[1], MAX_ROOM.max(canvas.size[1]))
+    } else {
+        canvas.size[1]
+    };
+    Vec2::new(canvas.size[0], height)
+}
+
+/// The most a canvas that follows its room grows to, in points.
+const MAX_ROOM: f32 = 1200.0;
+
+/// Whether `canvas` holds a host-drawn display that lays out from the rectangle it is given (the
+/// EQ's), so a taller panel gives it a taller display rather than empty room: its other controls
+/// keep their places and sizes.
+pub(crate) fn follows_room(canvas: &DeviceUi) -> bool {
+    canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
 }
 
 fn fitted_control_bounds(control: &CustomControl, height_reduction: f32) -> [f32; 4] {
     let [x, mut y, w, mut h] = control.bounds;
-    if matches!(control.widget, Some(Widget::SampleWaveform)) {
+    if matches!(control.widget, Some(Widget::SampleWaveform | Widget::EqCurve)) {
         h -= height_reduction;
     } else if y >= 138. {
         y -= height_reduction;
@@ -2455,7 +2474,14 @@ pub(crate) fn show(
     // bar. Any other canvas shown larger is stretched the same way; one shown shorter is fitted by
     // its controls (`fitted_size`), not squeezed.
     let stretch = Vec2::new(rect.width() / canvas.size[0].max(1.0), rect.height() / canvas.size[1].max(1.0));
-    let stretch = if canvas.strip { stretch } else { stretch.max(Vec2::splat(1.0)) };
+    // A canvas that follows its room grows its display instead (`fitted_size`).
+    let stretch = if canvas.strip {
+        stretch
+    } else if follows_room(canvas) {
+        Vec2::splat(1.0)
+    } else {
+        stretch.max(Vec2::splat(1.0))
+    };
     let stretch = if (stretch - Vec2::splat(1.0)).length() < 0.001 { Vec2::splat(1.0) } else { stretch };
     // Shared by a device's compact and expanded canvases, but never part of its sound state.
     let page_id = crate::detail::detail_view::list_fold_id(ui, track, at).with("device-local-page");

@@ -56,7 +56,9 @@ button that is on with the theme's accent rather than the control's active color
 the header button closes it, and it closes by itself when its device is no longer shown (another
 track selected, the device removed). Its controls send the same `device.setParam` as the compact
 panel's, so undo, automation and presets do not depend on which is open. No zoom: canvases
-scroll and never scale.
+scroll and never scale. A canvas with a host-drawn display that lays out from its own rectangle
+(the EQ's `eq_curve`) follows its room instead: given a taller place (up to 1200 points) the canvas
+grows to it, that widget with it, and its other controls keep their places and sizes.
 
 ## Layouts for built-in devices
 

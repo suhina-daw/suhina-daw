@@ -202,6 +202,15 @@ fn chain_row(
             let height = top
                 + bottom
                 + sdk_viewport(device).map_or_else(|| panel_height(device, editor), |v| ROW + PAD * 2.0 + v[1]);
+            // A panel whose display follows its room (the EQ's) takes the area's whole height
+            // when the area is taller than a compact panel (the devices of a clip, dragged
+            // taller), so its display grows into it.
+            let follows = device
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.canvas.as_ref())
+                .is_some_and(|canvas| crate::detail::device_canvas::follows_room(canvas));
+            let height = if follows { height.max(area.height()) } else { height };
             // `device { height }` or `#device-<id> { height }` sets the panel's height (60 to 1200
             // points); what does not fit scrolls. An embedded editor keeps its own room.
             match (themed_height, editor) {

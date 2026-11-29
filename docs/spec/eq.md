@@ -314,7 +314,10 @@ read; `AdaptiveQFactor` (1.12) and `AdaptiveQAffectsShelves` (false) are the con
 The EQ's panel (ADR 0021 › Amendment: device panels for built-in devices) is a canvas 560 × 168 px
 (`devices/eq/src/panel.rs`) and an expanded strip. Everything that follows the bands is one
 host-drawn widget (`Widget::EqCurve`, `crates/ui/src/detail/eq_curve.rs`) that lays itself out
-from the rectangle it is given; the globals are the SDK's own controls. The parameters stay the
+from the rectangle it is given; the globals are the SDK's own controls. The panel follows its room:
+where the detail area is taller than a compact panel (a clip's devices, the area dragged taller),
+the panel takes the area's height and the widget's column, display, band list and meter run down
+to its bottom, while the globals keep their places and sizes (`device_canvas::follows_room`). The parameters stay the
 device's: an edit of one value is one `device.setParam` command, the same one a generated list
 writes, and an edit of several in one frame (a group of bands dragged, a band drawn in) one
 `device.setParams`; the edits of one gesture (a drag, a new band) are one undo step. The command's `device` is the
@@ -397,14 +400,18 @@ Measurements in canvas px, `[x, y, w, h]`:
   can be reached. Only with a dot on every side does it cover one,
   until the pointer leaves. A Dynamic or
   Spectral band's reach and handle are drawn in the band's colour.
-- **Several bands.** A click on a dot selects that band alone; Ctrl (Cmd) or Shift with the click
+- **Several bands.** A click on a dot selects that band alone; Shift with the click selects the
+  bands in use from the selected band's frequency to the clicked one's, both included (the clicked
+  band becomes the selected one); Ctrl (Cmd) with the click
   adds it to the selection or takes it out. A drag on the background draws a box, and the bands
-  whose dots it holds become the selection (with Ctrl or Shift they join it). Dragging a selected
+  whose dots it holds become the selection (with Ctrl or Shift they join it); the drag is the
+  display's, so it never carries the device away as a drag on its panel does. Dragging a selected
   dot moves every selected band by the same octaves and decibels (one undo step), and Delete
   removes them together. The column, the floating panel and the list follow the band clicked
   last.
 - **Draw mode.** The pencil switch on the display makes a drag on its background draw a curve
-  instead of a box, and the pointer over the display is the piano roll's pencil. Every position
+  instead of a box, and the pointer over the display is the piano roll's pencil; outside draw mode a
+  drag that begins with Alt held draws one stroke the same way. Every position
   the pointer passes is kept, not one a frame, and the path is smoothed (each point moves half as
   far from the one before, the ends kept where the pointer was); it is drawn in a column a pixel,
   each holding the gain the stroke last passed through it, so the line runs where the pointer went
@@ -501,6 +508,40 @@ Measurements in canvas px, `[x, y, w, h]`:
   percentage or a balance is typed in hundredths, seconds shown as milliseconds in milliseconds).
 - **Not yet** (#1745, #1746): the analyser's input (pre) spectrum and an external one, stock
   presets, and the Dynamic and Spectral bands' remaining settings listed above.
+
+### Mouse and keys
+
+The panel's whole map, on the display, a dot, a value and the keyboard; on macOS Ctrl is Cmd and
+Alt is Option. A double-click is counted by the panel: two clicks on the same thing within egui's
+double-click time and distance, whatever was clicked just before, and a third starts afresh.
+
+| Where | What | Does |
+|---|---|---|
+| Display | hover | a ring where a double-click would make a band and that band's curve, faint (dashed while bands are selected) |
+| Display | double-click | a new band in the first free slot, its shape by the place (*Making and deleting bands*) |
+| Display | click | clears the selection |
+| Display | drag | a box: the bands whose dots it holds become the selection (Ctrl or Shift: they join it) |
+| Display | drag in draw mode, or a drag begun with Alt | a stroke: bands that follow it (*Draw mode*) |
+| Display | right-click | a menu: Paste the copied bands into the free slots (they are selected), Copy all bands |
+| Dot | click | selects the band alone |
+| Dot | Shift+click | selects the bands from the selected band's frequency to this one's |
+| Dot | Ctrl+click | adds the band to the selection or takes it out |
+| Dot | Alt+click | switches the band on or off |
+| Dot | Ctrl+Alt+click | steps its shape to the next type |
+| Dot | double-click | readies its Frequency on its card for typing |
+| Dot | drag | moves the frequency and gain of every selected band (Shift: a quarter as far, for what is moved while it is held) |
+| Dot | Alt+drag | the same along one axis: the frequency or the gain, whichever it went furthest along |
+| Dot | Ctrl+drag (Ctrl as it begins) | sets Q, every selected band's by the same factor: up narrows, an octave of Q every 60 points |
+| Dot | wheel | Q, 12 % a notch (3 % with Shift) |
+| Dot | Ctrl+wheel | gain, 0.5 dB a notch (0.1 dB with Shift) |
+| Dot | Alt+wheel | the dynamic range, 0.5 dB a notch, making a Static band Dynamic |
+| Dot | right-click | the band's menu: shapes, placements, Split into L/R and M/S, modes, Copy (the selected bands when it is one of them), Delete |
+| Card, column, list | click on a value | it takes the keys: the arrows step it (Shift a tenth as far), digits and Enter set it (a frequency also as a note or "6k3"), Escape lets it go |
+| Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain → Q |
+| Column, list | drag a value | sets it (Shift for precision); a double-click resets it |
+| Listen button | hold | plays the band alone; dragged, it moves the band |
+| Keys | Delete, Backspace | removes the selected bands while the EQ is the picked device |
+| Keys | Ctrl+Z | undoes, as everywhere |
 
 ### The analyser
 

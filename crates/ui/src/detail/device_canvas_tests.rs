@@ -3252,3 +3252,23 @@ fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
     assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
     assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
 }
+
+/// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
+/// and a shorter one keeps its own height and scrolls (#1745).
+#[test]
+fn the_eqs_canvas_grows_with_its_room() {
+    let canvas = suhina_device_eq::panel::layout().ui.expect("the compact panel");
+    assert!(follows_room(&canvas));
+    assert_eq!(fitted_size(&canvas, 300.0), Vec2::new(canvas.size[0], 300.0));
+    assert_eq!(fitted_size(&canvas, 120.0).y, canvas.size[1], "shorter: its own height");
+    let curve = canvas.controls.iter().find(|c| matches!(c.widget, Some(Widget::EqCurve))).map(|c| c.bounds);
+    let grown = canvas
+        .controls
+        .iter()
+        .find(|c| matches!(c.widget, Some(Widget::EqCurve)))
+        .map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(grown.map(|b| b[3]), curve.map(|b| b[3] + 300.0 - canvas.size[1]), "the display grows");
+    let scale =
+        canvas.controls.iter().find(|c| c.id == "scale").map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(scale, canvas.controls.iter().find(|c| c.id == "scale").map(|c| c.bounds), "Scale stays");
+}

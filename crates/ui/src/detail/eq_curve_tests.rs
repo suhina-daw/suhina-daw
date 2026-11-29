@@ -478,3 +478,23 @@ fn a_frequency_snaps_to_the_nearest_note_on_the_piano_axis() {
     assert_eq!(on_note(445.0, false), 445.0, "without the piano, as it is");
     assert!((on_note(445.0, true) - 440.0).abs() < 1e-9);
 }
+
+/// A Shift-click selects the bands in use between the selected band's frequency and the clicked
+/// one's, both included, wherever their numbers fall (#1745).
+#[test]
+fn a_shift_click_selects_the_bands_between_two_frequencies() {
+    let mut parameters = panel_parameters();
+    for (n, frequency, in_use) in
+        [(1, 100.0, 1.0), (2, 5_000.0, 1.0), (3, 300.0, 1.0), (4, 1_000.0, 0.0), (5, 900.0, 1.0)]
+    {
+        set(&mut parameters, &format!("a{n}InUse"), in_use);
+        set(&mut parameters, &format!("a{n}Frequency"), frequency);
+    }
+    for n in 6..=24 {
+        set(&mut parameters, &format!("a{n}InUse"), 0.0);
+    }
+    let bands = bands(&parameters);
+    assert_eq!(range_between(&bands, 0, 4), 0b10101, "bands 1, 3 and 5 (100 – 900 Hz); 4 is not in use");
+    assert_eq!(range_between(&bands, 4, 0), 0b10101, "either way round");
+    assert_eq!(range_between(&bands, 2, 2), 0b00100, "one band alone");
+}
