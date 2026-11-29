@@ -20,32 +20,45 @@ const BORDER_SIDES: [Property; 4] =
 
 const MAX_PARSED_SHEETS: usize = 64;
 
+type SheetKey = (u64, usize);
+type CachedSheet = (Arc<str>, Arc<Sheet>);
+
+#[derive(Default)]
+pub(in crate::kit) struct SheetCache(std::sync::Mutex<std::collections::HashMap<SheetKey, CachedSheet>>);
+
+impl SheetCache {
+    pub(in crate::kit) fn get_or_parse(&self, source: &str) -> Option<Arc<Sheet>> {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::hash::DefaultHasher::new();
+        source.hash(&mut hasher);
+        let key = (hasher.finish(), source.len());
+        if let Ok(guard) = self.0.lock()
+            && let Some((stored, sheet)) = guard.get(&key)
+            && stored.as_ref() == source
+        {
+            return Some(Arc::clone(sheet));
+        }
+        let sheet = Arc::new(Sheet::parse(source).ok()?);
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some((stored, existing)) = guard.get(&key)
+                && stored.as_ref() == source
+            {
+                return Some(Arc::clone(existing));
+            }
+            if guard.len() >= MAX_PARSED_SHEETS && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(key, (Arc::from(source), Arc::clone(&sheet)));
+        }
+        Some(sheet)
+    }
+}
+
 /// `source` parsed once per process while cached: scenes and threads share immutable `Sheet`s.
 pub(in crate::kit) fn parsed_sheet(source: &str) -> Option<Arc<Sheet>> {
-    use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
-    use std::sync::{Mutex, OnceLock};
-
-    type Cache = HashMap<(u64, usize), (Arc<str>, Arc<Sheet>)>;
-    static SHEETS: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let mut hasher = std::hash::DefaultHasher::new();
-    source.hash(&mut hasher);
-    let key = (hasher.finish(), source.len());
-    let cache = SHEETS.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some((stored, sheet)) = guard.get(&key)
-        && stored.as_ref() == source
-    {
-        return Some(Arc::clone(sheet));
-    }
-    let sheet = Arc::new(Sheet::parse(source).ok()?);
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_PARSED_SHEETS && !guard.contains_key(&key) {
-            guard.clear();
-        }
-        guard.insert(key, (Arc::from(source), Arc::clone(&sheet)));
-    }
-    Some(sheet)
+    static SHEETS: std::sync::OnceLock<SheetCache> = std::sync::OnceLock::new();
+    SHEETS.get_or_init(SheetCache::default).get_or_parse(source)
 }
 
 pub(super) struct Paint {

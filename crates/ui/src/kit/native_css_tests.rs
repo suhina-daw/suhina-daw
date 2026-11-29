@@ -2436,9 +2436,12 @@ fn without_the_base_sheet_pop_ups_and_tooltips_are_opaque() {
 
 #[test]
 fn parsed_sheet_shares_valid_sheets_across_threads_and_rejects_broken_syntax() {
+    let cache = Arc::new(native::SheetCache::default());
     let css = "button { background-color: #224466; border-radius: 3px; }";
-    let first = native::parsed_sheet(css).expect("valid sheet");
-    let second = std::thread::spawn(move || native::parsed_sheet(css).expect("cached sheet")).join().unwrap();
+    let first = cache.get_or_parse(css).expect("valid sheet");
+    let worker_cache = Arc::clone(&cache);
+    let second = std::thread::spawn(move || worker_cache.get_or_parse(css).expect("cached sheet")).join().unwrap();
     assert!(Arc::ptr_eq(&first, &second), "threads share the parsed Sheet");
+    assert!(cache.get_or_parse("button { content: \"open\n }").is_none());
     assert!(native::parsed_sheet("button { content: \"open\n }").is_none());
 }

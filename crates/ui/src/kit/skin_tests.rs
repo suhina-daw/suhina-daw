@@ -388,17 +388,29 @@ fn a_legacy_skin_s_device_grid_lays_its_parameters_out_as_before() {
 }
 
 #[test]
-fn shared_raster_cache_reuses_artwork_and_keeps_distinct_inks_apart() {
-    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect width="12" height="12" fill="currentColor"/></svg>"##;
+fn shared_raster_cache_reuses_artwork_shares_sources_and_bounds_bytes() {
+    let cache = RasterCache::default();
+    let svg: Arc<str> = Arc::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect width="12" height="12" fill="currentColor"/></svg>"##,
+    );
     let mut hasher = std::hash::DefaultHasher::new();
-    svg.hash(&mut hasher);
+    svg.as_ref().hash(&mut hasher);
     let hash = hasher.finish();
-    let red_a = raster_artwork_cached(svg, hash, Color32::from_rgb(220, 30, 30), 12, 12, false).unwrap();
-    let red_b = raster_artwork_cached(svg, hash, Color32::from_rgb(220, 30, 30), 12, 12, false).unwrap();
-    let blue = raster_artwork_cached(svg, hash, Color32::from_rgb(30, 60, 220), 12, 12, false).unwrap();
+    let red_a = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(220, 30, 30), [12, 12], false).unwrap();
+    let red_b = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(220, 30, 30), [12, 12], false).unwrap();
+    let blue = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(30, 60, 220), [16, 16], false).unwrap();
     assert!(Arc::ptr_eq(&red_a, &red_b), "identical artwork rasters share one ColorImage");
-    assert!(!Arc::ptr_eq(&red_a, &blue), "different inks stay distinct");
+    assert!(!Arc::ptr_eq(&red_a, &blue), "different inks and sizes stay distinct");
     assert_ne!(red_a.pixels[0], blue.pixels[0]);
+    let state = cache.0.lock().unwrap();
+    assert_eq!(state.sources.len(), 1, "the source text is retained once across sizes and inks");
+    let stored_source = state.sources.values().next().unwrap();
+    assert!(Arc::ptr_eq(&svg, stored_source), "the prepared Arc<str> is reused without copying");
+    assert_eq!(
+        state.bytes,
+        svg.len() + (12 * 12 + 16 * 16) * std::mem::size_of::<Color32>(),
+        "byte accounting counts the shared source once plus each raster's pixels"
+    );
 }
 
 #[test]

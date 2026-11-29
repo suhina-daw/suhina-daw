@@ -14,8 +14,8 @@ use std::sync::{
     mpsc::{self, Receiver},
 };
 
-const MAX_EMBEDDED_SOURCES: usize = 4;
-const MAX_EMBEDDED_PIXELS: usize = 8;
+const MAX_EMBEDDED_SOURCES: usize = 2;
+const MAX_EMBEDDED_PIXELS: usize = 4;
 
 type SourceKey = (u64, usize);
 type FilteredKey = (u64, usize, u32);
@@ -32,9 +32,57 @@ struct EmbeddedCache {
     filtered: HashMap<FilteredKey, CachedPixels>,
 }
 
-fn embedded_cache() -> &'static Mutex<EmbeddedCache> {
-    static CACHE: OnceLock<Mutex<EmbeddedCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(EmbeddedCache::default()))
+#[derive(Default)]
+struct EmbeddedStore(Mutex<EmbeddedCache>);
+
+impl EmbeddedStore {
+    fn source(&self, path: &Arc<str>) -> Option<Arc<image::RgbaImage>> {
+        if !is_embedded_png(path) {
+            return None;
+        }
+        let cache = self.0.lock().ok()?;
+        cache
+            .sources
+            .get(&path_key(path))
+            .filter(|(stored, _)| stored.as_ref() == path.as_ref())
+            .map(|(_, image)| Arc::clone(image))
+    }
+
+    fn filtered(&self, path: &Arc<str>, sigma: f32) -> Option<Arc<ColorImage>> {
+        if !is_embedded_png(path) {
+            return None;
+        }
+        let (hash, len) = path_key(path);
+        let cache = self.0.lock().ok()?;
+        cache
+            .filtered
+            .get(&(hash, len, sigma.to_bits()))
+            .filter(|(stored, _)| stored.as_ref() == path.as_ref())
+            .map(|(_, pixels)| Arc::clone(pixels))
+    }
+
+    fn insert(&self, path: &Arc<str>, source: &Arc<image::RgbaImage>, sigma: f32, pixels: &Arc<ColorImage>) {
+        if !is_embedded_png(path) {
+            return;
+        }
+        let (hash, len) = path_key(path);
+        if let Ok(mut cache) = self.0.lock() {
+            if cache.sources.len() >= MAX_EMBEDDED_SOURCES && !cache.sources.contains_key(&(hash, len)) {
+                cache.sources.clear();
+            }
+            cache.sources.insert((hash, len), (Arc::clone(path), Arc::clone(source)));
+            let key = (hash, len, sigma.to_bits());
+            if cache.filtered.len() >= MAX_EMBEDDED_PIXELS && !cache.filtered.contains_key(&key) {
+                cache.filtered.clear();
+            }
+            cache.filtered.insert(key, (Arc::clone(path), Arc::clone(pixels)));
+        }
+    }
+}
+
+fn embedded_cache() -> &'static EmbeddedStore {
+    static CACHE: OnceLock<EmbeddedStore> = OnceLock::new();
+    CACHE.get_or_init(EmbeddedStore::default)
 }
 
 fn is_embedded_png(path: &str) -> bool {
@@ -48,46 +96,15 @@ fn path_key(path: &str) -> (u64, usize) {
 }
 
 fn cached_embedded_source(path: &Arc<str>) -> Option<Arc<image::RgbaImage>> {
-    if !is_embedded_png(path) {
-        return None;
-    }
-    let cache = embedded_cache().lock().ok()?;
-    cache
-        .sources
-        .get(&path_key(path))
-        .filter(|(stored, _)| stored.as_ref() == path.as_ref())
-        .map(|(_, image)| Arc::clone(image))
+    embedded_cache().source(path)
 }
 
 fn cached_embedded_filtered(path: &Arc<str>, sigma: f32) -> Option<Arc<ColorImage>> {
-    if !is_embedded_png(path) {
-        return None;
-    }
-    let (hash, len) = path_key(path);
-    let cache = embedded_cache().lock().ok()?;
-    cache
-        .filtered
-        .get(&(hash, len, sigma.to_bits()))
-        .filter(|(stored, _)| stored.as_ref() == path.as_ref())
-        .map(|(_, pixels)| Arc::clone(pixels))
+    embedded_cache().filtered(path, sigma)
 }
 
 fn store_embedded(path: &Arc<str>, source: &Arc<image::RgbaImage>, sigma: f32, pixels: &Arc<ColorImage>) {
-    if !is_embedded_png(path) {
-        return;
-    }
-    let (hash, len) = path_key(path);
-    if let Ok(mut cache) = embedded_cache().lock() {
-        if cache.sources.len() >= MAX_EMBEDDED_SOURCES && !cache.sources.contains_key(&(hash, len)) {
-            cache.sources.clear();
-        }
-        cache.sources.insert((hash, len), (Arc::clone(path), Arc::clone(source)));
-        let key = (hash, len, sigma.to_bits());
-        if cache.filtered.len() >= MAX_EMBEDDED_PIXELS && !cache.filtered.contains_key(&key) {
-            cache.filtered.clear();
-        }
-        cache.filtered.insert(key, (Arc::clone(path), Arc::clone(pixels)));
-    }
+    embedded_cache().insert(path, source, sigma, pixels);
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -351,6 +368,12 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let data_url = crate::kit::skin::encode_png(&png).unwrap();
+        let store = EmbeddedStore::default();
+        let decoded = Arc::new(source::load(&data_url).unwrap());
+        let rendered = Arc::new(filter::apply(&decoded, 0.0));
+        store.insert(&data_url, &decoded, 0.0, &rendered);
+        assert!(Arc::ptr_eq(&decoded, &store.source(&data_url).unwrap()));
+        assert!(Arc::ptr_eq(&rendered, &store.filtered(&data_url, 0.0).unwrap()));
 
         let mut first = Background::default();
         let ctx_a = egui::Context::default();
@@ -367,7 +390,7 @@ mod tests {
             })
             .textures_delta
             .clear();
-        let first_pixels = crate::kit::liquid::background_image(&ctx_a).unwrap().pixels;
+        assert_eq!(crate::kit::liquid::background_image(&ctx_a).unwrap().pixels.size, [8, 6]);
 
         let mut second = Background::default();
         let ctx_b = egui::Context::default();
@@ -378,13 +401,13 @@ mod tests {
             .textures_delta
             .clear();
         assert!(second.worker.is_some(), "the cached handoff still publishes on the next poll");
+        second.wait();
         ctx_b
             .run_ui(egui::RawInput::default(), |ui| {
                 assert!(second.paint(ui, Arc::clone(&data_url), 0).unwrap());
             })
             .textures_delta
             .clear();
-        let second_pixels = crate::kit::liquid::background_image(&ctx_b).unwrap().pixels;
-        assert!(Arc::ptr_eq(&first_pixels, &second_pixels), "embedded backdrops share one filtered ColorImage");
+        assert_eq!(crate::kit::liquid::background_image(&ctx_b).unwrap().pixels.size, [8, 6]);
     }
 }
