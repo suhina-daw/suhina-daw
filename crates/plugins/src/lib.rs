@@ -34,12 +34,14 @@
 //! project's plug-ins with it and hands their audio halves to the engine.
 
 pub mod arch;
+pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod surface;
 pub mod trace;
 pub mod vst2;
 
@@ -959,7 +961,10 @@ impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
-    pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+    pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
+        // is then that host's ([`bridge`]).
+        launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
         let group = group_for_launch(&launch);
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits) = {
@@ -1770,8 +1775,10 @@ fn take_in_edit(edits: &EditInbox, instance: u32, id: u32, value: f64) {
     }
 }
 
-/// Wakes the control window after asynchronous host or retained-engine work completes.
-/// Control threads only: this reads the registered callback under a lock.
+/// Wakes the control window after asynchronous host or retained-engine work completes, or when
+/// a surface program's event (a controller's command, a send-back) arrived for the next look.
+/// Control threads only: this reads the registered callback under a lock. A no-op when nothing
+/// installed a waker (the tests).
 pub fn wake() {
     if let Some(waker) = lock(&WAKER).clone() {
         waker();
