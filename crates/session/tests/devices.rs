@@ -1747,3 +1747,27 @@ fn an_eqs_audition_is_never_stored() {
     run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
     assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 1, "band": 1 })).is_err());
 }
+
+/// The EQ's spectral way and resolution are stored like any value, and have no lane: they set the
+/// delay, which the engine reads when it builds (#1746).
+#[test]
+fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "spectralWay", "value": 1 }))
+        .unwrap();
+    let stored = |session: &Session, id: &str| {
+        let keys = session.project().tracks.iter().find(|t| t.name == "Keys").and_then(|t| t.channel);
+        let channel = session.project().channels.iter().find(|c| Some(c.id) == keys).unwrap();
+        channel.devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+    };
+    assert_eq!(stored(&session, "spectralWay"), Some(1.0));
+    for param in ["spectralWay", "spectralResolution"] {
+        let refused = run(
+            &mut session,
+            "device.setAutomation",
+            json!({ "track": "Keys", "device": 0, "param": param, "points": [[0, 0], [4, 2]] }),
+        );
+        assert!(refused.is_err_and(|e| e.contains("cannot be automated")), "{param} has no lane");
+    }
+}

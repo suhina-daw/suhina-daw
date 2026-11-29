@@ -1273,6 +1273,25 @@ fn the_mode_menu_switches_the_dynamics_settings() {
     assert_eq!(parameter(&harness, "a3Tilt"), 0.0, "the tilt, on at first, goes off");
 }
 
+/// The settings page sets the Spectral bands' way and resolution, the device's own parameters,
+/// each choice an undo step (#1746).
+#[test]
+fn the_settings_page_sets_the_spectral_way_and_resolution() {
+    let mut harness = window();
+    harness.get_by_label("Settings").click();
+    harness.run();
+    assert_eq!(parameter(&harness, "spectralWay"), 2.0, "Linear Phase at first");
+    harness.get_by_label("Spectral way: Look-ahead").click();
+    harness.run();
+    assert_eq!(parameter(&harness, "spectralWay"), 1.0);
+    harness.get_by_label("Spectral resolution: 4096 points").click();
+    harness.run();
+    assert_eq!(parameter(&harness, "spectralResolution"), 2.0);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(parameter(&harness, "spectralResolution"), 1.0, "undo takes the resolution back");
+}
+
 /// The frame's meter monitor, as the EQ panels read it.
 fn monitor(harness: &Harness<'static, App>) -> std::sync::Arc<suhina_engine::MeterMonitor> {
     harness

@@ -20,6 +20,7 @@ use suhina_device_api::{
 };
 use suhina_dsp::gain::db_to_gain;
 use suhina_dsp::spectral_dynamics::{self, SpectralDynamics};
+use suhina_dsp::spectral_dynamics::{BELLS, RESOLUTIONS, Way};
 use suhina_dsp::{BandDynamics, Smoother, Svf, SvfCoefficients};
 
 /// Ramp for frequency, gain, Q, Scale and Output changes.
@@ -99,6 +100,13 @@ pub const MODE_NAMES: [&str; 3] = ["Static", "Dynamic", "Spectral"];
 pub const TRIGGER_NAMES: [&str; 2] = ["Band", "Key"];
 /// What a Dynamic or Spectral band's detector hears: the band's own range, or a free one.
 pub const DETECTOR_NAMES: [&str; 2] = ["Band", "Free"];
+/// How the Spectral bands' cuts are made, in `Way` order.
+pub const WAY_NAMES: [&str; 3] = ["Low Latency", "Look-ahead", "Linear Phase"];
+/// The Spectral transform's lengths, in frames, in `RESOLUTIONS` order.
+pub const RESOLUTION_NAMES: [&str; 4] = ["1024", "2048", "4096", "8192"];
+/// The way and the resolution an EQ starts with: Linear Phase at 2048 frames.
+pub const DEFAULT_WAY: usize = 2;
+pub const DEFAULT_RESOLUTION: usize = 1;
 /// The free detector range's defaults, in hertz: the whole audible range.
 pub const DETECT_RANGE: (f64, f64) = (20.0, 20_000.0);
 /// The readouts after the 24 bands' gain changes: the first Spectral band's live cut at
@@ -167,7 +175,11 @@ pub mod param {
     /// The level a band heard alone plays at, in dB. Passing state as Audition is: only
     /// `device.audition` sets it.
     pub const AUDITION_LEVEL: usize = OUTPUT + 4;
-    pub(crate) const COUNT: usize = OUTPUT + 5;
+    /// How the Spectral bands' cuts are made (`WAY_NAMES`), and the transform's length
+    /// (`RESOLUTION_NAMES`): both set the delay, so they take effect when the device is built.
+    pub const SPECTRAL_WAY: usize = OUTPUT + 5;
+    pub const SPECTRAL_RESOLUTION: usize = OUTPUT + 6;
+    pub(crate) const COUNT: usize = OUTPUT + 7;
 }
 
 /// The parameters of every band, then the globals. A band's ids are `a<n><Field>`: bands 1 to 8
@@ -329,6 +341,8 @@ macro_rules! params {
             ParamInfo::toggle("adaptiveQ", "Adaptive Q", true),
             ParamInfo::integer("audition", "Audition", (0, BANDS as i32), 0, Unit::None),
             ParamInfo::continuous("auditionLevel", "Audition Level", AUDITION_LEVEL_DB, 0.0, Unit::Decibels, Scale::Linear),
+            ParamInfo::choice("spectralWay", "Spectral Way", &WAY_NAMES, DEFAULT_WAY),
+            ParamInfo::choice("spectralResolution", "Spectral Resolution", &RESOLUTION_NAMES, DEFAULT_RESOLUTION),
         ]
     };
 }
@@ -716,16 +730,22 @@ pub struct Eq {
     audition_level: Smoother,
     /// A band to listen to next: the output fades back to the whole EQ first, then over to it.
     audition_next: Option<usize>,
-    /// The input as late as the transform makes the output ([`spectral_dynamics::FRAME`] frames),
-    /// a ring the band heard alone is read from while the transform runs, so it stays in time with
-    /// the other tracks; and where the ring is.
+    /// The input as late as the device's delay makes the output, a ring as long as that delay: the
+    /// band heard alone is read from it, so it stays in time with the other tracks, and in the
+    /// Look-ahead way the bands run on it; and where the ring is.
     audition_delay: Vec<[f32; 2]>,
     audition_at: usize,
-    /// The Spectral bands' short-time transform, run after the filters while a band in use is
-    /// Spectral (decided when the device is built, since it adds [`spectral_dynamics::FRAME`]
-    /// frames of delay the chain compensates).
-    spectral: Box<SpectralDynamics>,
+    /// The Spectral bands' short-time transform while a band in use is Spectral, made when the
+    /// device is built ([`Device::built`]) at its resolution and way, since they set the delay the
+    /// chain compensates: in the Linear Phase way run after the filters, in the filter ways on the
+    /// input, its cuts made by each Spectral band's bells.
+    spectral: Option<Box<SpectralDynamics>>,
     spectral_on: bool,
+    /// Each band's bells for its two channels (the filter ways), which of them sound (a bit each),
+    /// and the transform's hop they were set from.
+    bells: [[[Svf; BELLS]; 2]; BANDS],
+    bell_mask: [u8; BANDS],
+    bells_hop: u64,
     /// The values the automation lanes of the bands' In Use, Type and Mode reach, by parameter
     /// index ([`Device::reachable`]): a band one of them can make Spectral needs the transform from
     /// the start, as the delay is decided when the device is built (#1747).
@@ -763,14 +783,89 @@ impl Eq {
             audition_mix: Smoother::new(0.0, 1),
             audition_level: Smoother::new(1.0, 1),
             audition_next: None,
-            audition_delay: vec![[0.0; 2]; spectral_dynamics::FRAME],
+            audition_delay: Vec::new(),
             audition_at: 0,
-            spectral: Box::new(SpectralDynamics::new(sample_rate)),
+            spectral: None,
             spectral_on: false,
+            bells: [[[Svf::default(); BELLS]; 2]; BANDS],
+            bell_mask: [0; BANDS],
+            bells_hop: 0,
             reached: Vec::new(),
         };
         eq.rebuild();
         eq
+    }
+
+    /// How the Spectral bands' cuts are made, from its parameter.
+    fn way(&self) -> Way {
+        match self.value(param::SPECTRAL_WAY).round() as usize {
+            0 => Way::LowLatency,
+            1 => Way::LookAhead,
+            _ => Way::LinearPhase,
+        }
+    }
+
+    /// The transform's length, from its parameter.
+    fn resolution(&self) -> usize {
+        RESOLUTIONS.get(self.value(param::SPECTRAL_RESOLUTION).round().max(0.0) as usize).copied().unwrap_or(2048)
+    }
+
+    /// Makes the transform for the way and resolution set, while a band may be Spectral (none
+    /// otherwise), and the delay ring as long as the delay; then everything else again. Allocates:
+    /// off the audio thread ([`Device::built`], [`Device::prepare`]).
+    fn build_spectral(&mut self) {
+        self.rebuild();
+        let wanted = self.spectral_on.then(|| (self.resolution(), self.way()));
+        match (wanted, self.spectral.as_ref()) {
+            (Some((frame, way)), Some(block)) if block.frame() == frame && block.way() == way => {}
+            (Some((frame, way)), _) => {
+                self.spectral = Some(Box::new(SpectralDynamics::with(self.sample_rate, frame, way)))
+            }
+            (None, _) => self.spectral = None,
+        }
+        let delay = self.latency() as usize;
+        if self.audition_delay.len() != delay {
+            self.audition_delay = vec![[0.0; 2]; delay];
+        }
+        self.rebuild();
+    }
+
+    /// The transform's way while it runs, `None` while it does not.
+    fn running_way(&self) -> Option<Way> {
+        self.spectral.as_ref().filter(|_| self.spectral_on).map(|block| block.way())
+    }
+
+    /// Sets each Spectral band's bells from the transform's newest fit, once a hop: a bell that
+    /// starts to sound starts from silence, one that falls silent stops.
+    fn follow_bells(&mut self) {
+        let sr = self.sample_rate;
+        let Some(block) = self.spectral.as_ref() else { return };
+        if block.hops() == self.bells_hop {
+            return;
+        }
+        self.bells_hop = block.hops();
+        for band in 0..BANDS {
+            let spectral = self.bands.get(band).is_some_and(|b| b.active && b.mode == Mode::Spectral);
+            let fitted = if spectral { block.bells(band) } else { [spectral_dynamics::Bell::default(); BELLS] };
+            let (Some(bells), Some(mask)) = (self.bells.get_mut(band), self.bell_mask.get_mut(band)) else { continue };
+            let mut sounding = 0u8;
+            for (slot, bell) in fitted.iter().enumerate() {
+                if bell.gain_db.abs() < 1e-6 {
+                    continue;
+                }
+                sounding |= 1 << slot;
+                let coefficients = SvfCoefficients::bell(sr, bell.frequency.min(sr * 0.45), bell.q, bell.gain_db);
+                for side in bells.iter_mut() {
+                    if let Some(filter) = side.get_mut(slot) {
+                        if *mask & (1 << slot) == 0 {
+                            filter.reset();
+                        }
+                        filter.set(coefficients);
+                    }
+                }
+            }
+            *mask = sounding;
+        }
     }
 
     fn value(&self, index: usize) -> f64 {
@@ -911,7 +1006,9 @@ impl Eq {
             soft: self.band_value(band, param::SOFT) >= 0.5,
             detect: b.free,
         };
-        self.spectral.set(band, settings);
+        if let Some(block) = self.spectral.as_mut() {
+            block.set(band, settings);
+        }
     }
 
     /// Recomputes a band's filters from its smoothed controls and gives them to its filters.
@@ -1001,14 +1098,15 @@ impl Eq {
         }
     }
 
-    /// `input` [`spectral_dynamics::FRAME`] frames ago, from the ring, which takes `input` in its
-    /// place. Never allocates.
+    /// `input` as late as the device's delay, from the ring, which takes `input` in its place;
+    /// `input` itself with no delay. Never allocates.
     fn delayed(&mut self, input: [f64; 2]) -> [f64; 2] {
         let at = self.audition_at;
+        let length = self.audition_delay.len();
         let Some(cell) = self.audition_delay.get_mut(at) else { return input };
         let out = cell.map(f64::from);
         *cell = input.map(|v| v as f32);
-        self.audition_at = (at + 1) % spectral_dynamics::FRAME;
+        self.audition_at = (at + 1) % length.max(1);
         out
     }
 
@@ -1031,7 +1129,12 @@ impl Eq {
         self.audition_band = self.auditioned();
         self.audition_next = None;
         self.spectral_on = (0..BANDS).any(|band| self.may_be_spectral(band));
-        self.spectral.reset();
+        if let Some(block) = self.spectral.as_mut() {
+            block.reset();
+        }
+        self.bells = [[[Svf::default(); BELLS]; 2]; BANDS];
+        self.bell_mask = [0; BANDS];
+        self.bells_hop = 0;
         self.audition_delay.fill([0.0; 2]);
         self.audition_at = 0;
         self.audition_filters = [Svf::default(); 2];
@@ -1121,6 +1224,7 @@ impl Eq {
     /// gain change retunes it every [`RETUNE_FRAMES`]; a Spectral band's own filter runs here and
     /// its dynamics in the transform after the filters.
     fn run_bands(&mut self, sides: &mut [f64; 2], key: Option<[f64; 2]>, mid_side: bool) {
+        let bells_on = matches!(self.running_way(), Some(Way::LowLatency | Way::LookAhead));
         for band in 0..BANDS {
             let Some(b) = self.bands.get_mut(band) else { continue };
             if !b.active || b.flat || b.place.mid_side() != mid_side {
@@ -1146,12 +1250,22 @@ impl Eq {
             }
             let Some(b) = self.bands.get_mut(band) else { continue };
             let Some(filters) = self.filters.get_mut(band) else { continue };
+            let (Some(bells), Some(&mask)) = (self.bells.get_mut(band), self.bell_mask.get(band)) else { continue };
+            let mask = if bells_on && b.mode == Mode::Spectral { mask } else { 0 };
             let amount = f64::from(b.amount.current());
-            for ((side, x), chain) in sides.iter_mut().enumerate().zip(filters.iter_mut()) {
+            for (((side, x), chain), bells) in
+                sides.iter_mut().enumerate().zip(filters.iter_mut()).zip(bells.iter_mut())
+            {
                 if !b.place.runs_on(side) {
                     continue;
                 }
                 let y = chain.iter_mut().take(b.count).fold(*x, |v, f| f.process(v));
+                // A Spectral band's cuts, in the filter ways: its bells after its own filter.
+                let y = bells
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(slot, _)| mask & (1 << slot) != 0)
+                    .fold(y, |v, (_, f)| f.process(v));
                 *x += amount * (y - *x);
             }
         }
@@ -1168,7 +1282,7 @@ impl Eq {
                 Mode::Dynamic => b.dynamic_db as f32,
                 Mode::Spectral => match known {
                     Some((at, live)) if at == band => deepest(live),
-                    _ => deepest(&self.spectral.live(band)),
+                    _ => self.spectral.as_ref().map_or(0.0, |block| deepest(&block.live(band))),
                 },
             })
         })
@@ -1185,7 +1299,7 @@ impl Device for Eq {
         // After the 24 bands, the first Spectral band's live cut (`SPECTRAL_READOUTS`), read once
         // for both.
         let first = self.bands.iter().position(|b| b.active && b.mode == Mode::Spectral);
-        let live = first.map(|band| (band, self.spectral.live(band)));
+        let live = first.and_then(|band| Some((band, self.spectral.as_ref()?.live(band))));
         let changes = self.gain_changes(live.as_ref().map(|(band, points)| (*band, points)));
         Some(std::array::from_fn(|i| match i.checked_sub(BANDS) {
             None => changes.get(i).copied().unwrap_or(0.0),
@@ -1202,15 +1316,22 @@ impl Device for Eq {
         }
     }
 
-    /// The transform's delay while a band in use is Spectral, or a lane can make one Spectral;
-    /// none otherwise.
+    /// Makes the transform for the way and resolution set, while a band may be Spectral.
+    fn built(&mut self) {
+        self.build_spectral();
+    }
+
+    /// The transform's delay while a band in use is Spectral, or a lane can make one Spectral:
+    /// none, half the frame or the frame, by its way; none otherwise.
     fn latency(&self) -> u32 {
-        if self.spectral_on { SpectralDynamics::latency() as u32 } else { 0 }
+        self.spectral.as_ref().filter(|_| self.spectral_on).map_or(0, |block| block.latency() as u32)
     }
 
     fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {
         self.sample_rate = check_sample_rate(sample_rate)?;
-        self.rebuild();
+        // A new rate needs a new transform.
+        self.spectral = None;
+        self.build_spectral();
         Ok(())
     }
 
@@ -1352,13 +1473,22 @@ impl Eq {
             let mix = f64::from(self.audition_mix.next_value());
             let heard_level = f64::from(self.audition_level.next_value());
             // While the transform runs the output is its delay late: the band heard alone comes
-            // from the input as late, so it stays in time with the rest of the mix.
-            let input = frame.map(f64::from);
-            let input = if self.spectral_on { self.delayed(input) } else { input };
+            // from the input as late, so it stays in time with the rest of the mix; in the
+            // Look-ahead way the bands run on it too, while the transform hears the input as it
+            // comes, so the cuts are in place when what they answer arrives.
+            let way = self.running_way();
+            let now = frame.map(f64::from);
+            let input = self.delayed(now);
+            if matches!(way, Some(Way::LowLatency | Way::LookAhead)) {
+                if let Some(block) = self.spectral.as_mut() {
+                    block.process(now, key_frame);
+                }
+                self.follow_bells();
+            }
 
             // Audio: the bands on left and right first, then, only while a mid or side band
             // runs, the mid/side encoding with its bands, decoded again.
-            let mut sides = frame.map(f64::from);
+            let mut sides = if way == Some(Way::LookAhead) { input } else { now };
             self.run_bands(&mut sides, key_frame, false);
             if mid_side {
                 let [l, r] = sides;
@@ -1368,8 +1498,10 @@ impl Eq {
                 let [m, s] = encoded;
                 sides = [m + s, m - s];
             }
-            if self.spectral_on {
-                sides = self.spectral.process(sides, key_frame);
+            if way == Some(Way::LinearPhase)
+                && let Some(block) = self.spectral.as_mut()
+            {
+                sides = block.process(sides, key_frame);
             }
             let mut out = [sides[0] * level, sides[1] * level];
             if mix > 0.0

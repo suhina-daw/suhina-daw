@@ -596,10 +596,12 @@ fn a_lane_that_reaches_spectral_builds_the_transform() {
     let mut e = eq(&now_static);
     assert_eq!(e.latency(), 0, "Static now and no lane: no delay");
     e.reachable(param::band(2, param::MODE), &[0.0, 2.0]);
+    e.built();
     e.reset();
     assert_eq!(e.latency(), frame, "a Mode lane that reaches Spectral");
     let mut gain_lane = eq(&now_static);
     gain_lane.reachable(param::band(2, param::GAIN), &[0.0, 6.0]);
+    gain_lane.built();
     gain_lane.reset();
     assert_eq!(gain_lane.latency(), 0, "a Gain lane makes nothing Spectral");
     let mut unused = spectral();
@@ -607,6 +609,7 @@ fn a_lane_that_reaches_spectral_builds_the_transform() {
     let mut off = eq(&unused);
     assert_eq!(off.latency(), 0);
     off.reachable(param::band(2, param::IN_USE), &[0.0, 1.0]);
+    off.built();
     off.reset();
     assert_eq!(off.latency(), frame, "an In Use lane that puts a Spectral band in use");
 }
@@ -740,4 +743,56 @@ fn a_soft_spectral_band_cuts_by_how_far_a_frequency_stands_out() {
     let (cut, neighbour) = resonance_through(&mut eq(&soft), 2_200.0);
     assert!(cut < -6.0, "Soft cuts the resonance: {cut}");
     assert!(neighbour > -2.0, "and leaves the quiet neighbour: {neighbour}");
+}
+
+/// The spectral way and resolution set the delay: Linear Phase the frame, Look-ahead half of it,
+/// Low Latency none (#1746).
+#[test]
+fn the_spectral_way_and_resolution_set_the_delay() {
+    let with = |way: usize, resolution: usize| {
+        let mut settings = spectral();
+        settings.extend([(param::SPECTRAL_WAY, way as f64), (param::SPECTRAL_RESOLUTION, resolution as f64)]);
+        eq(&settings).latency()
+    };
+    assert_eq!(with(2, 1), 2048, "Linear Phase at 2048");
+    assert_eq!(with(2, 2), 4096, "Linear Phase at 4096");
+    assert_eq!(with(1, 1), 1024, "Look-ahead: half the frame");
+    assert_eq!(with(1, 3), 4096);
+    assert_eq!(with(0, 3), 0, "Low Latency: none");
+    // Without a Spectral band the way adds nothing.
+    let mut none = moving(3, 1.0, 1.0);
+    none.push((param::SPECTRAL_WAY, 1.0));
+    assert_eq!(eq(&none).latency(), 0);
+}
+
+/// The filter ways cut a resonance with bells and leave the quiet neighbour alone, as the Linear
+/// Phase way does (#1746).
+#[test]
+fn the_filter_ways_cut_a_resonance_too() {
+    for way in [0.0, 1.0] {
+        let mut settings = spectral();
+        settings.push((param::SPECTRAL_WAY, way));
+        let (resonance, neighbour) = resonance_through(&mut eq(&settings), 2_200.0);
+        assert!(resonance < -6.0, "way {way}: the resonance is cut: {resonance} dB");
+        assert!(neighbour > -2.0, "way {way}: the quiet neighbour is left: {neighbour} dB");
+    }
+}
+
+/// In the Look-ahead way the output is half a frame late, and so is a band heard alone (#1746).
+#[test]
+fn the_look_ahead_way_delays_the_sound_by_half_a_frame() {
+    for audition in [0.0, 3.0] {
+        let mut settings = spectral();
+        settings.extend([(param::SPECTRAL_WAY, 1.0), (param::AUDITION, audition)]);
+        let mut e = eq(&settings);
+        let half = 1024;
+        let mut block = vec![0.0f32; 2 * (half + 400)];
+        block[0] = 1.0;
+        block[1] = 1.0;
+        e.process(&ProcessContext::default(), &mut block);
+        let early = block[..2 * half].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let late = block[2 * half..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(early < 1e-6, "audition {audition}: nothing before the delay, {early}");
+        assert!(late > 1e-3, "audition {audition}: the impulse after it, {late}");
+    }
 }

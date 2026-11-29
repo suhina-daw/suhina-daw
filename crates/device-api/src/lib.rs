@@ -819,6 +819,12 @@ pub trait Device: Send {
         let _ = (index, values);
     }
 
+    /// The device is built: its values and its lanes' reach ([`Device::reachable`]) are set.
+    /// Told once, before [`Device::reset`], off the audio thread: a device that builds something
+    /// only for some values builds it here, allocating what it needs (an EQ's spectral transform,
+    /// at its resolution and way). Ignored by default.
+    fn built(&mut self) {}
+
     /// Live values for the device's panel (a band's level, its gain change), read after each
     /// block: up to [`MAX_READOUTS`], in an order the device's panel knows. `None` for a device
     /// that shows none. Runs on the audio thread: no allocation.

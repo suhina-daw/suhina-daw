@@ -190,6 +190,7 @@ impl SlotFactory<'_> {
             let reached: Vec<f64> = lane.points.iter().map(|point| param.clamp(point.value)).collect();
             device.reachable(index, &reached);
         }
+        device.built();
         device.reset();
         let latency = device.latency();
         // A built-in MIDI effect runs on the events, before the instrument (#678).

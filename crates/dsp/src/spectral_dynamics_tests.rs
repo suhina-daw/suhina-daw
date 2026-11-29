@@ -278,3 +278,77 @@ fn the_tilt_makes_the_highs_move_more() {
     let (with, without) = (cut(true), cut(false));
     assert!(with < without - 3.0, "tilted {with} dB against {without} dB");
 }
+
+/// The resolution sets the frame and, with the way, the delay: Linear Phase delays by the frame,
+/// Look-ahead by half of it, Low Latency not at all; a length between two resolutions takes the
+/// next (#1746).
+#[test]
+fn the_resolution_and_the_way_set_the_delay() {
+    assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LinearPhase).latency(), 4096);
+    assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LookAhead).latency(), 2048);
+    assert_eq!(SpectralDynamics::with(RATE, 4096, Way::LowLatency).latency(), 0);
+    assert_eq!(SpectralDynamics::with(RATE, 1000, Way::LinearPhase).frame(), 1024);
+    assert_eq!(SpectralDynamics::with(RATE, 100_000, Way::LinearPhase).frame(), 8192);
+    // Linear Phase at 4096 is a pure delay of 4096 where nothing moves.
+    let mut block = SpectralDynamics::with(RATE, 4096, Way::LinearPhase);
+    let input: Vec<f64> = (0..30_000).map(|n| tone(440.0, 0.3, n)).collect();
+    let output: Vec<f64> = input.iter().map(|&x| block.process([x, x], None)[0]).collect();
+    let worst = (8192..input.len()).map(|n| (output[n] - input[n - 4096]).abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
+/// In the filter ways the block hands the sound back as it came and fits bells to each band's cut:
+/// the resonance gets a bell near its frequency, as deep as the cut (#1746).
+#[test]
+fn the_filter_ways_fit_bells_to_a_resonance() {
+    for way in [Way::LowLatency, Way::LookAhead] {
+        let mut block = SpectralDynamics::with(RATE, FRAME, way);
+        block.set(0, Settings { range: -12.0, ..mix_band(-60.0) });
+        let mut hops = block.hops();
+        for n in 0..96_000 {
+            let x = mix(n);
+            assert_eq!(block.process([x, x], None), [x, x], "{way:?}: the sound comes back as it went in");
+            hops = block.hops();
+        }
+        assert!(hops > 300, "a transform every 256 frames");
+        let bells = block.bells(0);
+        let near =
+            bells.iter().filter(|b| (b.frequency / 2_210.0).log2().abs() < 0.1).fold(0.0f64, |m, b| m.min(b.gain_db));
+        assert!(near < -6.0, "{way:?}: a bell at the resonance: {bells:?}");
+    }
+}
+
+/// A fitted bell takes a notch's frequency, depth and width; what is left after it is taken out
+/// fits no more bells (#1746).
+#[test]
+fn a_fitted_bell_takes_a_notchs_shape() {
+    let mut block = SpectralDynamics::with(RATE, FRAME, Way::LowLatency);
+    block.set(0, Settings { on: true, ..Settings::default() });
+    let (center, q, depth) = (3_000.0, 4.0, -10.0);
+    let frequencies = block.frequencies.clone();
+    if let Some(band) = block.bands.get_mut(0) {
+        for (gain, f) in band.gains.iter_mut().zip(&frequencies) {
+            let ratio = (f / center).max(1e-9);
+            let x = q * (ratio - 1.0 / ratio);
+            *gain = (depth / (1.0 + x * x)) as f32;
+        }
+    }
+    block.fit(0);
+    let bells = block.bells(0);
+    let fitted: Vec<&Bell> = bells.iter().filter(|b| b.gain_db != 0.0).collect();
+    assert_eq!(fitted.len(), 1, "one notch, one bell: {bells:?}");
+    let bell = fitted[0];
+    assert!((bell.frequency / center - 1.0).abs() < 0.01, "{bell:?}");
+    assert!((bell.gain_db - depth).abs() < 0.3, "{bell:?}");
+    assert!((bell.q / q - 1.0).abs() < 0.15, "{bell:?}");
+}
+
+#[test]
+fn a_band_off_has_no_bells() {
+    let mut block = SpectralDynamics::with(RATE, FRAME, Way::LookAhead);
+    block.set(0, Settings { range: -12.0, ..mix_band(-60.0) });
+    run(&mut block, 48_000, mix);
+    assert!(block.bells(0).iter().any(|b| b.gain_db != 0.0));
+    block.set(0, Settings { on: false, ..mix_band(-60.0) });
+    assert!(block.bells(0).iter().all(|b| b.gain_db == 0.0));
+}

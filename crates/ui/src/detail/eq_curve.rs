@@ -27,8 +27,8 @@ use serde_json::json;
 use std::sync::Arc;
 use suhina_device_api::DEFAULT_SAMPLE_RATE;
 use suhina_device_eq::{
-    BANDS, DEFAULT_SLOPE, HIGH_CUT, LOW_CUT, MAX_SECTIONS, MODE_NAMES, PLACE_LETTERS, PLACE_NAMES, SLOPE_NAMES,
-    SLOPES_DB, STEEP_SLOPE, TYPE_NAMES, band_sections, has_gain, is_cut,
+    BANDS, DEFAULT_SLOPE, HIGH_CUT, LOW_CUT, MAX_SECTIONS, MODE_NAMES, PLACE_LETTERS, PLACE_NAMES, RESOLUTION_NAMES,
+    SLOPE_NAMES, SLOPES_DB, STEEP_SLOPE, TYPE_NAMES, WAY_NAMES, band_sections, has_gain, is_cut,
 };
 use suhina_dsp::{AttackRelease, SvfCoefficients};
 use suhina_engine::MeterMonitor;
@@ -454,6 +454,13 @@ impl Panel<'_> {
             .iter()
             .filter_map(|(slot, field, value)| parameter_by_field(parameters, *slot, field).map(|p| (p, *value)))
             .collect();
+        push_edits(self.actions, pairs, self.address.track, &self.address.target, gesture);
+    }
+
+    /// Writes one of the device's own parameters (not a band's), by its id, as `device.setParam`.
+    fn edit_global(&mut self, id: &str, value: f64, gesture: &str) {
+        let parameters = self.parameters;
+        let pairs: Vec<(&GraphParameter, f64)> = parameters.iter().filter(|p| p.id == id).map(|p| (p, value)).collect();
         push_edits(self.actions, pairs, self.address.track, &self.address.target, gesture);
     }
 
@@ -3497,13 +3504,36 @@ fn draw_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) {
         panel.state.follow = i == 1;
     }
     y += 24.0;
-    painter.text(
-        Pos2::new(left, y + 9.0),
-        Align2::LEFT_CENTER,
-        "The analyser's settings: right-click its switch",
-        theme::ui_font(10.0),
-        colors.text_secondary,
-    );
+    // The Spectral bands' way and resolution: the device's own parameters, so a choice is undone
+    // like any edit, and both set the delay (docs/spec/eq.md › Dynamic and Spectral bands).
+    let width = page.right() - 12.0 - left;
+    let way = value(panel.parameters, "spectralWay").round() as usize;
+    let names: Vec<String> = WAY_NAMES.iter().map(|name| format!("Spectral way: {name}")).collect();
+    let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 18.0));
+    let (clicked, _) = choice_row(ui, row, ids.with("way"), "Spectral", &WAY_NAMES, &names, |i| i == way);
+    if let Some(i) = clicked.filter(|&i| i != way) {
+        panel.edit_global("spectralWay", i as f64, "eq-curve-way");
+    }
+    y += 24.0;
+    let resolution = value(panel.parameters, "spectralResolution").round() as usize;
+    let names: Vec<String> =
+        RESOLUTION_NAMES.iter().map(|name| format!("Spectral resolution: {name} points")).collect();
+    let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 18.0));
+    let (clicked, _) =
+        choice_row(ui, row, ids.with("resolution"), "Resolution", &RESOLUTION_NAMES, &names, |i| i == resolution);
+    if let Some(i) = clicked.filter(|&i| i != resolution) {
+        panel.edit_global("spectralResolution", i as f64, "eq-curve-resolution");
+    }
+    y += 24.0;
+    if y + 18.0 < page.bottom() {
+        painter.text(
+            Pos2::new(left, y + 9.0),
+            Align2::LEFT_CENTER,
+            "The analyser's settings: right-click its switch",
+            theme::ui_font(10.0),
+            colors.text_secondary,
+        );
+    }
 }
 
 /// The analyser's settings' width: the compact panel's popup and the strip's column.

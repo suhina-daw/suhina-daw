@@ -10,11 +10,18 @@
 //! as it is over the threshold, up to the whole range (down, or up with a positive range), and the
 //! rest of the band is left alone; each cut
 //! is spread over the bins next to it and follows the band's attack and release, faster in the
-//! highs than in the lows. The output is the input delayed by [`FRAME`] frames where nothing
-//! moves.
+//! highs than in the lows.
 //!
-//! `new` allocates (the plans, the buffers); everything else runs on the audio thread without
-//! allocating, locking or panicking.
+//! The cuts are made one of three ways ([`Way`]): **Linear Phase** applies each bin's gain in the
+//! transform and overlap-adds the result, so the output is the input delayed by the frame where
+//! nothing moves; **Look-ahead** and **Low Latency** fit up to [`BELLS`] bells to each band's cut
+//! ([`SpectralDynamics::bells`]) for the device to run as minimum-phase filters, on the sound
+//! delayed by half the frame (so the cuts are in place when what they answer arrives) or not
+//! delayed at all (the cuts come about half a frame late). The frame (the resolution, 1024 to
+//! 8192 frames) is chosen when the block is made.
+//!
+//! `new` and `with` allocate (the plans, the buffers); everything else runs on the audio thread
+//! without allocating, locking or panicking.
 
 use std::sync::Arc;
 
@@ -26,12 +33,15 @@ use crate::band_dynamics::{
     softened,
 };
 
-/// The transform's length in frames: the delay it adds (about 43 ms at 48 kHz).
+/// The transform's length in frames a block is made with unless told otherwise (about 43 ms at
+/// 48 kHz): the Linear Phase way's delay.
 pub const FRAME: usize = 2048;
-/// The hop between two transforms: an eighth of the frame.
-pub const HOP: usize = FRAME / 8;
-/// The bins of one transform, up to and with Nyquist.
-pub const BINS: usize = FRAME / 2 + 1;
+/// The transform's lengths a block can be made with: the resolution.
+pub const RESOLUTIONS: [usize; 4] = [1024, 2048, 4096, 8192];
+/// The longest of them.
+const MAX_FRAME: usize = 8192;
+/// The most bells a band's cut is fitted with in the filter ways.
+pub const BELLS: usize = 8;
 /// How many bands the block holds.
 pub const BANDS: usize = 24;
 /// The points the live cut is read at, spread logarithmically over 10 Hz – 22 kHz.
@@ -81,6 +91,48 @@ const NEIGHBORHOOD_OCTAVES: (f64, f64) = (4.5, 12.3);
 /// many Detail steps (of 10).
 const SPREAD_OCTAVES: (f64, f64) = (1.0, 2.3);
 // SPDX-SnippetEnd
+
+/// A bell fitted to a band's cut fades in by less than this, in dB: smaller ones are not fitted.
+const SMALLEST_BELL_DB: f64 = 0.2;
+/// A fitted bell's Q is held between these.
+const BELL_Q: (f64, f64) = (0.3, 40.0);
+
+/// How the cuts are made, and with them the delay (docs/spec/eq.md › Dynamic and Spectral bands ›
+/// The ways).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Bells on the sound as it comes: no delay, the cuts about half a frame late.
+    LowLatency,
+    /// Bells on the sound delayed by half the frame: the cuts on time.
+    LookAhead,
+    /// Each bin's gain in the transform: the frame's delay, no phase change.
+    LinearPhase,
+}
+
+impl Way {
+    /// The delay this way adds with a frame of `frame` frames.
+    pub const fn latency(self, frame: usize) -> usize {
+        match self {
+            Self::LowLatency => 0,
+            Self::LookAhead => frame / 2,
+            Self::LinearPhase => frame,
+        }
+    }
+}
+
+/// One bell fitted to a band's cut: its frequency, its gain (0 for none) and its Q.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bell {
+    pub frequency: f64,
+    pub gain_db: f64,
+    pub q: f64,
+}
+
+impl Default for Bell {
+    fn default() -> Self {
+        Self { frequency: 1000.0, gain_db: 0.0, q: 1.0 }
+    }
+}
 
 /// A band's shape, which sets how much of each bin belongs to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,28 +215,38 @@ impl Default for Settings {
 }
 
 /// One band's state: its settings, every bin's gain change now (dB), its own level averaged (as a
-/// sine's mean square, for the automatic threshold) and the share of time it cut lately (for the
-/// automatic release).
+/// sine's mean square, for the automatic threshold), the share of time it cut lately (for the
+/// automatic release) and, in the filter ways, the bells fitted to its cut.
 struct Band {
     settings: Settings,
     gains: Vec<f32>,
     average: f64,
     sustain: f64,
+    bells: [Bell; BELLS],
 }
 
 /// The block: up to [`BANDS`] spectral bands over one stereo signal.
 pub struct SpectralDynamics {
     sample_rate: f64,
+    /// The transform's length, the hop (an eighth of it) and the bins up to and with Nyquist.
+    frame: usize,
+    hop: usize,
+    bins: usize,
+    way: Way,
+    /// How many transforms have run: the device reads the bells again when it moves.
+    hops: u64,
+    /// What is left of a band's cut while bells are fitted to it.
+    left: Vec<f64>,
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
     scratch: Vec<Complex<f32>>,
     window: Vec<f32>,
     /// The window's sum, which turns a bin's magnitude into a sine's amplitude.
     window_sum: f64,
-    /// The last [`FRAME`] input frames of each side, and of the key, as rings.
+    /// The last frame of input of each side, and of the key, as rings.
     input: [Vec<f32>; 2],
     key: [Vec<f32>; 2],
-    /// The overlap-added output of each side, read [`FRAME`] frames later.
+    /// The overlap-added output of each side, read a frame later (Linear Phase).
     output: [Vec<f32>; 2],
     at: usize,
     since_hop: usize,
@@ -203,20 +265,34 @@ pub struct SpectralDynamics {
 }
 
 impl SpectralDynamics {
-    /// Every plan and buffer for `sample_rate`. Allocates.
+    /// Every plan and buffer for `sample_rate`, the Linear Phase way at [`FRAME`]. Allocates.
     pub fn new(sample_rate: f64) -> Self {
+        Self::with(sample_rate, FRAME, Way::LinearPhase)
+    }
+
+    /// Every plan and buffer for `sample_rate`, `way` at a frame of `frame` frames (the nearest of
+    /// [`RESOLUTIONS`] at or over it). Allocates.
+    pub fn with(sample_rate: f64, frame: usize, way: Way) -> Self {
+        let frame = RESOLUTIONS.iter().copied().find(|&n| n >= frame).unwrap_or(MAX_FRAME);
+        let bins = frame / 2 + 1;
         let mut planner = FftPlanner::<f32>::new();
-        let forward = planner.plan_fft_forward(FRAME);
-        let inverse = planner.plan_fft_inverse(FRAME);
+        let forward = planner.plan_fft_forward(frame);
+        let inverse = planner.plan_fft_inverse(frame);
         let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
-        let window: Vec<f32> = (0..FRAME)
-            .map(|n| (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / FRAME as f64).cos()).sqrt() as f32)
+        let window: Vec<f32> = (0..frame)
+            .map(|n| (0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / frame as f64).cos()).sqrt() as f32)
             .collect();
         let window_sum = window.iter().map(|w| f64::from(*w)).sum();
-        let zeros = || vec![0.0f32; FRAME];
-        let spectrum = || vec![Complex::new(0.0f32, 0.0); FRAME];
+        let zeros = || vec![0.0f32; frame];
+        let spectrum = || vec![Complex::new(0.0f32, 0.0); frame];
         Self {
             sample_rate,
+            frame,
+            hop: frame / 8,
+            bins,
+            way,
+            hops: 0,
+            left: vec![0.0; bins],
             forward,
             inverse,
             scratch: vec![Complex::new(0.0, 0.0); scratch_len],
@@ -229,24 +305,50 @@ impl SpectralDynamics {
             since_hop: 0,
             spectra: [spectrum(), spectrum()],
             key_spectra: [spectrum(), spectrum()],
-            levels: vec![0.0; BINS],
-            sums: vec![0.0; BINS + 1],
-            cuts: vec![0.0; BINS],
-            cut_sums: vec![0.0; BINS + 1],
+            levels: vec![0.0; bins],
+            sums: vec![0.0; bins + 1],
+            cuts: vec![0.0; bins],
+            cut_sums: vec![0.0; bins + 1],
             bands: (0..BANDS)
-                .map(|_| Band { settings: Settings::default(), gains: vec![0.0; BINS], average: 0.0, sustain: 0.0 })
+                .map(|_| Band {
+                    settings: Settings::default(),
+                    gains: vec![0.0; bins],
+                    average: 0.0,
+                    sustain: 0.0,
+                    bells: [Bell::default(); BELLS],
+                })
                 .collect(),
-            frequencies: (0..BINS).map(|k| k as f64 * sample_rate / FRAME as f64).collect(),
+            frequencies: (0..bins).map(|k| k as f64 * sample_rate / frame as f64).collect(),
             live_bins: std::array::from_fn(|i| {
                 let f = LIVE_RANGE.0 * (LIVE_RANGE.1 / LIVE_RANGE.0).powf(i as f64 / (LIVE_POINTS - 1) as f64);
-                ((f * FRAME as f64 / sample_rate).round() as usize).min(BINS - 1)
+                ((f * frame as f64 / sample_rate).round() as usize).min(bins - 1)
             }),
         }
     }
 
-    /// The delay the block adds, in frames.
-    pub const fn latency() -> usize {
-        FRAME
+    /// The delay the block's way adds, in frames: none, half the frame or the frame.
+    pub fn latency(&self) -> usize {
+        self.way.latency(self.frame)
+    }
+
+    /// The transform's length, in frames.
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// How the cuts are made.
+    pub fn way(&self) -> Way {
+        self.way
+    }
+
+    /// How many transforms have run: the bells change only when this moves.
+    pub fn hops(&self) -> u64 {
+        self.hops
+    }
+
+    /// The bells fitted to band `band`'s cut in the filter ways (a bell with no gain is none).
+    pub fn bells(&self, band: usize) -> [Bell; BELLS] {
+        self.bands.get(band).map_or([Bell::default(); BELLS], |b| b.bells)
     }
 
     /// Band `band`'s settings.
@@ -256,6 +358,7 @@ impl SpectralDynamics {
                 b.gains.iter_mut().for_each(|g| *g = 0.0);
                 b.average = 0.0;
                 b.sustain = 0.0;
+                b.bells = [Bell::default(); BELLS];
             }
             b.settings = settings;
         }
@@ -270,6 +373,7 @@ impl SpectralDynamics {
             band.gains.iter_mut().for_each(|g| *g = 0.0);
             band.average = 0.0;
             band.sustain = 0.0;
+            band.bells = [Bell::default(); BELLS];
         }
         self.at = 0;
         self.since_hop = 0;
@@ -284,8 +388,9 @@ impl SpectralDynamics {
         })
     }
 
-    /// One frame: `input` in, the processed frame [`FRAME`] frames earlier out. `key` is the
-    /// key's frame, when the device has one.
+    /// One frame: `input` in, and in the Linear Phase way the processed frame a frame earlier out;
+    /// in the filter ways `input` is analysed and comes out as it went in (the device runs the
+    /// bells). `key` is the key's frame, when the device has one.
     pub fn process(&mut self, input: [f64; 2], key: Option<[f64; 2]>) -> [f64; 2] {
         let at = self.at;
         let mut out = [0.0f64; 2];
@@ -301,21 +406,23 @@ impl SpectralDynamics {
                 *cell = key.map_or(0.0, |k| k[side] as f32);
             }
         }
-        self.at = (at + 1) % FRAME;
+        self.at = (at + 1) % self.frame;
         self.since_hop += 1;
-        if self.since_hop >= HOP {
+        if self.since_hop >= self.hop {
             self.since_hop = 0;
-            self.hop(key.is_some());
+            self.transform(key.is_some());
         }
-        out
+        if self.way == Way::LinearPhase { out } else { input }
     }
 
-    /// One transform: analyse the last frame, move each band's bins, write the frame back.
-    fn hop(&mut self, keyed: bool) {
+    /// One transform: analyse the last frame and move each band's bins; then write the frame back
+    /// (Linear Phase) or fit each band's bells (the filter ways).
+    fn transform(&mut self, keyed: bool) {
         let start = self.at;
+        let frame = self.frame;
         for side in 0..2 {
-            for n in 0..FRAME {
-                let ring = (start + n) % FRAME;
+            for n in 0..frame {
+                let ring = (start + n) % frame;
                 let w = self.window.get(n).copied().unwrap_or(0.0);
                 let x = self.input[side].get(ring).copied().unwrap_or(0.0);
                 let k = self.key[side].get(ring).copied().unwrap_or(0.0);
@@ -331,7 +438,8 @@ impl SpectralDynamics {
                 self.forward.process_with_scratch(&mut self.key_spectra[side], &mut self.scratch);
             }
         }
-        let hop_seconds = HOP as f64 / self.sample_rate;
+        self.hops = self.hops.wrapping_add(1);
+        let hop_seconds = self.hop as f64 / self.sample_rate;
         // Every band decides from the input as it came in, then all are applied.
         for index in 0..self.bands.len() {
             let Some(settings) = self.bands.get(index).map(|b| b.settings) else { continue };
@@ -340,20 +448,123 @@ impl SpectralDynamics {
             }
             self.detect(index, settings, keyed, hop_seconds);
         }
+        if self.way != Way::LinearPhase {
+            for index in 0..self.bands.len() {
+                self.fit(index);
+            }
+            return;
+        }
         self.apply();
         // The inverse transform, windowed again and overlap-added (the square-root Hann windows'
         // product, at an eighth-frame hop, sums to 4; the transform is unnormalised).
-        let scale = 0.25 / FRAME as f32;
+        let scale = 0.25 / frame as f32;
         for side in 0..2 {
             self.inverse.process_with_scratch(&mut self.spectra[side], &mut self.scratch);
-            for n in 0..FRAME {
+            for n in 0..frame {
                 let w = self.window.get(n).copied().unwrap_or(0.0);
                 let y = self.spectra[side].get(n).map_or(0.0, |c| c.re) * w * scale;
-                if let Some(cell) = self.output[side].get_mut((start + n) % FRAME) {
+                if let Some(cell) = self.output[side].get_mut((start + n) % frame) {
                     *cell += y;
                 }
             }
         }
+    }
+
+    /// Fits up to [`BELLS`] bells to band `index`'s cut: the deepest point left, its Q from the
+    /// width between its half-depth points, its shape taken out of what is left, again until what
+    /// is left is under [`SMALLEST_BELL_DB`]. Each new bell takes the slot of the old one nearest
+    /// in frequency, so a bell that moves a little keeps its filter. A band off has none.
+    fn fit(&mut self, index: usize) {
+        let Some(band) = self.bands.get_mut(index) else { return };
+        if !band.settings.on {
+            band.bells = [Bell::default(); BELLS];
+            return;
+        }
+        for (left, gain) in self.left.iter_mut().zip(&band.gains) {
+            *left = f64::from(*gain);
+        }
+        let spacing = self.sample_rate / self.frame as f64;
+        let mut found = [Bell::default(); BELLS];
+        let mut count = 0;
+        while count < BELLS {
+            let deepest = self.left.iter().enumerate().skip(1).max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+            let Some((k, &depth)) = deepest else { break };
+            if depth.abs() < SMALLEST_BELL_DB {
+                break;
+            }
+            let at = |i: usize| self.left.get(i).copied().unwrap_or(0.0);
+            let frequency = |i: usize| self.frequencies.get(i).copied().unwrap_or(0.0);
+            // The half-depth points on each side, between the last bin over half and the first under.
+            let half = depth.abs() / 2.0;
+            let reaches = |i: usize| at(i) * depth.signum() > half;
+            let mut lo = k;
+            while lo > 1 && reaches(lo - 1) {
+                lo -= 1;
+            }
+            let mut hi = k;
+            while hi + 1 < self.bins && reaches(hi + 1) {
+                hi += 1;
+            }
+            let crossing = |inside: usize, outside: usize| {
+                let (a, b) = (at(inside).abs(), at(outside).abs());
+                let t = if a > b { ((a - half) / (a - b)).clamp(0.0, 1.0) } else { 0.5 };
+                frequency(inside) + (frequency(outside) - frequency(inside)) * t
+            };
+            let f_lo = if lo > 1 { crossing(lo, lo - 1) } else { frequency(lo) - spacing / 2.0 };
+            let f_hi = if hi + 1 < self.bins { crossing(hi, hi + 1) } else { frequency(hi) + spacing / 2.0 };
+            // The center between the bins around the deepest, from a parabola through the three.
+            let (a, b, c) = (at(k.saturating_sub(1)).abs(), depth.abs(), at(k + 1).abs());
+            let bend = a - 2.0 * b + c;
+            let shift = if bend.abs() > 1e-12 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
+            let center = (frequency(k) + shift * spacing).max(1.0);
+            let width = (f_hi - f_lo).max(spacing);
+            let q = (center / width).clamp(BELL_Q.0, BELL_Q.1);
+            if let Some(slot) = found.get_mut(count) {
+                *slot = Bell { frequency: center, gain_db: depth, q };
+            }
+            count += 1;
+            // The bell's own shape, in dB, out of what is left: a band pass's power, as the bands
+            // weigh their bins, as far out as it reaches a hundredth of its depth.
+            for (i, left) in self.left.iter_mut().enumerate().skip(1) {
+                let ratio = (frequency(i) / center).max(1e-9);
+                let x = q * (ratio - 1.0 / ratio);
+                if x.abs() < 10.0 {
+                    *left -= depth / (1.0 + x * x);
+                }
+            }
+        }
+        // Each new bell takes the old slot nearest in frequency; the slots left over fall silent.
+        let old = band.bells;
+        let mut taken = [false; BELLS];
+        let mut bells = [Bell::default(); BELLS];
+        for bell in found.iter().take(count) {
+            let nearest = old
+                .iter()
+                .enumerate()
+                .filter(|(slot, _)| !taken.get(*slot).copied().unwrap_or(true))
+                .min_by(|a, b| {
+                    let distance = |o: &Bell| {
+                        if o.gain_db == 0.0 { f64::MAX } else { (bell.frequency / o.frequency.max(1.0)).log2().abs() }
+                    };
+                    distance(a.1).total_cmp(&distance(b.1))
+                })
+                .map(|(slot, _)| slot);
+            if let Some(slot) = nearest {
+                if let Some(t) = taken.get_mut(slot) {
+                    *t = true;
+                }
+                if let Some(cell) = bells.get_mut(slot) {
+                    *cell = *bell;
+                }
+            }
+        }
+        // A slot falling silent keeps its frequency, so its filter only loses its gain.
+        for (bell, was) in bells.iter_mut().zip(old) {
+            if bell.gain_db == 0.0 {
+                *bell = Bell { gain_db: 0.0, ..was };
+            }
+        }
+        band.bells = bells;
     }
 
     /// One band's gains: each bin's level (of the band's part of the signal, or of the key), held
@@ -362,14 +573,15 @@ impl SpectralDynamics {
     /// spread over its neighbours, weighted by the band's shape and smoothed in time and across
     /// bins.
     fn detect(&mut self, index: usize, settings: Settings, keyed: bool, hop_seconds: f64) {
+        let (frame, bins) = (self.frame, self.bins);
         let sources = if settings.keyed && keyed { &self.key_spectra } else { &self.spectra };
         let window_sum = self.window_sum;
         let mut loudest = f64::MIN;
         // The band's own level: the power of its bins, each weighed by how much of it the band
         // holds, as a sine's amplitude (a sine of amplitude A through the window gives one-sided
-        // powers summing to A² · FRAME² / 8).
+        // powers summing to A² · frame² / 8).
         let mut power = 0.0;
-        for k in 0..BINS {
+        for k in 0..bins {
             let (l, r) =
                 (sources[0].get(k).copied().unwrap_or_default(), sources[1].get(k).copied().unwrap_or_default());
             let magnitude = match settings.place {
@@ -398,7 +610,7 @@ impl SpectralDynamics {
             }
         }
         let floor = loudest - FLOOR_DB;
-        let band_db = 10.0 * (8.0 * power / (FRAME * FRAME) as f64).max(1e-18).log10();
+        let band_db = 10.0 * (8.0 * power / (frame * frame) as f64).max(1e-18).log10();
         // The band's own level averaged as a sine's mean square (half its squared amplitude), for
         // the automatic threshold.
         let mean_square = 0.5 * 10f64.powf(band_db / 10.0);
@@ -418,7 +630,7 @@ impl SpectralDynamics {
         if let Some(first) = self.sums.get_mut(0) {
             *first = 0.0;
         }
-        for k in 0..BINS {
+        for k in 0..bins {
             if let Some(level) = self.levels.get_mut(k) {
                 *level = level.max(floor);
                 total += 10f64.powf(*level / 10.0);
@@ -434,7 +646,7 @@ impl SpectralDynamics {
         let reach = 2f64.powf(octaves(NEIGHBORHOOD_OCTAVES) / 2.0);
         let spread = 2f64.powf(octaves(SPREAD_OCTAVES) / 2.0);
         // The cut each bin asks for now, before spreading.
-        for k in 0..BINS {
+        for k in 0..bins {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);
             let level = self.levels.get(k).copied().unwrap_or(floor);
             let cut = if k == 0 || shape_weight(settings.shape, f, settings.frequency, settings.q) < 0.01 {
@@ -443,8 +655,8 @@ impl SpectralDynamics {
                 let below_lo = ((k as f64 / reach).floor() as usize).min(k);
                 let db = |power: f64| 10.0 * power.max(1e-30).log10();
                 let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS)).map(db);
-                let above_hi = ((k as f64 * reach).ceil() as usize).min(BINS);
-                let above = mean(&self.sums, (k + GAP_BINS + 1).min(BINS), above_hi).map(db);
+                let above_hi = ((k as f64 * reach).ceil() as usize).min(bins);
+                let above = mean(&self.sums, (k + GAP_BINS + 1).min(bins), above_hi).map(db);
                 let reference = match (below, above) {
                     (Some(b), Some(a)) => (0.5 * (a + b)).max(a.max(b) - CLIFF_DB),
                     (Some(one), None) | (None, Some(one)) => one,
@@ -474,7 +686,7 @@ impl SpectralDynamics {
         if let Some(first) = self.cut_sums.get_mut(0) {
             *first = 0.0;
         }
-        for k in 0..BINS {
+        for k in 0..bins {
             total += self.cuts.get(k).copied().unwrap_or(0.0).powi(SPREAD_POWER);
             if let Some(cell) = self.cut_sums.get_mut(k + 1) {
                 *cell = total;
@@ -490,11 +702,11 @@ impl SpectralDynamics {
             (settings.attack, settings.release)
         };
         let mut asked = 0.0f64;
-        for k in 1..BINS {
+        for k in 1..bins {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);
             let weight = shape_weight(settings.shape, f, settings.frequency, settings.q);
             let lo = ((k as f64 / spread).floor() as usize).min(k - 1);
-            let hi = ((k as f64 * spread).ceil() as usize + 1).clamp(k + 1, BINS);
+            let hi = ((k as f64 * spread).ceil() as usize + 1).clamp(k + 1, bins);
             let spread_cut =
                 mean(&self.cut_sums, lo, hi).map_or(0.0, |m| m.max(0.0).powf(1.0 / f64::from(SPREAD_POWER)));
             let target = (sign * spread_cut.min(most) * weight) as f32;
@@ -515,6 +727,7 @@ impl SpectralDynamics {
 
     /// Every band's gains on the spectra: the left/right bands first, then the mid/side ones.
     fn apply(&mut self) {
+        let frame = self.frame;
         let gain = |db: f32| 10f32.powf(db / 20.0);
         let [left, right] = &mut self.spectra;
         for band in self.bands.iter().filter(|b| b.settings.on) {
@@ -561,9 +774,9 @@ impl SpectralDynamics {
         }
         // The upper half mirrors the lower, so the inverse transform stays real.
         for spectrum in [left, right] {
-            for k in 1..FRAME / 2 {
+            for k in 1..frame / 2 {
                 if let Some(c) = spectrum.get(k).copied()
-                    && let Some(mirror) = spectrum.get_mut(FRAME - k)
+                    && let Some(mirror) = spectrum.get_mut(frame - k)
                 {
                     *mirror = c.conj();
                 }

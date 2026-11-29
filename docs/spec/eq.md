@@ -79,10 +79,14 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 | 530 | `adaptiveQ` | Adaptive Q | off/on | on | toggle |
 | 531 | `audition` | Audition | 0 – 24 | 0 | whole number |
 | 532 | `auditionLevel` | Audition Level | −30 – +12 dB | 0 dB | decibels, linear |
+| 533 | `spectralWay` | Spectral Way | Low Latency, Look-ahead, Linear Phase | Linear Phase | choice |
+| 534 | `spectralResolution` | Spectral Resolution | 1024, 2048, 4096, 8192 | 2048 | choice |
 
 `audition` and `auditionLevel` are never stored: `device.setParam` refuses them, a project and an
 import never hold them, and only `device.audition` sets them, through the engine (*Audition*
-below).
+below). `spectralWay` and `spectralResolution` are stored like any value but have no lane: they
+set the delay, which the engine reads when it builds, so setting either builds the graph anew
+and an automation lane of them is refused (*Dynamic and Spectral bands* › The ways).
 
 The gain's range is twice EQ Eight's ±15 dB, so a band can boost or cut as far as the panel's
 widest range shows; everything EQ Eight stores is inside it. Gain 0 dB, Q 0.71 and Stereo
@@ -288,7 +292,33 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   - *Smoothing.* The gains are smoothed (1, 2, 1) / 4 across bins, so a notch has no hard edges.
 
   Every band decides from the input as it came in; the left/right bands are applied, then the
-  mid/side ones. Scale multiplies the range. The method is the common one of spectral dynamics
+  mid/side ones. Scale multiplies the range.
+- **The ways** (`spectralWay`, one for the whole EQ, since a device has one delay) make the cuts
+  from that analysis, at a resolution (`spectralResolution`, the transform's length: 1024, 2048,
+  4096 or 8192 frames; a longer one resolves narrower resonances and adds more delay; the hop is
+  an eighth of it):
+  - **Linear Phase** (at first) applies each bin's gain in the transform, after the filters, and
+    overlap-adds the result: no phase change, and the transform's length of delay (2048 frames,
+    about 43 ms at 48 kHz, at first). A band saved before the ways keeps this sound.
+  - **Look-ahead** and **Low Latency** run the transform on the EQ's input as it comes and fit
+    each band's cut, every hop, with up to eight bells (`spectral_dynamics::Bell`): the deepest
+    point left of the cut, its centre between its bins from a parabola, its Q from the width
+    between its half-depth points (held to 0.3 – 40), its shape (a band pass's power in dB) taken
+    out of what is left, again until what is left is under 0.2 dB. Each new bell takes the slot of
+    the old one nearest in frequency, so a bell that moves a little keeps its filter; a slot that
+    falls silent stops, and one that starts sounding starts from silence. The device runs a
+    Spectral band's bells as state-variable bells (minimum phase) after the band's own filter, on
+    its placement. **Look-ahead** runs the whole EQ on the input delayed by half the transform's
+    length, so the cuts are in place when what they answer arrives (1024 frames, about 21 ms, at
+    2048); **Low Latency** runs it on the input as it comes: no delay, the cuts about half a
+    transform late. A Dynamic band hears its key as it comes in either way, so in the Look-ahead
+    way a keyed band moves ahead of the sound it moves by the look-ahead.
+
+  Linear Phase is the first one, not Look-ahead, though resonance suppressors usually start
+  there: it applies the analysis exactly, where the bells approximate it with eight a band, and a
+  band saved before the ways keeps its sound. The transform is made when the device is built
+  (`Device::built`, off the audio thread), at its resolution and way, and only while a band may
+  be Spectral: an EQ without one allocates none. The method is the common one of spectral dynamics
   and resonance suppression (an STFT, a reference from the neighbouring spectrum, a relative
   threshold, cuts spread across frequency, frequency-dependent timing). Eight of the values above
   are the open-source resonance-suppressor's tuning constants, rounded, and sit in snippet tags
@@ -316,10 +346,11 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   `6ea9563de6bbc4477ef166c30b9b8de1ac40072b`,
   https://github.com/robbert-vdh/spectral-compressor) and a threshold curve with the peaks left
   out of its baseline in Applied Sciences 15 (6), 3038 (2025).
-- **Latency.** The transform delays the EQ's output by 2048 frames (about 43 ms at 48 kHz) while a
-  band in use is Spectral, and the EQ reports it (`Device::latency`) so the chain compensates it;
-  an EQ with no Spectral band adds none. The engine reads a delay when it builds, so a band's
-  Mode, In Use or Type change on an EQ takes a new graph (`crates/session`, `set_param`). An
+- **Latency.** While a band in use is Spectral the EQ's output is late by its way's delay — the
+  transform's length (Linear Phase), half of it (Look-ahead) or nothing (Low Latency) — and the EQ
+  reports it (`Device::latency`) so the chain compensates it; an EQ with no Spectral band adds
+  none. The engine reads a delay when it builds, so a band's Mode, In Use or Type change on an EQ,
+  and a change of its way or resolution, takes a new graph (`crates/session`, `set_param`). An
   automation lane sets a value in the playing graph without a new one, so the EQ is built with the
   transform, and reports its delay, when a lane of a band's Mode, In Use or Type can make it
   Spectral: some value of its In Use (now or on the lane) on, with some value of its Mode and Type
@@ -332,7 +363,6 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   to the panel as the device's readouts (ADR 0032, 128 readouts since its amendment), one per band
   in band order; after them, the first Spectral band's live cut at 100 frequencies spread over
   10 Hz – 22 kHz (`SPECTRAL_READOUTS`).
-- **Not yet** (#1746): a choice of the transform's resolution and of how the cuts are made.
 
 ### Audition
 
@@ -346,8 +376,9 @@ first: `device.audition`'s optional `level` (−30 to +12 dB, kept until another
 gliding, and a vertical drag on a listen button gives it (a tenth of a dB a point, up louder,
 shown at the top of the range heard). While a band is heard alone the other bands' dots and the
 curves dim to a third of their strength. While a band in use is Spectral, the range
-is read from the input as late as the transform makes the output (2048 frames), so the band heard
-alone stays in time with the other tracks. `device.audition` (track, device, band 1–24 or 0) sends
+is read from the input as late as the EQ's delay makes the output (the transform's length in the
+Linear Phase way, half of it in the Look-ahead way), so the band heard alone stays in time with
+the other tracks. `device.audition` (track, device, band 1–24 or 0) sends
 the band to the playing engine as the device's `audition` parameter without touching the project:
 nothing is saved or undone, and a new graph plays the whole EQ again. An EQ inside a device group
 is reached as a message to the device inside it (`MIXER_NESTED`: its group's number, its branch,
@@ -546,8 +577,10 @@ Measurements in canvas px, `[x, y, w, h]`:
   its dot or one of its dials — plays that band alone until it is let go; the column's and the
   floating panel's listen buttons switch the same mode), then the settings (a gear). While a band is heard alone, the range it works on is shaded in its
   placement's colour.
-- **The settings page.** The gear covers the display with a page of settings, panel state like the
-  switches: the strip's floating panel Centered (the default) or Follows band. The analyser's
+- **The settings page.** The gear covers the display with a page of settings: the strip's floating
+  panel Centered (the default) or Follows band, panel state like the switches; and the Spectral
+  bands' way (Low Latency, Look-ahead, Linear Phase) and resolution (1024 – 8192 points), the
+  device's own parameters, each choice a `device.setParam` and an undo step. The analyser's
   settings are its own (a right click on its switch). Done goes back.
 - **The placement menu** lists Stereo, Left, Right, Mid and Side in their colours, then Split into
   L/R and Split into M/S: the band takes Left (or Mid) and a copy of it in the first free slot
