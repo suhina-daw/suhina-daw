@@ -1262,6 +1262,55 @@ fn device_panel(
             egui::Popup::menu(&response).show(|ui| menus::sidechain_choices(ui, track, &at, side, actions));
         }
     }
+    // A plug-in that edits clips over ARA has an ARA button beside its X (or its Sidechain), lit
+    // while it is one of the track's clip hosts; a click switches it (`device.setAra`, ADR 0033 ›
+    // Amendment: several ARA plug-ins on a track).
+    if let Some(switch) = device.ara {
+        let font = theme::ui_font(theme::TEXT_TINY);
+        const DOT: f32 = 8.0;
+        let width = widgets::text_width(ui, "ARA", font.clone()) + 6.0 + DOT;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 12.0));
+        kind_right = button.left() - 4.0;
+        let label = if switch.host {
+            format!("{} edits clips (ARA): click to make it an insert", device.name)
+        } else if switch.has_state {
+            format!(
+                "Make {} edit clips (ARA); what it holds now (audio it took in as an insert) does not carry over",
+                device.name
+            )
+        } else {
+            format!("Make {} edit clips (ARA)", device.name)
+        };
+        let response = widgets::button_area(ui, button, Id::unique(("device-ara", track.0, &device.at)), &label)
+            .on_hover_text(&label);
+        let ink = if switch.host {
+            header_el.accent()
+        } else if response.hovered() {
+            bright
+        } else {
+            dim
+        };
+        let dot = Pos2::new(button.left() + 3.0 + 2.5, button.center().y);
+        if switch.host {
+            painter.circle_filled(dot, 2.5, ink);
+        } else {
+            painter.circle_stroke(dot, 2.5, egui::Stroke::new(1.0, ink));
+        }
+        painter.text(
+            Pos2::new(button.center().x + DOT / 2.0, button.center().y),
+            egui::Align2::CENTER_CENTER,
+            "ARA",
+            font,
+            ink,
+        );
+        if response.clicked() {
+            actions.push(Action::new(
+                "device.setAra",
+                json!({ "track": track.0, "device": device.at.value(), "on": !switch.host }),
+            ));
+        }
+    }
     let kind_width = widgets::text_width(ui, &device.kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
     // runs, the file it is set) and, for a file-backing device, the folders' lists.

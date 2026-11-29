@@ -336,6 +336,11 @@ fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
     harness.run();
     assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
     assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    // A clip host's ARA button makes it an insert again.
+    harness.get_by_label("Melodyne edits clips (ARA): click to make it an insert").click();
+    harness.run();
+    let off = harness.state().iter().find(|a| a.id == "device.setAra").cloned().expect("the switch");
+    assert_eq!((off.params["device"].clone(), off.params["on"].clone()), (json!(0), json!(false)));
     harness.get_by_label("Devices tab").click();
     harness.run();
     harness.run();
@@ -648,6 +653,7 @@ fn report(status: PluginStatus, editor_open: bool) -> PluginReport {
         average_process_us: 0,
         state_refused: None,
         ara: false,
+        can_edit_clips: false,
         params: None,
     }
 }

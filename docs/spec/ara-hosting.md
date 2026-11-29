@@ -63,7 +63,9 @@ track's, so the plug-in is no longer one of the track's effects:
   one, whose clips then name none.
 - **The device area** of a track with clip hosts has **ARA** and **Devices** tabs on its left
   edge: ARA shows the clip hosts' panels, Devices the chain as before (shown at first).
-- **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`). On, the
+- **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`, the **ARA**
+  button in the header of a plug-in that edits clips, lit while it is a clip host; its hover says
+  that what an insert holds, such as audio it took in, does not carry over). On, the
   plug-in moves after the track's other clip hosts and the track's audio clips that play through
   no ARA plug-in play through it; refused for a device in a group, an instrument and a plug-in that
   edits no clips (one the scan did not mark that is no VST3). Off, it goes to the end of the chain

@@ -67,6 +67,11 @@ pub struct DeviceBox {
     /// For a device on the track itself that reads a key (sidechain): its key and the tracks
     /// it can read one from (`docs/spec/sidechain.md` › Choosing a source).
     pub sidechain: Option<SidechainBox>,
+    /// For a plug-in on the track itself that edits clips over ARA: whether it is a clip host,
+    /// which its header's ARA button switches (`device.setAra`, ADR 0033 › Amendment: several ARA
+    /// plug-ins on a track), and whether it holds a saved state of its own, which does not carry
+    /// over to its ARA form.
+    pub ara: Option<AraSwitch>,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -508,6 +513,15 @@ pub fn bars_beats(beats: f64, bar_beats: f64, from_one: u64) -> String {
     let bar = (beats / bar_beats).floor() as u64 + from_one;
     let beat = (beats % bar_beats).floor() as u64 + from_one;
     format!("{bar}.{beat}")
+}
+
+/// A plug-in's ARA switch ([`DeviceBox::ara`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AraSwitch {
+    /// It is one of the track's clip hosts.
+    pub host: bool,
+    /// It holds a saved state of its own.
+    pub has_state: bool,
 }
 
 /// A track's device chain.
@@ -1024,6 +1038,9 @@ pub(super) fn device_box(
                 .and_then(|r| r.params.as_deref())
                 .map(|list| plugin_graph(d, list)),
         },
+        ara: (path.len() == 1
+            && (d.clip_host || report.as_ref().and_then(Option::as_ref).is_some_and(|r| r.can_edit_clips)))
+        .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some() }),
         plugin: report.map(PluginBox::from_report),
         sidechain: None,
     }
