@@ -12,11 +12,6 @@ use crate::commands::Args;
 use crate::commands::clip_list;
 use crate::{CommandError, Session};
 
-/// Whether `track`'s channel has a clip host: an ARA plug-in its clips play through.
-pub(crate) fn has_host(p: &Project, track: TrackId) -> bool {
-    !p.clip_hosts(track).is_empty()
-}
-
 /// Puts each channel's clip hosts back at the front of its chain, in the order they had, where
 /// the engine runs them, after a device command put another device before one (#990).
 pub(crate) fn keep_hosts_first(p: &mut Project) {
