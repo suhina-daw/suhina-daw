@@ -47,6 +47,17 @@ pub use self::offline::*;
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the session looks whether its plug-ins still run.
 const HEALTH_EVERY: Duration = Duration::from_millis(250);
+/// How long a plug-in may stay hung (its host leaving blocks unanswered) before the session gives
+/// up on it. A hung host that answers again within this time plays on: an emulator that reboots
+/// its DSP when its ROM is switched, or that warms up after loading, stalls for a second or two
+/// and then keeps up, while `HUNG_AFTER` blocks last only about 21 ms at 32-frame blocks.
+const HUNG_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether a plug-in found hung at `now` is still given time to answer again: the first hung
+/// look starts [`HUNG_GRACE`], and it is up once the plug-in has stayed hung that long.
+fn still_in_grace(hung_since: &mut Option<Instant>, now: Instant) -> bool {
+    now.saturating_duration_since(*hung_since.get_or_insert(now)) < HUNG_GRACE
+}
 /// How often the state of each running plug-in is read, so a restart after a crash gets back
 /// what the user set in its editor (ADR 0006, decision 5).
 const SAVE_EVERY: Duration = Duration::from_secs(30);
@@ -416,6 +427,8 @@ struct Instance {
     force_floating: bool,
     /// How it keeps up with the engine, while its audio half runs there.
     counts: Option<Arc<BlockCounts>>,
+    /// Since when its host has been hung, while it is (`HUNG_GRACE`).
+    hung_since: Option<Instant>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
@@ -592,6 +605,7 @@ impl Instance {
             reopen_editor: false,
             force_floating: false,
             counts: None,
+            hung_since: None,
             ara_layout: None,
             ara_sources: Vec::new(),
             ara_changed: None,
@@ -2067,6 +2081,7 @@ impl Rack {
             let name = instance.plugin.as_ref().map_or("A plug-in", |p| p.0.as_str());
             match control.health() {
                 Health::Running => {
+                    instance.hung_since = None;
                     // Processing and MIDI can change state even without an editor, and not
                     // every format/plug-in sends dirty notifications. Refresh all states for
                     // backups. Defer an open ARA editor's expensive archive until it closes.
@@ -2080,7 +2095,9 @@ impl Rack {
                         .push(format!("{name} crashed; the project plays on without it (restart it from its device)"));
                     instance.status = PluginStatus::Crashed("its host process exited".into());
                 }
+                Health::Hung if still_in_grace(&mut instance.hung_since, Instant::now()) => {}
                 Health::Hung => {
+                    instance.hung_since = None;
                     notices.push(format!(
                         "{name} stopped answering; the project plays on without it (restart it from its device)"
                     ));
