@@ -28,6 +28,12 @@ pub static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
 
 /// How often the frames' size is written, and the size over which a frame is counted as large.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
+/// How many of the largest frame's parts (its clip rectangles) the report takes apart, and how
+/// many of each part's heaviest shapes it names.
+const PARTS: usize = 8;
+const HEAVIEST: usize = 3;
+/// The kinds of shape a part's indices are counted by.
+const KINDS: [&str; 8] = ["lines", "filled outlines", "meshes", "circles", "rects", "text", "segments", "other"];
 const LARGE_FRAME: usize = 200_000;
 /// About how many points egui draws a circle, ellipse or curve with, and a rounded rectangle.
 const ROUND_POINTS: usize = 32;
@@ -63,7 +69,7 @@ pub fn install(ctx: &egui::Context, device: Option<wgpu::Device>) {
 }
 
 /// The device it polls, whether its loss was written, and the largest frame of the last
-/// [`REPORT_EVERY`], with where its indices were.
+/// [`REPORT_EVERY`], taken apart by where its indices were and what drew them.
 #[derive(Default)]
 struct MeshWatch {
     device: Option<wgpu::Device>,
@@ -72,7 +78,18 @@ struct MeshWatch {
     frames: usize,
     large: usize,
     largest: usize,
-    parts: Vec<(egui::Rect, usize)>,
+    parts: Vec<Part>,
+}
+
+/// One clip rectangle of a frame: its indices, by kind of shape (how many shapes, how many
+/// indices), its heaviest shapes, and a piece of text drawn in it to tell what it is.
+#[derive(Debug, Clone, PartialEq)]
+struct Part {
+    rect: egui::Rect,
+    indices: usize,
+    kinds: [(usize, usize); KINDS.len()],
+    heaviest: Vec<(String, usize)>,
+    text: Option<String>,
 }
 
 impl egui::Plugin for MeshWatch {
@@ -100,31 +117,29 @@ impl egui::Plugin for MeshWatch {
         if !suhina_plugins::trace::on() {
             return;
         }
-        let (total, parts) = frame_indices(&output.shapes);
+        let (total, _) = frame_indices(&output.shapes);
         self.frames += 1;
         if total >= LARGE_FRAME {
             self.large += 1;
         }
+        // Taken apart only when it is the largest yet, so a frame pays for it rarely.
         if total > self.largest {
             self.largest = total;
-            self.parts = parts;
+            self.parts = frame_parts(&output.shapes);
         }
         let now = Instant::now();
         let since = *self.since.get_or_insert(now);
         if now.duration_since(since) >= REPORT_EVERY {
-            let parts: Vec<String> = self
-                .parts
-                .iter()
-                .map(|(r, n)| format!("{:.0},{:.0}–{:.0},{:.0}: {n}", r.min.x, r.min.y, r.max.x, r.max.y))
-                .collect();
             suhina_plugins::trace!(
-                "frames drawn: {} in {:.1} s, the largest about {} indices ({} over {LARGE_FRAME}); most in {}",
+                "frames drawn: {} in {:.1} s, the largest about {} indices ({} over {LARGE_FRAME}); its heaviest parts:",
                 self.frames,
                 now.duration_since(since).as_secs_f64(),
                 self.largest,
-                self.large,
-                parts.join("; ")
+                self.large
             );
+            for part in &self.parts {
+                suhina_plugins::trace!("frames drawn:   {}", describe_part(part));
+            }
             self.since = Some(now);
             self.frames = 0;
             self.large = 0;
@@ -151,6 +166,108 @@ fn frame_indices(shapes: &[ClippedShape]) -> (usize, Vec<(egui::Rect, usize)>) {
     parts.sort_by_key(|part| std::cmp::Reverse(part.1));
     parts.truncate(3);
     (total, parts)
+}
+
+/// The `PARTS` clip rectangles of a frame holding the most indices, heaviest first, each taken
+/// apart by kind of shape, with its `HEAVIEST` heaviest shapes and the first text drawn in it.
+fn frame_parts(shapes: &[ClippedShape]) -> Vec<Part> {
+    let mut by_clip: HashMap<[i32; 4], Part> = HashMap::new();
+    for clipped in shapes {
+        let r = clipped.clip_rect;
+        let key = [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v.round().clamp(-1e6, 1e6) as i32);
+        let part = by_clip.entry(key).or_insert_with(|| Part {
+            rect: r,
+            indices: 0,
+            kinds: [(0, 0); KINDS.len()],
+            heaviest: Vec::new(),
+            text: None,
+        });
+        visit(&clipped.shape, &mut |shape| {
+            let n = indices(shape);
+            part.indices = part.indices.saturating_add(n);
+            if let Some(kind) = part.kinds.get_mut(kind_of(shape)) {
+                kind.0 += 1;
+                kind.1 = kind.1.saturating_add(n);
+            }
+            if part.text.is_none()
+                && let Shape::Text(text) = shape
+            {
+                let words: String = text.galley.text().chars().take(24).collect();
+                if !words.trim().is_empty() {
+                    part.text = Some(words);
+                }
+            }
+            if part.heaviest.len() < HEAVIEST || part.heaviest.last().is_some_and(|(_, m)| n > *m) {
+                part.heaviest.push((shape_name(shape), n));
+                part.heaviest.sort_by_key(|(_, m)| std::cmp::Reverse(*m));
+                part.heaviest.truncate(HEAVIEST);
+            }
+        });
+    }
+    let mut parts: Vec<Part> = by_clip.into_values().collect();
+    parts.sort_by_key(|part| std::cmp::Reverse(part.indices));
+    parts.truncate(PARTS);
+    parts
+}
+
+/// Calls `each` with every shape of `shape` that is not a group of others.
+fn visit(shape: &Shape, each: &mut impl FnMut(&Shape)) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, each)),
+        other => each(other),
+    }
+}
+
+/// Which of [`KINDS`] `shape` is.
+fn kind_of(shape: &Shape) -> usize {
+    match shape {
+        Shape::Path(path) if path.fill.a() > 0 => 1,
+        Shape::Path(_) => 0,
+        Shape::Mesh(_) => 2,
+        Shape::Circle(_) | Shape::Ellipse(_) => 3,
+        Shape::Rect(_) => 4,
+        Shape::Text(_) => 5,
+        Shape::LineSegment { .. } => 6,
+        _ => 7,
+    }
+}
+
+/// What `shape` is, in a few words: a line's points, a mesh's triangles, a text's words.
+fn shape_name(shape: &Shape) -> String {
+    match shape {
+        Shape::Path(path) if path.fill.a() > 0 => format!("a filled outline of {} points", path.points.len()),
+        Shape::Path(path) => format!("a line of {} points", path.points.len()),
+        Shape::Mesh(mesh) => format!("a mesh of {} triangles", mesh.indices.len() / 3),
+        Shape::Circle(c) => format!("a circle of radius {:.0}", c.radius),
+        Shape::Rect(r) => format!("a rect {:.0}x{:.0}", r.rect.width(), r.rect.height()),
+        Shape::Text(text) => format!("text \"{}\"", text.galley.text().chars().take(24).collect::<String>()),
+        Shape::LineSegment { .. } => "a segment".to_string(),
+        _ => "a shape".to_string(),
+    }
+}
+
+/// A part as the trace writes it: where, how many indices, by kind, its heaviest shapes and its
+/// text.
+fn describe_part(part: &Part) -> String {
+    let r = part.rect;
+    let kinds: Vec<String> = KINDS
+        .iter()
+        .zip(&part.kinds)
+        .filter(|(_, (count, _))| *count > 0)
+        .map(|(name, (count, n))| format!("{name} {count} ({n})"))
+        .collect();
+    let heaviest: Vec<String> = part.heaviest.iter().map(|(name, n)| format!("{name}: {n}")).collect();
+    let text = part.text.as_ref().map_or(String::new(), |t| format!("; text \"{t}\""));
+    format!(
+        "{:.0},{:.0}–{:.0},{:.0}: {} indices — {}; heaviest {}{text}",
+        r.min.x,
+        r.min.y,
+        r.max.x,
+        r.max.y,
+        part.indices,
+        kinds.join(", "),
+        heaviest.join(", ")
+    )
 }
 
 /// About how many indices egui's tessellator makes of `shape`, with anti-aliasing on: a filled
@@ -216,5 +333,29 @@ mod tests {
         assert_eq!(total, (2 + 10 + 1) * 18);
         assert_eq!(parts.first().map(|p| p.1), Some(11 * 18));
         assert_eq!(parts.len(), 2);
+    }
+
+    /// The largest frame is taken apart: each part's indices by kind of shape, its heaviest
+    /// shapes named, and the first text drawn in it, so the trace says what drew a heavy frame.
+    #[test]
+    fn a_frames_parts_name_what_drew_them() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 200.0));
+        let other = Rect::from_min_max(pos2(0.0, 300.0), pos2(50.0, 320.0));
+        let line =
+            |n: usize| Shape::line((0..n).map(|i| pos2(i as f32, 0.0)).collect(), Stroke::new(1.0, Color32::RED));
+        let shapes = [
+            clipped(line(1000), area),
+            clipped(Shape::Vec(vec![line(10), Shape::circle_filled(pos2(5.0, 5.0), 6.0, Color32::RED)]), area),
+            clipped(line(3), other),
+        ];
+        let parts = frame_parts(&shapes);
+        assert_eq!(parts.len(), 2);
+        let first = &parts[0];
+        assert_eq!(first.rect, area, "the heaviest part first");
+        assert_eq!(first.kinds[0], (2, 999 * 18 + 9 * 18), "two lines");
+        assert_eq!(first.kinds[3].0, 1, "one circle");
+        assert_eq!(first.heaviest.first().map(|(name, _)| name.as_str()), Some("a line of 1000 points"));
+        let written = describe_part(first);
+        assert!(written.contains("lines 2") && written.contains("a line of 1000 points"), "{written}");
     }
 }
