@@ -121,8 +121,9 @@ process, and the crate carries no first-party `unsafe`.
   calls the script's handler, a `state` the subscription's handler, an admin message is
   answered. Pings are answered between handlers, which is how a hang is seen (below).
 - **Waiting on answers.** `suhina.command` and `suhina.read` wait for their token's answer:
-  while one waits, the runner keeps answering pings and queues port messages, and runs their
-  handlers only after the waiting handler returns. A handler never runs inside another handler.
+  while one waits, the runner keeps answering pings and queues port messages, port changes and
+  states, and runs their handlers only after the waiting handler returns. A handler never runs
+  inside another handler.
 - **Quitting.** A script registers its own reset at load with `suhina.quit_reset(messages)`;
   when the app quits, the host writes those messages on each claimed output before the port
   closes, so a controller's LEDs go dark instead of keeping the last frame. The session does not
