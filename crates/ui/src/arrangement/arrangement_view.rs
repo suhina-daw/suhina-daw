@@ -2130,6 +2130,7 @@ fn show_lanes(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             rect,
+            clip::clip_ends(start, clip.length, &x_of),
             &lane_look,
             clip,
             Shown::of(clip),

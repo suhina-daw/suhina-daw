@@ -146,12 +146,31 @@ pub(super) const FADE_LINE_POINTS: usize = 256;
 /// at the top, following `curve`, from `from` to `to` (left to right; `to` is the silent end for
 /// a fade-out). Sampled every 2 points, at most [`FADE_LINE_POINTS`].
 pub(super) fn fade_line(rect: Rect, edge: FadeEdge, from: f32, to: f32, curve: FadeCurve) -> Vec<Pos2> {
+    fade_line_within(rect, edge, from, to, curve, egui::Rangef::EVERYTHING)
+}
+
+/// The part of [`fade_line`] inside `within` (the view, say), its shape still worked out over the
+/// whole fade from `from` to `to`: a fade far wider than the view is drawn at its full detail
+/// where it shows, and nothing of it where it does not.
+pub(super) fn fade_line_within(
+    rect: Rect,
+    edge: FadeEdge,
+    from: f32,
+    to: f32,
+    curve: FadeCurve,
+    within: egui::Rangef,
+) -> Vec<Pos2> {
     let (top, bottom) = (rect.top() + 2.0, rect.bottom());
     let width = (to - from).max(0.0);
-    let steps = ((width / 2.0).ceil() as usize).clamp(1, FADE_LINE_POINTS - 1);
+    let (left, right) = (from.max(within.min), to.min(within.max));
+    if right < left {
+        return Vec::new();
+    }
+    let shown = right - left;
+    let steps = ((shown / 2.0).ceil() as usize).clamp(1, FADE_LINE_POINTS - 1);
     (0..=steps)
         .map(|i| {
-            let x = from + width * i as f32 / steps as f32;
+            let x = left + shown * i as f32 / steps as f32;
             let along = if width > 0.0 { f64::from((x - from) / width) } else { 1.0 };
             let t = if edge == FadeEdge::In { along } else { 1.0 - along };
             Pos2::new(x, bottom - curve.gain(t) as f32 * (bottom - top))
@@ -198,6 +217,20 @@ pub(super) fn clip_rect(lane_time: Rect, start: f64, length: f64, x_of: &dyn Fn(
 
 /// How far past a lane's sides a clip's drawn body reaches (`clip_rect`).
 const CLIP_REACH: f32 = 4000.0;
+
+/// A clip's true ends on screen, as `clip_rect` rounds them but not held within its reach:
+/// its fades and their handles are placed from these, so a fade whose clip starts (or ends)
+/// far out of sight is still drawn where it is, not from where the drawn body was cut.
+pub(super) fn clip_ends(start: f64, length: f64, x_of: &dyn Fn(f64) -> f32) -> egui::Rangef {
+    let left = x_of(start).round();
+    let right = (x_of(start + length).round() - 1.0).max(left + 1.0);
+    egui::Rangef::new(left, right)
+}
+
+/// The clip `rect` with its true `ends` across: where its fades are measured from.
+pub(super) fn fade_space(rect: Rect, ends: egui::Rangef) -> Rect {
+    Rect::from_x_y_ranges(ends, rect.y_range())
+}
 
 /// One arrangement clip: draws it and moves it when dragged, along its lane or onto another.
 /// Returns the clip and its start when it is being dragged onto another lane, to be drawn there.
@@ -606,6 +639,7 @@ pub(super) fn clip_box<'a>(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             rect,
+            clip_ends(start, clip.length, x_of),
             lane,
             clip,
             shown,
@@ -848,6 +882,8 @@ pub(super) fn clip_box<'a>(
     let mut handles = Vec::new();
     let mut curves = Vec::new();
     let rect = clip_rect(space, live_start, live_length, x_of);
+    // Where the fades and their handles are measured from: the clip's true ends.
+    let faded = fade_space(rect, clip_ends(live_start, live_length, x_of));
     let selected = state.is_selected(key);
     // A clip picked by a click in its body (the insert marker set there) looks as one not
     // picked, as the play start is what the click chose; picked whole, it is lit.
@@ -881,7 +917,7 @@ pub(super) fn clip_box<'a>(
                 FadeEdge::In => (clip.fade_in, shown.fade_in, shown.fade_out),
                 FadeEdge::Out => (clip.fade_out, shown.fade_out, shown.fade_in),
             };
-            let handle = fade_handle(rect, edge, now as f32 * state.beat_width);
+            let handle = fade_handle(faded, edge, now as f32 * state.beat_width);
             let hit = handle.expand((FADE_HANDLE_HIT - FADE_HANDLE) / 2.0).intersect(row.clip);
             if hit.width() <= 0.0 || hit.height() <= 0.0 {
                 continue;
@@ -988,7 +1024,7 @@ pub(super) fn clip_box<'a>(
                 continue;
             }
             let current_curve = shown.curve(edge);
-            let center = curve_handle(rect, edge, fade_width, current_curve);
+            let center = curve_handle(faded, edge, fade_width, current_curve);
             let hit = Rect::from_center_size(center, Vec2::splat(FADE_HANDLE_HIT)).intersect(row.clip);
             if hit.width() <= 0.0 || hit.height() <= 0.0 {
                 continue;
@@ -1072,7 +1108,7 @@ pub(super) fn clip_box<'a>(
     }
     // Where the fade-in handle takes the pointer: the Edit gain envelope button gives it way.
     let fade_in_hit = (!crossfades_at(timeline, clip.id, FadeEdge::In)).then(|| {
-        fade_handle(rect, FadeEdge::In, shown.fade_in as f32 * state.beat_width)
+        fade_handle(faded, FadeEdge::In, shown.fade_in as f32 * state.beat_width)
             .expand((FADE_HANDLE_HIT - FADE_HANDLE) / 2.0)
     });
 
@@ -1082,6 +1118,7 @@ pub(super) fn clip_box<'a>(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             clip_rect(space, start, clip.length, x_of),
+            clip_ends(start, clip.length, x_of),
             lane,
             clip,
             shown,
@@ -1137,6 +1174,10 @@ pub(super) fn clip_box<'a>(
                 }
                 None => (clip_rect(space, start, clip.length, x_of), row.clip),
             };
+            let ends = match extent {
+                Some((from, to)) => clip_ends(from, to - from, x_of),
+                None => clip_ends(start, clip.length, x_of),
+            };
             // The envelope goes with the waveform: counted from the clip's own start, over the
             // span drawn now.
             envelope_place = Some(crate::arrangement::envelope::Place {
@@ -1175,6 +1216,7 @@ pub(super) fn clip_box<'a>(
                     paint_clip(
                         &painter.with_clip_rect(clip_area),
                         rect,
+                        ends,
                         lane,
                         clip,
                         shown,
@@ -1190,6 +1232,7 @@ pub(super) fn clip_box<'a>(
                 None => paint_clip(
                     &painter.with_clip_rect(clip_area),
                     rect,
+                    ends,
                     lane,
                     clip,
                     shown,
@@ -1309,11 +1352,11 @@ pub(super) fn clip_box<'a>(
     }
     for (edge, hover) in handles {
         let length = if edge == FadeEdge::In { shown.fade_in } else { shown.fade_out };
-        paint_fade_handle(&handle_painter, fade_handle(rect, edge, length as f32 * state.beat_width), hover);
+        paint_fade_handle(&handle_painter, fade_handle(faded, edge, length as f32 * state.beat_width), hover);
     }
     for (edge, hover) in curves {
         let length = if edge == FadeEdge::In { shown.fade_in } else { shown.fade_out };
-        let center = curve_handle(rect, edge, length as f32 * state.beat_width, shown.curve(edge));
+        let center = curve_handle(faded, edge, length as f32 * state.beat_width, shown.curve(edge));
         let (rest, hot) = crate::kit::element::CLIP_FADE_HANDLE.attribute("kind", "curve").hover_ends(hover);
         let fill = motion::mix(rest.background(), hot.background(), hover);
         handle_painter.circle(center, CURVE_HANDLE / 2.0, fill, theme::hairline(super::window_surface()));
@@ -1485,6 +1528,7 @@ fn clip_parts(look: &super::state::ClipLook, track: TrackId, kind: super::state:
 pub(super) fn paint_clip(
     painter: &egui::Painter,
     rect: Rect,
+    ends: egui::Rangef,
     lane: &Lane,
     clip: &ClipBox,
     shown: Shown,
@@ -1860,13 +1904,22 @@ pub(super) fn paint_clip(
     // the top, following its shape and curve.
     if clip.audio {
         let fade_stroke = theme::hairline(parts.fade.own_color_or(dim(Color32::TRANSPARENT)));
+        // Measured from the clip's true ends: the drawn body is cut within reach of the view, and
+        // a fade measured from its cut end showed in the middle of a clip zoomed far in.
+        let within = view_rect(painter).x_range().intersection(rect.x_range());
         if shown.fade_in > 0.0 {
-            let end = (rect.left() + shown.fade_in as f32 * beat_width).min(rect.right());
-            painter.line(fade_line(rect, FadeEdge::In, rect.left(), end, shown.fade_in_curve), fade_stroke);
+            let end = (ends.min + shown.fade_in as f32 * beat_width).min(ends.max);
+            let line = fade_line_within(rect, FadeEdge::In, ends.min, end, shown.fade_in_curve, within);
+            if line.len() > 1 {
+                painter.line(line, fade_stroke);
+            }
         }
         if shown.fade_out > 0.0 {
-            let from = (rect.right() - shown.fade_out as f32 * beat_width).max(rect.left());
-            painter.line(fade_line(rect, FadeEdge::Out, from, rect.right(), shown.fade_out_curve), fade_stroke);
+            let from = (ends.max - shown.fade_out as f32 * beat_width).max(ends.min);
+            let line = fade_line_within(rect, FadeEdge::Out, from, ends.max, shown.fade_out_curve, within);
+            if line.len() > 1 {
+                painter.line(line, fade_stroke);
+            }
         }
     }
     if selected {
@@ -2401,9 +2454,11 @@ pub(super) fn take_lanes(
         for clip in &take.clips {
             let lit = Lane { mute: false, color: clip.color, ..lane.clone() };
             let rect = clip_rect(row, clip.start, clip.length, x_of);
+            let ends = clip_ends(clip.start, clip.length, x_of);
             paint_clip(
                 painter,
                 rect,
+                ends,
                 &lit,
                 clip,
                 Shown::of(clip),
@@ -2423,6 +2478,7 @@ pub(super) fn take_lanes(
                     paint_clip(
                         &used,
                         rect,
+                        ends,
                         &lit,
                         clip,
                         Shown::of(clip),
@@ -3033,7 +3089,8 @@ pub(super) fn paint_live_take(
         linked: false,
         material: 0,
     };
-    paint_clip(painter, rect, lane, &clip, Shown::of(&clip), take.start, x_of, beat_width, timeline, false, look);
+    let ends = clip_ends(take.start, length, x_of);
+    paint_clip(painter, rect, ends, lane, &clip, Shown::of(&clip), take.start, x_of, beat_width, timeline, false, look);
     // An audio take's waveform so far: a line per peak, about the middle of the clip.
     if take.audio && !take.peaks.is_empty() && take.peaks_end > take.start {
         let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 14.0), rect.max);

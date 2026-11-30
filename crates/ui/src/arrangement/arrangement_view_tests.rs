@@ -983,6 +983,7 @@ fn a_narrow_clip_draws_no_name_and_nothing_outside_itself() {
             paint_clip(
                 &lanes,
                 rect,
+                rect.x_range(),
                 lane,
                 &clip,
                 Shown::of(&clip),
@@ -1032,6 +1033,7 @@ fn the_time_selection_lights_a_clips_body_in_the_selection_color() {
                 paint_clip(
                     ui.painter(),
                     rect,
+                    rect.x_range(),
                     lane,
                     &clip,
                     Shown::of(&clip),
@@ -1093,6 +1095,7 @@ fn the_piano_rolls_time_selection_is_lit_on_its_clip() {
                 paint_clip(
                     ui.painter(),
                     rect,
+                    rect.x_range(),
                     lane,
                     &clip,
                     Shown::of(&clip),
@@ -1268,6 +1271,7 @@ fn painted_clip_span(
             paint_clip(
                 ui.painter(),
                 rect,
+                rect.x_range(),
                 lane,
                 clip,
                 Shown::of(clip),
@@ -1460,4 +1464,31 @@ fn a_changed_default_size_leaves_the_open_project_as_it_is() {
     let mut next = ArrangementViewState::default();
     next.set_size_settings(changed);
     assert_eq!(next.lane_height(TrackId(999)), f32::from(changed.height(TrackSize::Large)));
+}
+
+/// Zoomed far in, a clip's drawn body is cut within reach of the view, but its fade is measured
+/// from its true start: a fade-in 120,000 points wide whose clip starts 100,000 points left of
+/// the view shows in the view at the level it has there, five sixths of the way up, not as a
+/// whole fade starting where the body was cut.
+#[test]
+fn a_fade_far_wider_than_the_view_is_drawn_where_it_is() {
+    let lane = Rect::from_min_max(Pos2::new(0.0, 10.0), Pos2::new(1000.0, 52.0));
+    let x_of = |beat: f64| (beat * 1000.0 - 100_000.0) as f32;
+    let rect = clip_rect(lane, 0.0, 400.0, &x_of);
+    assert!(rect.left() > -100_000.0, "the body is cut within reach: {rect:?}");
+    let ends = clip_ends(0.0, 400.0, &x_of);
+    assert_eq!(ends.min, -100_000.0, "the true start");
+    let faded = fade_space(rect, ends);
+    let line =
+        fade_line_within(rect, FadeEdge::In, ends.min, ends.min + 120_000.0, FadeCurve::default(), lane.x_range());
+    let (first, last) = (line[0], line[line.len() - 1]);
+    assert_eq!((first.x, last.x), (0.0, 1000.0), "only the part in view is drawn");
+    let (top, bottom) = (rect.top() + 2.0, rect.bottom());
+    let at = |x: f32| bottom - (x + 100_000.0) / 120_000.0 * (bottom - top);
+    assert!((first.y - at(0.0)).abs() < 0.01, "{} at the view's left, not {}", first.y, at(0.0));
+    assert!((last.y - at(1000.0)).abs() < 0.01);
+    // Its handle is where the fade ends, far right of the view, not inside it.
+    assert_eq!(fade_handle(faded, FadeEdge::In, 120_000.0).min.x, 20_000.0);
+    // Out of view, nothing of it is drawn.
+    assert!(fade_line_within(rect, FadeEdge::In, -5000.0, -4000.0, FadeCurve::default(), lane.x_range()).is_empty());
 }
