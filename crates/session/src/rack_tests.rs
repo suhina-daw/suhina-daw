@@ -4,6 +4,19 @@
 use super::*;
 
 #[test]
+fn a_hung_plug_in_is_given_up_on_only_after_the_grace() {
+    let start = Instant::now();
+    let mut since = None;
+    assert!(still_in_grace(&mut since, start), "the first hung look starts the grace");
+    assert_eq!(since, Some(start));
+    assert!(still_in_grace(&mut since, start + HUNG_GRACE - Duration::from_millis(1)));
+    assert!(!still_in_grace(&mut since, start + HUNG_GRACE), "hung for the whole grace");
+    // Running again clears it (the health check sets None), and a new hang starts afresh.
+    since = None;
+    assert!(still_in_grace(&mut since, start + HUNG_GRACE * 2));
+}
+
+#[test]
 fn an_editor_s_title_is_its_track_and_the_plug_in_unless_the_track_says_it() {
     assert_eq!(editor_title("2 Serum 2", "Serum 2"), "2 Serum 2");
     assert_eq!(editor_title("2 Bass", "Serum 2"), "2 Bass – Serum 2");

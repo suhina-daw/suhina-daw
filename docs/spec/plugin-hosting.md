@@ -181,7 +181,10 @@ audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windo
 engine's audio workgroup on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
-*crashed* or *hung*; the engine kills the process and offers a restart. Offline renders wait
+*crashed* or *hung*; the engine kills the process and offers a restart. A *hung* plug-in is
+given 5 s (`HUNG_GRACE` in `crates/session/src/rack.rs`) to answer again before the session
+gives up on it, since `HUNG_AFTER` blocks are only about 21 ms at 32 frames and a plug-in that
+reloads its engine (an emulator after a ROM change) stalls longer and then keeps up. Offline renders wait
 without a deadline (with a long timeout), so they run as fast as the plug-in allows; a block
 left unanswered there says whether the process died (the plug-in crashed) or is still stuck.
 the host's audio threads and the desktop app's render thread take their priority
