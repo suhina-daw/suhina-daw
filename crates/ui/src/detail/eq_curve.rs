@@ -607,7 +607,12 @@ pub(crate) fn show(
                 .data(|d| d.get_temp::<Arc<MeterMonitor>>(egui::Id::unique("eq-spectrum")))
                 .and_then(|monitor| monitor.spectrum().response(track, device))
         })
-        .map(|response| glide_live(ui, address.ids.with("live-glide"), response));
+        .map(|response| {
+            // Half a pixel of the display's gain scale: a glide still on its way by less draws
+            // nothing new, so it asks for no frame.
+            let visible = state.db_range / f64::from(bounds.height().max(1.0));
+            glide_live(ui, address.ids.with("live-glide"), response, visible as f32)
+        });
     let mut panel = Panel {
         parameters,
         listen: None,
@@ -1261,8 +1266,9 @@ fn tap_bands(
 
 /// The live response as drawn: `response` approached over [`LIVE_GLIDE`] from what was drawn
 /// before (kept under `id`), stepped once per frame however many widgets ask (the compact panel
-/// and the strip). Asks for frames while it is still on its way.
-fn glide_live(ui: &egui::Ui, id: egui::Id, response: Vec<f32>) -> Vec<f32> {
+/// and the strip). Asks for frames while some point is still more than `visible` dB (about half
+/// a pixel) from where it goes, and for none once what is left would not show.
+fn glide_live(ui: &egui::Ui, id: egui::Id, response: Vec<f32>, visible: f32) -> Vec<f32> {
     let now = ui.input(|i| i.time);
     let kept = ui.ctx().data(|d| d.get_temp::<(Arc<Vec<f32>>, f64)>(id));
     let shown = match kept {
@@ -1275,11 +1281,16 @@ fn glide_live(ui: &egui::Ui, id: egui::Id, response: Vec<f32>) -> Vec<f32> {
         }
         _ => Arc::new(response.clone()),
     };
-    if shown.iter().zip(&response).any(|(was, to)| (was - to).abs() > 0.01) {
+    if still_moving(&shown, &response, visible) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, (Arc::clone(&shown), now)));
     shown.to_vec()
+}
+
+/// Whether some point of `shown` is still more than `visible` dB from where it goes in `to`.
+fn still_moving(shown: &[f32], to: &[f32], visible: f32) -> bool {
+    shown.iter().zip(to).any(|(was, to)| (was - to).abs() > visible)
 }
 
 /// `shown` moved toward `to` for `seconds` (up to a second) over [`LIVE_GLIDE`].
@@ -1415,6 +1426,36 @@ fn analyser_points(bands: &[f32; ANALYSER_BANDS], display: Rect, settings: Spect
             Pos2::new(frequency_x(band_center(band), display), analyser_y_in(db, display, settings.range))
         })
         .collect()
+}
+
+/// The points of `line` (left to right) to draw it with at most one to a pixel column: in each
+/// column the highest (the smallest y), and the first and the last. A line of more points than
+/// the display has pixels draws no finer, and each point costs the frame its triangles.
+fn per_pixel(line: &[Pos2]) -> Vec<usize> {
+    let mut kept: Vec<usize> = Vec::with_capacity(line.len().min(4096));
+    let mut column = None;
+    for (index, point) in line.iter().enumerate() {
+        let here = point.x.floor();
+        match (column, kept.last().copied()) {
+            (Some(at), Some(last)) if at == here => {
+                if line.get(last).is_some_and(|kept| point.y < kept.y)
+                    && let Some(cell) = kept.last_mut()
+                {
+                    *cell = index;
+                }
+            }
+            _ => {
+                kept.push(index);
+                column = Some(here);
+            }
+        }
+    }
+    if let Some(last) = line.len().checked_sub(1)
+        && kept.last() != Some(&last)
+    {
+        kept.push(last);
+    }
+    kept
 }
 
 /// Fills the area under `line` down to `bottom`, the column under each point in `color(point)`.
@@ -2928,7 +2969,14 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
     if panel.state.analyser {
         let settings = panel.state.spectrum;
         // A smooth line through the bands' centers, not straight pieces between them.
-        let line = |bands: &[f32; ANALYSER_BANDS]| smooth(&analyser_points(bands, display, settings), ANALYSER_STEPS);
+        // A smooth line through the bands' centers, at most a point to a pixel: the highest one in
+        // each column, so the peaks stay.
+        let line = |bands: &[f32; ANALYSER_BANDS]| {
+            let smoothed = smooth(&analyser_points(bands, display, settings), ANALYSER_STEPS);
+            per_pixel(&smoothed).into_iter().filter_map(|i| smoothed.get(i).copied()).collect::<Vec<Pos2>>()
+        };
+        let smoothed =
+            |bands: &[f32; ANALYSER_BANDS]| smooth(&analyser_points(bands, display, settings), ANALYSER_STEPS);
         let gray = analyser_gray(&colors);
         if let Some(input) = &spectra.input {
             let boundary = line(input);
@@ -2942,7 +2990,8 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         }
         if let Some(external) = &spectra.external {
             let outline = line(external);
-            if let (Some(own), Some(output_bands)) = (&output, &spectra.output) {
+            if let Some(output_bands) = &spectra.output {
+                let (own, outline) = (smoothed(output_bands), smoothed(external));
                 let strong = overlap(
                     &shown_levels(output_bands, settings.tilt),
                     &shown_levels(external, settings.tilt),
@@ -2951,12 +3000,11 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
                 let mark = crate::kit::element::warning_ink().gamma_multiply(ANALYSER_OVERLAP);
                 // Under the lower of the two lines, where both are strong.
                 let lower: Vec<Pos2> = own.iter().zip(&outline).map(|(a, b)| Pos2::new(a.x, a.y.max(b.y))).collect();
-                fill_under(&painter, &lower, display.bottom(), |point| {
-                    if strong.get(point / ANALYSER_STEPS).copied().unwrap_or(false) {
-                        mark
-                    } else {
-                        Color32::TRANSPARENT
-                    }
+                let kept = per_pixel(&lower);
+                let points: Vec<Pos2> = kept.iter().filter_map(|&i| lower.get(i).copied()).collect();
+                fill_under(&painter, &points, display.bottom(), |point| {
+                    let band = kept.get(point).copied().unwrap_or(0) / ANALYSER_STEPS;
+                    if strong.get(band).copied().unwrap_or(false) { mark } else { Color32::TRANSPARENT }
                 });
             }
             painter.add(egui::Shape::line(outline, Stroke::new(1.25, colors.text_primary)));

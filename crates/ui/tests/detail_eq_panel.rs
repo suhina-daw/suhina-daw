@@ -1619,3 +1619,52 @@ fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
     harness.run();
     assert!(harness.query_by_label("Analyser range: 120 dB").is_none(), "a second right click closes it");
 }
+
+/// A playing EQ's compact panel, with Dynamic and Spectral bands and the analyser on, draws its
+/// frame within a budget of triangle indices: the analyser at most a point to a pixel, not its
+/// thousand smoothed points, so a few open EQs stay far from what the graphics card's staging
+/// buffers take (#1745).
+#[test]
+fn a_playing_eqs_panel_draws_within_its_budget() {
+    let mut project = eq_project();
+    for (band, mode) in [(3, 2.0), (4, 2.0), (2, 1.0)] {
+        for (field, value) in [("Mode", mode), ("Range", -12.0)] {
+            let id = format!("a{band}{field}");
+            if let Some(param) = project.channels[0]
+                .devices
+                .iter_mut()
+                .find(|d| d.name == "EQ")
+                .and_then(|d| d.params.iter_mut().find(|p| p.id == id))
+            {
+                param.value = value;
+            }
+        }
+    }
+    let (mut harness, mut renderer) = window_with_a_player_for(project);
+    harness.state_mut().projects_mut().set_implicit_tones(true);
+    harness.get_by_label("Play").click();
+    harness.run_steps(2);
+    let display = harness.get_by_label("EQ response display").rect().expand(16.0);
+    let mut block = [0.0f32; 2 * 256];
+    let mut most = 0;
+    for _ in 0..20 {
+        for _ in 0..8 {
+            renderer.process(&mut block);
+        }
+        harness.step();
+        let shapes = harness.output().shapes.clone();
+        let indices: usize = harness
+            .ctx
+            .tessellate(shapes, harness.ctx.pixels_per_point())
+            .iter()
+            .filter(|p| display.contains_rect(p.clip_rect))
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh.indices.len(),
+                egui::epaint::Primitive::Callback(_) => 0,
+            })
+            .sum();
+        most = most.max(indices);
+    }
+    assert!(most > 10_000, "the panel drew its analyser and curves: {most} indices");
+    assert!(most < 45_000, "the panel's frame takes {most} indices");
+}

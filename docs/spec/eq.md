@@ -397,7 +397,9 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   asks a watched device for it after each block, on the row the panel's analyser claims
   (`crates/engine/src/spectrum.rs`, a table of atomics beside the rings: no allocation, and only
   while a panel watches), and the panel adds each part to the curves of the placements that hear
-  it, gliding to each new response over 60 ms rather than jumping to every hop's. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
+  it, gliding to each new response over 60 ms rather than jumping to every hop's, and asking
+  for frames for the glide only while what is left of it would move the curve by half a pixel
+  or more. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
   and the others' deepest cuts.
 
 ### Audition
@@ -775,7 +777,10 @@ bands where both outputs are strong marked.
   line at all before the scale had its own range). The spectrum is drawn as a filled grey area,
   the theme's grey at less than half strength, from its boundary down to the display's bottom,
   behind the curve and the grid's labels. Each frame's fresh reading is the last 8192 samples
-  (about 170 ms), drawn as a smooth curve through the bands' centers (Catmull-Rom); each band's shown level rises to it over about 20 ms and falls after it over
+  (about 170 ms), drawn as a smooth curve through the bands' centers (Catmull-Rom), with at
+  most one point to a pixel column (the highest in each, so the peaks stay: the thousand points
+  the curve is worked out at would cost a compact panel's frame three times the triangles for
+  nothing that shows); each band's shown level rises to it over about 20 ms and falls after it over
   about 1.2 s — the DSP crate's attack/release follower, the compressor's own block, driven
   once a frame — so the area flows with the music instead of flickering window to window. No
   peak hold. While the engine appends to the ring the panel asks for the next frame (the

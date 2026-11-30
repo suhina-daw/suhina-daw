@@ -669,3 +669,25 @@ fn the_live_cut_glides_to_the_devices() {
     let settled = glide(&shown, &to, 1.0);
     assert!(settled.iter().zip(to).all(|(a, b)| (a - b).abs() < 0.01), "{settled:?}");
 }
+
+/// A line of more points than pixels is drawn with the highest point of each pixel column, and
+/// its first and last: the peaks stay, and the frame carries no more triangles than show.
+#[test]
+fn a_dense_line_keeps_one_point_a_pixel_and_its_peaks() {
+    let line: Vec<Pos2> = (0..400).map(|i| Pos2::new(i as f32 * 0.25, if i == 201 { 5.0 } else { 50.0 })).collect();
+    let kept = per_pixel(&line);
+    assert!(kept.len() <= 101, "{} points for 100 columns", kept.len());
+    assert!(kept.contains(&201), "the peak stays");
+    assert_eq!(kept.first(), Some(&0));
+    assert_eq!(kept.last(), Some(&399));
+    let sparse: Vec<Pos2> = (0..10).map(|i| Pos2::new(i as f32 * 3.0, 1.0)).collect();
+    assert_eq!(per_pixel(&sparse), (0..10).collect::<Vec<_>>(), "a sparse line keeps every point");
+}
+
+/// The glide asks for frames only while what is left of it would show: a cut a tenth of a dB
+/// away on a display where half a pixel is 0.2 dB draws nothing new.
+#[test]
+fn the_glide_asks_for_frames_only_while_it_shows() {
+    assert!(still_moving(&[0.0, -3.0], &[0.0, -2.0], 0.2));
+    assert!(!still_moving(&[0.0, -3.0], &[0.05, -2.9], 0.2));
+}
