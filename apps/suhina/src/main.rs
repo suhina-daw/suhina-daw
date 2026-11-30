@@ -35,6 +35,7 @@
 
 mod crash_log;
 mod data_folder;
+mod gpu_watch;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 #[cfg(target_os = "macos")]
@@ -330,6 +331,12 @@ fn main() -> ExitCode {
             // Agents' work and later starts' projects ask the window for a frame through it.
             let _ = repaint.set(cc.egui_ctx.clone());
             suhina_ui::kit::theme::install(&cc.egui_ctx);
+            // The graphics card's adapter, a lost device and its errors, and each frame's size, in
+            // the trace; a lost device leaves the window blank instead of closing it.
+            if let Some(gpu) = cc.wgpu_render_state.as_ref() {
+                gpu_watch::watch(gpu);
+            }
+            gpu_watch::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref().map(|gpu| gpu.device.clone()));
             let owner = native_window(cc);
             window.editors_embeddable = owner.is_some();
             window.app.set_editor_owner(owner);

@@ -86,6 +86,10 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `ara musical context changed` | host | the tempo map or time signatures sent to the plug-in again |
 | `slow frame N ms: part ms, …; what was shown` | app (`kit/frame_trace.rs`) | a frame whose drawing took 25 ms or more, part by part (› UI time) |
 | `frames: N in 1.0 s …` | app | once a second while the window draws: frames, drawing time on average and the longest, the longest wait between frames |
+| `gpu: NAME (BACKEND, TYPE), driver …` | app (`apps/suhina/src/gpu_watch.rs`) | once at the start: the graphics adapter the window draws with |
+| `gpu: the device was lost after N s (REASON): …` | app | the graphics device was lost (a driver reset, the card gone); from then on the window draws nothing instead of closing (`gpu: the device is lost: …`). egui-wgpu would otherwise panic on its next frame with "Failed to create staging buffer for index data" (egui issues 8265, 8450), the one wgpu error that is passed over silently |
+| `gpu: error: …` | app | any other error wgpu reports (validation, out of memory), which its own handler would turn into a panic |
+| `frames drawn: N in 5.0 s, the largest about N indices (N over 200000); most in x,y–x,y: N; …` | app | every 5 s while tracing: the largest frame's triangle indices, estimated from its shapes, and the three clip rectangles on the window that held the most |
 | `audio: device underruns N (+n), input underruns N (+n), stretched frames late N (+n), … plug-in blocks late N (+n, most <plug-in on track>: n), not sent N (+n), longest trip N µs, longest plug-in time N µs, engine load …` | app | once a second while playing (including clean intervals); while stopped, when sound went missing since the last look or the engine's load is 70 % or more (› Audio dropouts) |
 | `slow engine update: N ms (graph …)` | app (`session/src/lib.rs`) | a project change whose new engine graph took 25 ms or more to make, part by part |
 | `slow <work>: N ms` | app | library listings, browser rows, the sample map and its cache, a drop, adding to a track: anything that took 5 ms or more |
