@@ -268,6 +268,17 @@ impl SessionViewState {
         &self.slot_order
     }
 
+    /// Adds [`Self::slot_columns`] to a block command's `params` as its `columns`, once the view
+    /// has been drawn and has them; before, the command counts every track with slots.
+    pub(crate) fn add_slot_columns(&self, params: &mut serde_json::Value) {
+        if !self.slot_order.is_empty()
+            && let Some(map) = params.as_object_mut()
+        {
+            let columns: Vec<u32> = self.slot_order.iter().map(|t| t.0).collect();
+            map.insert("columns".into(), serde_json::json!(columns));
+        }
+    }
+
     /// Clears the slots selected, as Escape does.
     pub fn clear_slots(&mut self) {
         self.selected_slots.clear();

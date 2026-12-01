@@ -360,28 +360,32 @@ impl App {
                     return;
                 };
                 let slots: Vec<Value> = picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
-                // The tracks a block is counted across, as the view shows them (#1317).
-                let columns: Vec<u32> = self.view.slot_columns().iter().map(|t| t.0).collect();
+                // The tracks a block is counted across, as the view shows them (#1317); none
+                // before the view was drawn, when the commands count every track with slots.
+                let with_columns = |mut params: Value| {
+                    self.view.add_slot_columns(&mut params);
+                    params
+                };
                 match action {
                     "selection.paste" => {
-                        let params = json!({ "track": track.0, "scene": scene, "columns": columns });
+                        let params = with_columns(json!({ "track": track.0, "scene": scene }));
                         actions.push(Action::new("clip.paste", params));
                     }
                     "selection.copy" => {
-                        actions.push(Action::new("clip.copy", json!({ "slots": slots, "columns": columns })));
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
                     }
                     "selection.cut" => {
-                        actions.push(Action::new("clip.copy", json!({ "slots": slots, "columns": columns })));
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
                         actions.push(Action::new("clip.delete", json!({ "slots": slots })));
                     }
                     _ => {
                         // Below the block: by as many scenes as it is tall.
                         let top = picked.iter().map(|(_, s)| *s).min().unwrap_or(scene);
                         let bottom = picked.iter().map(|(_, s)| *s).max().unwrap_or(scene);
-                        let params = json!({
-                            "track": track.0, "scene": scene, "slots": slots, "columns": columns,
+                        let params = with_columns(json!({
+                            "track": track.0, "scene": scene, "slots": slots,
                             "toScene": scene + (bottom - top + 1), "copy": true,
-                        });
+                        }));
                         actions.push(Action::new("clip.moveSlot", params));
                     }
                 }

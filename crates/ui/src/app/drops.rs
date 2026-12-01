@@ -773,11 +773,11 @@ impl App {
             if block.len() > 1 && block.contains(&(*track, *scene)) {
                 let slots: Vec<serde_json::Value> =
                     block.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
-                let columns: Vec<u32> = self.view.slot_columns().iter().map(|t| t.0).collect();
-                let params = json!({
-                    "track": track.0, "scene": scene, "slots": slots, "columns": columns,
+                let mut params = json!({
+                    "track": track.0, "scene": scene, "slots": slots,
                     "toTrack": to_track.0, "toScene": to_scene, "copy": copy,
                 });
+                self.view.add_slot_columns(&mut params);
                 let Ok(session) = self.projects.session_mut(None) else { return };
                 match session.execute("clip.moveSlot", &params) {
                     Ok(result) => {
