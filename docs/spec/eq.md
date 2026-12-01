@@ -747,8 +747,8 @@ While sound plays through the device, the display also draws the spectrum of wha
 response curve, on the same frequency axis and across the display's height, so the area and the
 curve tell one story: where the curve pulls the sound down, the area follows. With nothing
 playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no area. Its settings
-add the device's **input** (what went in, a lighter shade behind the output's, so a cut shows as
-the input standing over the output) and another EQ's output as an **external** outline, with the
+add the device's **input** (what went in, in the theme's accent behind the output's gray, so a
+cut shows as the input standing over the output in a hue of its own) and another EQ's output as an **external** outline, with the
 bands where both outputs are strong marked.
 
 - **The tap.** The chain pass on the audio thread mixes a watched device's output block to mono
@@ -817,14 +817,15 @@ bands where both outputs are strong marked.
   - **Fall:** Fast 0.3 s, Medium 1.2 s, Slow 3 s.
   - **Tilt:** 0, 3 or 4.5 dB per octave around 1 kHz (0 at first; a mix's falling top then reads
     flatter).
-  - **Freeze:** On holds each band's highest reading until it is switched off; held down, On
+  - **Freeze:** On holds the spectrum still as it was when it came on, until it is switched off; held down, On
     holds the analyser for as long as it is, and a press longer than a click leaves the setting.
   - **External:** None (at first) or another EQ on a chain's top level, named "Track · Device",
     stepped with the arrows or a click on the name; an EQ inside a group is not tapped and not
     offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
     EQ's output are strong — each band within 18 dB of its own spectrum's loudest band and above
-    the display's bottom — the area under the lower of the two is marked in the theme's warning
-    ink. An EQ that leaves the project is let go. The app lists the EQs once for each change to
+    the display's bottom — the area under the lower of the two is marked as a heat map: in the
+    theme's warning ink where the clash is mild, turning to its error ink as the weaker of the two
+    nears its own loudest band. An EQ that leaves the project is let go. The app lists the EQs once for each change to
     the project (`publish_externals`).
 
   The hover readout (the frequency, with its note while the piano keys show) is the display's

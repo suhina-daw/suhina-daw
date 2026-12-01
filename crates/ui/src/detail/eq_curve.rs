@@ -1264,17 +1264,26 @@ fn tap_bands(
     if now > last || fresh {
         let frame = 1.0 / (now - last).clamp(1.0e-3, 1.0);
         let follower = AttackRelease::new(ANALYSER_ATTACK, settings.release, frame);
-        for (level, target) in levels.iter_mut().zip(bands.iter()) {
-            // Frozen, a band only rises: it holds its highest reading.
-            *level = if settings.freeze {
-                level.max(*target)
-            } else {
-                follower.rise(f64::from(*level), f64::from(*target)).clamp(-130.0, 30.0) as f32
-            };
-        }
+        step_levels(&mut levels, &bands, settings.freeze, &follower);
     }
     ui.ctx().data_mut(|d| d.insert_temp(shown_id, (owner, watch_generation, levels, now)));
     Some((levels, peak_db))
+}
+
+/// The analyser's shown levels one frame on, towards the fresh reading `bands` with `follower`'s
+/// ballistics; frozen, they stay as they are: the spectrum held as it was when Freeze came on.
+fn step_levels(
+    levels: &mut [f32; ANALYSER_BANDS],
+    bands: &[f32; ANALYSER_BANDS],
+    freeze: bool,
+    follower: &AttackRelease,
+) {
+    if freeze {
+        return;
+    }
+    for (level, target) in levels.iter_mut().zip(bands.iter()) {
+        *level = follower.rise(f64::from(*level), f64::from(*target)).clamp(-130.0, 30.0) as f32;
+    }
 }
 
 /// The live response as drawn: `response` approached over [`LIVE_GLIDE`] from what was drawn
@@ -1410,11 +1419,11 @@ fn externals(project: &suhina_engine::model::Project) -> Vec<External> {
 
 /// The pieces between two bands' centers in the analyser's smooth line.
 const ANALYSER_STEPS: usize = 4;
-/// The input spectrum's shade: the output's gray at this strength, so the two read apart where
-/// both are drawn.
-const ANALYSER_INPUT: f32 = 0.5;
-/// The strength of the overlap's mark, of the theme's warning ink.
-const ANALYSER_OVERLAP: f32 = 0.55;
+/// The input spectrum's fill: the theme's accent at this strength, a hue of its own behind the
+/// output's gray, so where a cut leaves the input standing over the output it reads at once.
+const ANALYSER_INPUT: f32 = 0.35;
+/// The strength of the overlap's mark, of its heat's color.
+const ANALYSER_OVERLAP: f32 = 0.6;
 /// How far below its own loudest band a spectrum's band still counts as strong, in dB: where the
 /// output and the external spectrum are both strong, the overlap is marked.
 const OVERLAP_DB: f64 = 18.0;
@@ -1487,13 +1496,30 @@ fn fill_under(painter: &egui::Painter, line: &[Pos2], bottom: f32, color: impl F
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// The bands where both spectra, as shown, are strong: within [`OVERLAP_DB`] of their own loudest
-/// band, and above `floor` (the display's bottom, in dB).
-fn overlap(own: &[f64; ANALYSER_BANDS], external: &[f64; ANALYSER_BANDS], floor: f64) -> [bool; ANALYSER_BANDS] {
+/// How hard the two spectra, as shown, clash in each band, 0 to 1: 0 where either is not strong
+/// (more than [`OVERLAP_DB`] under its own loudest band, or at `floor`, the display's bottom, in
+/// dB); where both are, how near the weaker of the two is to its own loudest, from a little at
+/// [`OVERLAP_DB`] under it to 1 at it.
+fn overlap(own: &[f64; ANALYSER_BANDS], external: &[f64; ANALYSER_BANDS], floor: f64) -> [f32; ANALYSER_BANDS] {
     let loudest = |levels: &[f64; ANALYSER_BANDS]| levels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let (own_top, external_top) = (loudest(own), loudest(external));
-    let strong = |level: f64, top: f64| level > floor && level >= top - OVERLAP_DB;
-    std::array::from_fn(|band| strong(own[band], own_top) && strong(external[band], external_top))
+    let strength = |level: f64, top: f64| {
+        (level > floor && level >= top - OVERLAP_DB).then(|| (1.0 - (top - level) / OVERLAP_DB).clamp(0.05, 1.0))
+    };
+    std::array::from_fn(|band| match (strength(own[band], own_top), strength(external[band], external_top)) {
+        (Some(a), Some(b)) => a.min(b) as f32,
+        _ => 0.0,
+    })
+}
+
+/// The overlap's mark for a clash of `heat` (0 to 1): from the theme's warning ink, a mild clash,
+/// to its error ink, a hard one, as a heat map reads.
+fn overlap_color(heat: f32) -> Color32 {
+    let (mild, hard) = (crate::kit::element::warning_ink(), crate::kit::element::error_ink());
+    let t = heat.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    let ([r1, g1, b1, _], [r2, g2, b2, _]) = (mild.to_array(), hard.to_array());
+    Color32::from_rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2)).gamma_multiply(ANALYSER_OVERLAP)
 }
 
 /// A Catmull-Rom curve through `points`, `steps` pieces between each two: the analyser's line
@@ -3060,8 +3086,8 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
         let gray = analyser_gray(&colors);
         if let Some(input) = &spectra.input {
             let boundary = line(input);
-            fill_under(&painter, &boundary, display.bottom(), |_| gray.gamma_multiply(ANALYSER_INPUT));
-            painter.add(egui::Shape::line(boundary, Stroke::new(1.0, gray.gamma_multiply(0.8))));
+            fill_under(&painter, &boundary, display.bottom(), |_| colors.accent.gamma_multiply(ANALYSER_INPUT));
+            painter.add(egui::Shape::line(boundary, Stroke::new(1.0, colors.accent.gamma_multiply(0.85))));
         }
         let output = spectra.output.as_ref().map(line);
         if let Some(boundary) = &output {
@@ -3077,14 +3103,14 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
                     &shown_levels(external, settings.tilt),
                     -settings.range,
                 );
-                let mark = crate::kit::element::warning_ink().gamma_multiply(ANALYSER_OVERLAP);
-                // Under the lower of the two lines, where both are strong.
+                // Under the lower of the two lines, where both are strong, colored by how hard.
                 let lower: Vec<Pos2> = own.iter().zip(&outline).map(|(a, b)| Pos2::new(a.x, a.y.max(b.y))).collect();
                 let kept = per_pixel(&lower);
                 let points: Vec<Pos2> = kept.iter().filter_map(|&i| lower.get(i).copied()).collect();
                 fill_under(&painter, &points, display.bottom(), |point| {
                     let band = kept.get(point).copied().unwrap_or(0) / ANALYSER_STEPS;
-                    if strong.get(band).copied().unwrap_or(false) { mark } else { Color32::TRANSPARENT }
+                    let heat = strong.get(band).copied().unwrap_or(0.0);
+                    if heat > 0.0 { overlap_color(heat) } else { Color32::TRANSPARENT }
                 });
             }
             painter.add(egui::Shape::line(outline, Stroke::new(1.25, colors.text_primary)));
@@ -3984,8 +4010,8 @@ fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect, 
     if let Some(&tilt) = clicked.and_then(|i| SPECTRUM_TILTS.get(i)) {
         panel.state.spectrum.tilt = tilt;
     }
-    // Freeze: On holds each band's highest reading; held down, it holds the analyser for as long
-    // as it is, and a press longer than a click leaves the setting as it was.
+    // Freeze: On holds the spectrum as it was when it came on; held down, it holds the analyser
+    // for as long as it is, and a press longer than a click leaves the setting as it was.
     let faces = ["Off", "On"];
     let names = [String::from("Analyser freeze: Off"), String::from("Analyser freeze: On; hold to freeze while held")];
     let (clicked, held) =
