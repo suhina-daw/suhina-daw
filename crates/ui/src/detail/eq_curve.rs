@@ -4845,12 +4845,13 @@ fn drag_from_listen(
 ) {
     let grab = panel.address.ids.with(("eq-card-listen-drag", slot));
     let _ = plot;
+    // Every frame, so a drag's Shift offset is let go once it ends rather than carried into the next.
+    let total = scaled_drag(ui, listen, 0.25);
     if listen.drag_started() {
         ui.ctx().data_mut(|d| d.insert_temp(grab, [band.frequency, panel.state.listen_level, 0.0]));
     }
     let Some([frequency, level, _]) = ui.ctx().data(|d| d.get_temp::<[f64; 3]>(grab)) else { return };
     if listen.dragged() {
-        let total = scaled_drag(ui, listen, 0.25);
         // Up louder, a tenth of a dB a point, within the level's range.
         let (low, high) = suhina_device_eq::AUDITION_LEVEL_DB;
         panel.state.listen_level = ((level - f64::from(total.y) * LISTEN_DB_PER_POINT) * 10.0).round() / 10.0;
@@ -5347,6 +5348,8 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
         }
         d.get_temp::<f64>(state_id)
     });
+    // Every frame, so a drag's Shift offset is let go once it ends rather than carried into the next.
+    let total = scaled_drag(ui, &response, 0.1);
     if response.double_clicked() {
         panel.edit(&[(slot, field_name, parameter.default)], "eq-curve-list");
     } else if response.drag_stopped() {
@@ -5356,7 +5359,6 @@ fn list_value(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize,
     } else if let Some(start) = start
         && response.dragged()
     {
-        let total = scaled_drag(ui, &response, 0.1);
         let n = (start - f64::from(total.y) / crate::kit::widgets::PARAMETER_DRAG_PIXELS).clamp(0.0, 1.0);
         let value = if logarithmic {
             (parameter.min.ln() + n * (parameter.max.ln() - parameter.min.ln())).exp()

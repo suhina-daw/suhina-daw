@@ -773,3 +773,42 @@ fn the_device_tokens_reach_the_panels_from_the_root_and_from_one_device() {
     assert!(count(&expanded, magenta) > count(&compact, magenta), "the expanded canvas takes #device-fm-synth's");
     assert_eq!(count(&expanded, display), count(&compact, display), "and none of the default");
 }
+
+/// A strip without a display (Multiband's) is not held at the EQ's readable height: it opens as
+/// tall as its canvas fits and its header drags it lower, so its stretched canvas is not
+/// distorted (#1745).
+#[test]
+fn a_strip_without_a_display_drags_lower_than_the_eqs_least() {
+    let mut project = project();
+    let params = suhina_device_registry::info("multiband")
+        .map(|info| info.params.iter().map(|p| DeviceParam::new(&*p.id, p.default)).collect())
+        .unwrap_or_default();
+    project.channels[0].devices = vec![Device {
+        name: "Multiband".into(),
+        kind: DeviceKind::Builtin("multiband".into()),
+        params,
+        ..device("Multiband")
+    }];
+    let mut harness = arrangement();
+    harness.state_mut().set_session(Session::new(project), &[]);
+    harness.run();
+    open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    harness.get_by_label("Expand Multiband").click();
+    harness.run();
+    let opened = harness.get_by_label("Close expanded panel").rect();
+    let header = opened.center() - vec2(200.0, 0.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(header + vec2(0.0, 40.0 * step as f32));
+        harness.run();
+    }
+    harness.drop_at(header + vec2(0.0, 240.0));
+    harness.run();
+    let after = harness.get_by_label("Close expanded panel").rect();
+    assert!(after.top() - opened.top() > 100.0, "dragged down from {opened:?} to {after:?}");
+}

@@ -619,6 +619,85 @@ fn the_strip_keeps_a_readable_height() {
     assert!(after.height() >= 190.0, "dragged down, it stops readable: {after:?}");
 }
 
+/// Drags a band list cell up by `up` points in steps, Shift held for the last `fine` of them.
+fn drag_cell(harness: &mut Harness<'static, App>, label: &str, up: usize, fine: usize) {
+    let at = harness.get_by_label(label).rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for step in 1..=up {
+        if step == up - fine + 1 {
+            harness.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        }
+        harness.hover_at(at - vec2(0.0, step as f32));
+        harness.run();
+    }
+    harness.drop_at(at - vec2(0.0, up as f32));
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+/// Shift held for part of one drag of a band list cell does not offset the next drag.
+#[test]
+fn a_cells_shift_drag_leaves_the_next_drag_as_it_is() {
+    let plain = {
+        let mut harness = window();
+        harness.get_by_label("Expand EQ").click();
+        harness.run();
+        let before = parameter(&harness, "a3Gain");
+        drag_cell(&mut harness, "Band 3 Gain in the list", 20, 0);
+        parameter(&harness, "a3Gain") - before
+    };
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    drag_cell(&mut harness, "Band 3 Gain in the list", 20, 10);
+    let before = parameter(&harness, "a3Gain");
+    drag_cell(&mut harness, "Band 3 Gain in the list", 20, 0);
+    let second = parameter(&harness, "a3Gain") - before;
+    assert!(plain.abs() > 0.1, "a plain drag moves the gain: {plain}");
+    assert!((second - plain).abs() < 1e-6, "the second drag moved {second}, a plain one {plain}");
+}
+
+/// Escape closes a band's menu open in the strip, not the strip with it.
+#[test]
+fn escape_closes_the_strips_menu_before_the_strip() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    harness.get_by_label_contains("Band 3: ").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some(), "the band's menu is open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "Escape closed the menu");
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "and left the strip open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
+}
+
+/// Escape while a value of the strip's card is typed into cancels the typing, not the strip.
+#[test]
+fn escape_cancels_typing_in_the_strip_before_closing_it() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let frequency = parameter(&harness, "a3Frequency");
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label("Band 3 Frequency on its card").click();
+    harness.run();
+    harness.event(egui::Event::Text("440".into()));
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "the strip stays open");
+    assert_eq!(parameter(&harness, "a3Frequency"), frequency, "nothing typed was set");
+}
+
 /// A drag on band 3's dot by `by` with `modifiers` held throughout, in steps.
 fn drag_dot(harness: &mut Harness<'static, App>, by: egui::Vec2, modifiers: Modifiers) {
     let dot = harness.get_by_label_contains("Band 3: ").rect().center();

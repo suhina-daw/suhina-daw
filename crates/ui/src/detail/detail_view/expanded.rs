@@ -79,9 +79,11 @@ pub fn give_host_values(
     live
 }
 
-/// The least a strip is tall, in points, while the main area has the room: its header and a
-/// display tall enough to read and drag on (#1745).
+/// The least a strip with a display (the EQ's) is tall, in points, while the main area has the
+/// room: its header and a display tall enough to read and drag on (#1745).
 pub(crate) const STRIP_LEAST: f32 = ROW + PAD + 200.0 + PAD * 2.0;
+/// The least any other strip is tall: its header and a sliver of its canvas.
+pub(crate) const STRIP_LOWEST: f32 = 80.0;
 
 /// Draws `device`'s expanded panel over `area` (the main area), on top of the views: a title row
 /// with its name and a close button, then its canvas, centered and scrolled when the area is
@@ -110,8 +112,11 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
     // per device while the app runs. Never lower than `STRIP_LEAST` while the area has the room.
     let height_id = Id::unique(("device-expanded-height", track.0, &device.at));
     let fitted = ROW + PAD + size.y * ((area.width() - PAD * 2.0) / size.x).clamp(0.5, 2.5) + PAD * 2.0;
-    let least = STRIP_LEAST.min(area.height());
-    let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(STRIP_LEAST));
+    // Only a display that lays out from its room needs the readable height; any other canvas is
+    // stretched on both axes, and a strip taller than it fits would only distort it.
+    let lowest = if crate::detail::device_canvas::has_display(canvas) { STRIP_LEAST } else { STRIP_LOWEST };
+    let least = lowest.min(area.height());
+    let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(lowest));
     let slice = if canvas.strip {
         let height = wanted.clamp(least, area.height().max(least).max(1.0));
         Rect::from_min_max(Pos2::new(area.left(), area.bottom() - height), area.max)
@@ -176,9 +181,13 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 {
                     painter.line_segment([close.center() + from, close.center() + to], egui::Stroke::new(1.3, cross));
                 }
+                // Escape closes a menu open in the strip, or cancels what is typed into one of its
+                // values, before it closes the strip.
                 let escape = (!ui.ctx().egui_wants_keyboard_input()
                     || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
                     && !ui.ctx().text_edit_focused()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.clicked() || escape {
                     close_expanded(ui.ctx());
