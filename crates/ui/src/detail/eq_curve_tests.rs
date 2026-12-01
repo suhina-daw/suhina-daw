@@ -584,7 +584,10 @@ fn the_overlap_is_where_both_spectra_are_strong() {
 /// one, as a heat map does.
 #[test]
 fn the_overlaps_heat_runs_from_warning_to_error() {
-    let opaque = |c: Color32| [c.r(), c.g(), c.b()];
+    let opaque = |c: Color32| {
+        let [r, g, b, _] = c.to_array();
+        [r, g, b]
+    };
     let strength = ANALYSER_OVERLAP;
     assert_eq!(opaque(overlap_color(0.0)), opaque(crate::kit::element::warning_ink().gamma_multiply(strength)));
     assert_eq!(opaque(overlap_color(1.0)), opaque(crate::kit::element::error_ink().gamma_multiply(strength)));
