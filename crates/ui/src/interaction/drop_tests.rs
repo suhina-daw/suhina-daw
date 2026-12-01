@@ -180,3 +180,19 @@ fn carried_files_are_laid_out_as_the_drop_places_them() {
         [(1, 0.0, 4.0, "a".into()), (1, 4.0, 8.0, "b".into()), (1, 12.0, 4.0, "c".into()), (2, 0.0, 4.0, "m".into())]
     );
 }
+
+/// An empty track takes the first file's kind, as the drop turns it: samples carried onto an
+/// empty MIDI track are drawn on it, not on new tracks; a track that holds clips keeps its kind.
+#[test]
+fn an_empty_track_takes_the_first_files_kind() {
+    let file = |audio: bool, name: &str| DroppedFile { audio, name: name.into(), beats: Some(4.0) };
+    let samples = [file(true, "a"), file(true, "b")];
+    assert!(target_kind(false, true, &samples), "an empty MIDI track becomes an audio one");
+    assert!(!target_kind(false, false, &samples), "one with clips stays MIDI");
+    assert!(!target_kind(true, true, &[file(false, "m"), file(true, "a")]), "the first file decides");
+    let rows: Vec<usize> = ghost_layout(&samples, Some(target_kind(false, true, &samples)), false, 0.0, 4.0)
+        .iter()
+        .map(|g| g.row)
+        .collect();
+    assert_eq!(rows, [0, 0], "both on the track dropped on");
+}

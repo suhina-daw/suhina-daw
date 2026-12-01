@@ -197,6 +197,9 @@ pub struct FileInfo {
     /// A MIDI file's notes as (start, length, key) in beats, and its length in beats.
     pub notes: Option<Arc<Vec<(f64, f64, u8)>>>,
     pub beats: f64,
+    /// A MIDI file's tracks: each one's name and where its last note ends, in beats; a drop
+    /// makes one clip of each.
+    pub midi_tracks: Vec<(Option<String>, f64)>,
     pub error: Option<String>,
 }
 
@@ -205,6 +208,9 @@ enum Request {
     Header(PathBuf),
     /// Everything: decoded, with its waveform and a detected tempo.
     Whole(PathBuf),
+    /// A sample's tempo as a drop finds it (its metadata or name, else detected at any length):
+    /// for a sample carried onto the Arrangement whose header has none.
+    Tempo(PathBuf),
 }
 
 struct Answer {
@@ -242,6 +248,14 @@ impl Reader {
                 let (path, whole) = match request {
                     Request::Header(path) => (path, false),
                     Request::Whole(path) => (path, true),
+                    Request::Tempo(path) => {
+                        let tempo = drop_tempo(&path);
+                        let info = FileInfo { tempo, ..FileInfo::default() };
+                        if tempo.is_some() && answers.send(Answer { path, whole: false, info }).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                 };
                 let info = read_info(&path, whole);
                 // The decoded audio goes back at once, so a preview starts without waiting for
@@ -270,6 +284,12 @@ impl Reader {
             Err(_) => Self { to: None, from: None },
         }
     }
+}
+
+/// The tempo a drop gives the sample at `path`: its metadata or name, else detected, whatever its
+/// length (`suhina_session::file_tempo`, as `clip.addFiles` finds it).
+fn drop_tempo(path: &Path) -> Option<Tempo> {
+    suhina_media::decode_file(path).ok().and_then(|data| suhina_session::file_tempo(path, &data))
 }
 
 fn read_info(path: &Path, whole: bool) -> FileInfo {
@@ -303,6 +323,7 @@ fn read_info(path: &Path, whole: bool) -> FileInfo {
                 let notes: Vec<(f64, f64, u8)> =
                     midi.tracks.iter().flat_map(|t| t.notes.iter().map(|n| (n.time, n.duration, n.key))).collect();
                 info.beats = midi.tracks.iter().map(|t| t.end()).fold(0.0, f64::max);
+                info.midi_tracks = midi.tracks.iter().map(|t| (t.name.clone(), t.end())).collect();
                 let bpm = midi.tempo_bpm.unwrap_or(120.0);
                 info.seconds = Some(info.beats * 60.0 / bpm);
                 info.tempo = midi.tempo_bpm.map(|bpm| Tempo { bpm, source: TempoSource::Metadata });
@@ -471,6 +492,8 @@ pub struct BrowserState {
     voices: HashMap<PathBuf, Arc<Vec<(usize, String)>>>,
     info: HashMap<PathBuf, FileInfo>,
     asked: HashSet<(PathBuf, bool)>,
+    /// The samples whose tempo a carry asked to be detected ([`Browser::detect_tempo`]).
+    tempo_asked: HashSet<PathBuf>,
     reader: Option<Reader>,
     /// Bumped when the tree must be listed again (a folder opened, refreshed).
     generation: u64,
@@ -532,6 +555,7 @@ impl Default for BrowserState {
             voices: HashMap::new(),
             info: HashMap::new(),
             asked: HashSet::new(),
+            tempo_asked: HashSet::new(),
             reader: None,
             generation: 0,
             selection_changed: false,
@@ -1182,6 +1206,24 @@ impl BrowserState {
             }
         }
         self.info.get(path)
+    }
+
+    /// Asks once for the tempo of the sample at `path` as a drop finds it (its metadata or name,
+    /// else detected, at any length), when its header, read already, has none.
+    pub fn detect_tempo(&mut self, path: &Path) {
+        let wanted = self.info.get(path).is_some_and(|i| i.tempo.is_none() && i.error.is_none());
+        if !wanted {
+            return;
+        }
+        if self.tempo_asked.len() >= MAX_INFO {
+            self.tempo_asked.clear();
+        }
+        if self.tempo_asked.insert(path.to_path_buf()) {
+            let reader = self.reader.get_or_insert_with(Reader::start);
+            if let Some(to) = &reader.to {
+                let _ = to.send(Request::Tempo(path.to_path_buf()));
+            }
+        }
     }
 
     /// Takes in what the reader has read. Returns whether anything arrived.

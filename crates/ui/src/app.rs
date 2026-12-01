@@ -3951,11 +3951,21 @@ impl App {
             // pointer.
             let dragged = self.browser.drag.clone().or_else(|| system.as_ref().map(|(items, _)| items.clone()));
             let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
+            // The tracks a drop turns to its first file's kind, for the files to be drawn there.
+            let empty_tracks = if dropped.is_empty() {
+                Vec::new()
+            } else {
+                self.session().map_or_else(Vec::new, |s| {
+                    let p = s.project();
+                    p.tracks.iter().map(|t| t.id).filter(|t| suhina_session::takes_any_kind(p, *t)).collect()
+                })
+            };
             let probe = dragged.as_ref().and_then(|items| {
                 self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
                     dropped,
+                    empty_tracks,
                     ..DropProbe::new(pointer, items)
                 })
             });

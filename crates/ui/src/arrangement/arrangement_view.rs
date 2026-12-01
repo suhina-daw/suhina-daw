@@ -2257,8 +2257,11 @@ fn show_lanes(
                     _ => None,
                 };
                 let target_row = target_track.and_then(|t| rows.iter().find(|r| r.track == t));
-                let target_audio =
-                    target_track.and_then(|t| timeline.lanes.iter().find(|l| l.track == t)).map(|l| !l.notes);
+                // An empty track takes the first file's kind, as the drop turns it.
+                let target_audio = target_track.and_then(|t| timeline.lanes.iter().find(|l| l.track == t)).map(|l| {
+                    let empty = probe.empty_tracks.contains(&l.track);
+                    crate::interaction::drop::target_kind(!l.notes, empty, &probe.dropped)
+                });
                 let ghosts = crate::interaction::drop::ghost_layout(
                     &probe.dropped,
                     target_audio,

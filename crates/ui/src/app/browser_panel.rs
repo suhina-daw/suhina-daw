@@ -191,22 +191,35 @@ impl App {
             let transport = &s.project().transport;
             (transport.tempo_bpm, transport.meter().position(0.0).bar_beats)
         });
-        items
-            .iter()
-            .filter(|item| item.kind.is_file_clip())
-            .map(|item| {
-                let audio = item.kind == drop::ItemKind::Sample;
-                let info = item.path().and_then(|path| self.browser.info(&path, false).cloned());
+        let mut files = Vec::new();
+        for item in items.iter().filter(|item| item.kind.is_file_clip()) {
+            let audio = item.kind == drop::ItemKind::Sample;
+            let path = item.path();
+            let info = path.as_ref().and_then(|path| self.browser.info(path, false).cloned());
+            // A sample with no tempo in its header gets the one the drop detects.
+            if audio && let Some(path) = &path {
+                self.browser.detect_tempo(path);
+            }
+            let file = |name: String, beats: f64| {
                 drop::DroppedFile::new(
                     audio,
-                    item.name.clone(),
+                    name,
                     info.as_ref().and_then(|f| f.seconds),
                     info.as_ref().and_then(|f| f.tempo.map(|t| t.bpm)),
-                    info.as_ref().map_or(0.0, |f| f.beats),
+                    beats,
                     project,
                 )
-            })
-            .collect()
+            };
+            match info.as_ref().filter(|f| !audio && !f.midi_tracks.is_empty()) {
+                // One clip per track of a MIDI file, named as the drop names them.
+                Some(f) => files.extend(f.midi_tracks.iter().map(|(track, end)| {
+                    let name = track.as_ref().map_or_else(|| item.name.clone(), |n| format!("{} – {n}", item.name));
+                    file(name, *end)
+                })),
+                None => files.push(file(item.name.clone(), info.as_ref().map_or(0.0, |f| f.beats))),
+            }
+        }
+        files
     }
 
     /// Where a drag from the browser or the map is, in the main window: the pointer, or for a
