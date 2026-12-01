@@ -1,6 +1,6 @@
 ---
 description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
-read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
+read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
 type: spec
 status: current
 last_verified: 2026-12-04
@@ -392,7 +392,8 @@ table is in [`pitch.md`](pitch.md) › Import). A MIDI track's MIDI effects come
 | Identity | `UniqueId@Value`: the 32-bit plug-in id as a decimal | `Uid/Fields.0`…`Fields.3`: the 16-byte class id as four signed 32-bit decimals |
 | State | `Preset/VstPreset/Buffer`: hex text | `Preset/Vst3Preset/ProcessorState` and `ControllerState`: hex text |
 | Location | `Path@Value`: absolute path of the `.dll` on the saving machine (**personal data**) | none |
-| Other | `Version`, `NumberOfParameters`, `Category`, window position | `DeviceType` (`1` for the instrument, `2` for the effect **(hypothesis)**), window position |
+| Other | `Version`, `NumberOfParameters`, `Category`, window position | `DeviceType` (`1` for an instrument, `2` for an effect; confirmed by series 7, `330` and `334`), window position |
+| Parameters | `ParameterList`: 128 `PluginFloatParameter` slots ([Automation › Plug-in parameters](#plug-in-parameters)) | the same |
 
 The importer keeps a VST3 `ProcessorState` as the device's state and `ControllerState` in the
 `Vst3ControllerState` extension. A VST2 `Path` is kept in the `VstPath` extension, so it is
@@ -594,9 +595,10 @@ Effect Rack, and a Max MIDI effect (series 8, file `406`).
 
 Corpus: series 7, files `300`–`314` ([arrangement automation](als-corpus.md#arrangement-automation-300314)),
 saved with **Live 12.1** on Windows, each with a bounce of the first four bars; a contributor's own
-Live 12.1 project (25 envelopes on 12 tracks, not committed) for plug-in parameters and rack
-macros. The bounces were compared with the previous file's, in level per channel every quarter
-second.
+Live 12.1 project (25 envelopes on 12 tracks, not committed) for rack macros; files `330`–`339`
+([plug-in and sampler automation](als-corpus.md#plug-in-and-sampler-automation-330339)) for
+plug-in parameters (a VST3 and a VST2 effect, a VST3 instrument), Simpler and Sampler. The
+bounces were compared with the previous file's, in level per channel every quarter second.
 
 ### Envelopes
 
@@ -626,7 +628,7 @@ element names the kind of parameter:
 
 | Element | Parameters (corpus) | `Value` |
 |---|---|---|
-| `FloatEvent` | volume, pan, send, Utility's gain, tempo | a number, in the parameter's own stored unit (as its `Manual`) |
+| `FloatEvent` | volume, pan, send, Utility's gain, tempo, plug-in parameters, Simpler's and Sampler's volume | a number, in the parameter's own stored unit (as its `Manual`) |
 | `BoolEvent` | the track's `Speaker`, Utility's `Mono` | `true` / `false` |
 | `EnumEvent` | Utility's `ChannelMode`, the time signature | the choice's index, as its `Manual` |
 
@@ -665,6 +667,48 @@ segment's time, share of the way in the fader's position), the curve matches the
   has a short ramp, about 1.5 ms off and 0.3 ms on, and silences the track's sends too (`306`).
 - **The default event** gives the value before the first point, and the last point's value holds
   after it.
+
+### Plug-in parameters
+
+A `PluginDevice`'s parameters are `ParameterList/PluginFloatParameter` elements, **128 slots**
+whatever the plug-in has (`330`, `332`, `334`). Each holds:
+
+| Element | Meaning |
+|---|---|
+| `ParameterName@Value` | the plug-in's name for it; VST2 names are cut short ("InvertRightChanne(Basic", `332`), so a name is not an identity |
+| `ParameterId@Value` | **the plug-in's own parameter id**: VST3's parameter id (kHs Gain's Gain `1`, its mode `414`; Vital's Oscillator 1 Level `50797`), VST2's parameter index (MUtility's Volume `0`, Gain `1`, Panorama `2` …); `-1` for an unused slot |
+| `VisualIndex@Value` | the slot's place in the device's list; `1073741823` for an unused slot |
+| `ParameterValue/Manual@Value` | the value, in the unit below; an unused slot holds `0.1234567687` |
+| `ParameterValue/MidiControllerRange/Min`, `Max` | the range of `Manual` and of the events |
+| `ParameterValue/AutomationTarget@Id` | the id an envelope names, as for every other parameter |
+| `LastInternalRange/First`, `Last` | `0` and `1` in every file seen |
+
+The envelope is found as every other one ([Envelopes](#envelopes)): `FloatEvent`s on the
+parameter's `AutomationTarget`. Its `Value`s are in the unit of `Manual`, which differs by format:
+
+| Format | Stored value | Corpus |
+|---|---|---|
+| VST3 | the plug-in's **plain** value, in `MidiControllerRange` | kHs Gain: linear gain `0.0316227749`–`31.622776` (±30 dB), points `1` → `0.2511886358` (0 → −12 dB, `331`); Vital: `0`–`1`, points `0.7071067691` → `0.5` (`335`) |
+| VST2 | the **normalized** value, `0`–`1` | MUtility's Gain: `0.5` → `0.1000000015` (`333`) |
+
+What Live shows on a point is the plug-in's own text for the value, not the stored number: Vital's
+points read "0.50" and "0.25" while the file holds 0.7071 and 0.5 (Vital shows the square).
+
+**Between points the value moves evenly in the normalized 0–1 value**, not in the stored one:
+kHs Gain's bounce falls evenly in decibels, −0.75 dB every quarter second (`331`), which its
+normalized scale is and its linear gain is not; Vital's falls as the square of a value moving
+evenly (`335`, −2.9 dB halfway, −6.02 dB at the end); MUtility's evenly in decibels (`333`). For a
+VST2 parameter and a VST3 parameter whose range is `0`–`1` the two are the same. The plug-in's
+own state (`ProcessorState`) also changes when a point moves the value it was saved with (`331`).
+
+Simpler's and Sampler's parameters are stored like Live's other devices: their `Volume` (in
+`VolumeAndPan` in `OriginalSimpler`, in `MultiSampler`) holds decibels, `Manual` `-12`,
+`MidiControllerRange` `-36`–`36`, and the envelope's events `-12` → `-24` (`337`, `339`). Both
+bounces fall evenly in decibels.
+
+Not seen yet: a curved segment on a plug-in parameter, a plug-in parameter with steps, an
+instrument plug-in as VST2, CLAP (Live 12.1 does not load it), and whether a parameter Live
+did not list (beyond the 128 slots) can be automated at all.
 
 ### A fader moved over its automation
 
