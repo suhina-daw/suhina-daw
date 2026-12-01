@@ -691,3 +691,15 @@ fn the_glide_asks_for_frames_only_while_it_shows() {
     assert!(still_moving(&[0.0, -3.0], &[0.0, -2.0], 0.2));
     assert!(!still_moving(&[0.0, -3.0], &[0.05, -2.9], 0.2));
 }
+
+/// The analyser's settings in a low strip go on in columns side by side rather than past its
+/// bottom: all seven rows in one column while they fit, fewer per column as it gets lower.
+#[test]
+fn the_analysers_settings_go_on_in_columns_where_the_strip_is_low() {
+    let whole = 24.0 + SPECTRUM_ROWS as f32 * SPECTRUM_ROW + 6.0;
+    assert_eq!(spectrum_columns(whole), (SPECTRUM_ROWS, 1));
+    assert_eq!(spectrum_columns(whole + 200.0), (SPECTRUM_ROWS, 1));
+    assert_eq!(spectrum_columns(30.0 + 3.0 * SPECTRUM_ROW), (3, 3));
+    assert_eq!(spectrum_columns(30.0 + 4.0 * SPECTRUM_ROW), (4, 2));
+    assert_eq!(spectrum_columns(10.0), (1, SPECTRUM_ROWS), "too low for a row: one a column");
+}

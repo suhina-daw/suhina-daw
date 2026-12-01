@@ -802,10 +802,12 @@ bands where both outputs are strong marked.
   engine stops, the area holds the last shown levels. The monitor a panel reads is its own
   session's: the frame carries the active session's meter monitor, and none while that session
   has no player, so a panel never reads the previous session's engine as its own.
-- **Settings.** A right click on the analyser switch opens its settings: in the compact panel a
-  popup over the display (260 wide; a click outside closes it), in the strip a column 260 px wide
-  at the display's right, 6 px in from it and under the range button (another right click closes
-  it). Panel state like the rest, rows of buttons with the chosen one lit:
+- **Settings.** The arrow beside the analyser switch (a click), or a right click on the switch,
+  opens its settings: in the compact panel a popup over the display (260 wide; a click outside
+  closes it), in the strip a column 260 px wide at the display's right, 6 px in from it and under
+  the range button (another click on the arrow, or right click, closes it). In a strip too low for
+  its rows they go on in columns side by side, as many rows to a column as fit, so none runs past
+  the display. Panel state like the rest, rows of buttons with the chosen one lit:
   - **Spectrum:** Output (on at first) and Input, each a switch; both off draws no area.
   - **Range:** the level at the display's bottom, 60, 90 or 120 dB below full scale (60 at first).
   - **Resolution:** the transform's length, 1024, 2048, 4096 or 8192 points (8192 at first). A

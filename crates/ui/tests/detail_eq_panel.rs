@@ -1685,8 +1685,9 @@ fn the_analysers_external_spectrum_watches_another_eq() {
     assert!(harness.query_by_label("Analyser external: None").is_some(), "around to None");
 }
 
-/// In the strip, a right click on the analyser's switch opens its settings as a column at the
-/// display's right, and another closes it (#1745).
+/// In the strip, a right click on the analyser's switch opens its settings at the display's
+/// right, and another closes it (#1745); in a strip too low for its rows they go on in columns
+/// beside, every one inside the display, none past its bottom.
 #[test]
 fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
     let mut harness = window();
@@ -1695,11 +1696,14 @@ fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
     harness.get_by_label(ANALYSER).click_secondary();
     harness.run();
     let display = harness.get_by_label("EQ response display").rect();
+    for label in
+        ["Analyser spectrum: Output", "Analyser range: 120 dB", "Analyser freeze: Off", "Analyser external: None"]
+    {
+        let row = harness.get_by_label(label).rect();
+        assert!(display.contains_rect(row), "{label}: {row:?} in {display:?}");
+    }
     let range = harness.get_by_label("Analyser range: 120 dB").rect();
-    assert!(
-        range.right() <= display.right() - 6.0 && range.right() > display.right() - 30.0,
-        "{range:?} in {display:?}"
-    );
+    assert!(range.right() <= display.right() - 6.0, "{range:?} in {display:?}");
     harness.get_by_label("Analyser range: 120 dB").click();
     harness.run();
     assert!(harness.query_by_label("Analyser range: 120 dB").is_some(), "the column stays open");
@@ -1841,4 +1845,25 @@ fn the_expanded_eqs_edit_keys_reach_nothing_behind_it() {
     assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "one EQ");
     assert_eq!(clip_count(&harness), clips, "the clips stay");
     assert_eq!(bands_in_use(&harness), bands, "no band was selected, none is taken");
+}
+
+/// The arrow beside the analyser's switch opens its settings with a plain click, in the compact
+/// panel and in the strip, as the right click on the switch does.
+#[test]
+fn the_arrow_beside_the_analyser_opens_its_settings() {
+    let mut harness = window();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_none());
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_some(), "the compact panel's popup");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_some(), "the strip's column");
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_none(), "a second click closes it");
 }

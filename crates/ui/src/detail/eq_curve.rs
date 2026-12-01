@@ -3427,23 +3427,50 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
     if analyser.clicked() && once(ui, panel.address.ids.with("once-analyser")) {
         panel.state.analyser = !analyser_on;
     }
-    // A right click opens the analyser's settings: in the strip a column at the display's right,
-    // in the compact panel a popup over the display.
+    // The arrow beside the analyser's switch, or a right click on the switch, opens its settings:
+    // in the strip a column at the display's right, in the compact panel a popup over the display.
+    let open = panel.state.spectrum_column && big;
+    let arrow = small_button(
+        ui,
+        Rect::from_min_size(Pos2::new(x + 38.0, y), Vec2::new(10.0, 16.0)),
+        ids.with("eq-analyser-settings"),
+        "Analyser settings",
+        open.then_some(colors.accent),
+        |p, r, c| {
+            icon(
+                p,
+                Rect::from_center_size(r.center(), Vec2::splat(8.0)),
+                Icon::Down,
+                if open { c } else { colors.text_secondary },
+            )
+        },
+    );
     if big {
-        if analyser.secondary_clicked() && once(ui, panel.address.ids.with("once-spectrum-column")) {
+        let asked = analyser.secondary_clicked() || arrow.clicked();
+        if asked && once(ui, panel.address.ids.with("once-spectrum-column")) {
             panel.state.spectrum_column = !panel.state.spectrum_column;
         }
     } else {
-        egui::Popup::context_menu(&analyser).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let settings = |ui: &mut egui::Ui| {
             let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
             let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-            draw_spectrum_settings(ui, panel, area);
-        });
+            draw_spectrum_settings(ui, panel, area, SPECTRUM_ROWS);
+        };
+        let popup = egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        if popup.show(settings).is_none() {
+            egui::Popup::context_menu(&analyser).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+                |ui| {
+                    let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
+                    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                    draw_spectrum_settings(ui, panel, area, SPECTRUM_ROWS);
+                },
+            );
+        }
     }
     let draw_on = panel.state.draw;
     if small_button(
         ui,
-        Rect::from_min_size(Pos2::new(x + 40.0, y), Vec2::new(18.0, 16.0)),
+        Rect::from_min_size(Pos2::new(x + 50.0, y), Vec2::new(18.0, 16.0)),
         ids.with("eq-draw"),
         "Draw a curve: a drag on the display makes bands that follow it",
         draw_on.then_some(colors.accent),
@@ -3457,7 +3484,7 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
     let audition_on = panel.state.audition;
     if small_button(
         ui,
-        Rect::from_min_size(Pos2::new(x + 60.0, y), Vec2::new(18.0, 16.0)),
+        Rect::from_min_size(Pos2::new(x + 70.0, y), Vec2::new(18.0, 16.0)),
         ids.with("eq-audition"),
         "Audition: while it is on, holding a band's dot plays that band alone",
         audition_on.then_some(colors.accent),
@@ -3474,7 +3501,7 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
     let settings_on = panel.state.settings;
     if small_button(
         ui,
-        Rect::from_min_size(Pos2::new(x + 80.0, y), Vec2::new(18.0, 16.0)),
+        Rect::from_min_size(Pos2::new(x + 90.0, y), Vec2::new(18.0, 16.0)),
         ids.with("eq-settings"),
         "Settings",
         settings_on.then_some(colors.accent),
@@ -3835,29 +3862,43 @@ fn spectrum_settings_height() -> f32 {
     24.0 + SPECTRUM_ROWS as f32 * SPECTRUM_ROW
 }
 
+/// How many of the analyser's settings' rows go in one column of `height` (title, rows and the
+/// 6 px frame), and so how many columns side by side hold them all: one while they fit, more as
+/// the strip gets lower, so a row never runs out of it.
+fn spectrum_columns(height: f32) -> (usize, usize) {
+    let fit = ((height - 6.0 - 24.0) / SPECTRUM_ROW).floor();
+    let per = if fit.is_finite() && fit >= 1.0 { (fit as usize).min(SPECTRUM_ROWS) } else { 1 };
+    (per, SPECTRUM_ROWS.div_ceil(per))
+}
+
 /// The strip's column of the analyser's settings, at the display's right 6 px in from it and
-/// under the range button, while a right click on the analyser's switch has it open.
+/// under the range button, while the analyser's settings are open. Where the display is too low
+/// for its rows, they go on in columns beside it; nothing is drawn past its frame.
 fn draw_spectrum_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) {
     let colors = super::device_canvas::colors();
     let top = display.top() + 26.0;
-    let height = (spectrum_settings_height() + 6.0).min(display.bottom() - 6.0 - top).max(0.0);
-    let column = Rect::from_min_size(
-        Pos2::new(display.right() - 6.0 - SPECTRUM_SETTINGS_WIDTH, top),
-        Vec2::new(SPECTRUM_SETTINGS_WIDTH, height),
-    );
+    let room = (display.bottom() - 6.0 - top).max(0.0);
+    let (per, columns) = spectrum_columns(room);
+    let height = (24.0 + per as f32 * SPECTRUM_ROW + 6.0).min(room);
+    let width = SPECTRUM_SETTINGS_WIDTH * columns as f32;
+    let left = (display.right() - 6.0 - width).max(display.left() + 6.0);
+    let column = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height)).intersect(display);
     let painter = ui.painter_at(display);
     painter.rect_filled(column, 6.0, colors.panel_background);
     painter.rect_stroke(column, 6.0, Stroke::new(1.0, colors.border), egui::StrokeKind::Inside);
     // The column takes the pointer: nothing under it is clicked or dragged through it.
     ui.interact(column, panel.address.ids.with("eq-spectrum-column"), Sense::click_and_drag());
-    draw_spectrum_settings(ui, panel, column.shrink2(Vec2::new(0.0, 3.0)));
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(clip.intersect(column));
+    draw_spectrum_settings(ui, panel, column.shrink2(Vec2::new(0.0, 3.0)), per);
+    ui.set_clip_rect(clip);
 }
 
 /// The analyser's settings as rows of choices in `area`, under its title: which spectra show
 /// (both off hides the analyser's area), the range, the resolution, the fall, the tilt, Freeze
 /// (held down, it holds the analyser for as long as it is) and the external EQ. The compact
 /// panel's popup and the strip's column draw them; panel state, like the switches.
-fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect) {
+fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect, per_column: usize) {
     let colors = super::device_canvas::colors();
     let ids = panel.address.ids.with("eq-spectrum-settings");
     ui.painter_at(area).text(
@@ -3867,10 +3908,16 @@ fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect) 
         theme::ui_font(11.0),
         colors.text_primary,
     );
+    // Row `i`, in column `i / per_column` (one column while they all fit).
+    let per_column = per_column.max(1);
     let row = |i: usize| {
+        let (column, line) = (i / per_column, i % per_column);
         Rect::from_min_size(
-            Pos2::new(area.left() + 8.0, area.top() + 24.0 + i as f32 * SPECTRUM_ROW),
-            Vec2::new(area.width() - 16.0, 18.0),
+            Pos2::new(
+                area.left() + 8.0 + column as f32 * SPECTRUM_SETTINGS_WIDTH,
+                area.top() + 24.0 + line as f32 * SPECTRUM_ROW,
+            ),
+            Vec2::new(SPECTRUM_SETTINGS_WIDTH - 16.0, 18.0),
         )
     };
     let named = |caption: &str, names: &[String]| -> Vec<String> {
