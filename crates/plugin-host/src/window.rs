@@ -125,16 +125,20 @@ fn shortcut_key_name(key: u8) -> Option<String> {
 /// plug-in's: Ctrl or Alt held with a key (not Ctrl+Space, the plug-in's, nor Alt+F4, which
 /// closes the window), a function key, or Tab. Plain keys, and Shift with them, stay with the
 /// plug-in (its own arrows, Delete, letters), and so does everything while one of its text
-/// fields has the keyboard. `key` is a Windows virtual-key code. Returns the press to send, or
+/// fields has the keyboard. A key with AltGr (`altgr`: the right Alt, which comes with a left Ctrl
+/// on the layouts that have it) stays with the plug-in too: it types a character there (`@`, `{`,
+/// `€`), never a shortcut. `key` is a Windows virtual-key code. Returns the press to send, or
 /// `None`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn shortcut_press(
     key: u8,
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
+    (ctrl, shift, alt): (bool, bool, bool),
+    altgr: bool,
     repeat: bool,
 ) -> Option<suhina_plugins::protocol::ShortcutPress> {
+    if altgr {
+        return None;
+    }
     const VK_TAB: u8 = 0x09;
     const VK_SPACE: u8 = 0x20;
     const VK_F4: u8 = 0x73;
