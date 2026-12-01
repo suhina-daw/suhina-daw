@@ -1492,3 +1492,24 @@ fn a_fade_far_wider_than_the_view_is_drawn_where_it_is() {
     // Out of view, nothing of it is drawn.
     assert!(fade_line_within(rect, FadeEdge::In, -5000.0, -4000.0, FadeCurve::default(), lane.x_range()).is_empty());
 }
+
+/// Zoomed far in, the waveform's fade is measured from the clip's true start, not from where its
+/// drawn body was cut near the view: a long fade-in nearly done at the view is nearly full there,
+/// however much of it lies out of sight to the left.
+#[test]
+fn a_zoomed_in_waveforms_fade_is_measured_from_the_clips_true_start() {
+    let linear = FadeCurve::default();
+    let shown = Shown { gain_db: 0.0, fade_in: 40_000.0, fade_out: 0.0, fade_in_curve: linear, fade_out_curve: linear };
+    // 8 points a beat: the clip starts 300,000 points left of the view, its fade-in 320,000 long.
+    let per_point = 1.0 / 8.0;
+    let ends = egui::Rangef::new(-300_000.0, 1_000_000.0);
+    let at_view = column_fade(0.0, ends, per_point, &shown);
+    assert!((at_view - 300_000.0 / 320_000.0).abs() < 1e-3, "{at_view}");
+    // Past the fade, full level.
+    assert_eq!(column_fade(30_000.0, ends, per_point, &shown), 1.0);
+    // A clip in view: the fade starts at its left end.
+    let near = egui::Rangef::new(100.0, 900.0);
+    let shown = Shown { fade_in: 10.0, ..shown };
+    assert!(column_fade(100.0, near, per_point, &shown) < 0.01);
+    assert!((column_fade(140.0, near, per_point, &shown) - 0.5).abs() < 0.01);
+}

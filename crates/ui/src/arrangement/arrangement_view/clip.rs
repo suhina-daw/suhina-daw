@@ -109,6 +109,15 @@ pub(super) fn fade_length(raw: f64, edge: FadeEdge, clip: &ClipBox, other: f64, 
     if snapped.is_finite() { snapped.clamp(0.0, room) } else { 0.0 }
 }
 
+/// The gain a clip's fades give the waveform's column at `x`, measured from the clip's true
+/// `ends` on screen (`clip_ends`), `per_point` beats to a point: zoomed far in, the drawn body is
+/// cut within its reach of the view, and a fade measured from the cut would start again there.
+pub(super) fn column_fade(x: f32, ends: egui::Rangef, per_point: f64, shown: &Shown) -> f32 {
+    let length = (f64::from(ends.max) - f64::from(ends.min) + 1.0) * per_point;
+    let from_edge = (f64::from(x) - f64::from(ends.min)) * per_point;
+    fade_gain(from_edge + per_point / 2.0, length, shown)
+}
+
 /// The gain a clip's fades give `beats` into a clip `length` beats long, each fade following its
 /// shape and curve, 0 … 1 (`docs/spec/arrangement-editing.md` › Fades).
 pub(super) fn fade_gain(beats: f64, length: f64, shown: &Shown) -> f32 {
@@ -1758,9 +1767,10 @@ pub(super) fn paint_clip(
         let count = (to - from).max(0.0) as usize;
         // The file stays where it plays in the song while an edge is dragged: `start` is the
         // clip's start, which the left edge (`rect`) has moved away from, so a trim only takes
-        // away what it covers. The fades go by the edges.
+        // away what it covers. The fades go by the edges: the clip's true ones (`ends`), not the
+        // drawn body's, which zoomed far in is cut within its reach of the view, so a fade wider
+        // than the reach would start again where the body was cut.
         let anchor = x_of(start);
-        let length = f64::from(rect.width() / beat_width);
         // Through the gain envelope as well, a point being dragged where it is now, so the
         // waveform shows what is heard while it is edited.
         let envelope = crate::arrangement::envelope::points_now(painter.ctx(), clip.id, &view.envelope);
@@ -1769,9 +1779,8 @@ pub(super) fn paint_clip(
             .map(|i| {
                 let x = from + i as f32;
                 let elapsed = f64::from(x - anchor) * per_point;
-                let from_edge = f64::from(x - rect.left()) * per_point;
                 let gain = gain
-                    * fade_gain(from_edge + per_point / 2.0, length, &shown)
+                    * column_fade(x, ends, per_point, &shown)
                     * crate::arrangement::envelope::gain_at(&envelope, &mapping, elapsed + per_point / 2.0);
                 let (a, b) = (view.seconds(elapsed), view.seconds(elapsed + per_point));
                 waveform::Column { x: x + 0.5, from: a.min(b), to: a.max(b), gain }
