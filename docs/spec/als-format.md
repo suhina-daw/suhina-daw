@@ -1,6 +1,6 @@
 ---
 description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
-read_when: reading .als, importer, XML element, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
+read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
 type: spec
 status: current
 last_verified: 2026-11-29
@@ -23,7 +23,7 @@ What we have learned about the Live Set format, from Live Sets we authored ourse
 
 - **Observed with:** Live 12.4.6 (`Creator="Ableton Live 12.4.6"`, `MinorVersion="12.0_12402"`,
   `MajorVersion="5"`), Windows.
-- **Corpus:** series 1, files `00`–`20` (MIDI clips, scenes, mixer); series 2, files `30`–`35` (audio clips); series 3, files `40`–`44` (devices, plug-ins); series 4, files `50`–`62` (time signatures, clip markers, deactivation, groups, unwarped audio); series 6, files `110`–`135` (Utility); series 7, files `300`–`314` (automation, saved with Live 12.1).
+- **Corpus:** series 1, files `00`–`20` (MIDI clips, scenes, mixer); series 2, files `30`–`35` (audio clips); series 3, files `40`–`44` (devices, plug-ins); series 4, files `50`–`62` (time signatures, clip markers, deactivation, groups, unwarped audio); series 6, files `110`–`135` (Utility); series 7, files `300`–`314` (automation, saved with Live 12.1); series 13, files `900`–`925` (warp modes and their settings, Live 12.1).
 - Every statement marked **(hypothesis)** still needs a corpus file that proves it.
 
 ## Container
@@ -235,7 +235,7 @@ clips are under `DeviceChain/MainSequencer/Sample/ArrangerAutomation/Events`**, 
 | Length | `SampleRef/DefaultDuration@Value` | In sample frames (`192000`). |
 | Sample rate | `SampleRef/DefaultSampleRate@Value` | `48000` |
 | Warp on/off | `IsWarped@Value` | |
-| Warp mode | `WarpMode@Value` | `4` for this file by default, shown by Live as **Complex** (files `30`, `61`). Other codes **(needs corpus)**. |
+| Warp mode | `WarpMode@Value` | A code per mode, and each mode's settings beside it: [Warp modes](#warp-modes). |
 | Warp markers | `WarpMarkers/WarpMarker@SecTime`, `@BeatTime` | Pairs of (seconds in the file, beats in the clip). |
 | Clip gain | `SampleVolume@Value` | Linear, `1` = 0 dB; −6 dB is `0.5011872053` (file `36`). Live's top, +24 dB, is written `15.8489332`, a hair over 10^(24/20) = 15.848931924…; the importer reads anything over +24 dB as +24 dB. |
 | Transpose | `PitchCoarse@Value`, `PitchFine@Value` | Semitones, and cents **(fine: hypothesis)**. |
@@ -257,6 +257,53 @@ beat 1.125, then 0.5 s per beat). Moving the start to 1 s (file `62`) set `LoopS
 warp markers are kept in `SavedWarpMarkersForStretched` while warp is off. With warp off the loop
 switch is unavailable in Live.
 `OutMarker` and `CurrentEnd` did not change.
+
+### Warp modes
+
+From [corpus series 13](als-corpus.md#series-13-warp-modes) (files `900`–`925`, Live 12.1). Each
+file changed one setting of one clip in Clip View; the diff showed one field.
+
+| Code | Live shows | Suhina (`StretchMode`, ADR 0003) |
+|---|---|---|
+| `0` | Beats | `Rhythmic` |
+| `1` | Tones | `Tonal` |
+| `2` | Texture | `Texture` |
+| `3` | Re-Pitch | `Repitch` |
+| `4` | Complex (files `30`, `61`, `901`) | `Smooth` |
+| `6` | Complex Pro | `HighQuality` (ADR 0003's amendment of 2026-11-16: full mixes) |
+
+Live 12.1's menu offers these six; code `5` was never seen. Any other code keeps Smooth, with a
+warning that names the clip and the code. A new clip takes the mode chosen in Live's preferences
+(Complex in this corpus; Beats is Live's factory setting).
+
+Every `AudioClip` stores the settings of all modes, whatever its mode, next to `WarpMode`:
+
+| Field | Live shows | Range seen | Default | Suhina (`WarpSettings`) |
+|---|---|---|---|---|
+| `TransientResolution` | Beats › Preserve | `0`–`6`: the menu's position: 1 Bar, 1/2 Bar, 1/4 Bar, 1/8 Bar, 1/16 Bar, 1/32 Bar, Transients (files `907`, `908`) | `6` | `slice`: `2`–`5` are 1/4–1/32, `6` transients. `0` and `1` (1 Bar, 1/2 Bar) have no slice of that length in Suhina: 1/4, with a warning |
+| `TransientLoopMode` | Beats › loop icon | `0` off, `1` loop forward, `2` back and forth (`909`, `910`) | `2` | `tail`: off, loop, back and forth |
+| `TransientEnvelope` | Beats › Envelope | `0`–`100`, as shown (`911`) | `100` | `envelope`, percent |
+| `GranularityTones` | Tones › Grain Size | `12`–`100`, as shown (`912`) | `30` | `grain`, ms |
+| `GranularityTexture` | Texture › Grain Size | `2`–`263`, as shown (`913`) | `65` | `grain`, ms |
+| `FluctuationTexture` | Texture › Flux | `0`–`100`, as shown (`913`) | `25` | `scatter`, percent |
+| `ComplexProFormants` | Complex Pro › Formants | as shown | `100` | none |
+| `ComplexProEnvelope` | Complex Pro › Envelope | as shown | `128` | none |
+
+Live shows no unit for Grain Size and Flux. Bounces of a click train stretched 2× (one click a
+second, files `920`–`925`) measured them: in Texture with Flux 0, each click comes back once per
+half grain, 32.5 ms apart at Grain Size 65 and 100 ms apart at 200: grains of that many
+milliseconds, a new one every half grain, as Suhina's grain stretch
+(`crates/stretch/src/grains.rs`) builds them. Flux 100 at Grain Size 200 spread the repeats by
+about one grain each way, as Suhina's scatter at 100 % moves a grain's start by up to one grain
+either way; the points between are taken as linear. Tones' repeats were uneven (30 and 60 ms
+apart at 30 and 100), as grains lined up with the sound's pitch are, so its Grain Size is taken
+as milliseconds like Texture's, not measured.
+
+The importer reads the settings of the clip's own mode only, so a clip keeps Suhina's defaults for
+the others; a Tones clip's grain comes from `GranularityTones`, a Texture clip's from
+`GranularityTexture`. Each number is held within Suhina's range (`WarpSettings::held`). A Complex
+Pro clip whose Formants or Envelope differ from the defaults gets a warning: Suhina's High quality
+mode has no such controls.
 
 Adding the first clip to an empty track renamed the track after the clip (`4-Audio` →
 `4-loopwerk-demo`), stored in `Name/EffectiveName` and `Name/MemorizedFirstClipName`.
@@ -411,7 +458,7 @@ in `<path>/Manual@Value`. A Sampler with more than one zone stays a placeholder 
 | `Volume` | linear: `1.58489585` (+4 dB) | added to `gain` in dB |
 | `Panorama` | -1 … 1 | added to `pan` |
 | `KeyRange/Min`, `Max`; `VelocityRange/Min`, `Max` | 0 … 127; 1 … 127 | `key_low`, `key_high`; `velocity_low`, `velocity_high` as fractions of 127 |
-| `SampleWarpProperties/IsWarped`, `WarpMode` | `false`; `4` | `warp`; mode `4` (Complex, as on clips) is `Smooth`, others keep the default with a warning |
+| `SampleWarpProperties/IsWarped`, `WarpMode` | `false`; `4` | `warp`; the mode by the clips' codes ([Warp modes](#warp-modes)) into `warp_mode`, whose choices are in `StretchMode`'s order; an unknown code keeps the default with a warning. The modes' settings are not read: the sampler has none |
 | `SlicingStyle` | `0` | `slice_by`: Transient, Beat, Region, Manual in the same order **(hypothesis beyond 0)** |
 | `SlicingThreshold` | `100` with Sensitivity at 100 % | `sensitivity` = value / 100 |
 | `SlicingRegions` | `8` | `slice_regions` |
@@ -665,7 +712,6 @@ These change without any musical edit:
 ## Open questions (next corpus files)
 
 - Note probability and velocity deviation; MIDI CC and pitch-bend envelopes.
-- Warp modes (`WarpMode` codes).
 - Audio clip fades: where a set stores an arrangement clip's fade-in and fade-out, their unit
   and curve. The model has them (`Clip::fade_in`, `Clip::fade_out`, in beats, and their shapes
   and curves `Clip::fade_in_curve`, `Clip::fade_out_curve`); the importer leaves them at 0

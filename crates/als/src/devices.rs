@@ -9,7 +9,7 @@
 use std::cell::Cell;
 
 use roxmltree::{Node, NodeId};
-use suhina_model::DeviceParam;
+use suhina_model::{DeviceParam, StretchMode};
 
 use crate::{boolean, number, path, value};
 
@@ -128,6 +128,19 @@ fn plain_flag(node: Node, name: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     })
+}
+
+/// The sampler's `warp_mode` choice for a stretch mode: its choices are listed in
+/// `StretchMode`'s order.
+fn stretch_index(mode: StretchMode) -> f64 {
+    match mode {
+        StretchMode::Repitch => 0.,
+        StretchMode::Rhythmic => 1.,
+        StretchMode::Tonal => 2.,
+        StretchMode::Texture => 3.,
+        StretchMode::Smooth => 4.,
+        StretchMode::HighQuality => 5.,
+    }
 }
 
 fn toggle(on: bool) -> f64 {
@@ -569,10 +582,12 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
         p.set("velocity_high", part_number(&["VelocityRange", "Max"]).map(|v| (v / 127.).clamp(0., 1.)));
         if boolean(part, &["SampleWarpProperties", "IsWarped"]) == Some(true) {
             p.set("warp", Some(1.));
-            match value(part, &["SampleWarpProperties", "WarpMode"]) {
-                // Observed on clips: WarpMode 4 is Complex, Suhina's Smooth (index 4).
-                Some("4") => p.set("warp_mode", Some(4.)),
-                other => warn(format!("sampler warp mode {other:?} is not mapped yet; using the default")),
+            // The clips' codes (docs/spec/als-format.md › Warp modes); `warp_mode`'s choices are in
+            // `StretchMode`'s order.
+            let code = value(part, &["SampleWarpProperties", "WarpMode"]);
+            match code.and_then(crate::stretch_mode) {
+                Some(mode) => p.set("warp_mode", Some(stretch_index(mode))),
+                None => warn(format!("sampler warp mode {code:?} is not mapped yet; using the default")),
             }
             // The sample's own tempo, from its first and last warp markers; without them the
             // tempo the file itself says is used when it loads.
