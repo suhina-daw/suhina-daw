@@ -3477,20 +3477,26 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
             panel.state.spectrum_column = !panel.state.spectrum_column;
         }
     } else {
+        // While the External row's list is open over it, a click in the list is not one outside
+        // the settings: they stay open.
+        let list_open = ui.ctx().data(|d| d.get_temp::<bool>(external_list_id(panel))).unwrap_or(false);
+        let behavior = if list_open {
+            egui::PopupCloseBehavior::IgnoreClicks
+        } else {
+            egui::PopupCloseBehavior::CloseOnClickOutside
+        };
         let settings = |ui: &mut egui::Ui| {
             let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
             let (area, _) = ui.allocate_exact_size(size, Sense::hover());
             draw_spectrum_settings(ui, panel, area, SPECTRUM_ROWS);
         };
-        let popup = egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let popup = egui::Popup::menu(&arrow).close_behavior(behavior);
         if popup.show(settings).is_none() {
-            egui::Popup::context_menu(&analyser).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
-                |ui| {
-                    let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
-                    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-                    draw_spectrum_settings(ui, panel, area, SPECTRUM_ROWS);
-                },
-            );
+            egui::Popup::context_menu(&analyser).close_behavior(behavior).show(|ui| {
+                let size = Vec2::new(SPECTRUM_SETTINGS_WIDTH, spectrum_settings_height());
+                let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                draw_spectrum_settings(ui, panel, area, SPECTRUM_ROWS);
+            });
         }
     }
     let draw_on = panel.state.draw;
@@ -4026,7 +4032,8 @@ fn draw_spectrum_settings(ui: &mut egui::Ui, panel: &mut Panel<'_>, area: Rect, 
 }
 
 /// The analyser's External row: the EQ whose output is drawn as an outline, stepped through None
-/// and every other EQ on a chain's top level with the arrows or a click on its name. Its name is
+/// and every other EQ on a chain's top level with the arrows, or picked from the list a click on
+/// its name opens. Its name is
 /// dimmed while another EQ's panel shows its own external spectrum: the external row watches one
 /// device at a time ([`external_owner`]).
 fn draw_external_row(ui: &mut egui::Ui, panel: &mut Panel<'_>, row: Rect, id: egui::Id) {
@@ -4059,6 +4066,7 @@ fn draw_external_row(ui: &mut egui::Ui, panel: &mut Panel<'_>, row: Rect, id: eg
     let middle =
         Rect::from_min_max(Pos2::new(previous.right() + 4.0, row.top()), Pos2::new(next.left() - 4.0, row.bottom()));
     let mut step = 0i64;
+    let mut picked: Option<Option<(u32, usize)>> = None;
     if small_button(ui, previous, id.with("previous"), "Analyser external: previous", None, |p, r, c| {
         icon(p, r, Icon::Previous, c);
     })
@@ -4071,20 +4079,51 @@ fn draw_external_row(ui: &mut egui::Ui, panel: &mut Panel<'_>, row: Rect, id: eg
     } else {
         format!("Analyser external: {name}; another EQ's panel shows its external spectrum")
     };
-    if small_button(ui, middle, id.with("name"), &label, None, |p, r, c| {
+    let list = small_button(ui, middle, id.with("name"), &label, None, |p, r, c| {
         let ink = if shown { c } else { c.gamma_multiply(0.5) };
-        p.with_clip_rect(r.shrink(2.0)).text(r.center(), Align2::CENTER_CENTER, &name, theme::ui_font(9.5), ink);
-    })
-    .clicked()
-    {
-        step = 1;
+        p.with_clip_rect(Rect::from_min_max(r.min + Vec2::splat(2.0), Pos2::new(r.right() - 12.0, r.bottom() - 2.0)))
+            .text(Pos2::new(r.center().x - 5.0, r.center().y), Align2::CENTER_CENTER, &name, theme::ui_font(9.5), ink);
+        icon(
+            p,
+            Rect::from_center_size(Pos2::new(r.right() - 7.0, r.center().y), Vec2::splat(8.0)),
+            Icon::Down,
+            colors.text_secondary,
+        );
+    });
+    // The list: None, then the EQs in the project's order. Its open state is its own, not egui's
+    // one remembered popup, which the compact panel's settings popup it opens from holds.
+    let open_id = external_list_id(panel);
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if list.clicked() {
+        open = !open;
     }
+    egui::Popup::from_response(&list).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(
+        |ui| {
+            ui.set_min_width(middle.width().max(160.0));
+            if crate::kit::menu::Entry::new("None").chosen(chosen.is_none()).show(ui).clicked() {
+                picked = Some(None);
+            }
+            for external in &choices {
+                let key = (external.track, external.device);
+                if crate::kit::menu::Entry::new(&external.name).chosen(chosen == Some(key)).show(ui).clicked() {
+                    picked = Some(Some(key));
+                }
+            }
+        },
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, open && picked.is_none()));
     if small_button(ui, next, id.with("next"), "Analyser external: next", None, |p, r, c| {
         icon(p, r, Icon::Next, c);
     })
     .clicked()
     {
         step = 1;
+    }
+    if let Some(choice) = picked {
+        panel.state.spectrum.external = choice;
+        if choice.is_some() {
+            take_external(ui.ctx(), owner);
+        }
     }
     if step != 0 && once(ui, id.with("once")) {
         // None, then the EQs in the project's order, around.
@@ -4097,6 +4136,11 @@ fn draw_external_row(ui: &mut egui::Ui, panel: &mut Panel<'_>, row: Rect, id: eg
             take_external(ui.ctx(), owner);
         }
     }
+}
+
+/// Where the External row's list keeps whether it is open.
+fn external_list_id(panel: &Panel<'_>) -> egui::Id {
+    panel.address.ids.with("eq-spectrum-settings").with("external").with("list-open")
 }
 
 /// One row of choices: `caption` at `row`'s left, then a button for each of `faces` filling the

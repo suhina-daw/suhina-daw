@@ -1867,3 +1867,19 @@ fn the_arrow_beside_the_analyser_opens_its_settings() {
     harness.run();
     assert!(harness.query_by_label("Analyser range: 90 dB").is_none(), "a second click closes it");
 }
+
+/// A click on the External row's name lists None and the other EQs; picking one watches it, as
+/// the arrows do, with the analyser's settings left open (#1745).
+#[test]
+fn the_external_rows_list_picks_another_eq() {
+    let (project, other, device, name) = two_eqs();
+    let (mut harness, _renderer) = window_with_a_player_for(project);
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    harness.get_by_label("Analyser external: None").click();
+    harness.run();
+    harness.get_by_label(&name).click();
+    harness.run();
+    assert!(monitor(&harness).spectrum().appended(other, device).is_some(), "the external row watches it");
+    assert!(harness.query_by_label(&format!("Analyser external: {name}")).is_some(), "the settings stay open");
+}

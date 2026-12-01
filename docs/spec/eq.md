@@ -820,7 +820,8 @@ bands where both outputs are strong marked.
   - **Freeze:** On holds the spectrum still as it was when it came on, until it is switched off; held down, On
     holds the analyser for as long as it is, and a press longer than a click leaves the setting.
   - **External:** None (at first) or another EQ on a chain's top level, named "Track · Device",
-    stepped with the arrows or a click on the name; an EQ inside a group is not tapped and not
+    stepped with the arrows, or picked from the list a click on the name opens (the
+    settings stay open while it is); an EQ inside a group is not tapped and not
     offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
     EQ's output are strong — each band within 18 dB of its own spectrum's loudest band and above
     the display's bottom — the area under the lower of the two is marked as a heat map: in the
