@@ -508,8 +508,9 @@ specific selector to win over Suhina's.
   and track header (`--clip-mutedBackground`, `--clip-mutedSelectedBackground`,
   `--track-headerMutedBackground`, `--track-headerMutedSelectedBackground`), the browser's icons by kind
   (`--browser-icon-midi`, `--browser-icon-sample`, `--browser-icon-instrument`,
-  `--browser-icon-effect`) and the sample map's sounds (`--sample-kick`, `--sample-snare`, …
-  `--sample-other`).
+  `--browser-icon-effect`), the sample map's sounds (`--sample-kick`, `--sample-snare`, …
+  `--sample-other`) and an EQ's band hues (`--eq-band`, where the bands' hues start, and each
+  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`).
 - **Opting out.** `"base": "none"` in `theme.json` leaves the base sheet out: your theme stands on
   the user-agent sheet, whose window has plain light text on an opaque dark background (the
   menus, pop-ups, tooltips and dialogs over it the same background) and no other colors, and

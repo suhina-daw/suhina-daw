@@ -82,6 +82,7 @@ pub struct Element {
 pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("checked", "a toggle that is on, the chosen tool, tab or row"),
     ("selected", "the selected track, clip, note, device or browser row"),
+    ("place", "an EQ band's placement: left, right, mid or side"),
     ("playing", "play while the transport runs, a clip or key that plays"),
     ("recording", "record while it records, a clip being recorded"),
     ("armed", "a track armed for recording, and its arm button"),
