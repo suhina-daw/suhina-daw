@@ -395,6 +395,41 @@ pub(crate) fn has_selected_band(ctx: &egui::Context, track: TrackId, at: &Device
         .is_some_and(|kept| kept.frame + 1 >= frame && (kept.state.selected.is_some() || kept.state.emptied))
 }
 
+/// Where the window keeps the frame of the last primary press anywhere in it.
+const LAST_PRESS: &str = "eq-last-primary-press";
+/// Where the EQ whose panel (its display or its band column, compact or expanded) took the last
+/// primary press keeps itself and that press's frame.
+const KEYS_OWNER: &str = "eq-keys-owner";
+
+/// Notes a primary press anywhere in the window this frame, before the panels are drawn: the EQ
+/// whose panel it lands in claims the keys below; one anywhere else, a device's header in the
+/// chain say, leaves no EQ with them.
+pub(crate) fn note_press(ctx: &egui::Context) {
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LAST_PRESS), frame));
+    }
+}
+
+/// The EQ's panel at `area` claims the edit keys when this frame's primary press lands in it.
+fn claim_keys(ui: &egui::Ui, track: TrackId, at: &DeviceAt, area: Rect) {
+    let ctx = ui.ctx();
+    let pressed = ctx.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten());
+    if pressed.is_some_and(|p| area.intersect(ui.clip_rect()).contains(p)) {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(KEYS_OWNER), (track.0, at.0.clone(), frame)));
+    }
+}
+
+/// Whether the last primary press in the window landed in the panel of the EQ at `at` on `track`
+/// (its display or band column, compact or expanded), not elsewhere: then its edit keys are its
+/// bands'. A pick of the EQ in the chain, by its header, gives them back to the devices.
+pub(crate) fn pressed_last(ctx: &egui::Context, track: TrackId, at: &DeviceAt) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(LAST_PRESS)));
+    let owner = ctx.data(|d| d.get_temp::<(u32, Vec<usize>, u64)>(egui::Id::unique(KEYS_OWNER)));
+    matches!((last, owner), (Some(last), Some((t, path, frame))) if frame == last && t == track.0 && path == at.0)
+}
+
 /// The EQ at `at` on `track` was picked again (a click on its panel or a band): a Delete held
 /// back after its last band went (`PanelState::emptied`) takes the EQ again.
 pub(crate) fn picked_again(ctx: &egui::Context, track: TrackId, at: &DeviceAt) {
@@ -591,6 +626,7 @@ pub(crate) fn show(
 ) {
     let address = Address::new(track, at);
     let state_id = address.ids.with("state");
+    claim_keys(ui, track, at, bounds);
     // egui may run a frame's pass again with the same input (a discarded pass). The state is kept
     // with the one the frame began with, so a pass run again starts from it, and a toggle (a
     // Ctrl-click, a switch) happens once per frame, not once per pass. Two widgets of the same pass

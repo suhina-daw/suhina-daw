@@ -1286,7 +1286,9 @@ impl App {
             })
         });
         let expanded = detail_view::expanded(ctx).is_some_and(|open| open == (track, at.clone()));
-        (is_eq && (expanded || crate::detail::eq_curve::has_selected_band(ctx, track, &at))).then_some((track, at))
+        let pressed = crate::detail::eq_curve::pressed_last(ctx, track, &at);
+        (is_eq && pressed && (expanded || crate::detail::eq_curve::has_selected_band(ctx, track, &at)))
+            .then_some((track, at))
     }
 
     /// Whether the keyboard is the audio editor's: it, or its clip's panel, was pressed last and it

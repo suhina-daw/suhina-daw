@@ -90,8 +90,10 @@ opened among them, keeps them there; a press on a view (the Arrangement, the Lau
 empty part, a clip) gives them back to what it pressed, though the device stays picked. So with
 a clip shown and a device picked, a click on the clip and 0 turn the clip off, not the device,
 and a click in an EQ's expanded panel and Delete delete its selected band, not the clip. An EQ
-with a band selected, or with its expanded panel open, keeps every edit key for its bands
-([eq.md](eq.md) › The edit keys): Ctrl+X then cuts a band, never the EQ.
+pressed last in its display or band column, with a band selected or its expanded panel open,
+keeps every edit key for its bands ([eq.md](eq.md) › The edit keys): Ctrl+X then cuts a band,
+never the EQ. Picked again by its header in the chain, the keys are the device's: Ctrl+X cuts the
+EQ, the expanded panel open or not.
 
 ## Instruments and their notes
 

@@ -628,13 +628,16 @@ Measurements in canvas px, `[x, y, w, h]`:
   Once Delete has taken the last selected band, the next Delete does nothing until the EQ is
   picked again (a click on its panel or a band), so a key pressed once too often does not take the
   EQ. A click on the background clears the selection.
-- **The edit keys.** While the EQ has the keys (it is the one picked device, its panel in the
-  chain or expanded was pressed last, and it has a band selected or its expanded panel is open),
+- **The edit keys.** While the EQ has the keys (it is the one picked device, the window's last
+  press landed in its display or band column, in the chain or expanded, and it has a band
+  selected or its expanded panel is open),
   every edit key acts on its bands, or on nothing when it has none to act on, as the piano roll's
   act on its notes: Delete removes the selected bands, Ctrl+C copies them, Ctrl+X copies and
   removes them, Ctrl+D copies them into the free slots, Ctrl+V pastes the copied bands and Ctrl+A
   selects every band in use; rename, split, consolidate, group and the take keys do nothing. None
-  reaches the EQ itself, the clip the detail area shows or the view behind it. The mute key 0
+  reaches the EQ itself, the clip the detail area shows or the view behind it. A press anywhere
+  else, its panel's header in the chain say, gives them back: with the expanded panel open, a pick
+  of the EQ in the chain and Ctrl+X cuts the EQ. The mute key 0
   still turns the EQ off.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the
   piano keys (the frequency axis drawn as a keyboard along the display's bottom; while it shows, a

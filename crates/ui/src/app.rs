@@ -3395,6 +3395,7 @@ impl App {
 
     fn ui_content(&mut self, ui: &mut Ui) {
         self.frame_ctx = Some(ui.ctx().clone());
+        crate::detail::eq_curve::note_press(ui.ctx());
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);

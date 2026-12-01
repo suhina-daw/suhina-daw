@@ -1883,3 +1883,28 @@ fn the_external_rows_list_picks_another_eq() {
     assert!(monitor(&harness).spectrum().appended(other, device).is_some(), "the external row watches it");
     assert!(harness.query_by_label(&format!("Analyser external: {name}")).is_some(), "the settings stay open");
 }
+
+/// With the EQ's expanded panel open, a band selected in it, a pick of the EQ in the chain (its
+/// panel's header) gives the edit keys back to the devices: Ctrl+X cuts the EQ, as for any device,
+/// without closing the expanded panel first.
+#[test]
+fn a_pick_in_the_chain_gives_the_expanded_eqs_keys_back_to_the_devices() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    select_band_3(&mut harness);
+    // A click on the panel's header in the chain, by its name: the device, not its display.
+    let panel = harness.get_by_label("Device EQ").rect();
+    let header = egui::pos2(panel.center().x, panel.top() + 6.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    harness.drop_at(header);
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 0, "Ctrl+X cut the EQ");
+}
