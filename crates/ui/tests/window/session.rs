@@ -1084,6 +1084,56 @@ fn launching_a_clip_grays_the_arrangement_until_back_to_arrangement() {
     assert!(!back, "the arrangement is back");
 }
 
+/// A block of slots selected with Shift and dragged by one of its clips moves as one: the clip
+/// dragged lands where it is dropped and the others keep their places beside it, in one undo step
+/// (#1317).
+#[test]
+fn a_selected_block_of_slots_dragged_by_one_clip_moves_as_one() {
+    let content = |h: &Harness<'static, App>, track: u32, scene: usize| {
+        h.state().session().and_then(|s| {
+            let p = s.project();
+            p.launcher
+                .columns
+                .iter()
+                .find(|c| c.track == TrackId(track))
+                .and_then(|c| c.slots.get(scene))
+                .and_then(|s| s.clip.as_ref())
+                .map(|c| c.content)
+        })
+    };
+    let mut harness = window(demo_app());
+    let (root, walk) = (content(&harness, 2, 0), content(&harness, 2, 1));
+    // Bass' Root and Walk (scenes 1 and 2), dragged by Walk to Keys' empty scene 6.
+    harness.get_by_label("Select Root on Bass (scene 1)").click();
+    harness.run();
+    harness.get_by_label("Select Walk on Bass (scene 2)").click_modifiers(Modifiers::SHIFT);
+    harness.run();
+    let from = harness.get_by_label("Select Walk on Bass (scene 2)").rect().center();
+    let to = harness.get_by_label("Stop Keys (scene 6)").rect().center();
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    harness.run();
+    assert_eq!(
+        (content(&harness, 3, 4), content(&harness, 3, 5)),
+        (root, walk),
+        "the block one track right, 4 scenes down"
+    );
+    assert_eq!((content(&harness, 2, 0), content(&harness, 2, 1)), (None, None), "Bass' slots emptied");
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) if text == "Moved 2 clips"),
+        "{:?}",
+        harness.state().status()
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!((content(&harness, 2, 0), content(&harness, 2, 1)), (root, walk), "one undo puts it back");
+}
+
 #[test]
 fn a_slot_drag_to_another_slot_moves_it_ctrl_drags_copy_and_an_occupied_one_swaps() {
     let slots = |h: &Harness<'static, App>| {

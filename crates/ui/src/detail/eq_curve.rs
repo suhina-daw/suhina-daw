@@ -2757,7 +2757,8 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
     let x = wanted.clamp(display.left() + 10.0, (display.right() - size.x - 10.0).max(display.left() + 10.0));
     let rect = Rect::from_min_size(Pos2::new(x.round(), (display.bottom() - size.y - 10.0).round()), size);
     let painter = ui.painter_at(rect.expand(8.0));
-    painter.rect_filled(rect.translate(Vec2::new(0.0, 3.0)).expand(2.0), 8.0, Color32::from_black_alpha(90));
+    // The theme's shadow under floating panels and menus (none when the sheet gives none).
+    painter.add(ui.visuals().popup_shadow.as_shape(rect, 8.0));
     painter.rect_filled(rect, 8.0, colors.panel_background);
     painter.rect_stroke(rect, 8.0, Stroke::new(1.0, color.gamma_multiply(0.55)), egui::StrokeKind::Inside);
     // The panel takes the pointer, so a click on it does not reach the display under it.

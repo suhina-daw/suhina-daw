@@ -511,7 +511,7 @@ fn a_non_finite_sample_leaves_the_band_cutting() {
             .map(|n| {
                 let x = if n == 1_000 { bad } else { bed(n) + tone(2_200.0, 0.2, n) };
                 let key = if n == 2_000 { [bad, bad] } else { [x, x] };
-                block.process([x, x], (n >= 1_500 && n < 2_500).then_some(key))[0]
+                block.process([x, x], (1_500..2_500).contains(&n).then_some(key))[0]
             })
             .collect();
         assert!(out[48_000..].iter().all(|x| x.is_finite()), "{bad}: the output is finite again");
