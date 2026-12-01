@@ -757,10 +757,10 @@ fn every_slope_takes_the_bands_q_at_its_corner() {
     }
 }
 
-/// With Auto Threshold a Dynamic bell's threshold sits over the band's own averaged level: a
-/// steady tone is cut at its onset and left alone once the average has caught up (#1746).
+/// With Auto Threshold a Dynamic bell's threshold sits at the band's own averaged RMS level: a
+/// steady tone is cut hard at its onset and, once the average has caught up, only a little (#1746).
 #[test]
-fn an_automatic_threshold_cuts_the_onset_and_leaves_a_steady_band() {
+fn an_automatic_threshold_cuts_the_onset_hard_and_a_steady_band_a_little() {
     let mut settings = moving(3, 1.0, 1.0);
     settings.push(a(3, param::AUTO_THRESHOLD, 1.0));
     let mut e = eq(&settings);
@@ -771,7 +771,7 @@ fn an_automatic_threshold_cuts_the_onset_and_leaves_a_steady_band() {
     let mut held = sine(1_000.0, 0.1, 0.1, 10 * 44_100);
     e.process(&ProcessContext::default(), &mut held);
     let late = 20.0 * (level(&held, 1_000.0, 0) / 0.1).log10();
-    assert!(late.abs() < 0.5, "seconds on, the steady band is left alone: {late}");
+    assert!(late < -0.3 && late > early / 2.0, "seconds on, the steady band is cut a little: {early} {late}");
 }
 
 /// A free detector moves a Dynamic band from its own range: a loud tone in the band alone moves

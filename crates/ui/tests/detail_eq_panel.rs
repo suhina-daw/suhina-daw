@@ -1578,24 +1578,33 @@ fn a_band_made_with_alt_is_dynamic_and_with_alt_shift_spectral() {
     assert_eq!(parameter(&harness, "a11Mode"), 0.0, "which stays Static");
 }
 
-/// The mode's menu picks what a band heard alone plays; the listen switch then carries its mark
+/// The listen button's own menu picks what a band heard alone plays, and the switch then carries
+/// its mark; the mode's menu holds the modes and a Dynamic band's switches, nothing of listening
 /// (#1746).
 #[test]
-fn the_mode_menu_picks_what_a_band_heard_alone_plays() {
+fn the_listen_menu_picks_what_a_band_heard_alone_plays() {
     let mut harness = window();
     harness.get_by_label_contains("Band 3: ").click();
     harness.run();
     harness.get_by_label("Band 3 mode").click();
     harness.run();
+    assert!(harness.query_by_label("Auto threshold").is_none(), "a Static band's menu has no dynamics");
     harness.get_by_label("Dynamic").click();
     harness.run();
-    assert!(!painted_text(&harness, "Δ"), "no mark while it plays the range");
     harness.get_by_label("Band 3 mode").click();
+    harness.run();
+    assert!(harness.query_by_label("Auto threshold").is_some(), "a Dynamic band's switches");
+    assert!(harness.query_by_label("Tilt").is_none(), "Tilt is a Spectral band's");
+    assert!(harness.query_by_label("What it removes (Delta)").is_none(), "listening is not the mode's");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!painted_text(&harness, "Δ"), "no mark while it plays the range");
+    harness.get_by_label("Listen to").click();
     harness.run();
     harness.get_by_label("What it removes (Delta)").click();
     harness.run();
     assert!(painted_text(&harness, "Δ"), "the listen switch's mark");
-    harness.get_by_label("Band 3 mode").click();
+    harness.get_by_label("Listen to").click();
     harness.run();
     harness.get_by_label("What its detector hears").click();
     harness.run();

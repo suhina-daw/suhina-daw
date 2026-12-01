@@ -230,9 +230,10 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   the knee. Negative Range turns the band down as it gets louder, positive turns it up.
 - **Auto Threshold** puts the threshold over the band's own level instead of the Threshold value:
   the detector's mean square averaged over 1 s, read as the level a sine of that mean square peaks
-  at, plus 3 dB, and never under −60 dB (so silence moves nothing). What rises over the band's
-  usual level moves it, at any playing level: a sound's onset, or a louder passage, is turned down
-  while the average catches up, and a steady sound is left alone once it has. Off at first, so a
+  at, less 3 dB (the band's RMS level), and never under −60 dB (so silence moves nothing). What
+  rises over the band's usual level moves it, at any playing level: a sound's onset, or a louder
+  passage, is turned down hard while the average catches up, and a steady sound, its peaks 3 dB
+  over its RMS, a quarter of the Range once it has. Off at first, so a
   band keeps the threshold it shows; the panel shows "Auto" in place of the threshold while it is
   on.
 - **Dynamic:** the band's gain is its set gain plus the gain change, and its filter is retuned
@@ -267,7 +268,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     level a Dynamic band's detector reads. With Tilt on (at first) each bin's power is weighted
     3 dB per octave around 1 kHz, so the highs trigger a little more. The band's bins move while
     that level passes the Threshold (with Auto Threshold, the band's own level averaged over 1 s
-    plus 3 dB, as a Dynamic band's), opening over a 6 dB knee around it (a smooth step); under it
+    plus 3 dB: its bins open fully 3 dB over the threshold, so at a Dynamic band's RMS level a
+    steady band would lose nearly its whole Range), opening over a 6 dB knee around it (a smooth step); under it
     nothing moves, and at −60 dB the band is nearly always open. A single bin of a mix lies tens
     of dB under the band's level, so a threshold on each bin would leave a mix's band untouched.
     A Soft band has no threshold: it is open while its own level is over −90 dB.
@@ -407,8 +409,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
 
 While a band is held to listen (the panel's listen button, or its dot while the Audition switch
 is on), the EQ plays that band alone. What it plays is `auditionKind`, which `device.audition`'s
-optional `listen` sets (`range`, `detector` or `delta`, kept until another is given; the panel's
-mode menu picks it under "Listen to", panel state for all its bands, and the listen buttons carry
+optional `listen` sets (`range`, `detector` or `delta`, kept until another is given; the arrow at the
+right of a listen button opens its menu, "Listen to", panel state for all its bands, and the listen buttons carry
 "D" or "Δ" while it is not the range):
 
 - **Range** (at first): only the range that band works on, without its boost or cut: a band pass at
@@ -488,12 +490,14 @@ Measurements in canvas px, `[x, y, w, h]`:
   `[26, 2, 20, 18]`, previous and next
   `[50, 2, 19, 18]`, `[71, 2, 19, 18]`; the shape menu `[2, 22, 88, 18]` (the type's glyph and
   name, a cut's with its slope, "Low Cut 48"; the menu lists the types and, for a cut, its nine
-  slopes under them); the placement menu `[2, 42, 44, 18]` (its name in its colour), listen `[48, 42, 20, 18]`
-  (the listen mode's switch) and delete `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
+  slopes under them); the placement menu `[2, 42, 38, 18]` (its name in its colour), listen `[42, 42, 26, 18]`
+  (the listen mode's switch, and at its right an arrow that opens "Listen to": the band's range,
+  what its detector hears, what it removes, the last two for a Dynamic or Spectral band) and delete
+  `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
   (the mode written out, Static, Dynamic or Spectral, in the band's colour; the menu lists the
-  three, a mode the type cannot take dimmed, then "Detector hears the sidechain", "Auto
-  threshold", "Auto attack and release", "Free detector range" and, for a Spectral band, "Tilt"
-  and "Soft", each a switch of its parameter, dimmed for a Static band; picking Dynamic or Spectral
+  three, a mode the type cannot take dimmed, then, for a Dynamic or Spectral band only, under
+  "Dynamics": "Detector hears the sidechain", "Auto threshold", "Auto attack and release", "Free
+  detector range" and, for a Spectral band, "Tilt" and "Soft", each a switch of its parameter; picking Dynamic or Spectral
   shows the dynamics' dials) and the dials' switch `[68, 62, 22, 16]` (between the main dials and
   the dynamics' dials, for a Dynamic or Spectral band; while the dynamics take more rows than the
   column has, it steps through their pages first); then three dials (more in a taller panel, one

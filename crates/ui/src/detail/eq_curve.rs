@@ -2575,10 +2575,10 @@ fn draw_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, column: Rect) {
         },
     );
     shape_menu(panel, &shape, slot, band);
-    // Row 3: placement, listen and delete.
+    // Row 3: placement, listen (with its menu) and delete.
     let place = small_button(
         ui,
-        at(2.0, 42.0, 44.0, 18.0),
+        at(2.0, 42.0, 38.0, 18.0),
         ids.with("eq-place"),
         &format!("Band {} placement", slot + 1),
         None,
@@ -2593,7 +2593,7 @@ fn draw_column(ui: &mut egui::Ui, panel: &mut Panel<'_>, column: Rect) {
         },
     );
     place_menu(panel, &place, slot, band);
-    listen_button(ui, panel, at(48.0, 42.0, 20.0, 18.0), ids.with("eq-listen"), slot);
+    listen_button(ui, panel, at(42.0, 42.0, 26.0, 18.0), ids.with("eq-listen"), band);
     let delete =
         small_button(ui, at(70.0, 42.0, 20.0, 18.0), ids.with("eq-delete"), "Delete the band", None, |p, r, _| {
             icon(p, r, Icon::Delete, crate::kit::element::error_ink())
@@ -2628,8 +2628,10 @@ fn column_rows(column: Rect) -> usize {
 }
 
 /// The mode's menu button: the band's mode written out in its colour, and a menu of Static,
-/// Dynamic and Spectral (a mode the type cannot take is dimmed) and whether the detector hears the
-/// device's sidechain. Picking Dynamic or Spectral shows the band's dynamics.
+/// Dynamic and Spectral (a mode the type cannot take is dimmed) and, for a Dynamic or Spectral
+/// band, its dynamics' switches under their own heading (Tilt and Soft for a Spectral band only).
+/// Picking Dynamic or Spectral shows the band's dynamics. What a band heard alone plays is the
+/// listen button's menu, not this one.
 fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, band: Band) {
     let colors = super::device_canvas::colors();
     let ink = if band.mode > 0 { band_color(slot) } else { colors.text_secondary };
@@ -2658,8 +2660,6 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
     let mut picked = None;
     let mut keyed = None;
     let mut switched: Option<(&'static str, bool)> = None;
-    let mut listen_kind = None;
-    let listen_now = panel.state.listen_kind;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(200.0);
         for (mode, name) in MODE_NAMES.iter().enumerate() {
@@ -2668,11 +2668,14 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
                 picked = Some(mode);
             }
         }
+        // A Static band has no dynamics: no switches for them, rather than a list of dimmed ones.
+        if band.mode == 0 {
+            return;
+        }
         crate::kit::menu::separator(ui);
-        let can = band.mode > 0;
+        crate::kit::menu::heading(ui, "Dynamics");
         if crate::kit::menu::Entry::new("Detector hears the sidechain")
             .check(band.keyed)
-            .enabled(can)
             .show(ui)
             .on_hover_text(
                 "The band's detector hears the device's sidechain key (set in the header) instead of the band",
@@ -2681,39 +2684,30 @@ fn mode_menu(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usize, 
         {
             keyed = Some(!band.keyed);
         }
-        // The dynamics' own switches (docs/spec/eq.md › Dynamic and Spectral bands).
+        // The dynamics' own switches (docs/spec/eq.md › Dynamic and Spectral bands); Tilt and Soft
+        // are a Spectral band's alone.
+        let spectral = band.mode == 2;
         let switches: [(&'static str, &str, bool, bool, &str); 5] = [
-            ("AutoThreshold", "Auto threshold", band.auto_threshold, can, "The threshold follows the band's own level"),
-            ("AutoTimes", "Auto attack and release", band.auto_times, can, "The attack and release follow the band"),
-            ("Detector", "Free detector range", band.free, can, "The detector hears its own Low to High range"),
-            ("Tilt", "Tilt", band.tilt, band.mode == 2, "The detector weighs the highs by 3 dB per octave"),
-            ("Soft", "Soft", band.soft, band.mode == 2, "How far a frequency stands out decides its cut, at any level"),
+            (
+                "AutoThreshold",
+                "Auto threshold",
+                band.auto_threshold,
+                true,
+                "The threshold follows the band's own level",
+            ),
+            ("AutoTimes", "Auto attack and release", band.auto_times, true, "The attack and release follow the band"),
+            ("Detector", "Free detector range", band.free, true, "The detector hears its own Low to High range"),
+            ("Tilt", "Tilt", band.tilt, spectral, "The detector weighs the highs by 3 dB per octave"),
+            ("Soft", "Soft", band.soft, spectral, "How far a frequency stands out decides its cut, at any level"),
         ];
-        for (field, name, on, enabled, help) in switches {
-            if crate::kit::menu::Entry::new(name).check(on).enabled(enabled).show(ui).on_hover_text(help).clicked() {
+        for (field, name, on, _, help) in switches.into_iter().filter(|s| s.3) {
+            if crate::kit::menu::Entry::new(name).check(on).show(ui).on_hover_text(help).clicked() {
                 switched = Some((field, !on));
-            }
-        }
-        // What a band heard alone plays: panel state, for every band of the panel.
-        crate::kit::menu::separator(ui);
-        crate::kit::menu::heading(ui, "Listen to");
-        let kinds = ["The band's range", "What its detector hears", "What it removes (Delta)"];
-        for (kind, name) in kinds.iter().enumerate() {
-            if crate::kit::menu::Entry::new(name)
-                .chosen(listen_now == kind)
-                .enabled(can || kind == 0)
-                .show(ui)
-                .clicked()
-            {
-                listen_kind = Some(kind);
             }
         }
     });
     if let Some((field, on)) = switched {
         panel.edit(&[(slot, field, if on { 1.0 } else { 0.0 })], "eq-curve-dynamics");
-    }
-    if let Some(kind) = listen_kind {
-        panel.state.listen_kind = kind;
     }
     if let Some(mode) = picked {
         if mode != band.mode {
@@ -2775,13 +2769,17 @@ fn dials_switch(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, slot: usiz
 
 /// The listen button: the listen mode's switch, the same as the display's headphones. While it is
 /// on, grabbing any band (its dot, or one of its dials) plays that band alone until it is let go.
-fn listen_button(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, id: egui::Id, _slot: usize) {
+fn listen_button(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, id: egui::Id, band: Band) {
     let colors = super::device_canvas::colors();
     let on = panel.state.audition;
     let lit = on.then_some(colors.accent);
     let label = "Listen: while it is on, grabbing a band plays that band alone";
     let kind = panel.state.listen_kind;
-    if small_button(ui, rect, id, label, lit, |p, r, c| {
+    // The switch, and at its right an arrow that opens what a band heard alone plays.
+    let arrow_width = (rect.width() * 0.35).clamp(9.0, 14.0);
+    let switch = Rect::from_min_max(rect.min, Pos2::new(rect.right() - arrow_width, rect.bottom()));
+    let arrow = Rect::from_min_max(Pos2::new(switch.right(), rect.top()), rect.max);
+    if small_button(ui, switch, id, label, lit, |p, r, c| {
         icon(p, r, Icon::Phones, c);
         listen_mark(p, r, kind, c);
     })
@@ -2790,7 +2788,29 @@ fn listen_button(ui: &mut egui::Ui, panel: &mut Panel<'_>, rect: Rect, id: egui:
     {
         panel.state.audition = !on;
     }
+    let menu = small_button(ui, arrow, id.with("kind"), "Listen to", None, |p, r, _| {
+        icon(p, Rect::from_center_size(r.center(), Vec2::splat(8.0)), Icon::Down, colors.text_secondary);
+    });
+    // What a band heard alone plays: panel state, for every band of the panel; the detector and
+    // what the band removes are a Dynamic or Spectral band's.
+    let can = band.mode > 0;
+    let mut picked = None;
+    egui::Popup::menu(&menu).show(|ui| {
+        ui.set_min_width(180.0);
+        crate::kit::menu::heading(ui, "Listen to");
+        for (index, name) in LISTEN_NAMES.iter().enumerate() {
+            if crate::kit::menu::Entry::new(name).chosen(kind == index).enabled(can || index == 0).show(ui).clicked() {
+                picked = Some(index);
+            }
+        }
+    });
+    if let Some(index) = picked {
+        panel.state.listen_kind = index;
+    }
 }
+
+/// What a band heard alone can play, in the listen button's menu.
+const LISTEN_NAMES: [&str; 3] = ["The band's range", "What its detector hears", "What it removes (Delta)"];
 
 /// A listen button's mark at its bottom right while a band heard alone plays its detector ("D")
 /// or what it removes ("Δ").
@@ -2826,7 +2846,7 @@ fn draw_floating_panel(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect) 
     let ids = panel.address.ids;
     // The band: its number (on/off), listen; its shape; its placement.
     number_button(ui, panel, &painter, at(8.0, 8.0, 28.0, 20.0), ids.with("eq-f-number"), slot, band, true);
-    listen_button(ui, panel, at(40.0, 8.0, 60.0, 20.0), ids.with("eq-f-listen"), slot);
+    listen_button(ui, panel, at(40.0, 8.0, 60.0, 20.0), ids.with("eq-f-listen"), band);
     let shape = small_button(
         ui,
         at(8.0, 33.0, 92.0, 20.0),

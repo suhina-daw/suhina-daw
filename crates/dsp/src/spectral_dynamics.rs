@@ -37,8 +37,8 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
 use crate::band_dynamics::{
-    AUTO_AVERAGE_SECONDS, AUTO_SUSTAIN_SECONDS, AUTO_SUSTAIN_STRETCH, FULL_RANGE_OVER_DB, KNEE_DB, auto_threshold,
-    softened,
+    AUTO_AVERAGE_SECONDS, AUTO_SUSTAIN_SECONDS, AUTO_SUSTAIN_STRETCH, FULL_RANGE_OVER_DB, KNEE_DB,
+    SPECTRAL_AUTO_OFFSET_DB, auto_threshold_at, softened,
 };
 
 /// The transform's length in frames a block is made with unless told otherwise (about 43 ms at
@@ -853,7 +853,11 @@ impl SpectralDynamics {
         if let Some(band) = self.bands.get_mut(index) {
             band.average = crate::flush(average);
         }
-        let threshold = if settings.auto_threshold { auto_threshold(average) } else { settings.threshold };
+        let threshold = if settings.auto_threshold {
+            auto_threshold_at(average, SPECTRAL_AUTO_OFFSET_DB)
+        } else {
+            settings.threshold
+        };
         let open = if settings.soft { opening(band_db - SOFT_FLOOR_DB) } else { opening(band_db - threshold) };
         // Running sums of the floored powers, so a neighbourhood's mean is one subtraction. The
         // mean is of the powers, not of the dB: dips between close tones (a dense mix, a rich
