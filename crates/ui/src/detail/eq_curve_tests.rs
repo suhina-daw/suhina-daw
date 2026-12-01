@@ -176,13 +176,17 @@ fn a_band_rises_quickly_and_falls_slowly_across_frames() {
     assert!(shown > top - 18.0, "but 300 ms on it is still most of the way up, {shown} against {top}");
 }
 
+/// A top-level device is watched by its index, one inside a group by its path's key, apart from
+/// every top-level index, so its panel never shows a top-level device's spectrum as its own.
 #[test]
-fn only_a_top_level_device_is_watched_by_the_analyser() {
+fn a_device_is_watched_by_its_path() {
     use crate::detail::detail_view::DeviceAt;
     assert_eq!(watch_key(&DeviceAt(vec![3])), Some(3), "a top-level device by its index");
     assert_eq!(watch_key(&DeviceAt(vec![])), None, "no path, no watch");
-    assert_eq!(watch_key(&DeviceAt(vec![1, 0, 0])), None, "a grouped device is not tapped");
-    assert_eq!(watch_key(&DeviceAt(vec![2, 1, 3, 0, 1])), None, "nested groups too");
+    let grouped = watch_key(&DeviceAt(vec![1, 0, 0])).expect("a grouped device is watched");
+    assert!(grouped >= 1 << 31, "apart from the top level's indices: {grouped}");
+    assert_eq!(Some(grouped), Some(spectrum::device_key(&[1, 0, 0])), "the key the group's branch taps by");
+    assert_ne!(watch_key(&DeviceAt(vec![2, 1, 3, 0, 1])), Some(grouped), "nested groups have their own");
 }
 
 #[test]

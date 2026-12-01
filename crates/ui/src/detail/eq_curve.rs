@@ -982,12 +982,11 @@ fn analyser_y_in(db: f64, display: Rect, range: f64) -> f32 {
     display.top() + down as f32 * display.height()
 }
 
-/// The analyser's watch key for a device's path: a top-level device's index, or `None` for a
-/// device inside a group — the chain pass taps no grouped device, and its branch-local index
-/// would name a top-level device's row and show that device's spectrum (#1050 keys watches
-/// by path; docs/spec/eq.md › The panel › The analyser).
+/// The analyser's watch key for a device's path ([`spectrum::device_key`]): a top-level
+/// device's index, or for a device inside a group its whole path hashed apart from those, which
+/// the group's branch taps by the same key (docs/spec/eq.md › The panel › The analyser).
 fn watch_key(at: &DeviceAt) -> Option<usize> {
-    (at.0.len() == 1).then(|| at.0[0])
+    (!at.0.is_empty()).then(|| spectrum::device_key(&at.0))
 }
 
 /// The summed response in dB of the bands `heard` picks, at `frequency`.
@@ -1178,8 +1177,8 @@ struct Spectra {
 }
 
 /// The frame's spectra for the panel of the device at `at` on `track`, as `state` asks for them,
-/// none while no meter monitor is in the frame's data. The panel claims its watch row here (a
-/// device inside a group claims none, [`watch_key`]), so the engine starts appending as soon as
+/// none while no meter monitor is in the frame's data. The panel claims its watch row here (by
+/// its path's key, [`watch_key`], a device inside a group too), so the engine starts appending as soon as
 /// the panel shows; it asks for the device's input while the input spectrum shows, and claims the
 /// external row for the external EQ while it is the panel that shows one ([`external_owner`]).
 /// `owner` is the panel's state key.
@@ -1419,7 +1418,7 @@ type ExternalList = ((u64, Option<u32>), Arc<Vec<External>>);
 
 /// Puts every EQ on a chain's top level of `project` in the frame's data, for the analysers'
 /// External setting: built again only when `key` (the project's revision, and which project)
-/// moved. A grouped EQ is not tapped ([`watch_key`]), so it is not offered.
+/// moved. A grouped EQ is not offered: the External row lists the top level's.
 pub(crate) fn publish_externals(
     ctx: &egui::Context,
     project: Option<&suhina_engine::model::Project>,

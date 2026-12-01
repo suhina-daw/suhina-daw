@@ -402,8 +402,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   while a panel watches), and the panel adds each part to the curves of the placements that hear
   it, gliding to each new response over 60 ms rather than jumping to every hop's, and asking
   for frames for the glide only while what is left of it would move the curve by half a pixel
-  or more. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
-  and the others' deepest cuts.
+  or more. A device inside a group is watched as one on the top level is (by its path's key,
+  below), so its panel moves with what plays too.
 
 ### Audition
 
@@ -778,10 +778,12 @@ bands where both outputs are strong marked.
   does; the chain pass appends a device's output to its own row and to the external row when that
   watches it. The row watches one device at a time, so one panel shows its external spectrum: the
   one whose settings chose an EQ last, or, once that panel is not drawn or lets its EQ go, the
-  next that has one (the others dim the EQ's name in their settings). A device inside a
-  device group's branches is not tapped yet, and its panel claims no watch — its branch-local
-  index would name a top-level device's row — so it draws only the response curve (issue #1050
-  keys watches by the device's path, which lifts this).
+  next that has one (the others dim the EQ's name in their settings). A watch names
+  a device by a key of its path (`spectrum::device_key`): a top-level device by its index, one
+  inside a device group's branches by its whole path hashed into the keys from 2³¹ up, never by
+  its branch-local index, which would name a top-level device's row. A group's branch appends
+  each watched device of its own, input, output and live response, as the chain pass does, so a
+  grouped EQ's analyser shows as a top-level one's.
 - **The bands.** The UI reads the ring's newest samples, as many as the resolution (8192 at
   first), applies a Hann window of that length and an FFT (rustfft, already in the tree; a plan
   and a window kept for each length), and folds the spectrum into 256 bands spaced logarithmically over
@@ -824,8 +826,7 @@ bands where both outputs are strong marked.
     holds the analyser for as long as it is, and a press longer than a click leaves the setting.
   - **External:** None (at first) or another EQ on a chain's top level, named "Track · Device",
     stepped with the arrows, or picked from the list a click on the name opens (the
-    settings stay open while it is); an EQ inside a group is not tapped and not
-    offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
+    settings stay open while it is); an EQ inside a group is not offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
     EQ's output are strong — each band within 18 dB of its own spectrum's loudest band and above
     the display's bottom — the area under the lower of the two is marked as a heat map: in the
     theme's warning ink where the clash is mild, turning to its error ink as the weaker of the two

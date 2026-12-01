@@ -109,6 +109,9 @@ pub(crate) struct BranchRun {
     pub(crate) slots: Vec<DeviceSlot>,
     /// Each slot's device in the stored branch: one that cannot run has no slot.
     positions: Vec<usize>,
+    /// Each slot's watch key ([`crate::spectrum::device_key`] of its path on the channel), for
+    /// the analyser of a device inside the group.
+    keys: Vec<usize>,
     /// Each slot's parameter values, as the chain keeps them, so a graph swap can set the new
     /// values on running devices.
     values: Vec<Vec<f64>>,
@@ -196,6 +199,7 @@ impl SlotFactory<'_> {
             let mut run = BranchRun {
                 slots: Vec::new(),
                 positions: Vec::new(),
+                keys: Vec::new(),
                 values: Vec::new(),
                 ids: Vec::new(),
                 sample_slices: Vec::new(),
@@ -229,6 +233,7 @@ impl SlotFactory<'_> {
                     run.latency = run.latency.saturating_add(built.latency);
                     run.slots.push(built.slot);
                     run.positions.push(i);
+                    run.keys.push(crate::spectrum::device_key(&inner));
                     identity.push(format!("{}#{}", built.id, device.id.0));
                     run.ids.push(built.id);
                     run.values.push(built.values);
@@ -518,6 +523,9 @@ impl GroupSlot {
             // with what the old one holds when it is as long.
             std::mem::swap(&mut running.delay, &mut new.delay);
             running.delay.adopt(&mut new.delay);
+            // The group may have moved in its chain: its devices' paths, and so their watch
+            // keys, are the new ones.
+            std::mem::swap(&mut running.keys, &mut new.keys);
             let lanes = &new.lanes;
             for (position, ((slot, values), new_slot)) in
                 running.slots.iter_mut().zip(&new.values).zip(new.slots.iter_mut()).enumerate()
@@ -574,11 +582,12 @@ impl GroupSlot {
         context: &ProcessContext,
         sample_rate: f64,
         deadline: Option<Instant>,
+        capture: Option<&crate::chain::Capture<'_>>,
     ) {
         if to <= from {
             return;
         }
-        let run = Span { from, to, context, sample_rate, deadline };
+        let run = Span { from, to, context, sample_rate, deadline, capture };
         self.begin(buffer, pending, &run);
         while self.is_waiting() {
             let until = self.limit(deadline).unwrap_or_else(crate::clock::now);
@@ -759,6 +768,9 @@ pub(crate) struct Span<'a> {
     /// The song's sample rate, for each span's song position.
     pub(crate) sample_rate: f64,
     pub(crate) deadline: Option<Instant>,
+    /// The spectrum rings' capture of the chain the group is in: a watched device inside it is
+    /// appended as one on the top level is (docs/spec/eq.md › The analyser).
+    pub(crate) capture: Option<&'a crate::chain::Capture<'a>>,
 }
 
 /// The most branches' plug-ins one wait watches; past them a branch is looked at in turn.
@@ -771,15 +783,25 @@ impl BranchRun {
     /// and [`BranchRun::collect`]. A plug-in still at a block it was late with is waited for
     /// like an answer (#506). Never allocates.
     fn advance(&mut self, midi_scratch: &mut Vec<(usize, NoteEvent)>, run: &Span<'_>) {
-        let &Span { from, to, context, sample_rate, deadline } = run;
-        let Self { slots, buffer, lanes, events, span_events, at, out, caught_up, .. } = self;
+        let &Span { from, to, context, sample_rate, deadline, capture } = run;
+        let Self { slots, buffer, lanes, events, span_events, at, out, caught_up, keys, .. } = self;
         while *at < slots.len() {
             // As in a top-level chain, notes stop at the branch's instrument.
             let notes_ended = crate::chain::notes_ended(slots, *at);
             let Some(slot) = slots.get_mut(*at) else { break };
             match slot {
                 DeviceSlot::Device(device) => {
+                    // A watched device inside the group: its input before it runs, its output and
+                    // live response after, as on the top level.
+                    let key = keys.get(*at).copied();
+                    if let (Some(capture), Some(key)) = (capture, key) {
+                        capture.append_input(key, buffer, from, to);
+                    }
                     crate::chain::run_device(device, *at, buffer, from, to, events, lanes, context, sample_rate);
+                    if let (Some(capture), Some(key)) = (capture, key) {
+                        capture.append(key, buffer, from, to);
+                        capture.respond(key, device.as_ref());
+                    }
                 }
                 // A built-in MIDI effect (#678) changes the branch's events as in a chain.
                 DeviceSlot::MidiDevice(device) => {

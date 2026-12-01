@@ -869,7 +869,14 @@ impl Chain {
                     group.begin(
                         buffer,
                         pending,
-                        &crate::group::Span { from, to, context, sample_rate: *sample_rate, deadline: *deadline },
+                        &crate::group::Span {
+                            from,
+                            to,
+                            context,
+                            sample_rate: *sample_rate,
+                            deadline: *deadline,
+                            capture: capture.as_ref(),
+                        },
                     );
                     if group.is_waiting() {
                         *waiting = Some(*stage);
@@ -1006,12 +1013,18 @@ impl Chain {
         if let Some(DeviceSlot::Group(group)) = self.slots.get_mut(index) {
             let to = frames.min(MAX_BLOCK);
             let from = self.done.min(to);
+            let capture = self.spectrum.as_deref().map(|spectrum| Capture {
+                watched: spectrum.watched(self.track),
+                spectrum,
+                running: self.context.playing,
+            });
             group.resume(&crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
+                capture: capture.as_ref(),
             });
             if group.is_waiting() {
                 self.waiting = Some(index);
@@ -1376,7 +1389,7 @@ impl Chain {
                     index += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline);
+                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline, capture.as_ref());
                     index += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1745,7 +1758,7 @@ pub(crate) const ANSWER_SLICE: Duration = Duration::from_micros(50);
 /// shared by every path that runs the chain's devices — [`Chain::advance`], the event
 /// overflow's flush and `complete`'s rest, whose devices run through [`Chain::run`] — so a
 /// watched device's every span is appended once, on a bus or a return too.
-struct Capture<'a> {
+pub(crate) struct Capture<'a> {
     watched: [Option<spectrum::Watched>; spectrum::ALL_ROWS],
     spectrum: &'a spectrum::Spectrum,
     /// The transport's state for the block. While it is stopped, the chain buffer was
@@ -1757,16 +1770,17 @@ struct Capture<'a> {
 }
 
 impl Capture<'_> {
-    /// Appends the device at top-level `position`'s output span `from..to` of `buffer` to its
-    /// row's ring, after `run_device` ran it. Never allocates.
-    fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+    /// Appends the output span `from..to` of `buffer` of the device watched as `position` (its
+    /// top-level index, or inside a group its [`spectrum::device_key`]) to its row's ring, after
+    /// `run_device` ran it. Never allocates.
+    pub(crate) fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
         self.append_rows(position, buffer, from, to, false);
     }
 
     /// Stores the live response of the device at top-level `position`, after it ran, for the panel
     /// that watches it on its own row (the EQ's moving cuts). Never allocates: the response is a
     /// table on the stack.
-    fn respond(&self, position: usize, device: &dyn suhina_device_api::Device) {
+    pub(crate) fn respond(&self, position: usize, device: &dyn suhina_device_api::Device) {
         let row = position % spectrum::ROWS;
         let Some(watch) = self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|w| w.device == position)
         else {
@@ -1781,7 +1795,7 @@ impl Capture<'_> {
     /// Appends the device at top-level `position`'s input span `from..to` of `buffer` to its rows'
     /// input rings, before `run_device` runs it, where a panel asks for the input. Never
     /// allocates.
-    fn append_input(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+    pub(crate) fn append_input(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
         self.append_rows(position, buffer, from, to, true);
     }
 

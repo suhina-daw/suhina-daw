@@ -32,6 +32,30 @@ struct Response {
 pub const RING: usize = 8192;
 /// The track id of a watch row nobody claims.
 const NO_WATCH: u32 = u32::MAX;
+/// Where the keys of devices inside groups start ([`device_key`]): the top level's indices stay
+/// under it.
+const NESTED_KEY: usize = 1 << 31;
+
+/// The key a watch names a device of a chain by: a device on the chain's top level by its index;
+/// one inside a group by its path (the group's index, the branch, the index there, and so on
+/// down), hashed into the keys from [`NESTED_KEY`] up, so the two never meet. The UI's panel and
+/// the engine's groups work it out from the same path.
+pub fn device_key(path: &[usize]) -> usize {
+    match path {
+        [index] => (*index).min(NESTED_KEY - 1),
+        _ => {
+            // FNV-1a over the path's numbers.
+            let mut hash: u32 = 0x811c_9dc5;
+            for &step in path {
+                for byte in u64::try_from(step).unwrap_or(u64::MAX).to_le_bytes() {
+                    hash ^= u32::from(byte);
+                    hash = hash.wrapping_mul(0x0100_0193);
+                }
+            }
+            NESTED_KEY | (usize::try_from(hash).unwrap_or(0) & (NESTED_KEY - 1))
+        }
+    }
+}
 
 /// Which device of which track a row watches, as atomics the UI writes and the audio thread
 /// reads. The generation counts the row's changes of owner: an append may publish only while

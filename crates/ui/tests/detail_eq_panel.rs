@@ -184,11 +184,11 @@ fn grouped_eq_project() -> Project {
     project
 }
 
-/// A grouped EQ's panel claims no watch: nothing inside a group is tapped yet, and its
-/// branch-local index would name a top-level device's row and show that device's spectrum as
-/// its own (#1050 keeps the real fix; docs/spec/eq.md › The panel › The analyser).
+/// A grouped EQ's panel watches the grouped EQ by its path's key, so its analyser shows: never by
+/// its branch-local index, which would name a top-level device's row and show that device's
+/// spectrum as its own (docs/spec/eq.md › The panel › The analyser).
 #[test]
-fn a_grouped_eqs_panel_claims_no_watch() {
+fn a_grouped_eqs_panel_watches_it_by_its_path() {
     let mut renderer = suhina_engine::Renderer::stopped(
         &grouped_eq_project(),
         &suhina_engine::AudioPool::new(),
@@ -218,9 +218,11 @@ fn a_grouped_eqs_panel_claims_no_watch() {
         .ctx
         .data(|d| d.get_temp::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum")))
         .expect("the frame carries the monitor");
-    // The grouped EQ's branch-local index is 0: no row may watch it, or a top-level device at
+    // The grouped EQ's branch-local index is 0: no row may watch that, or a top-level device at
     // index 0 would be tapped into that row and show as the grouped EQ's own spectrum.
-    assert!(monitor.spectrum().appended(TrackId(1), 0).is_none(), "the grouped panel claims no watch");
+    assert!(monitor.spectrum().appended(TrackId(1), 0).is_none(), "not by its index in the branch");
+    let key = suhina_engine::spectrum::device_key(&[0, 0, 0]);
+    assert!(monitor.spectrum().appended(TrackId(1), key).is_some(), "by its path's key");
 }
 
 /// A grouped EQ's panel edits the grouped EQ: every `device.setParam` it writes carries the
