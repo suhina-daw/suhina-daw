@@ -95,6 +95,11 @@ pub const SENDS_AT: f32 = 148.0;
 pub const NAME_AT: f32 = 166.0;
 pub const OUTPUT_AT: f32 = 192.0;
 pub const DEVICES_AT: f32 = 260.0;
+/// The height the I/O section appears at (while it is shown): the section, and a fader of some
+/// length under it.
+pub const IO_AT: f32 = 300.0;
+/// The gap under the I/O section.
+const UNDER_IO: f32 = 4.0;
 /// The A/B/off button beside a track's pan, in points.
 const ASSIGN_WIDTH: f32 = 20.0;
 
@@ -105,6 +110,9 @@ pub struct Layout {
     /// The band of the track's color down the strip's left edge (`track-color`).
     pub band: Option<Rect>,
     pub name: Option<Rect>,
+    /// The I/O section under the name, while the I/O button shows it and the strip is tall
+    /// enough ([`IO_AT`]).
+    pub io: Option<Rect>,
     /// Where the track's audio goes: "→" and the output dropdown.
     pub output: Option<Rect>,
     /// The audio tracking's block, on a track that holds audio: the caption, the source
@@ -152,6 +160,8 @@ pub struct Shared {
     pub reserve_input: bool,
     /// The fader's height the divider under the device lists was dragged to; 0 is automatic.
     pub fader: f32,
+    /// The I/O button over Main's strip shows the strips' I/O sections ([`crate::session::mixer_io`]).
+    pub io: bool,
 }
 
 /// What a strip is laid out under: on its own (under `html` and `body`, as in tests), as the
@@ -216,7 +226,9 @@ pub fn layout_in(
     let inner = row::inset(rect, insets).shrink(PAD);
     let height = rect.height() - insets[0] - insets[2];
     let footer = height >= SENDS_AT;
-    let input = (can_hear_input || shared.reserve_input) && height >= INPUT_AT;
+    // The I/O section takes the audio block's place (its source and monitoring are in it).
+    let io = shared.io && height >= IO_AT;
+    let input = !io && (can_hear_input || shared.reserve_input) && height >= INPUT_AT;
     let compact = height < FADER_AT;
     // The room above the toggles and the input's block, from the strip's top.
     let bottom = inner.bottom()
@@ -231,7 +243,8 @@ pub fn layout_in(
     // `margin: -6px -6px 2px`), so the parts under it have that much more room.
     let top = inner.top()
         + if name { NAME + UNDER_NAME - PAD } else { 0.0 }
-        + if output { OUTPUT + UNDER_OUTPUT } else { 0.0 };
+        + if output { OUTPUT + UNDER_OUTPUT } else { 0.0 }
+        + if io { crate::session::mixer_io::HEIGHT + UNDER_IO } else { 0.0 };
     let fixed = READOUT + UNDER_READOUT + if pan { KNOB_ROW } else { 0.0 };
     let rest = (bottom - top - fixed).max(0.0);
     // Devices, pan and fader align across tracks, returns and Main, including the send footer.
@@ -259,6 +272,9 @@ pub fn layout_in(
     }
     if output {
         add(part("group", "mixer-output").height(OUTPUT).in_group(body), Slot::Output);
+    }
+    if io {
+        add(part("group", "mixer-io").height(crate::session::mixer_io::HEIGHT).in_group(body), Slot::Io);
     }
     if compact {
         if main {
@@ -319,6 +335,7 @@ pub fn layout_in(
     let mut parts = Layout {
         band: None,
         name: None,
+        io: None,
         output: None,
         audio_caption: None,
         audio_source: None,
@@ -348,6 +365,7 @@ pub fn layout_in(
             Slot::Band => parts.band = at,
             Slot::Name => parts.name = at,
             Slot::Output => parts.output = at,
+            Slot::Io => parts.io = at,
             Slot::Caption => parts.audio_caption = at,
             Slot::Source => parts.audio_source = at,
             Slot::Monitor => parts.audio_monitor = at,
@@ -401,6 +419,7 @@ enum Slot {
     Band,
     Name,
     Output,
+    Io,
     Input,
     Caption,
     Source,
@@ -431,9 +450,8 @@ pub fn show(
     painter: &egui::Painter,
     rect: Rect,
     column: &Column,
-    groups: &[(TrackId, String)],
+    ports: &crate::session::mixer_io::Ports<'_>,
     track_number: usize,
-    input_channels: u16,
     state: &mut SessionViewState,
     id: Id,
     actions: &mut Vec<Action>,
@@ -490,7 +508,7 @@ pub fn show(
         }
     }
     // The track's color down the left edge, at every height; a click opens the palette.
-    let shared = Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown() };
+    let shared = Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown(), io: state.show_io };
     let kind = Strip::Track { armable: column.armable };
     let parts = layout_in(Host::Strip(&style_class), whole, !column.sends.is_empty(), column.plays_audio, shared, kind);
     if let Some(band) = parts.band {
@@ -505,12 +523,15 @@ pub fn show(
         name_row(ui, painter, name, column, id, state.selected == Some(column.track));
     }
     if let Some(row) = parts.output {
-        output_row(ui, painter, row, column, groups, id, actions);
+        output_row(ui, painter, row, column, ports.groups, id, actions);
+    }
+    if let Some(section) = parts.io {
+        crate::session::mixer_io::show_track(ui, painter, section, column, ports, id, actions);
     }
     if let Some(caption) = parts.audio_caption
         && let Some(row) = parts.audio_source
     {
-        audio_block(ui, painter, caption, row, parts.monitor_buttons, column, input_channels, id, actions);
+        audio_block(ui, painter, caption, row, parts.monitor_buttons, column, ports.input_channels, id, actions);
     }
     if let Some(list) = parts.devices {
         devices(ui, painter, list, column, state, id);

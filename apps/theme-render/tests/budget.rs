@@ -125,24 +125,29 @@ use suhina_theme_render::{Subject, scenes};
 /// a theme or color change by 2 (486 and 465; 501 and 480 on Windows). On Windows, where the
 /// application bar leaves the main area its own height, its row also stays in sight under the
 /// expanded FM synth: 1 node and 1 identity more there (761 and 740), none on the other systems.
+///
+/// The mixer's I/O button (MIDI output, the strips' I/O section) raised the Launcher by 1 node and
+/// 1 identity, and the styles worked out after a theme or color change by the same: the button at
+/// the right end of Main's strip top, a styled `button` (487 and 466; 502 and 481 on Windows,
+/// where it adds the same and was not measured).
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 486,
-            identities: 465,
+            nodes: 487,
+            identities: 466,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 465,
+            theme_change_fresh: 466,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 466,
+            color_change_fresh: 467,
         },
     ),
     (
@@ -172,19 +177,19 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 501,
-            identities: 480,
+            nodes: 502,
+            identities: 481,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 480,
+            theme_change_fresh: 481,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 481,
+            color_change_fresh: 482,
         },
     ),
     (

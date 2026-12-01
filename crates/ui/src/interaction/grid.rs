@@ -224,6 +224,8 @@ pub struct TrackGrid {
     pub midi_ports: Vec<String>,
     /// The MIDI output ports there are, for MIDI To.
     pub midi_output_ports: Vec<String>,
+    /// The audio device Main plays out of, for Main's I/O section; set by the app.
+    pub output_device: String,
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     pub key_readers: Vec<crate::interaction::menus::KeyReader>,
     /// The channels of the audio input device open now (0 when none is), for the tracks'
@@ -447,6 +449,7 @@ impl TrackGrid {
             columns,
             midi_ports: Vec::new(),
             midi_output_ports: Vec::new(),
+            output_device: String::new(),
             key_readers: crate::interaction::menus::key_readers(project),
             input_channels: 0,
             scenes,

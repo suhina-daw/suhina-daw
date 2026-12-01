@@ -9,6 +9,7 @@ covers:
   - crates/engine/src/midi_out_tests.rs
   - crates/session/src/track_midi_out.rs
   - crates/session/tests/midi_output.rs
+  - crates/ui/src/session/mixer_io.rs
 ---
 
 # MIDI output (MIDI To)
@@ -45,8 +46,9 @@ specification for the messages, and our own tests. No code was taken from elsewh
 - **No loops:** a track cannot send to itself, and a track whose own MIDI To leads back to this
   one (A to B to A, or through more tracks) is grayed out in the chooser and refused by
   `track.setMidiOutput`. A project file with such a loop is refused when it is opened.
-- Where: the track's menu (*MIDI To*), and in the Arrangement header's I/O row beside the MIDI
-  input (*To*). Saved with the project (`midi_output`: `{ "to": "none" | { "port": name } |
+- Where: the track's menu (*MIDI To*), in the Arrangement header's I/O row beside the MIDI
+  input (*To*), and in the Launcher mixer's I/O section (*MIDI To* and its channel, two
+  drop-downs; [UI](ui-session-view.md) › I/O section). Saved with the project (`midi_output`: `{ "to": "none" | { "port": name } |
   { "track": id }, "channel": 1–16 or null }`, left out while it is *No output*); undo takes a
   change back.
 
