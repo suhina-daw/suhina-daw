@@ -25,6 +25,7 @@ fn every_row_of_a_track_menu_reaches_its_edge() {
                 into: &[],
                 out: None,
                 midi: Some((&input, &ports)),
+                midi_out: None,
                 audio: None,
                 tracks_copied: false,
                 key_readers: &[],

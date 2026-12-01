@@ -500,6 +500,7 @@ pub fn show(
             .map(|c| (c.track, c.name.clone()))
             .collect(),
         midi_ports: &grid.midi_ports,
+        midi_output_ports: &grid.midi_output_ports,
         key_readers: &grid.key_readers,
         input_channels: grid.input_channels,
         tracks_copied: state.tracks_copied,
@@ -977,6 +978,7 @@ struct Bands<'a> {
     /// The MIDI input ports there are, and the audio input device's channels, for the tracks'
     /// menus.
     midi_ports: &'a [String],
+    midi_output_ports: &'a [String],
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     key_readers: &'a [crate::interaction::menus::KeyReader],
     input_channels: u16,
@@ -1149,6 +1151,11 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
             into: &into,
             out: nesting::out_of_group(&bands.places, column.track),
             midi: column.plays_notes.then_some((&column.midi_input, bands.midi_ports)),
+            midi_out: column.plays_notes.then_some(menus::MidiTo {
+                output: &column.midi_output,
+                ports: bands.midi_output_ports,
+                tracks: &column.midi_targets,
+            }),
             audio: column.plays_audio.then_some((&column.audio_input, bands.input_channels)),
             tracks_copied: bands.tracks_copied,
             key_readers: bands.key_readers,
