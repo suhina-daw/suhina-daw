@@ -7,6 +7,7 @@
 //! (`devices/<name>` in this repository).
 
 use std::cell::Cell;
+use std::collections::HashSet;
 
 use roxmltree::{Node, NodeId};
 use suhina_model::DeviceParam;
@@ -55,15 +56,22 @@ fn probed(node: Node, name: &str) -> Option<Stored> {
 /// What the built-in device at `device` makes of each value in `values` stored in its
 /// automatable parameter whose `Manual` element is `manual`: the Suhina parameter's id and one
 /// value per stored value, converted exactly as the device's own value is
-/// (`docs/spec/als-format.md` › Automation › Suhina). `None` when the device has no counterpart
-/// or the parameter drives none of its counterpart's parameters.
-pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(String, Vec<Option<f64>>)> {
-    let read = |stored: Stored| {
+/// (`docs/spec/als-format.md` › Automation › Suhina), and the warnings converting them gave
+/// (once each). `None` when the device has no counterpart or the parameter drives none of its
+/// counterpart's parameters.
+pub(crate) fn automated(
+    device: Node,
+    manual: Node,
+    values: &[Stored],
+) -> Option<(String, Vec<Option<f64>>, Vec<String>)> {
+    let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
         PROBE.with(|p| p.set(Some((manual.id(), stored))));
-        let params = builtin(device, &mut |_| {}).map(|(_, _, params)| params);
+        let params = builtin(device, warn).map(|(_, _, params)| params);
         PROBE.with(|p| p.set(None));
         params
     };
+    // The fixed test values are not the file's: what they warn about is nobody's concern.
+    let read = |stored: Stored| convert(stored, &mut |_| {});
     // Which parameter this one drives is the one that changes between fixed test values, never
     // the envelope's own: those can all convert alike (a constant envelope at a limit).
     let probes: &[Stored] = match values.first()? {
@@ -81,8 +89,19 @@ pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option
             .map(|p| p.id.clone())
     })?;
     let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
-    let converted = values.iter().map(|v| lookup(read(*v))).collect();
-    Some((id, converted))
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    let converted = values
+        .iter()
+        .map(|v| {
+            lookup(convert(*v, &mut |w| {
+                if seen.insert(w.clone()) {
+                    warnings.push(w);
+                }
+            }))
+        })
+        .collect();
+    Some((id, converted, warnings))
 }
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default

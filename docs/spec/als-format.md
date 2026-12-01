@@ -642,7 +642,9 @@ Each point of a device's lane goes through the same reading as the device's own 
 its device's value never disagree. Which Suhina parameter an envelope drives is found the same way,
 with fixed test values rather than the envelope's own (a constant envelope at a limit converts
 alike), and a parameter that drives none of the device's parameters (Utility's Mid/Side value
-while its mode is off) is named in the warning.
+while its mode is off) is named in the warning. A point the device cannot read warns as the
+same stored value would (Utility's `ChannelMode` at 99 plays as stereo), once for the track
+however many points hold it.
 
 Still open: clip envelopes (series 7, `320`–`323`), a MIDI clip's controller envelopes, an
 automated group or return track, and an automated main pan or mute.

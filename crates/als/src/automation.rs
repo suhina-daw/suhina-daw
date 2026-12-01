@@ -5,7 +5,7 @@
 //! devices (`docs/spec/als-format.md` › Automation). An envelope that has no lane in Suhina is
 //! named in one warning per track.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use roxmltree::Node;
 use suhina_model::automation::{self, Curve, MAX_VOLUME, MUTE, PAN, VOLUME};
@@ -184,7 +184,18 @@ impl Reader {
             let Some(events) = self.envelopes.remove(&id) else { continue };
             let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
             match devices::automated(node, manual, &stored) {
-                Some((param, values)) => {
+                Some((param, values, warnings)) => {
+                    // Every point is converted with the device's other values as stored, so what
+                    // those warn about is already in the track's warnings once.
+                    if !warnings.is_empty() {
+                        let given: HashSet<String> = self.warnings.iter().cloned().collect();
+                        for warning in warnings {
+                            let warning = format!("{who}: {warning}");
+                            if !given.contains(&warning) {
+                                self.warn(warning);
+                            }
+                        }
+                    }
                     if let Some(lane) = self.lane(who, &param, &events, &values) {
                         device.automation.push(lane);
                     }
@@ -225,6 +236,7 @@ impl Reader {
             return;
         }
         let mut names: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         let targets: HashMap<&str, Node> = track
             .descendants()
             .filter(|n| n.has_tag_name("AutomationTarget"))
@@ -234,7 +246,7 @@ impl Reader {
         ids.sort();
         for id in ids {
             let name = targets.get(id.as_str()).map_or_else(|| "an unknown parameter".to_string(), |e| describe(*e));
-            if !names.contains(&name) {
+            if seen.insert(name.clone()) {
                 names.push(name);
             }
         }
