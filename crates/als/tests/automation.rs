@@ -304,6 +304,34 @@ fn an_envelope_that_converts_alike_still_finds_its_parameter() {
     assert_eq!(points(lane(&audio.devices[1].automation, "gain")), [(0.0, -70.0), (4.0, -70.0), (8.0, 0.0)]);
 }
 
+/// A point the device cannot read warns as its stored value would, once however many points
+/// hold it; a stored value the device cannot read is not warned about again for each point of
+/// another parameter's envelope.
+#[test]
+fn an_unreadable_point_warns_once() {
+    let devices = format!(
+        r#"<StereoGain Id="0"><On><Manual Value="true"/></On>{}</StereoGain>
+           <StereoGain Id="1"><On><Manual Value="true"/></On>{}{}</StereoGain>"#,
+        param("ChannelMode", "1", 600),
+        param("ChannelMode", "7", 601),
+        param("Gain", "1", 602)
+    );
+    let envelopes = [
+        envelope(600, &[choice("0", "99"), choice("4", "99"), choice("8", "0")].concat()),
+        envelope(602, &[float("0", "1"), float("8", "0.5")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&devices, &envelopes, ""));
+    let count = |text: &str| warnings.iter().filter(|w| w.contains(text)).count();
+    assert_eq!(count("Utility channel mode 99 is not understood; using stereo"), 1, "{warnings:?}");
+    assert_eq!(count("Utility channel mode 7 is not understood; using stereo"), 1, "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    let audio = channel(&p, "Audio");
+    // 99 plays as stereo (0), Live's 0 (Left) as Suhina's 1.
+    assert_eq!(points(lane(&audio.devices[0].automation, "channel")), [(0.0, 0.0), (4.0, 0.0), (8.0, 1.0)]);
+    assert_eq!(lane(&audio.devices[1].automation, "gain").points.len(), 2);
+}
+
 /// All of one track's envelopes together are read up to a million points; the rest are left out
 /// with a warning, and a track within the limit keeps every point.
 #[test]
