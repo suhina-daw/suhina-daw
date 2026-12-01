@@ -121,7 +121,10 @@ the middle of a graph. A running built-in device that, with the new values, woul
 another amount than the copy the graph was built with gives its place to that copy, at the top
 of a chain and inside a device group: the graph never compensates a delay the sound does not
 have, nor misses one it has. The device starts again then (its tail is cut), as it does when the
-delay changes for any other reason. A plug-in follows a new delay itself.
+delay changes for any other reason. It gives its place too when the copy was built otherwise with
+the same delay: an EQ in the Low Latency way delays by none with its transform or without it, so
+a band made Spectral, or another resolution, is told apart by what the device was built with (its
+build key), not by its delay. A plug-in follows a new delay itself.
 
 ## History and compensation limits
 

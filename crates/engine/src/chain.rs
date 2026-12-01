@@ -290,13 +290,15 @@ fn after_host(ara: &Option<AraHost>, buffer: &mut [f32], from: usize, to: usize)
 /// `fresh` (the copy the graph was built and compensated with) delays: a device may decide its
 /// delay when it is built, so the running one must not stay when the two differ, or the graph
 /// would compensate a delay the sound no longer has (docs/spec/plugin-delay-compensation.md ›
-/// Graph swaps). A plug-in or a group follows its new delay itself. Never allocates.
+/// Graph swaps). It must not stay either when the fresh copy was built otherwise (its
+/// [`Device::build_key`]: an EQ's transform, which a delay of none does not tell apart from no
+/// transform). A plug-in or a group follows its new delay itself. Never allocates.
 pub(crate) fn keeps_latency(running: &DeviceSlot, fresh: &DeviceSlot) -> bool {
     match (running, fresh) {
         (
             DeviceSlot::Device(running) | DeviceSlot::MidiDevice(running),
             DeviceSlot::Device(fresh) | DeviceSlot::MidiDevice(fresh),
-        ) => running.latency() == fresh.latency(),
+        ) => running.latency() == fresh.latency() && running.build_key() == fresh.build_key(),
         _ => true,
     }
 }

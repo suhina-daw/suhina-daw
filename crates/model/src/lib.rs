@@ -55,7 +55,8 @@ pub fn is_preset_file(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".preset.suhina"))
 }
 pub use eq_slots::{
-    eq_device_legacy_types, eq_device_to_slots, eq_legacy_type, eq_legacy_types, eq_slot_id, eq_two_curves_to_slots,
+    EQ_PASSING, eq_device_legacy_types, eq_device_to_slots, eq_drop_passing, eq_legacy_type, eq_legacy_types,
+    eq_slot_id, eq_two_curves_to_slots,
 };
 pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};

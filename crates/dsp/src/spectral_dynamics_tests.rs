@@ -487,3 +487,36 @@ fn detuned_chord_cut(way: Way) {
     assert!(depth > 0.5, "{way:?}: the chord's peaks are cut: {depth} dB on average");
     assert!(moved < 0.035 * depth, "{way:?}: the cut moves {moved} dB a hop at {depth} dB deep");
 }
+
+/// One non-finite sample, in the input or the key, does not stop a band: it cuts the resonance
+/// again once the sample has passed.
+#[test]
+fn a_non_finite_sample_leaves_the_band_cutting() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut block = SpectralDynamics::new(RATE);
+        block.set(
+            0,
+            Settings {
+                on: true,
+                frequency: 2_000.0,
+                q: 0.5,
+                range: -12.0,
+                threshold: -60.0,
+                tilt: false,
+                ..Settings::default()
+            },
+        );
+        let bed = |n: usize| (1..40).map(|i| tone(200.0 * i as f64 + 37.0, 0.004, n)).sum::<f64>();
+        let out: Vec<f64> = (0..96_000)
+            .map(|n| {
+                let x = if n == 1_000 { bad } else { bed(n) + tone(2_200.0, 0.2, n) };
+                let key = if n == 2_000 { [bad, bad] } else { [x, x] };
+                block.process([x, x], (n >= 1_500 && n < 2_500).then_some(key))[0]
+            })
+            .collect();
+        assert!(out[48_000..].iter().all(|x| x.is_finite()), "{bad}: the output is finite again");
+        let resonance = 20.0 * (level(&out, 2_200.0) / 0.2).log10();
+        assert!(resonance < -6.0, "{bad}: the resonance is still cut: {resonance} dB");
+        assert!(block.live(0).iter().all(|g| g.is_finite()), "{bad}: the live cut is a number");
+    }
+}

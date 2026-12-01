@@ -84,7 +84,8 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 | 535 | `auditionKind` | Audition Kind | Range, Detector, Delta | Range | choice |
 
 `audition`, `auditionLevel` and `auditionKind` are never stored: `device.setParam` refuses them, a
-project and an import never hold them, and only `device.audition` sets them, through the engine
+project and an import never hold them (a project or preset file that does is read without them),
+and only `device.audition` sets them, through the engine
 (*Audition* below). `spectralWay` and `spectralResolution` are stored like any value but have no lane: they
 set the delay, which the engine reads when it builds, so setting either builds the graph anew
 and an automation lane of them is refused (*Dynamic and Spectral bands* › The ways).

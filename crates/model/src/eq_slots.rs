@@ -80,6 +80,20 @@ fn mode_lanes(lane: &AutomationLane) -> Vec<AutomationLane> {
     lanes
 }
 
+/// The built-in EQ's passing state: the band heard alone, its level and what it plays. Only
+/// `device.audition` sets them, while a band is held; a project or a preset never holds them.
+pub const EQ_PASSING: [&str; 3] = ["audition", "auditionLevel", "auditionKind"];
+
+/// Drops [`EQ_PASSING`]'s values and lanes from `device`, when it is the built-in EQ: a file
+/// written by hand or by another program that holds one would keep a band heard alone for good.
+pub fn eq_drop_passing(device: &mut Device) {
+    if device.kind != DeviceKind::Builtin("eq".into()) {
+        return;
+    }
+    device.params.retain(|p| !EQ_PASSING.contains(&p.id.as_str()));
+    device.automation.retain(|lane| !EQ_PASSING.contains(&lane.param.as_str()));
+}
+
 /// [`eq_two_curves_to_slots`] for a device, when it is the built-in EQ and saved with two
 /// curves: its values, and its automation lanes' parameters with them. A lane of the Mode becomes
 /// lanes of the placements and In Use flags that give the same routing at the same times.

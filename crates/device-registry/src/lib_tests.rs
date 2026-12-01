@@ -176,6 +176,19 @@ fn an_eq_preset_of_version_1_takes_the_cut_slopes() {
     assert!(String::from_utf8_lossy(&written).contains(&format!(r#""version": {PRESET_VERSION}"#)));
 }
 
+/// An EQ preset that holds the audition is read with none: no band is heard alone once it loads.
+#[test]
+fn an_eq_presets_audition_is_dropped() {
+    let file = r#"{ "format": "suhina-preset", "version": 2, "device": "eq", "role": "effect", "name": "Held",
+        "params": { "audition": 3, "auditionLevel": 6, "auditionKind": 1, "a3Gain": 2 } }"#;
+    let read = preset(file.as_bytes(), 1).unwrap();
+    let value = |id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    assert_eq!(value("audition"), Some(0.0));
+    assert_eq!(value("auditionLevel"), Some(0.0));
+    assert_eq!(value("auditionKind"), Some(0.0));
+    assert_eq!(value("a3Gain"), Some(2.0), "the stored values stay");
+}
+
 #[test]
 fn a_written_preset_file_reads_back_its_name_file_and_values() {
     // A file device's preset carries the file it selects through ADR 0014's `file` field.

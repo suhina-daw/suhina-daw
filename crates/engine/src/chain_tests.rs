@@ -554,6 +554,44 @@ fn a_watched_eqs_live_response_holds_its_spectral_cut() {
     assert!(response[points..].iter().all(|g| *g == 0.0), "no other placement");
 }
 
+/// In the Low Latency way a band made Spectral on a playing EQ is heard after the swap: the
+/// transform it needs has no delay, as no transform has, so the swap tells them apart by how the
+/// EQ was built, not by its delay.
+#[test]
+fn a_band_made_spectral_in_the_low_latency_way_cuts_after_the_swap() {
+    let eq = |mode: f64| {
+        device(
+            "eq",
+            &[
+                ("spectralWay", 0.0),
+                ("a3Mode", mode),
+                ("a3Frequency", 262.0),
+                ("a3Q", 0.5),
+                ("a3Range", -12.0),
+                ("a3Threshold", -60.0),
+                ("a3Detail", 0.9),
+            ],
+        )
+    };
+    let tone = project(vec![note(0.0, 8.0, 60)], 8.0, vec![eq(0.0)]);
+    let mut renderer = Renderer::build(
+        &tone,
+        RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    assert_eq!(renderer.latency(), 0);
+    let mut controller = renderer.controller();
+    let before = left(&blocks(&mut renderer, 40, 480));
+    let before = peak(&before[9_600..]);
+    controller.update(&project(vec![note(0.0, 8.0, 60)], 8.0, vec![eq(2.0)])).unwrap();
+    let after = left(&blocks(&mut renderer, 100, 480));
+    let after = peak(&after[24_000..]);
+    assert!(before > 0.05, "the tone sounds: {before}");
+    assert!(after < before * 0.7, "the Spectral band cuts it after the swap: {before} then {after}");
+}
+
 #[test]
 fn a_skipped_device_keeps_the_watch_at_its_project_position() {
     // A disabled utility first: `build` omits it, so the chain's slot 0 is the enabled one
