@@ -154,6 +154,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[
             CLIP,
             super::slot_block::SLOTS,
+            super::slot_block::COLUMNS,
             optional(
                 "clips",
                 ParamType::Clips,
@@ -203,6 +204,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             ),
             optional("stack", ParamType::Bool, "with start, true leaves clips under it as they are"),
             optional("replace", ParamType::Clip, "with track and start, remove this destination clip before pasting"),
+            super::slot_block::COLUMNS,
         ],
         kind: CommandKind::EDIT,
         run: paste_clip,
@@ -445,6 +447,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             TRACK,
             SCENE,
             super::slot_block::SLOTS,
+            super::slot_block::COLUMNS,
             optional("copy", ParamType::Bool, "with slots, true copies the block instead of moving it"),
             optional(
                 "toTrack",
@@ -1252,7 +1255,7 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         && !session.clipboards.slots.is_empty()
     {
         let column = column_index(&session.project, params)?;
-        return super::slot_block::paste(session, column, scene);
+        return super::slot_block::paste(session, params, column, scene);
     }
     {
         let p = &session.project;

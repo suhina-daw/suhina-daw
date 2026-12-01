@@ -117,6 +117,33 @@ fn a_folded_group_hides_its_columns_in_the_session_view() {
     assert!(harness.state().actions.is_empty());
 }
 
+/// A block of slots is counted across the track columns the view shows: a group's own column is
+/// never in it, nor, while the group is folded, the tracks inside it (#1317).
+#[test]
+fn a_block_of_slots_counts_only_the_track_columns_shown() {
+    let mut project = project_with_a_group();
+    project.tracks[0].parent = Some(suhina_engine::model::TrackId(20));
+    let drums = project.tracks[0].id;
+    let group = project.tracks.pop().unwrap();
+    project.tracks.insert(0, group);
+    let view =
+        SessionHarness { grid: TrackGrid::build(&project, None), state: SessionViewState::default(), actions: vec![] };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(SIZE).build_ui_state(
+        |ui, v: &mut SessionHarness| session_view::show(ui, &v.grid, &[], &mut v.state, &mut v.actions),
+        view,
+    );
+    theme::install(&harness.ctx);
+    harness.run();
+    let columns = harness.state().state.slot_columns().to_vec();
+    assert!(!columns.contains(&suhina_engine::model::TrackId(20)), "no group column: {columns:?}");
+    assert!(columns.contains(&drums), "the track in the group, unfolded");
+    harness.get_by_label("Fold Group").click();
+    harness.run();
+    let columns = harness.state().state.slot_columns().to_vec();
+    assert!(!columns.contains(&drums), "folded away: {columns:?}");
+    assert!(!columns.is_empty());
+}
+
 #[test]
 fn dragging_a_session_column_header_moves_the_track() {
     let mut harness = window(demo_app());

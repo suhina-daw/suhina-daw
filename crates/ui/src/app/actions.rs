@@ -360,13 +360,18 @@ impl App {
                     return;
                 };
                 let slots: Vec<Value> = picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                // The tracks a block is counted across, as the view shows them (#1317).
+                let columns: Vec<u32> = self.view.slot_columns().iter().map(|t| t.0).collect();
                 match action {
                     "selection.paste" => {
-                        actions.push(Action::new("clip.paste", json!({ "track": track.0, "scene": scene })));
+                        let params = json!({ "track": track.0, "scene": scene, "columns": columns });
+                        actions.push(Action::new("clip.paste", params));
                     }
-                    "selection.copy" => actions.push(Action::new("clip.copy", json!({ "slots": slots }))),
+                    "selection.copy" => {
+                        actions.push(Action::new("clip.copy", json!({ "slots": slots, "columns": columns })));
+                    }
                     "selection.cut" => {
-                        actions.push(Action::new("clip.copy", json!({ "slots": slots })));
+                        actions.push(Action::new("clip.copy", json!({ "slots": slots, "columns": columns })));
                         actions.push(Action::new("clip.delete", json!({ "slots": slots })));
                     }
                     _ => {
@@ -374,7 +379,7 @@ impl App {
                         let top = picked.iter().map(|(_, s)| *s).min().unwrap_or(scene);
                         let bottom = picked.iter().map(|(_, s)| *s).max().unwrap_or(scene);
                         let params = json!({
-                            "track": track.0, "scene": scene, "slots": slots,
+                            "track": track.0, "scene": scene, "slots": slots, "columns": columns,
                             "toScene": scene + (bottom - top + 1), "copy": true,
                         });
                         actions.push(Action::new("clip.moveSlot", params));

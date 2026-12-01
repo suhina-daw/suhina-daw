@@ -756,15 +756,6 @@ impl App {
         })
     }
 
-    /// The tracks with clip slots, left to right as the Launcher view shows them (the project's
-    /// track order), as the slot commands count a block's places.
-    pub(super) fn view_track_order(&self) -> Vec<TrackId> {
-        self.session().map_or_else(Vec::new, |s| {
-            let p = s.project();
-            p.tracks.iter().map(|t| t.id).filter(|id| p.launcher.columns.iter().any(|c| c.track == *id)).collect()
-        })
-    }
-
     /// Puts a copy of the carried clip on `target`: `clip.copy` from where it came, then
     /// `clip.paste` there, the same commands as Ctrl+C and Ctrl+V; the paste is one undo step.
     pub(super) fn drop_carried(&mut self, carry: &Carry, target: DropTarget, copy: bool) {
@@ -782,18 +773,21 @@ impl App {
             if block.len() > 1 && block.contains(&(*track, *scene)) {
                 let slots: Vec<serde_json::Value> =
                     block.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                let columns: Vec<u32> = self.view.slot_columns().iter().map(|t| t.0).collect();
                 let params = json!({
-                    "track": track.0, "scene": scene, "slots": slots,
+                    "track": track.0, "scene": scene, "slots": slots, "columns": columns,
                     "toTrack": to_track.0, "toScene": to_scene, "copy": copy,
                 });
                 let Ok(session) = self.projects.session_mut(None) else { return };
                 match session.execute("clip.moveSlot", &params) {
-                    Ok(_) => {
+                    Ok(result) => {
                         self.revision += 1;
+                        // The clips it moved, not the slots: empty ones in the block move nothing.
                         let verb = if copy { "Copied" } else { "Moved" };
-                        self.status = Status::Done(format!("{verb} {} clips", block.len()));
-                        // The block is selected where it landed.
-                        let order = self.view_track_order();
+                        let count = result[if copy { "copied" } else { "moved" }].as_u64().unwrap_or(0);
+                        self.status = Status::Done(format!("{verb} {count} clips"));
+                        // The block is selected where it landed, counted as the command counted it.
+                        let order = self.view.slot_columns().to_vec();
                         let place = |t: TrackId| order.iter().position(|x| *x == t).and_then(|i| i64::try_from(i).ok());
                         let shift = |a: i64, b: usize, c: usize| -> Option<i64> {
                             Some(a + i64::try_from(b).ok()? - i64::try_from(c).ok()?)

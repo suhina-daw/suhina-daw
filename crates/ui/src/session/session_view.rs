@@ -81,7 +81,9 @@ pub struct SessionViewState {
     /// A rectangle being drawn over the slots from an empty one: where it began and where the
     /// pointer is now.
     slot_rect: Option<((TrackId, usize), (TrackId, usize))>,
-    /// The tracks with slots as the view shows them, left to right, for a rectangle's columns.
+    /// The tracks with clip slots as the view shows them, left to right: a rectangle's columns,
+    /// its shadows' places and the `columns` its commands count across. A group's own column and
+    /// a track folded away in a group are left out.
     slot_order: Vec<TrackId>,
     /// The slot of the clip being carried (dragged), which the window sets each frame: while it
     /// is over a slot, it (and the block of several selected slots it belongs to) is drawn as
@@ -258,6 +260,12 @@ impl SessionViewState {
         self.selected = Some(to.0);
         self.selected_tracks = vec![to.0];
         self.selected_slots = if block.len() > 1 { block } else { Vec::new() };
+    }
+
+    /// The tracks a block of slots is counted across, as the view shows them: the `columns` the
+    /// block commands take.
+    pub fn slot_columns(&self) -> &[TrackId] {
+        &self.slot_order
     }
 
     /// Clears the slots selected, as Escape does.
@@ -506,7 +514,12 @@ pub fn show(
     state.reserve_input = grid.columns.iter().any(|c| c.plays_audio);
     // The slots' columns left to right, for a rectangle of slots; a rectangle ends with its press,
     // and Escape lets go of several slots (#1317).
-    state.slot_order = grid.columns.iter().filter(|c| c.kind != ColumnKind::Return).map(|c| c.track).collect();
+    state.slot_order = grid
+        .columns
+        .iter()
+        .filter(|c| c.kind == ColumnKind::Track && !hidden.contains(&c.track))
+        .map(|c| c.track)
+        .collect();
     if state.slot_rect.is_some() && !ui.input(|i| i.pointer.primary_down()) {
         state.slot_rect = None;
     }
@@ -642,7 +655,10 @@ pub fn show(
         if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
             (probe.target, carried)
         {
-            let place = |track: TrackId| spans.iter().position(|(c, _)| c.track == track);
+            // Counted across the slots' columns as the commands count them (`slot_order`), each
+            // drawn in its column's span.
+            let place = |track: TrackId| state.slot_order.iter().position(|t| *t == track);
+            let span_of = |track: TrackId| spans.iter().find(|(c, _)| c.track == track).map(|(_, span)| *span);
             let shadows = painter.with_clip_rect(tracks_clip.intersect(body));
             for (track, scene) in block {
                 let Some(column) = grid.columns.iter().find(|c| c.track == track) else { continue };
@@ -657,12 +673,13 @@ pub fn show(
                 };
                 let landing = (at + to_place).checked_sub(from_place);
                 let row = (scene + to_scene).checked_sub(from.1);
-                let (Some((_, span)), Some(row)) = (landing.and_then(|i| spans.get(i)), row) else { continue };
+                let span = landing.and_then(|i| state.slot_order.get(i).copied()).and_then(span_of);
+                let (Some(span), Some(row)) = (span, row) else { continue };
                 if row >= grid.scenes.len() {
                     continue;
                 }
                 let top = bands.top + row as f32 * slot_pitch();
-                let cell = Rect::from_x_y_ranges(*span, egui::Rangef::new(top, top + slot_height())).shrink(1.0);
+                let cell = Rect::from_x_y_ranges(span, egui::Rangef::new(top, top + slot_height())).shrink(1.0);
                 let color = rgb(slot.color.unwrap_or(column.color));
                 shadows.rect_filled(cell, 2.0, color.gamma_multiply(0.45));
                 shadows.rect_stroke(cell, 2.0, egui::Stroke::new(1.0, color.gamma_multiply(0.8)), StrokeKind::Inside);
