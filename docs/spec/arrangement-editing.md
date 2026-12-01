@@ -125,8 +125,8 @@ the drag; the clip is drawn where it will land while it is dragged).
 
 ## The grid
 
-The Arrangement view has one grid, drawn as vertical lines across the lanes and used by
-everything that snaps. It is the Arrangement's own, apart from the control bar's **Quantize**
+The Arrangement view has one grid, drawn as vertical lines across the lanes, and on through the
+empty space under the last track, where files are dropped, and used by everything that snaps. It is the Arrangement's own, apart from the control bar's **Quantize**
 box, which only sets when launched clips start ([clip launching](clip-launching.md) › Launch
 quantisation). It works as the piano roll's grid does ([clip editor](ui-clip-editor.md) › Grid
 and snapping) and is chosen from the same menu, at the right end of the Arrangement's toolbar,
@@ -139,7 +139,8 @@ Ctrl+4 snapping; with the piano roll clicked last the same keys change its grid.
 quarter-note beats (`1/16` is a quarter of a beat, a triplet two thirds of that note), and bars are
 the time signature's bar. The grid is the window's, not saved in the project file and not an undo
 step; it starts on Settings › Arrangement › **Default grid** (`arrangement_grid`, `1/4` unless
-changed), and changing that setting sets it again. With snapping off its lines are still drawn and nothing snaps, as if
+changed), at start and in each project opened or made in a new tab (each tab keeps its own grid
+after that), and changing that setting sets it again. With snapping off its lines are still drawn and nothing snaps, as if
 Alt were held.
 
 **Lines follow the zoom.** A line is drawn at every step of the value, starting again at every bar
@@ -173,9 +174,10 @@ lines; only the arithmetic is shared.
 
 A click on a clip selects it alone; **Ctrl** (Cmd) adds a clip to the selection or takes it out,
 and **Shift** takes the rectangle from the clip clicked last to this one: the lanes between them,
-as the view draws them, by the time from the earlier start to the later end, every clip that
-touches it (#694). Ctrl+A selects every clip
-in the arrangement and the time from the first clip's start to the last clip's end over all the tracks. Pressing a clip that is part of the selection keeps the selection, so a drag can
+as the view draws them, a stacked lane's rows of overlapping clips each counted as a row of its
+own (so a rectangle between two clips of a stack's lower row takes that row, not the clips above
+them), by the time from the earlier start to the later end, every clip that touches it (#694). Ctrl+A selects every clip
+in the arrangement and the time from the first clip's start to the last clip's end over all the tracks; with a track header clicked last (the headers have the keys), it selects every track instead, the return tracks left out, in the Launcher view too, and the view does not scroll. Pressing a clip that is part of the selection keeps the selection, so a drag can
 start there; pressing one that is not selects that clip alone. A dragged clip keeps its exact start until it has moved half a grid step sideways, so one off the grid keeps its place going to another track; from there on it lands on the grid (Alt: free). Dragging a clip of the selection
 moves all of it by the same beats, at once (`clip.moveMany {clips, beats, toTrack?, tracksBy?,
 toNewTrack?, stack?}`, one undo step, so no moved clip replaces another on the way). Dragged up
@@ -188,7 +190,9 @@ as **New track** while carried, the clips (moved or copied) go to a new track of
 after the last (`toNewTrack`), in the same undo step.
 
 A click on an empty spot of a lane, or on the empty space under the tracks, clears the clip
-selection (a double-click there still makes a clip, › Making an empty clip). The track
+selection, the time selection (the one a click on the loop brace makes over every track among
+them) and the take pieces picked (a double-click there still makes a clip, › Making an empty
+clip). The track
 selection stays, so the detail area shows the selected track's devices (or its hint); it does not
 close or hide the detail area ([clip editor](ui-clip-editor.md) › Least height and closing).
 
@@ -329,7 +333,9 @@ Let go, it is
   later passes, its left edge back into earlier ones (to the song's start). Its repeats are
   drawn as the clip itself, in its color, one color all along; where each pass starts it has a
   small notch at its top edge and a continuous vertical line in the leading edge's shade, so the repeats read as
-  blocks even in an empty clip (#700). A MIDI clip's notes are drawn in every pass.
+  blocks even in an empty clip (#700). A MIDI clip's notes, and an audio clip's waveform, are drawn in
+  every pass, also while an edge is dragged: the passes a left edge is dragged back over show as
+  the clip will play them, their notes, waveform and pass marks, before the button is let go.
 - On a lane too low for a name bar (under 36 px), a clip shows its name in its body, the track's
   name when the clip has none, and neither notes nor a waveform: the strip is too thin for them to
   read. On a taller lane the name stays in its bar, and a MIDI clip's notes, a row per pitch the clip
@@ -879,8 +885,9 @@ under `transport.loop` ([format](suhina-format.md)); a Live Set's arrangement lo
 ([.als format](als-format.md#arrangement-loop)).
 
 **In the Arrangement view** the loop brace sits in a row of its own between the ruler and the
-marker row: a bar from the loop start to the loop end, bright while looping is on and dim while
-it is off. While looping is on, a line in the accent color runs down every lane, the return tracks and
+marker row: a bar from the loop start to the loop end, filled in the accent color while looping
+is on and only a dim outline while it is off, so which it is reads at a glance (the base sheet's
+`loop-region` and `loop-region[checked]`). While looping is on, a line in the accent color runs down every lane, the return tracks and
 Main at the loop start and at the loop end, so the region reads in the lanes too; while the
 brace is dragged the lines follow it. Dragging along an empty part of the row draws a new region on the grid a ruler click
 uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of the brace, outside it or in (in, at most a
@@ -1142,12 +1149,13 @@ lays the control out horizontally (`direction: horizontal`).
 
 In the Arrangement view a header's volume and pan fields and its track-on and solo buttons act on
 the whole selection while the track they belong to is part of one of two or more tracks: dragging
-one field moves every selected track's by the same amount (the others follow it as it is dragged,
-and the commands land when it is let go; a number typed or a double-click sets them all to that
-value), one click on a track-on or a solo button turns them all
-off or on, and the whole list is one undo step. With one track selected, or with a click outside
-the selection, they act on that track alone, and it is heard while it is dragged: each frame sets
-the value in one `gesture`, so the drag is one undo step.
+one field moves every selected track's by the same amount from where the drag started, each
+kept within its range (a pan within -1 to 1) and heard as it is dragged: each frame sets them all
+(`track.setMixerValues`) in one `gesture`, so the drag is one undo step, as in the Launcher
+view's strips. A number typed or a double-click sets them all to that value, one click on a
+track-on or a solo button turns them all off or on, and the whole list is one undo step. With
+one track selected, or with a click outside the selection, they act on that track alone, and it
+is heard while it is dragged the same way.
 
 **Ctrl (Cmd on macOS) and the wheel over a field** change its value instead of scrolling the view: one tick of a
 wheel is one step (1 dB, or 0.02 of pan), Shift as well makes it ten times finer, and the view
@@ -1190,7 +1198,9 @@ first sub-row free at its start), so every clip stays visible and can be grabbed
 only where clips overlap: the clips that overlap one another, directly or through others, share
 the lane in as many rows as they use, and a clip that overlaps none fills the lane (#697). A thin
 line between the rows runs along the whole lane, under the clips, so each row reads as one in the
-empty stretches too.
+empty stretches too. However low the lane is made (the tracks zoomed out in height), a row keeps
+at least 2 points: on a lane lower than its rows need, they overlap, each clip still drawn and
+grabbed as at least a thin bar, never left out. So does each track's row in a folded group's lane.
 
 ## Folded groups
 
@@ -1247,8 +1257,9 @@ preset heights, preserving other manual sizes.
 
 Resize all, beside Hide returns and waveform zoom above the track headers, sets every track
 and return to one of the five named heights (including hidden returns and folded children).
-It changes view state, not the project or its undo history. Subsequent tracks still use the
-independent defaults. Quick-expand restores the last expanded height or the customized Small
+It changes view state, not the project or its undo history. A track added later (the new tracks
+a drop makes, say) comes in at that height too and zooms with the rest from there, as the lanes'
+zoom is set to it. Quick-expand restores the last expanded height or the customized Small
 height; collapse uses the customized Compact height. No Minimal size is offered.
 
 Loop boundaries follow the live right-edge resize span before release. They are calculated from
@@ -1265,10 +1276,12 @@ the live edge. Pitches outside that span do not squeeze the visible pitch rows. 
 the edge commits the trim without changing the preview's notes.
 
 Searching for a track-size setting keeps the entire Track sizes section visible, including
-Advanced and the height controls. Changing a default applies immediately to all rows of that
-kind, replacing earlier Resize all/manual height overrides for those rows. The other kind's
-heights stay as they are. Editing a named height updates matching sizes live, including while
-Settings remains open.
+Advanced and the height controls. The default track and return sizes apply as a project opens:
+its rows start at them, and a track added to it later comes in as tall as its lanes are zoomed
+from there. Changing a default leaves the open project's rows as they are, the tracks added to
+it later included; the next project opened starts at the new default. Editing a named height
+updates the rows set to that size live, the rows still at the default the project opened with
+included, also while Settings remains open.
 
 ## Selection color
 
@@ -1288,7 +1301,9 @@ whatever its own color, so ten selected clips of different colors read as one se
   leading edge.
 - The **lane** of each selected track is tinted with it across the whole timeline, under its
   clips (`arrangement track-lane[selected]`: the color at 12 %, a theme part a theme can
-  restyle); the lane the piano roll edits keeps its own highlight (`[checked]`). In the Launcher a
+  restyle); the lane the piano roll edits keeps its own highlight (`[checked]`). While time is
+  selected the lanes are not tinted: the painted time is the selection then, as it is for the edit
+  keys, so a new area painted after a track was picked shows alone. In the Launcher a
   selected track's whole column, header, slots, stop row and strip, gets the same tint
   (`track-column[selected]`) under its outline.
 - A muted or deactivated track or clip keeps its grey; unselected ones are unchanged.

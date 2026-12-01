@@ -1011,7 +1011,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let preset_file = preset.as_ref().and_then(|p| p.file.clone());
     let state = match Args::new(params).value("file") {
         None | Some(Value::Null) => {
-            preset_file.as_ref().and_then(|given| match session.load_device_file(&info.id, given) {
+            preset_file.as_ref().and_then(|given| match session.load_preset_device_file(&info.id, given) {
                 Ok(_) => Some(given.clone()),
                 Err(error) => {
                     file_missing = Some(error);
@@ -1489,6 +1489,26 @@ pub(crate) fn rename(session: &mut Session, params: &Value) -> Result<Value, Com
     Ok(json!({ "device": path_value(&path), "name": name }))
 }
 
+/// `device.setCollapsed {track, device, collapsed}`: folds a device to a thin strip in its chain,
+/// or opens it again (#1082). Only how the chain looks: the project's `collapsed_devices`, saved
+/// with it and one undo step, the device itself and what it plays left as they are.
+pub(crate) fn set_collapsed(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let collapsed = Args::new(params).bool("collapsed")?;
+    let (id, path) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        (device.id, path)
+    };
+    let folded = &mut session.project.collapsed_devices;
+    folded.retain(|d| *d != id);
+    if collapsed {
+        folded.push(id);
+        folded.sort_unstable_by_key(|d| d.0);
+    }
+    Ok(json!({ "device": path_value(&path), "collapsed": collapsed }))
+}
+
 /// `device.setEnabledMany {track, devices, enabled}`: several devices of a track on or off, one
 /// undo step (0 or an on/off button with several devices picked, #948).
 pub(crate) fn set_enabled_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -1517,12 +1537,14 @@ pub(crate) fn device_file_state(session: &Session, kind: &str, path: &str) -> St
     // the load reads the pack's file of that name when the disk copy is missing — a caller
     // that read `device.file` of a project opened elsewhere keeps the same reference, where
     // the working-folder absolute this would otherwise store is a load that fails off this
-    // machine. A relative path that is neither is a working-folder path: its absolute text is
-    // the state.
+    // machine. Only when the pack carries the name and the text names no file from the
+    // working folder: a file of the user's own in a folder shaped like the pack's place is
+    // theirs, stored by its absolute path, or it would load from nowhere (#1369). A relative
+    // path that is neither is a working-folder path: its absolute text is the state.
     let given = std::path::Path::new(path);
     if !given.is_absolute()
         && (session.library_base().is_some_and(|base| base.join(path).exists())
-            || Session::pack_standin(kind, path).is_some())
+            || (Session::pack_file(kind, path).is_some() && !crate::files::absolute(given).is_file()))
     {
         // The relative form carries forward slashes on every platform, whatever separators
         // the caller's text had ([ADR 0036] › 4, the review): the same component join the
@@ -1785,8 +1807,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
             let index = info
                 .param_index(param)
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
-            // The EQ's audition is passing state, never stored: device.audition sets it.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition, its level and what it plays are passing state, never stored:
+            // device.audition sets them.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
                 return Err("the EQ's audition is not saved: device.audition sets it while a band is held".into());
             }
             let spec = info.params.get(index).ok_or("the parameter is missing")?;
@@ -1877,8 +1900,10 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     // off needs the new graph, which holds the values too, and so does a device inside a group.
     // An EQ band's mode, slot or type can make it Spectral or stop it being so, which changes the
     // EQ's delay: the engine reads a delay when it builds, so these take a new graph.
+    // So do its spectral way and resolution, which set the delay too.
     let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
-        && ["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field));
+        && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
+            || matches!(param, "spectralWay" | "spectralResolution"));
     if !off && !delay_may_change && path.len() == 1 {
         session.sync.param_edits = messages;
     }
@@ -1927,6 +1952,21 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if !(0.0..=24.0).contains(&band) || band.fract() != 0.0 {
         return Err("band must be a whole number from 0 to 24".into());
     }
+    // The level the band plays at, when given: dB, held to the EQ's range.
+    let level = match params.get("level") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_f64().filter(|v| v.is_finite()).ok_or("level must be a number of dB")?),
+    };
+    // What it plays, when given: its range, what its detector hears, or what it removes.
+    let listen = match params.get("listen") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(match value.as_str() {
+            Some("range") => 0.0,
+            Some("detector") => 1.0,
+            Some("delta") => 2.0,
+            _ => return Err("listen must be range, detector or delta".into()),
+        }),
+    };
     // Like every transport command, it is for a playing engine.
     session.player_mut()?;
     let track = track_or_main_id(&session.project, params)?;
@@ -1936,15 +1976,41 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if device.kind != DeviceKind::Builtin("eq".into()) {
         return Err("only an EQ has bands to audition".into());
     }
-    let [index] = path.as_slice() else {
-        return Err("an EQ inside a device group cannot be auditioned yet".into());
+    let info = suhina_device_registry::info("eq").ok_or("the EQ is missing")?;
+    let audition = info.param_index("audition").ok_or("the EQ has no audition")?;
+    let audition_level = info.param_index("auditionLevel").ok_or("the EQ has no audition level")?;
+    let audition_kind = info.param_index("auditionKind").ok_or("the EQ has no audition kind")?;
+    // An EQ on the chain's top level by its index; one inside a group through its group's number,
+    // its branch and its index there (`MIXER_NESTED`).
+    let edit = |param: usize, value: f64| -> Result<ParamEdit, CommandError> {
+        Ok(match path.as_slice() {
+            [index] => ParamEdit { track, device: *index, param, value },
+            [group @ .., branch, index] => {
+                let number = suhina_engine::group_number(&channel.devices, group).ok_or("the EQ's group is missing")?;
+                ParamEdit {
+                    track,
+                    device: suhina_engine::MIXER_NESTED,
+                    param: suhina_engine::nested_param(number, *branch, *index, param),
+                    value,
+                }
+            }
+            [] => return Err("the device is missing".into()),
+        })
     };
-    let index = *index;
-    let param = suhina_device_registry::info("eq")
-        .and_then(|info| info.param_index("audition"))
-        .ok_or("the EQ has no audition")?;
-    session.player_mut()?.set_device_param(ParamEdit { track, device: index, param, value: band })?;
-    Ok(json!({ "device": path_value(&path), "band": band }))
+    let level = level.map(|level| info.params.get(audition_level).map_or(level, |spec| spec.clamp(level)));
+    let level_edit = level.map(|level| edit(audition_level, level)).transpose()?;
+    let kind_edit = listen.map(|kind| edit(audition_kind, kind)).transpose()?;
+    let band_edit = edit(audition, band)?;
+    let player = session.player_mut()?;
+    if let Some(level_edit) = level_edit {
+        player.set_device_param(level_edit)?;
+    }
+    if let Some(kind_edit) = kind_edit {
+        player.set_device_param(kind_edit)?;
+    }
+    player.set_device_param(band_edit)?;
+    let listen = params.get("listen").cloned().unwrap_or(Value::Null);
+    Ok(json!({ "device": path_value(&path), "band": band, "level": level, "listen": listen }))
 }
 
 /// The commands whose every call changes only the parameter values and automation lanes of the
@@ -2261,11 +2327,17 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            // The EQ's audition is passing state: it has no lane, as it has no stored value.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition, its level and what it plays are passing state: they have no lane,
+            // as they have no stored value.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
                 return Err(
                     "the EQ's audition cannot be automated: device.audition sets it while a band is held".into()
                 );
+            }
+            // Its spectral way and resolution set its delay, which the engine reads when it builds:
+            // a lane could not move them while the project plays.
+            if id == "eq" && matches!(param, "spectralWay" | "spectralResolution") {
+                return Err("the EQ's spectral way and resolution set its delay and cannot be automated".into());
             }
             let spec = info
                 .param_index(param)

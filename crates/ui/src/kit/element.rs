@@ -1008,6 +1008,12 @@ pub(crate) fn error_ink() -> Color32 {
     LABEL.attribute("kind", "error").look().color()
 }
 
+/// Words or a mark that ask for care (a level near its top, an EQ's range): `label[kind="warning"]`'s
+/// `color`.
+pub(crate) fn warning_ink() -> Color32 {
+    LABEL.attribute("kind", "warning").look().color()
+}
+
 /// A name or a line of text: `label`'s `color`.
 pub(crate) fn name_ink() -> Color32 {
     LABEL.look().color()

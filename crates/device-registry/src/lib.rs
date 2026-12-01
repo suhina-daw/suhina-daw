@@ -1036,6 +1036,14 @@ pub struct StockPreset {
 
 /// Every stock preset's key and file.
 const STOCK_FILES: &[(&str, &str)] = &[
+    ("eq/vocal-clean-up", include_str!("../../../presets/eq/Vocal Clean-Up.eq.preset.suhina")),
+    ("eq/kick-punch", include_str!("../../../presets/eq/Kick Punch.eq.preset.suhina")),
+    ("eq/bass-room", include_str!("../../../presets/eq/Bass Room.eq.preset.suhina")),
+    ("eq/mid-side-widening", include_str!("../../../presets/eq/Mid-Side Widening.eq.preset.suhina")),
+    ("eq/gentle-master-tilt", include_str!("../../../presets/eq/Gentle Master Tilt.eq.preset.suhina")),
+    ("eq/de-esser", include_str!("../../../presets/eq/De-Esser.eq.preset.suhina")),
+    ("eq/resonance-tamer", include_str!("../../../presets/eq/Resonance Tamer.eq.preset.suhina")),
+    ("eq/telephone", include_str!("../../../presets/eq/Telephone.eq.preset.suhina")),
     ("fm-synth/warm-fm-bass", include_str!("../../../presets/fm-synth/Warm FM Bass.fm-synth.preset.suhina")),
     ("fm-synth/drawbar-organ", include_str!("../../../presets/fm-synth/Drawbar Organ.fm-synth.preset.suhina")),
     ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
@@ -1130,6 +1138,10 @@ fn check_preset_file(file: &str, info: &DeviceInfo) -> Result<(), String> {
     Ok(())
 }
 
+/// The version every preset file is written as, and the newest one read. Version 2 came with the
+/// EQ's cut slopes: an EQ preset of version 1 holds its types as they were before them.
+pub const PRESET_VERSION: u64 = 2;
+
 /// A device preset's file (ADR 0014) as a preset and its tags. A parameter it does not name takes
 /// its default, and one the device no longer has is left out.
 fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
@@ -1137,9 +1149,10 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     if file["format"] != "suhina-preset" {
         return Err("not a preset file".into());
     }
-    if file["version"] != 1 {
+    let version = file["version"].as_u64().filter(|v| (1..=PRESET_VERSION).contains(v));
+    let Some(version) = version else {
         return Err("a preset file of a version this Suhina does not know".into());
-    }
+    };
     let id = file["device"].as_str().ok_or("a preset file names its device")?;
     let info = info(id).ok_or_else(|| format!("a preset for {id:?}, which is not a built-in device"))?;
     let role = match info.role {
@@ -1151,7 +1164,20 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         return Err(format!("{id:?} is an {role}, and the preset says otherwise"));
     }
     let name = file["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("a preset file has a name")?;
-    let values = file["params"].as_object().ok_or("a preset file has its parameters")?;
+    let mut values = file["params"].as_object().ok_or("a preset file has its parameters")?.clone();
+    // An EQ preset of version 1 holds the types as they were before the cut slopes: they move onto
+    // the types now and the cuts' Slope, as a project's do (docs/spec/eq.md › Projects saved
+    // before the cut slopes).
+    if version < 2 && id == "eq" {
+        let mut params: Vec<suhina_model::DeviceParam> = values
+            .iter()
+            .filter_map(|(id, value)| value.as_f64().map(|v| suhina_model::DeviceParam::new(id.clone(), v)))
+            .collect();
+        suhina_model::eq_legacy_types(&mut params);
+        for param in params {
+            values.insert(param.id, serde_json::Value::from(param.value));
+        }
+    }
     let mut params = Vec::with_capacity(info.params.len());
     for param in info.params.iter() {
         let value = match values.get(&*param.id) {
@@ -1220,7 +1246,7 @@ pub fn write_preset_file(
     }
     let mut written = serde_json::Map::new();
     written.insert("format".into(), serde_json::Value::from("suhina-preset"));
-    written.insert("version".into(), serde_json::Value::from(1));
+    written.insert("version".into(), serde_json::Value::from(PRESET_VERSION));
     written.insert("device".into(), serde_json::Value::from(info.id.clone()));
     written.insert(
         "role".into(),

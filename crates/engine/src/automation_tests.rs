@@ -258,6 +258,28 @@ fn a_split_s_curve_plays_as_the_whole_did() {
     assert!((0..=8000).all(|f| (-1.0..=1.0).contains(&envelope.value_at(f))));
 }
 
+/// An EQ whose band is Static now and has a Mode lane that makes it Spectral is built with the
+/// spectral transform, so the chain is compensated for its delay from the start and the lane is
+/// heard when it reaches Spectral (#1747); a lane turned off does not count.
+#[test]
+fn a_mode_lane_that_reaches_spectral_builds_the_eqs_delay() {
+    let latency = |lanes: Vec<AutomationLane>| {
+        let mut eq = suhina_model::Device::new("EQ", suhina_model::DeviceKind::Builtin("eq".into()));
+        eq.params = vec![suhina_model::DeviceParam::new("a3InUse", 1.0), suhina_model::DeviceParam::new("a3Mode", 0.0)];
+        eq.automation = lanes;
+        let project = crate::chain_tests::project(Vec::new(), 4.0, vec![eq]);
+        crate::Renderer::new(&project, 48_000, suhina_device_registry::factory())
+            .map(|r| r.latency())
+            .unwrap_or(u32::MAX)
+    };
+    assert_eq!(latency(Vec::new()), 0, "Static, no lane");
+    let frame = suhina_dsp::spectral_dynamics::FRAME as u32;
+    assert_eq!(latency(vec![lane("a3Mode", &[(0.0, 0.0), (2.0, 2.0)])]), frame, "a lane to Spectral");
+    let mut off = lane("a3Mode", &[(0.0, 0.0), (2.0, 2.0)]);
+    off.enabled = false;
+    assert_eq!(latency(vec![off]), 0, "a lane turned off plays nothing");
+}
+
 /// Three EQs saved with two curves whose mode was automated: each mode lane becomes 24 lanes of
 /// placements and In Use flags (docs/spec/eq.md › Projects saved with two curves), and the chain
 /// plays all 72, so every EQ's routing still changes on time.

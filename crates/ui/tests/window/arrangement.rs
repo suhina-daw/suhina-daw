@@ -270,6 +270,22 @@ fn a_click_on_the_loop_brace_selects_its_span_over_every_track() {
     assert_eq!((transport.loop_range.map(|r| (r.start, r.end)), transport.loop_enabled), (Some((4.0, 12.0)), true));
 }
 
+/// A click on the empty space under the tracks lets go of the time selection the brace made.
+#[test]
+fn a_click_under_the_tracks_lets_go_of_the_braces_selection() {
+    let mut harness = arrangement_with_a_clicked_loop_brace();
+    assert!(harness.state().arrangement().time_selection().is_some());
+    let x = harness.get_by_label("Loop brace").rect().right() - 20.0;
+    let y = harness.get_by_label("+ Audio track").rect().center().y;
+    let at = egui::pos2(x, y);
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+    assert!(harness.state().arrangement().time_selection().is_none(), "the click let go of it");
+}
+
 /// A header clicked after the brace takes the span over to its track, and Delete then removes
 /// the track (the header click is the newer act), not what plays in the span; one undo brings
 /// it back (`docs/spec/arrangement-editing.md` › the track headers).
@@ -2420,6 +2436,8 @@ fn the_take_lanes_button_hides_them_and_a_comped_part_takes_the_takes_color() {
     harness.run();
     let after = harness.state().session().map(|s| s.project().arrangement.lanes.clone());
     assert_eq!(after, before, "a click takes nothing");
+    // It picks the piece under it, for Delete.
+    assert_eq!(harness.state().arrangement().take_selected, [(drums, 1, 0)], "the click picked the piece");
     // A drag across part of it puts that part on the track.
     let to = egui::pos2(lane.left() + lane.width() * 0.75, row.center().y);
     harness.drag_at(at);
@@ -2660,7 +2678,7 @@ fn drag_between(harness: &mut Harness<'static, App>, from: egui::Pos2, to: egui:
 }
 
 /// With Ctrl a drag paints an area across take lanes; Delete takes what is in it, in one undo
-/// step, and a click lets go of it (#1078).
+/// step, and a click lets go of it (#1078), picking the piece under it instead.
 #[test]
 fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     let mut harness = window_with_drums_takes(32.0);
@@ -2679,7 +2697,8 @@ fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(take_pieces(&harness), before, "one undo step");
-    // Painted again, then a click without Ctrl lets go: Delete leaves the takes alone.
+    // Painted again, then a click without Ctrl lets go of the area and picks the piece under it:
+    // Delete takes that piece alone, not the area's span from both takes.
     harness.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
     drag_between(&mut harness, from, to);
     harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
@@ -2689,7 +2708,7 @@ fn ctrl_paints_an_area_across_take_lanes_and_delete_takes_it() {
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();
-    assert_eq!(take_pieces(&harness), before);
+    assert_eq!(take_pieces(&harness), [Vec::new(), before[1].clone()], "the clicked piece alone");
 }
 
 /// A piece of a take moves as a clip does: a drag from its name bar moves it on the grid and leaves

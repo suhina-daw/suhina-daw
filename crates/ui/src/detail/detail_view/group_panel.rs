@@ -204,6 +204,14 @@ pub(super) fn group_panel(
     let panel_box = rect;
     let rect = device_el.paint_with(painter, rect, crate::kit::element::Native { radius: 0.0, fill }).content;
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW));
+    // A double-click on the header folds the device to a strip (#1082); one on a control in it
+    // (the switch, a button) or anywhere else in the panel does what it did.
+    if panel.double_clicked() && panel.interact_pointer_pos().is_some_and(|p| header.contains(p)) {
+        actions.push(Action::new(
+            "device.setCollapsed",
+            json!({ "track": track.0, "device": device.at.value(), "collapsed": true }),
+        ));
+    }
     let (bright, dim, off_name) = {
         let header_el = crate::kit::element::DEVICE_HEADER.enter();
         header_el.paint_with(

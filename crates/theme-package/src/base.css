@@ -242,16 +242,19 @@ tempo-mark { color: var(--accent); }
 arrangement playhead { color: var(--accent); }
 start-marker { color: var(--text-primary); }
 loop-line { color: var(--accent); }
-loop-region { background-color: var(--control-background); color: var(--text-hint); }
-loop-region[checked] { background-color: var(--control-activeBackground); color: var(--text-secondary); }
+/* The loop brace reads at a glance: hollow, a hint-colored outline, while looping is off; filled
+   with the accent, the loop lines' color, while it is on. */
+loop-region { background-color: transparent; color: var(--text-hint); }
+loop-region[checked] { background-color: var(--accent); color: var(--accent); }
 marker { background-color: var(--control-background); border-color: var(--text-secondary); color: var(--text-value); }
 marker:hover { background-color: var(--control-hoverBackground); }
 marker[checked] { background-color: var(--control-activeBackground); }
 arrangement-tool { background-color: var(--control-background); color: var(--text-secondary); }
 arrangement-tool[checked] { background-color: var(--control-activeBackground); color: var(--text-primary); }
 arrangement-tool:hover { background-color: var(--control-hoverBackground); }
+/* What is painted or picked on take lanes is in the accent, as a range on automation lanes. */
 time-selection { color: var(--accent); }
-time-selection[kind="draw"], time-selection[kind="take"] { color: var(--selection); }
+time-selection[kind="draw"] { color: var(--selection); }
 arrangement marquee { color: var(--accent); }
 /* A selected track's lane, and its whole column in the Launcher, in a light tint of the selection
    color; the lane the piano roll edits keeps its own highlight. */
@@ -410,6 +413,14 @@ device-canvas[kind="window"] { background-color: var(--window-background); }
 device-canvas[kind="active"] { background-color: var(--control-activeBackground); }
 /* The dots of an EQ's selected bands. */
 eq-band[selected] { accent-color: var(--selection); }
+/* An EQ's bands take hues turned from eq-band's color, slot by slot, at its saturation and
+   brightness; a band placed Left, Right, Mid or Side is marked in its placement's color (Stereo in
+   the accent). */
+eq-band { color: var(--eq-band); }
+eq-band[place="left"] { color: var(--eq-left); }
+eq-band[place="right"] { color: var(--eq-right); }
+eq-band[place="mid"] { color: var(--eq-mid); }
+eq-band[place="side"] { color: var(--eq-side); }
 
 /* The piano roll: its grid's lines and rows, its notes' inks, its ruler and loop bar, its keys and
    the strip naming them, what a drag marks and its toolbar's tools and menus. */

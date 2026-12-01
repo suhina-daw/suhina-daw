@@ -555,6 +555,9 @@ pub struct App {
     /// The devices picked together (Ctrl or Shift clicks), on the selected device's track; the
     /// strips' lists and the chain light them, and Delete, copy and paste act on them.
     device_picks: Vec<(TrackId, detail_view::DeviceAt)>,
+    /// A cut or a Delete of several devices on its way: the track, the command's `devices` and the
+    /// device to pick beside them once it has run ([`App::pick_after_removal`]).
+    after_removal: Option<(TrackId, Vec<Value>, Option<detail_view::DeviceAt>)>,
     /// Actions picked outside the window (the macOS menu bar), run at the start of the next frame.
     queued: Vec<String>,
     /// Items picked from the system's menu bar, run with the next frame (`run_menu_item`).
@@ -593,6 +596,9 @@ pub struct App {
     tab_switcher: Option<usize>,
     /// The quick-add palette while it is open (`quick_add.rs`).
     quick_add: Option<quick_add::QuickAdd>,
+    /// Plug-ins just added whose editors open once they run (Settings › Plug-ins › Open editor
+    /// when added).
+    pending_editors: Vec<plugin_host::PendingEditor>,
     /// What the palette's buttons narrow it to, kept from one palette to the next.
     quick_add_filter: quick_add::Filter,
     /// What the palette's field said when it was closed without adding, for the next one.
@@ -786,6 +792,8 @@ pub struct App {
     device_carry: Option<(TrackId, usize)>,
     /// The default Arrangement grid last taken from the settings.
     applied_grid: Option<&'static str>,
+    /// How the plug-ins' own windows look, as last given to the hosts.
+    window_look_sent: Option<suhina_plugins::protocol::WindowLook>,
     /// How much of the browser shows, 0 to 1, while it slides in or out (#708).
     browser_part: f32,
     /// The hosts' reader threads wake this window ([`suhina_plugins::set_waker`]).
@@ -880,6 +888,7 @@ impl App {
             selected_device: None,
             device_focus: false,
             device_picks: Vec::new(),
+            after_removal: None,
             queued: Vec::new(),
             queued_menu_items: Vec::new(),
             pending_device_remove: None,
@@ -896,6 +905,7 @@ impl App {
             rename: None,
             tab_switcher: None,
             quick_add: None,
+            pending_editors: Vec::new(),
             quick_add_filter: quick_add::Filter::default(),
             quick_add_kept: String::new(),
             clips_before: Vec::new(),
@@ -980,6 +990,7 @@ impl App {
             carry: None,
             device_carry: None,
             applied_grid: None,
+            window_look_sent: None,
             browser_part: 1.0,
             waker_set: false,
             selection_drag: None,
@@ -2903,9 +2914,54 @@ impl App {
         }
     }
 
+    /// After `action` ran: a removal of several devices that a cut or Delete readied a pick for
+    /// moves the pick beside them now, in the frame the panels go, as a copy's pick waits for the
+    /// copy. Moved when the keys were pressed, the pick lit the device beside them for a frame while
+    /// the removed panels and the chain's scroll were still there. A removal that failed keeps the
+    /// picks where they were.
+    fn pick_after_removal(&mut self, action: &Action) {
+        if action.id != "device.removeMany" {
+            return;
+        }
+        let Some((track, devices, pick)) = self.after_removal.take() else { return };
+        let same = action.params["track"].as_u64() == Some(u64::from(track.0))
+            && action.params["devices"].as_array().is_some_and(|listed| *listed == devices);
+        if same && !matches!(self.status, Status::Error(_)) {
+            self.selected_device = pick.clone().map(|at| (track, at));
+            self.device_picks = pick.map(|at| vec![(track, at)]).unwrap_or_default();
+        }
+    }
+
     /// The picked devices as a device command's `devices` list: indices, or paths through groups.
     fn picked_devices(&self) -> Vec<Value> {
         self.device_picks().iter().map(|(_, at)| at.value()).collect()
+    }
+
+    /// A press anywhere in a device panel, its knobs and buttons included: the panel's device
+    /// takes the edit keys (Ctrl+D, Delete, Ctrl+C), as a click on its background does, so a
+    /// device the user is working on is the one they act on (#1355). A device not picked yet is
+    /// picked alone; one already among the picks (a group holding one included) keeps them. With
+    /// Ctrl or Shift held, the click that follows picks, adding or ranging as it does, and a
+    /// press on a control alone changes nothing.
+    fn press_device(
+        &mut self,
+        track: TrackId,
+        at: detail_view::DeviceAt,
+        picks: &[(TrackId, detail_view::DeviceAt)],
+        modifiers: bool,
+    ) {
+        let picked = picks.iter().any(|(t, p)| *t == track && p.0.starts_with(&at.0));
+        if picked {
+            self.device_focus = true;
+            self.arrangement.automation.let_go();
+            // A press on an EQ picked again lets Delete take it after its last band went.
+            if let Some(ctx) = self.frame_ctx.as_ref() {
+                crate::detail::eq_curve::picked_again(ctx, track, &at);
+            }
+        } else if !modifiers {
+            self.pick_device(track, at, false, false);
+            self.pending_device_remove = None;
+        }
     }
 
     /// A device clicked in a strip's list or the chain, on the track or inside a group: picked
@@ -2948,6 +3004,10 @@ impl App {
         self.device_focus = true;
         // The devices, not a range of automation, are what the edit keys act on now.
         self.arrangement.automation.let_go();
+        // An EQ picked again lets Delete take it after its last band went.
+        if let Some(ctx) = self.frame_ctx.as_ref() {
+            crate::detail::eq_curve::picked_again(ctx, track, &at);
+        }
         // A fresh pick says where the user is now: a removal's undo or redo no longer moves the
         // selection for them.
         self.pending_device_remove = None;
@@ -3057,6 +3117,14 @@ impl App {
             if let Some(line) = clipboard_line(action.id) {
                 self.clipboard_write = Some(line);
             }
+        }
+        // The fields themselves, not `note_added_plugin`: `session` still borrows the projects.
+        if let Ok(result) = &ran
+            && self.settings.plugin_editor_on_add
+            && let Some(added) =
+                plugin_host::pending_editor(active_project, action.id, params, result, std::time::Instant::now())
+        {
+            self.pending_editors.push(added);
         }
         match ran {
             Ok(result) if result["no_input"].as_bool() == Some(true) => {
@@ -3218,6 +3286,22 @@ impl App {
                     };
                     self.arrangement.clips_moved(&moved);
                 }
+                // Moved take pieces stay picked where they landed: a piece is picked by its take's
+                // number and its place in it, which the move changes.
+                if action.id == "take.movePieces"
+                    && let (Some(track), Some(moved)) = (result["track"].as_u64(), result["moved"].as_array())
+                    && let Ok(track) = u32::try_from(track)
+                {
+                    let piece = |m: &serde_json::Value| {
+                        Some((
+                            TrackId(track),
+                            usize::try_from(m["take"].as_u64()?).ok()?,
+                            usize::try_from(m["piece"].as_u64()?).ok()?,
+                        ))
+                    };
+                    self.arrangement.take_area = None;
+                    self.arrangement.take_selected = moved.iter().filter_map(piece).collect();
+                }
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)
@@ -3236,7 +3320,21 @@ impl App {
                     }
                 }
                 self.fold_new_groups(&result);
-                if let Some(done) = describe(action) {
+                // The status line names a track by its name, read from the project as it is now.
+                let done = {
+                    let project = self.session().map(Session::project);
+                    let track_name = |id: &Value| {
+                        let track = id.as_u64().and_then(|n| u32::try_from(n).ok()).map(TrackId);
+                        match (project, track) {
+                            (Some(project), Some(track)) if project.track(track).is_some() => {
+                                project.shown_track_name(track)
+                            }
+                            _ => format!("track {id}"),
+                        }
+                    };
+                    describe(action, &track_name)
+                };
+                if let Some(done) = done {
                     self.status = Status::Done(done);
                 }
             }
@@ -3423,9 +3521,6 @@ impl App {
             session.set_take_crossfade_ms(take_crossfade);
         }
         self.arrangement.set_size_settings(self.settings.view.track_sizes);
-        if let Some((_, _, timeline)) = &self.timeline {
-            self.arrangement.apply_size_defaults(timeline);
-        }
         self.arrangement.stretch_alt = self.settings.view.stretch_alt;
         self.arrangement.zoom_one = self.settings.view.alt_wheel_one;
         // The Arrangement's toolbar (#991): off, its Select tool; the view has the focus while the
@@ -3450,9 +3545,15 @@ impl App {
             self.arrangement.tool_keys =
                 arrangement_view::TOOL_ACTIONS.iter().map(|id| self.keymap.label(id)).collect();
         }
-        // Any press ends a device panel's hold on Delete and the mute key; a click on a panel
-        // takes it again when the button comes up, whether or not the detail area is shown.
-        if ui.input(|i| i.pointer.primary_pressed()) {
+        // A press on a view ends a device panel's hold on Delete and the mute key, as a press in
+        // another view takes the piano roll's; a click on a panel (the chain's, or the expanded
+        // one's) takes it again. A press on a menu or popup (one a panel opened, say) keeps it.
+        if let Some(at) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
+            && ui
+                .ctx()
+                .layer_id_at(at)
+                .is_none_or(|layer| matches!(layer.order, egui::Order::Background | egui::Order::Middle))
+        {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
@@ -3502,6 +3603,9 @@ impl App {
         // The floating color tool owns Escape while a text draft or drag is active.
         self.show_color_window(ui.ctx(), &mut actions);
         self.preview_color_targets(ui.ctx());
+        self.follow_plugin_windows(suhina_plugins::take_shortcuts_toggled());
+        // A shortcut pressed in a plug-in's editor window runs as if pressed here.
+        editor_shortcuts(ui.ctx(), suhina_plugins::take_shortcut_keys());
         self.shortcuts(ui, &mut actions);
         self.apply_zoom(ui.ctx());
         self.frame_trace.mark("keys");
@@ -3799,6 +3903,10 @@ impl App {
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
+            // The EQs an EQ's analyser can draw as its external spectrum, the active project's,
+            // built again when it changed (docs/spec/eq.md › The analyser › Settings).
+            let externals_key = (self.revision, self.projects.active().map(|project| project.0));
+            crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
             // The audio editor's reset dialog holds the actions only while it is drawn; the
             // detail area says so again as it draws it.
@@ -3841,11 +3949,13 @@ impl App {
             self.begin_clip_carry(ui.ctx());
             // A drag from the browser, or files from the system: the views say what is under the
             // pointer.
-            let dragged = self.browser.drag.as_ref().or(system.as_ref().map(|(items, _)| items));
-            let probe = dragged.and_then(|items| {
+            let dragged = self.browser.drag.clone().or_else(|| system.as_ref().map(|(items, _)| items.clone()));
+            let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
+            let probe = dragged.as_ref().and_then(|items| {
                 self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
+                    dropped,
                     ..DropProbe::new(pointer, items)
                 })
             });
@@ -3870,6 +3980,12 @@ impl App {
             self.arrangement.tracks_copied = tracks_copied;
             self.view.drop = probe.clone();
             self.arrangement.drop = probe;
+            // The slot a carried clip came from, so the Launcher view draws it, and the block it
+            // belongs to, where they would land.
+            self.view.carried = match self.carry.as_ref().map(|c| &c.from) {
+                Some(CarryFrom::Slot { track, scene }) => Some((*track, *scene)),
+                _ => None,
+            };
             let meters =
                 crate::kit::meter::Meters::read(self.session().and_then(|s| s.player()).map(|p| p.meter_monitor()));
             // Meters fall for a moment after the sound stops: drawn again at once while they
@@ -4179,7 +4295,13 @@ impl App {
                 && !self.settings_open
                 && !self.dialog_holds_actions()
             {
-                detail_view::show_expanded(ui, inner, track, &device, &mut actions);
+                // A press on it picks its device as a press on its panel in the chain does: the
+                // edit keys and the mute key then act on the device, not on the clip shown.
+                if detail_view::show_expanded(ui, inner, track, &device, &mut actions) {
+                    let picks = self.device_picks();
+                    let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.press_device(track, device.at.clone(), &picks, modifiers);
+                }
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui
@@ -4222,6 +4344,8 @@ impl App {
         }
         self.update_title(ui.ctx());
         self.frame_trace.mark("dialogs");
+        // An EQ band heard alone whose panel was not drawn this frame is let go.
+        crate::detail::eq_curve::finish_listening(ui.ctx(), &mut actions);
         let actions: Vec<Action> = actions.into_iter().map(|action| self.remove_every_pick(action)).collect();
         // Those that look for transients take the ones found in the background, or wait for them.
         // While a dialog holds the actions, those that waited stay waiting rather than being
@@ -4277,6 +4401,7 @@ impl App {
                 .flatten()
                 .and_then(|track| self.device_count(track).map(|count| (track, count)));
             self.run(action);
+            self.pick_after_removal(action);
             // A removed device takes its selection with it, whichever way it was removed — and
             // the devices after it move up an index, so a selection below the removal follows.
             if action.id == "device.remove"
@@ -4288,7 +4413,19 @@ impl App {
             {
                 let followed = Some((track, selected));
                 if selected == index {
-                    self.selected_device = None;
+                    // The pick goes beside: to the device after it, or the one before it when it
+                    // was the last.
+                    let hosts: Vec<bool> = (0..count)
+                        .map(|i| {
+                            self.session()
+                                .and_then(|s| s.project().channel_of_track(track))
+                                .and_then(|c| c.devices.get(if i < index { i } else { i.saturating_sub(1) }))
+                                .is_some_and(|d| d.clip_host && i != index)
+                        })
+                        .collect();
+                    let beside = plugin_host::beside_removed(&hosts, &[index]).map(detail_view::DeviceAt::at);
+                    self.device_picks = beside.iter().map(|at| (track, at.clone())).collect();
+                    self.selected_device = beside.map(|at| (track, at));
                 } else if selected > index {
                     self.selected_device = Some((track, detail_view::DeviceAt::at(selected - 1)));
                 }

@@ -984,19 +984,23 @@ impl App {
         // the panel's box is closed first and its `overflow` does not cut the column (#1336).
         panel_style.close_box();
         self.audio_reset_shown = reset_shown;
-        let side_clicked = match (side, &shown) {
+        let (side_clicked, side_pressed) = match (side, &shown) {
             (Some(side), detail_view::Detail::Clip(_, chain)) => {
                 let devices = detail_view::Detail::Devices(chain.clone());
-                ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
-                    detail_view::show_stack(ui, &devices, &picks, actions, &mut places)
-                })
-                .inner
-                .clicked
+                let side = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
+                        detail_view::show_stack(ui, &devices, &picks, actions, &mut places)
+                    })
+                    .inner;
+                (side.clicked, side.pressed)
             }
-            _ => None,
+            _ => (None, None),
         };
         if let Some(showing) = picked.inner.showing {
             self.detail_showing = showing;
+        }
+        if let Some((track, at)) = picked.inner.pressed.clone().or(side_pressed) {
+            self.press_device(track, at, &picks, ui.input(|i| i.modifiers.command || i.modifiers.shift));
         }
         // A band pressed in an EQ picks the EQ, as a click on its panel does.
         let band_picked = crate::detail::eq_curve::take_picked(ui.ctx());
@@ -1256,16 +1260,6 @@ impl App {
             View::Arrangement => self.arrangement.selected_clip().map(|(t, i)| detail_view::ClipRef::Arrangement(t, i)),
         };
         self.piano_clip(clip).map(|c| c.address)
-    }
-
-    /// Whether the detail area shows a track's device chain — not a clip's properties and
-    /// notes: the selected device's Delete key applies only while its panel is on show.
-    pub(super) fn detail_shows_devices(&self) -> bool {
-        let clip = match self.shown {
-            View::Session => self.view.selected_slot.map(|(t, s)| detail_view::ClipRef::Slot(t, s)),
-            View::Arrangement => self.arrangement.selected_clip().map(|(t, i)| detail_view::ClipRef::Arrangement(t, i)),
-        };
-        clip.is_none() || self.detail_showing == detail_view::Showing::Devices
     }
 
     /// Whether the keyboard is the piano roll's: it was pressed last and shows one clip's notes.

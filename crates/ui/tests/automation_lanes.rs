@@ -46,9 +46,10 @@ fn arrangement_sized(project: Project, size: (f32, f32)) -> Harness<'static, App
 fn session_sized(session: Session, size: (f32, f32)) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(session, &[]);
+    // These tests place points on a bar grid: set once the project is open, as a project shown for
+    // the first time starts on Settings' default grid.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
@@ -1043,9 +1044,9 @@ fn render_the_lanes() {
     }
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(Session::new(project), &[]);
+    // These tests place points on a bar grid, set once the project is open.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
