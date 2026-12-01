@@ -4077,6 +4077,8 @@ impl App {
                         self.view.folded = self.arrangement.folds.groups();
                         self.view.mixer_height = self.settings.view.mixer_height as f32;
                         self.view.strip_fader = self.settings.view.strip_fader as f32;
+                        self.view.show_io = self.settings.view.mixer_io;
+                        self.view.io_restore = Some(self.settings.view.mixer_io_restore as f32).filter(|h| *h > 0.0);
                         self.view.double_click_does_nothing = !self.settings.view.double_click_clip;
                         self.view.device_picks = self.device_picks();
                         // Both views select the same tracks (#208): the Arrangement view keeps them.
@@ -4593,6 +4595,12 @@ impl App {
         let fader = self.view.strip_fader.round() as u32;
         if fader != self.settings.view.strip_fader {
             self.settings.view.strip_fader = fader;
+            self.settings_changed = true;
+        }
+        let restore = self.view.io_restore.map_or(0, |height| height.round() as u32);
+        if self.view.show_io != self.settings.view.mixer_io || restore != self.settings.view.mixer_io_restore {
+            self.settings.view.mixer_io = self.view.show_io;
+            self.settings.view.mixer_io_restore = restore;
             self.settings_changed = true;
         }
         if std::mem::take(&mut self.view.open_detail) {

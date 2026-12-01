@@ -115,6 +115,11 @@ pub struct SessionViewState {
     pub reveal: Option<TrackId>,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub show_io: bool,
+    /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
+    /// the I/O sections are hidden again; `None` while the button has not changed it.
+    pub io_restore: Option<f32>,
+    /// How far the I/O sections are scrolled up, while the mixer is too low to show them whole.
+    pub io_scroll: f32,
     /// A column header being dragged to move its track, and where it was let go.
     track_drag: Option<nesting::TrackDrag>,
     track_drop: Option<(nesting::TrackDrag, f32)>,
@@ -820,10 +825,12 @@ pub fn show(
     );
     // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
     if let Some(row) = parts.name {
-        io_button(ui, &painter.with_clip_rect(main_mixer), row, state);
+        io_button(ui, &painter.with_clip_rect(main_mixer), row, state, mixer_height);
     }
     if let Some(section) = parts.io {
-        crate::session::mixer_io::show_main(&painter.with_clip_rect(main_mixer), section, &grid.output_device);
+        let whole = crate::session::mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
+        let clip = section.intersect(main_mixer);
+        crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
     }
     if let Some(list) = parts.devices {
         crate::session::mixer_strip::main_devices(
@@ -864,13 +871,13 @@ pub fn show(
     if let Some(click) = parts.metronome {
         main_metronome(ui, &painter.with_clip_rect(main_mixer), click, (&grid.metronome, grid.click_route), actions);
     }
-    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom);
+    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom, state.show_io);
     mixer_edge(ui, &painter, (area, mixer), mixer_height, bounds, state);
 }
 
 /// The I/O button over Main's strip, at its right end: lit while the strips show their I/O
 /// sections; a click or a tap shows or hides them.
-fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionViewState) {
+fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionViewState, mixer_height: f32) {
     let width = 30.0_f32.min(row.width());
     let rect = Rect::from_min_max(Pos2::new(row.right() - width, row.top()), row.max);
     let response = widgets::button_area(
@@ -892,7 +899,30 @@ fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionVie
     drop(el);
     widgets::text_in(painter, rect, Align2::CENTER_CENTER, "I/O", theme::ui_font(theme::TEXT_SMALL), ink);
     if response.clicked() {
-        state.show_io = !state.show_io;
+        toggle_io(state, mixer_height);
+    }
+}
+
+/// The mixer's height the I/O button grows it to: the I/O section whole, and a fader as long as
+/// at the default height under it (`docs/spec/ui-session-view.md` › Mixer › I/O).
+pub const IO_MIXER_HEIGHT: f32 = 320.0;
+
+/// Shows or hides the strips' I/O sections. Shown, the mixer grows to [`IO_MIXER_HEIGHT`] when it
+/// is lower (`shown` is its height this frame) and the height it had is kept; hidden, the mixer
+/// goes back to that height. The view keeps the mixer under its header either way.
+pub fn toggle_io(state: &mut SessionViewState, shown: f32) {
+    state.show_io = !state.show_io;
+    state.io_scroll = 0.0;
+    if state.show_io {
+        if shown < IO_MIXER_HEIGHT {
+            let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+            state.io_restore = Some(if state.mixer_height > 0.0 { state.mixer_height } else { default });
+            state.mixer_height = IO_MIXER_HEIGHT;
+        } else {
+            state.io_restore = None;
+        }
+    } else if let Some(height) = state.io_restore.take() {
+        state.mixer_height = height;
     }
 }
 
@@ -941,15 +971,17 @@ fn main_metronome(
 fn mixer_height(state: &SessionViewState, view_height: f32, scenes: usize, rows_insets: f32) -> f32 {
     let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
     let saved = if state.mixer_height > 0.0 { state.mixer_height } else { default };
-    let (least, most) = mixer_bounds(view_height, scenes, rows_insets);
+    let (least, most) = mixer_bounds(view_height, scenes, rows_insets, state.show_io);
     state.mixer_dragged.unwrap_or(saved).clamp(least, most)
 }
 
 /// The least and the most height the mixer may have: up to just under the stop row under the
-/// last scene, and always up to the default height; never over the header.
-fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32) -> (f32, f32) {
+/// last scene, and always up to the default height (up to [`IO_MIXER_HEIGHT`] while the I/O
+/// sections show, over the slots if need be); never over the header.
+pub fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32, io: bool) -> (f32, f32) {
     let (least, default, _) = crate::settings::view_settings::MIXER_HEIGHTS;
     let (least, default) = (least as f32, default as f32);
+    let default = if io { default.max(IO_MIXER_HEIGHT) } else { default };
     let under_slots = view_height - header_height() - 1.0 - (scenes as f32 + 1.0) * slot_pitch() - rows_insets - 1.0;
     (least, under_slots.max(default).min(view_height - header_height() - 1.0).max(least))
 }
@@ -986,10 +1018,13 @@ fn mixer_edge(
     if response.double_clicked() {
         state.mixer_dragged = None;
         state.mixer_height = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+        state.io_restore = None;
     } else if let Some(size) = divider.size {
         state.mixer_dragged = Some(size);
     } else if response.drag_stopped_by(egui::PointerButton::Primary) && state.mixer_dragged.take().is_some() {
         state.mixer_height = height.round();
+        // A height set by hand stays when the I/O sections are hidden.
+        state.io_restore = None;
     }
     if response.hovered() || response.dragged() {
         painter.hline(area.x_range(), line, egui::Stroke::new(2.0, divider.style.color()));

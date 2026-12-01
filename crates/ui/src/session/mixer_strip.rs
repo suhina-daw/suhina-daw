@@ -95,9 +95,10 @@ pub const SENDS_AT: f32 = 148.0;
 pub const NAME_AT: f32 = 166.0;
 pub const OUTPUT_AT: f32 = 192.0;
 pub const DEVICES_AT: f32 = 260.0;
-/// The height the I/O section appears at (while it is shown): the section, and a fader of some
-/// length under it.
-pub const IO_AT: f32 = 300.0;
+/// The height the I/O section appears at (while it is shown): as soon as the name row, and with
+/// it Main's I/O button, shows. Lower than the section whole and a fader, the section scrolls
+/// ([`io_scroll`]) and the fader shrinks; the I/O button grows the mixer to have room for both.
+pub const IO_AT: f32 = NAME_AT;
 /// The gap under the I/O section.
 const UNDER_IO: f32 = 4.0;
 /// The A/B/off button beside a track's pan, in points.
@@ -178,6 +179,30 @@ pub enum Host<'a> {
 pub enum Strip {
     Track { armable: bool },
     Main,
+}
+
+/// Where the whole I/O section goes for the `section` a strip's layout gives it: as tall as the
+/// section, moved up by `scroll` while `section` is lower (the mixer too low for it and the
+/// fader). A wheel or a drag over the section scrolls it; `scroll` is shared by every strip, so
+/// the sections stay in line.
+pub fn io_scroll(ui: &Ui, section: Rect, id: Id, scroll: &mut f32) -> Rect {
+    let whole = crate::session::mixer_io::HEIGHT;
+    let most = io_scroll_most(section.height());
+    if most > 0.0 {
+        let response = ui.interact(section.intersect(ui.clip_rect()), id.with("io-scroll"), egui::Sense::drag());
+        let mut delta = -response.drag_delta().y;
+        if ui.rect_contains_pointer(section) {
+            delta -= ui.input(|input| input.smooth_scroll_delta.y);
+        }
+        *scroll += delta;
+    }
+    *scroll = scroll.clamp(0.0, most);
+    Rect::from_min_size(section.min - Vec2::new(0.0, *scroll), Vec2::new(section.width(), whole))
+}
+
+/// How far a section `shown` points tall scrolls: what it hides of the whole section.
+pub fn io_scroll_most(shown: f32) -> f32 {
+    (crate::session::mixer_io::HEIGHT - shown).max(0.0)
 }
 
 /// The parts of a strip filling `rect` (the column's width, the mixer's height). A strip without
@@ -526,7 +551,9 @@ pub fn show(
         output_row(ui, painter, row, column, ports.groups, id, actions);
     }
     if let Some(section) = parts.io {
-        crate::session::mixer_io::show_track(ui, painter, section, column, ports, id, actions);
+        let whole = io_scroll(ui, section, id, &mut state.io_scroll);
+        let painter = painter.with_clip_rect(section.intersect(painter.clip_rect()));
+        crate::session::mixer_io::show_track(ui, &painter, whole, column, ports, id, actions);
     }
     if let Some(caption) = parts.audio_caption
         && let Some(row) = parts.audio_source

@@ -350,9 +350,15 @@ when controllers are built; keys keep working as below.
   runs (`track.setAudioInput`, one undo step); clicking the monitor button that is already on
   runs nothing.
 - **The I/O button** (*I/O*, at the right end of Main's strip top, lit while on) shows or hides
-  an I/O section on every strip, under its name, as other DAWs' mixers do. It shows from mixer
-  height 300 (`IO_AT`, the section and a fader of some length under it) and takes the audio
-  block's place while it shows. It is window state, off when the window opens. Every chooser in
+  an I/O section on every strip, under its name, as other DAWs' mixers do. Turning it on grows
+  a lower mixer to 320 (`IO_MIXER_HEIGHT`: the whole section and a fader as long as at the
+  default height), over the slots if need be but never over the header, and keeps the height it
+  had; turning it off puts that height back. A height dragged or double-clicked on the mixer's
+  top line while it shows stays when it is turned off. A mixer still too low for the whole
+  section (a small window) shows it from the name row's height up (`IO_AT`); the section then
+  scrolls (wheel or drag over it, every strip together) and the fader shrinks. The section takes
+  the audio block's place while it shows. Settings keeps it on or off, and the height to go back
+  to (`session_mixer_io`, `session_mixer_io_restore`). Every chooser in
   it is a drop-down whose list opens under the field; a tap opens it. Captions in capitals, top to bottom:
   - MIDI tracks: **MIDI From**: the port (*All ins*, each input port, a chosen port that is not
     there as *(not connected)*, *No input*), and under it the channel (*All channels*, Ch 1–16);
