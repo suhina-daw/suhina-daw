@@ -249,6 +249,44 @@ impl App {
                 if self.piano_has_keyboard() => {}
             "pianoRoll.loop" if self.audio_editor_has_keyboard() => actions.extend(self.audio_editor_loop()),
             _ if crate::settings::keymap::piano_roll_only(action) => actions.extend(self.piano_key(action)),
+            // While an EQ has the keys (it has a band selected, or its expanded panel is open, and
+            // it was pressed last), the edit keys act on its bands, or on nothing when it has none
+            // to act on: never on the EQ itself, the clip or the view behind it, as the piano
+            // roll's keys act on its notes. Its panel does, when it is drawn later in this frame.
+            "selection.delete"
+            | "selection.copy"
+            | "selection.cut"
+            | "selection.paste"
+            | "selection.duplicate"
+            | "selection.selectAll"
+            | "selection.rename"
+            | "selection.split"
+            | "selection.consolidate"
+            | "selection.group"
+            | "selection.takeUp"
+            | "selection.takeDown"
+                if let Some((track, at)) = self.eq_with_keys() =>
+            {
+                use crate::detail::eq_curve::{BandKey, ask_band_key};
+                let key = match action {
+                    "selection.delete" => BandKey::Delete,
+                    "selection.copy" => BandKey::Copy,
+                    "selection.cut" => BandKey::Cut,
+                    "selection.paste" => BandKey::Paste,
+                    "selection.duplicate" => BandKey::Duplicate,
+                    "selection.selectAll" => BandKey::SelectAll,
+                    _ => return,
+                };
+                if let Some(ctx) = self.frame_ctx.clone() {
+                    suhina_plugins::trace!(
+                        "{action}: the EQ {} on track {} has the keys: {}",
+                        at.value(),
+                        track.0,
+                        crate::detail::eq_curve::band_state(&ctx, track, &at)
+                    );
+                    ask_band_key(&ctx, track, &at, key);
+                }
+            }
             // Lane headers or group headings picked: Delete takes them out of the track's layout,
             // one undo step (#1322).
             "selection.delete" if self.shown == View::Arrangement && self.arrangement.automation.has_picks() => {
@@ -525,15 +563,6 @@ impl App {
                             self.device_picks().len(),
                             crate::detail::eq_curve::band_state(ctx, track, &at)
                         );
-                    }
-                    // An EQ with a band selected deletes the band, not itself: its panel does,
-                    // when it is drawn later in this frame.
-                    if self.device_picks().len() < 2
-                        && let Some(ctx) = self.frame_ctx.clone()
-                        && crate::detail::eq_curve::has_selected_band(&ctx, track, &at)
-                    {
-                        crate::detail::eq_curve::ask_to_delete_band(&ctx, track, &at);
-                        return;
                     }
                     let picks = self.device_picks();
                     let devices = self.picked_devices();

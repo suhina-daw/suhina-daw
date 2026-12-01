@@ -1747,3 +1747,89 @@ fn a_playing_eqs_panel_draws_within_its_budget() {
     assert!(most > 10_000, "the panel drew its analyser and curves: {most} indices");
     assert!(most < 45_000, "the panel's frame takes {most} indices");
 }
+
+/// The bands in use, by number.
+fn bands_in_use(harness: &Harness<'static, App>) -> Vec<usize> {
+    (1..=24).filter(|n| parameter(harness, &format!("a{n}InUse")) >= 0.5).collect()
+}
+
+/// The clips in the Arrangement, all lanes together.
+fn clip_count(harness: &Harness<'static, App>) -> usize {
+    harness.state().session().unwrap().project().arrangement.lanes.iter().map(|l| l.clips.len()).sum()
+}
+
+/// Band 3 pressed (it is selected and its EQ has the keys), then the pointer away from the panel.
+fn select_band_3(harness: &mut Harness<'static, App>) {
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+}
+
+/// With a band selected, Ctrl+X cuts the band, not the EQ or the clip, and Ctrl+V pastes it back,
+/// as the piano roll's keys act on its notes.
+#[test]
+fn ctrl_x_cuts_the_selected_band_and_ctrl_v_pastes_it() {
+    let mut harness = window();
+    let (before, clips) = (bands_in_use(&harness), clip_count(&harness));
+    select_band_3(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "the EQ stays");
+    assert_eq!(clip_count(&harness), clips, "the clips stay");
+    assert!(parameter(&harness, "a3InUse") < 0.5, "band 3 is cut");
+    let frequency = parameter(&harness, "a3Frequency");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    harness.run();
+    assert_eq!(bands_in_use(&harness), before, "pasted into the free slot 3");
+    assert!((parameter(&harness, "a3Frequency") - frequency).abs() < 1e-9, "as it was");
+}
+
+/// With a band selected, Ctrl+D copies the band, not the EQ; Ctrl+A selects every band, so
+/// Delete then takes them all and leaves the EQ.
+#[test]
+fn ctrl_d_duplicates_the_band_and_ctrl_a_selects_every_band() {
+    let mut harness = window();
+    let before = bands_in_use(&harness);
+    select_band_3(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "one EQ");
+    assert_eq!(bands_in_use(&harness).len(), before.len() + 1, "one band more");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(bands_in_use(&harness).is_empty(), "every band is gone");
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "the EQ stays");
+}
+
+/// With the EQ's expanded panel open and pressed where no band is, the edit keys have nothing to
+/// act on: Ctrl+X, Ctrl+D and Delete leave the EQ and the clip as they are.
+#[test]
+fn the_expanded_eqs_edit_keys_reach_nothing_behind_it() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let displays: Vec<egui::Rect> = harness.query_all_by_label("EQ response display").map(|n| n.rect()).collect();
+    let strip = displays.iter().copied().max_by(|a, b| a.width().total_cmp(&b.width())).expect("the strip's display");
+    let empty = egui::pos2(strip.left() + 40.0, strip.top() + 12.0);
+    harness.hover_at(empty);
+    harness.run();
+    harness.drag_at(empty);
+    harness.run();
+    harness.drop_at(empty);
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    let (bands, clips) = (bands_in_use(&harness), clip_count(&harness));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "one EQ");
+    assert_eq!(clip_count(&harness), clips, "the clips stay");
+    assert_eq!(bands_in_use(&harness), bands, "no band was selected, none is taken");
+}

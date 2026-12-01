@@ -624,6 +624,14 @@ Measurements in canvas px, `[x, y, w, h]`:
   Once Delete has taken the last selected band, the next Delete does nothing until the EQ is
   picked again (a click on its panel or a band), so a key pressed once too often does not take the
   EQ. A click on the background clears the selection.
+- **The edit keys.** While the EQ has the keys (it is the one picked device, its panel in the
+  chain or expanded was pressed last, and it has a band selected or its expanded panel is open),
+  every edit key acts on its bands, or on nothing when it has none to act on, as the piano roll's
+  act on its notes: Delete removes the selected bands, Ctrl+C copies them, Ctrl+X copies and
+  removes them, Ctrl+D copies them into the free slots, Ctrl+V pastes the copied bands and Ctrl+A
+  selects every band in use; rename, split, consolidate, group and the take keys do nothing. None
+  reaches the EQ itself, the clip the detail area shows or the view behind it. The mute key 0
+  still turns the EQ off.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the
   piano keys (the frequency axis drawn as a keyboard along the display's bottom; while it shows, a
   dragged dot lands on the nearest note, the other selected bands keeping their distance from it,
@@ -724,7 +732,8 @@ double-click time and distance, whatever was clicked just before, and a third st
 | Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain (a cut's Slope) → Q |
 | Column, list | drag a value | sets it (Shift for precision); a double-click resets it |
 | Listen button | hold | plays the band alone; dragged sideways, it moves the band's frequency; up or down, the level it is heard at |
-| Keys | Delete, Backspace | removes the selected bands while the EQ is the picked device |
+| Keys | Delete, Backspace | removes the selected bands while the EQ has the keys |
+| Keys | Ctrl+C, Ctrl+X, Ctrl+D, Ctrl+V, Ctrl+A | copy, cut, duplicate and paste bands, and select every band, while the EQ has the keys |
 | Keys | Ctrl+Z | undoes, as everywhere |
 
 ### The analyser

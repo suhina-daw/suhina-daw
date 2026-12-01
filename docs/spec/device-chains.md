@@ -89,7 +89,9 @@ anywhere on it (its display, a band, its header). A press on a menu or popup, on
 opened among them, keeps them there; a press on a view (the Arrangement, the Launcher, the chain's
 empty part, a clip) gives them back to what it pressed, though the device stays picked. So with
 a clip shown and a device picked, a click on the clip and 0 turn the clip off, not the device,
-and a click in an EQ's expanded panel and Delete delete its selected band, not the clip.
+and a click in an EQ's expanded panel and Delete delete its selected band, not the clip. An EQ
+with a band selected, or with its expanded panel open, keeps every edit key for its bands
+([eq.md](eq.md) › The edit keys): Ctrl+X then cuts a band, never the EQ.
 
 ## Instruments and their notes
 

@@ -427,12 +427,25 @@ pub(crate) fn take_picked(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
     ctx.data_mut(|d| d.remove_temp::<Option<(TrackId, DeviceAt)>>(egui::Id::unique("eq-picked"))).flatten()
 }
 
-/// Asks the panel of the EQ at `at` on `track` to delete its selected bands when it is next drawn,
-/// as Delete over it does: the window's keys run before the panels are drawn.
-pub(crate) fn ask_to_delete_band(ctx: &egui::Context, track: TrackId, at: &DeviceAt) {
+/// An edit key the window hands an EQ's panel while the EQ has the keys ([`ask_band_key`]): it acts
+/// on the selected bands, as the piano roll's edit keys act on its notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BandKey {
+    #[default]
+    Delete,
+    Copy,
+    Cut,
+    Paste,
+    Duplicate,
+    SelectAll,
+}
+
+/// Asks the panel of the EQ at `at` on `track` to act on `key` when it is next drawn: the
+/// window's keys run before the panels are drawn.
+pub(crate) fn ask_band_key(ctx: &egui::Context, track: TrackId, at: &DeviceAt, key: BandKey) {
     let address = Address::new(track, at);
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(address.ids.with("delete-asked"), frame));
+    ctx.data_mut(|d| d.insert_temp(address.ids.with("key-asked"), (key, frame)));
 }
 
 /// What a frame of the panel works with: the parameters, the bands they make, the state and the
@@ -676,16 +689,16 @@ pub(crate) fn show(
     // Delete reached the window's keys ([`ask_to_delete_band`]). One route decides, the window's,
     // wherever the pointer is: read here too, a press over the panel deleted a band of an EQ that
     // was not the picked device besides what the window deleted (#1747). Once a frame.
+    // The other edit keys come the same way: they act on the selected bands, or on nothing.
     let asked = ui
         .ctx()
-        .data_mut(|d| d.remove_temp::<u64>(panel.address.ids.with("delete-asked")))
-        .is_some_and(|at| at + 1 >= frame);
-    if let Some((slot, _)) = panel.selected()
-        && asked
-        && once(ui, panel.address.ids.with("once-delete-key"))
+        .data_mut(|d| d.remove_temp::<(BandKey, u64)>(panel.address.ids.with("key-asked")))
+        .filter(|(_, at)| at + 1 >= frame)
+        .map(|(key, _)| key);
+    if let Some(key) = asked
+        && once(ui, panel.address.ids.with("once-band-key"))
     {
-        suhina_plugins::trace!("eq delete: band {} of {:?} on track {}", slot + 1, panel.address.target, track.0);
-        panel.delete(slot);
+        band_key(ui.ctx(), &mut panel, key, track);
     }
     // A band selected this frame, however it was (its dot, the column, the list, a new band),
     // picks its EQ as the device the edit keys act on, so Delete then deletes the band.
@@ -1949,9 +1962,9 @@ fn band_menu_choice(ctx: &egui::Context, panel: &mut Panel<'_>, slot: usize, ban
 /// kept while the app runs so they can be pasted into any EQ.
 const BAND_CLIPBOARD: &str = "eq-band-clipboard";
 
-/// Copies bands `slots`, every field of each but In Use, for [`paste_bands`].
-fn copy_bands(ctx: &egui::Context, panel: &Panel<'_>, slots: &[usize]) {
-    let copied: Vec<Vec<(String, f64)>> = slots
+/// Bands `slots` in use, every field of each but In Use, by name.
+fn band_fields(panel: &Panel<'_>, slots: &[usize]) -> Vec<Vec<(String, f64)>> {
+    slots
         .iter()
         .filter(|&&slot| panel.bands.get(slot).is_some_and(|b| b.in_use))
         .map(|&slot| {
@@ -1961,19 +1974,27 @@ fn copy_bands(ctx: &egui::Context, panel: &Panel<'_>, slots: &[usize]) {
                 .filter_map(|field| panel.parameter(slot, field).map(|p| (field.to_string(), p.value)))
                 .collect()
         })
-        .collect();
+        .collect()
+}
+
+/// Copies bands `slots`, every field of each but In Use, for [`paste_bands`].
+fn copy_bands(ctx: &egui::Context, panel: &Panel<'_>, slots: &[usize]) {
+    let copied = band_fields(panel, slots);
     if !copied.is_empty() {
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BAND_CLIPBOARD), Arc::new(copied)));
     }
 }
 
-/// Pastes the copied bands into the free slots, in order, as one undo step, and selects them; with
-/// fewer free slots than bands, as many as there are room for.
+/// Pastes the copied bands into the free slots ([`place_bands`]).
 fn paste_bands(ctx: &egui::Context, panel: &mut Panel<'_>) {
-    let Some(copied) = ctx.data(|d| d.get_temp::<Arc<Vec<Vec<(String, f64)>>>>(egui::Id::unique(BAND_CLIPBOARD)))
-    else {
-        return;
-    };
+    if let Some(copied) = ctx.data(|d| d.get_temp::<Arc<Vec<Vec<(String, f64)>>>>(egui::Id::unique(BAND_CLIPBOARD))) {
+        place_bands(panel, &copied);
+    }
+}
+
+/// Puts `copied` into the free slots, in order, as one undo step, and selects them; with fewer
+/// free slots than bands, as many as there are room for.
+fn place_bands(panel: &mut Panel<'_>, copied: &[Vec<(String, f64)>]) {
     let free: Vec<usize> = (0..BANDS).filter(|&s| panel.bands.get(s).is_some_and(|b| !b.in_use)).collect();
     let mut edits: Vec<(usize, &str, f64)> = Vec::new();
     let mut group = 0u32;
@@ -1992,6 +2013,44 @@ fn paste_bands(ctx: &egui::Context, panel: &mut Panel<'_>) {
     panel.edit(&edits, "eq-curve-paste");
     panel.state.group = group;
     panel.state.selected = free.first().copied();
+}
+
+/// Carries out an edit key the window handed the panel ([`ask_band_key`]): Delete, Ctrl+C, X and D
+/// take the selected bands (every selected one when the selected band is among them), Ctrl+V the
+/// copied bands and Ctrl+A every band in use. With nothing to act on a key does nothing.
+fn band_key(ctx: &egui::Context, panel: &mut Panel<'_>, key: BandKey, track: TrackId) {
+    let selected = panel.selected().map(|(slot, _)| {
+        let slots = if panel.in_group(slot) { panel.group() } else { vec![slot] };
+        (slot, slots)
+    });
+    suhina_plugins::trace!(
+        "eq key {key:?}: selected {:?} of {:?} on track {}",
+        selected.as_ref().map(|(_, slots)| slots),
+        panel.address.target,
+        track.0
+    );
+    match (key, selected) {
+        (BandKey::Delete, Some((slot, _))) => panel.delete(slot),
+        (BandKey::Copy, Some((_, slots))) => copy_bands(ctx, panel, &slots),
+        (BandKey::Cut, Some((slot, slots))) => {
+            copy_bands(ctx, panel, &slots);
+            panel.delete(slot);
+        }
+        (BandKey::Duplicate, Some((_, slots))) => {
+            let copied = band_fields(panel, &slots);
+            place_bands(panel, &copied);
+        }
+        (BandKey::Paste, _) => paste_bands(ctx, panel),
+        (BandKey::SelectAll, _) => {
+            let used = panel.used();
+            if let Some(&first) = used.first() {
+                let keep = panel.state.selected.filter(|slot| used.contains(slot));
+                panel.select(keep.unwrap_or(first));
+                panel.state.group = used.iter().fold(0, |group, slot| group | 1 << slot);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The dynamics' parameters, which a new band takes at their defaults and a split copies.
