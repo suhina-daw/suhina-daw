@@ -13,6 +13,9 @@ pub(crate) struct Graph {
     /// The tracks that hear the audio input, and whether each is heard this block.
     pub(crate) inputs: Vec<input::InputRoute>,
     pub(crate) inputs_heard: Vec<bool>,
+    /// Each track's MIDI input channel (0 to 15, `None` for every one), which the notes another
+    /// track sends it pass (`docs/spec/midi-output.md`).
+    pub(crate) midi_filters: Vec<(TrackId, Option<u8>)>,
     pub(crate) events: Vec<ArrangedNote>,
     pub(crate) audio_events: Vec<ArrangedAudio>,
     /// Warped clips stretched as they play (ADR 0003), rendered ahead and mixed block by block.
@@ -340,6 +343,11 @@ impl Graph {
         Ok(Box::new(Graph {
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),
             inputs_heard: vec![false; inputs.len()],
+            midi_filters: project
+                .tracks
+                .iter()
+                .map(|t| (t.id, t.midi_input.channel.and_then(|c| c.checked_sub(1))))
+                .collect(),
             inputs,
             events,
             audio_events,

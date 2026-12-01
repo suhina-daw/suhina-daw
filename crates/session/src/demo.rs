@@ -52,6 +52,7 @@ pub fn demo_project() -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -103,6 +104,7 @@ pub fn demo_project() -> Project {
             channel: Some(*channel_id),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });

@@ -88,6 +88,7 @@ mod take_carry;
 mod tempo;
 mod track_copy;
 mod track_kind;
+mod track_midi_out;
 mod zipped;
 
 use std::collections::HashMap;
@@ -981,6 +982,26 @@ impl Session {
     /// The sending end of the playing engine's live-note queue, the first time it is asked for.
     pub(crate) fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.sync.player.as_mut().and_then(Player::take_live_input)
+    }
+
+    pub(crate) fn take_midi_out(&mut self) -> Option<suhina_engine::MidiOutReceiver> {
+        self.sync.player.as_mut().and_then(Player::take_midi_out)
+    }
+
+    /// The MIDI output ports the project's tracks send to, by name, sorted and once each.
+    pub(crate) fn midi_output_ports(&self) -> Vec<String> {
+        let mut ports: Vec<String> = self
+            .project
+            .tracks
+            .iter()
+            .filter_map(|t| match &t.midi_output.target {
+                suhina_model::MidiTarget::Port(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        ports.sort();
+        ports.dedup();
+        ports
     }
 
     /// The launch quantisation `launcher.setQuantization` set last (1 bar until then).

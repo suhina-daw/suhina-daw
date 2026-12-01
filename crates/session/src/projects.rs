@@ -326,6 +326,11 @@ impl Projects {
         &self.devices.midi.ports
     }
 
+    /// The MIDI output ports there were at the last look, which a track's MIDI To can name.
+    pub fn midi_output_ports(&self) -> &[String] {
+        self.devices.midi.output_ports()
+    }
+
     pub(crate) fn midi_mut(&mut self) -> &mut crate::midi::MidiInputs {
         &mut self.devices.midi
     }
@@ -499,13 +504,23 @@ impl Projects {
         if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
             self.devices.midi.input.connect(sender);
         }
+        // The tracks' MIDI output (docs/spec/midi-output.md): the new player's queue, and the
+        // ports the active project's tracks send to, opened as soon as one is chosen.
+        if let Some(receiver) = self.session_mut(None).ok().and_then(Session::take_midi_out) {
+            self.devices.midi.track_out.connect(receiver);
+        }
+        let wanted = self.session_mut(None).map(|s| s.midi_output_ports()).unwrap_or_default();
+        let mut notices = Vec::new();
+        if wanted != self.devices.midi.track_out.wanted() {
+            notices = self.devices.midi.sync_track_outputs(&wanted);
+        }
         if self.devices.midi.system.is_some()
             && (self.devices.midi.synced_epoch != self.extensions.claims_epoch
                 || self.devices.midi.checked.is_none_or(|t| t.elapsed() >= crate::midi::MIDI_RESCAN))
         {
-            return self.look_at_ports();
+            notices.extend(self.look_at_ports());
         }
-        Vec::new()
+        notices
     }
 
     pub fn output_choice(&self) -> &crate::OutputChoice {
