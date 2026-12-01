@@ -57,7 +57,7 @@ A double-click on a device's header folds it to a thin strip in its chain (#1082
 double-click on the strip opens its panel again, as wide as it was. It works the same for every
 device: built-in effects, instruments and MIDI effects, device groups and hosted plug-ins
 (`device.setCollapsed {track, device, collapsed}`, one undo step). The strip keeps the on switch
-(the power symbol) at its top and the device's name written up the strip under it; in the
+(the power symbol) at its top and the device's name written up the strip under it, in the middle of the room under the switch; in the
 stacked layout, where the strip runs across, the switch is at its left and the name after it.
 A folded device is picked, carried to another place or track and removed as its panel is: a
 click picks it, a drag carries it, a right-click opens its menu, Delete removes it.

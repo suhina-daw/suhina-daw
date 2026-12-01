@@ -474,10 +474,7 @@ fn device_strip(
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('\u{2026}');
     let galley = painter.layout_job(job);
-    // Turned a quarter to the left, the text's top toward the strip's left: it starts at the
-    // bottom of where it fits and runs up.
-    let size = galley.size();
-    let at = Pos2::new(room.center().x - size.y / 2.0, room.top() + size.x);
+    let at = strip_name_origin(room, galley.size());
     painter
         .with_clip_rect(room.intersect(painter.clip_rect()))
         .add(egui::epaint::TextShape::new(at, galley, ink).with_angle(-std::f32::consts::FRAC_PI_2));
@@ -487,6 +484,14 @@ fn device_strip(
         painter.rect_stroke(rect, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
     }
     strip.clicked()
+}
+
+/// Where a folded strip's name, laid out `size` and turned a quarter to the left (its top toward
+/// the strip's left, read from the bottom up), starts: centered across the strip and along the
+/// `room` under its switch, never above that room's top.
+fn strip_name_origin(room: Rect, size: Vec2) -> Pos2 {
+    let bottom = (room.center().y + size.x / 2.0).max(room.top() + size.x);
+    Pos2::new(room.center().x - size.y / 2.0, bottom)
 }
 
 /// The chain's scroll that shows a panel `width` wide, `left` from the chain's start, in an area
