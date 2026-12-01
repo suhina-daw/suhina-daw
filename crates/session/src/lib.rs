@@ -53,6 +53,9 @@ mod export;
 pub mod extensions;
 mod files;
 mod follow;
+// Read by `track.freeze` and the player once they land (#1738); until then only its tests use it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod freeze_cache;
 mod history;
 mod lane_layout;
 mod launch;

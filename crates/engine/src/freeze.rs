@@ -3,13 +3,17 @@
 
 //! A track's chain before its fader rendered offline, for freezing it
 //! (`docs/spec/track-freeze.md` › The render). The node render of the export
-//! (`render_offline_from` with a source) with the node's own fader, pan, mute and solo neutral and
-//! its mixer lanes left out, so what is in the file is the clips through the devices and nothing
-//! of the mixer strip: the strip stays live on a frozen track. The same renderer as playback
+//! (`render_offline_from` with a source) of the track alone ([`freeze_project`]), with its own
+//! fader, pan, mute and solo neutral and its mixer lanes left out, so what is in the file is the
+//! clips through the devices and nothing of the mixer strip: the strip stays live on a frozen
+//! track, and no other track's latency moves the file. The same renderer as playback
 //! (AGENTS.md rule 4), followed past the arrangement's end until the tail has died away.
 
 use suhina_model::automation::MIXER_PARAMS;
-use suhina_model::{CrossfadeAssign, Project, TrackId};
+use suhina_model::{
+    ArrangementLane, Channel, ChannelId, ChannelRole, ClipContent, ContentId, CrossfadeAssign, Crossfader, Project,
+    Track, TrackId, walk_devices,
+};
 
 use crate::{MAX_RENDER_SECONDS, RenderError, RenderInputs, RenderOptions, Renderer};
 
@@ -57,7 +61,7 @@ impl FreezeRender {
     /// Builds the render of `track`'s chain before its fader. Allocates; call it off the audio
     /// thread. A track without a channel is refused ([`RenderError::UnknownSource`]).
     pub fn new(project: &Project, inputs: RenderInputs, sample_rate: u32, track: TrackId) -> Result<Self, RenderError> {
-        let neutral = before_fader(project, track);
+        let neutral = freeze_project(project, track);
         let mut renderer = Renderer::build(
             &neutral,
             inputs,
@@ -128,24 +132,101 @@ impl FreezeRender {
     }
 }
 
-/// `project` with `track`'s own mixer strip neutral: volume 1, centered, not muted, its mixer
-/// lanes left out and off the crossfader, and no channel soloed, so another track's solo does
-/// not silence it. Its devices, their lanes and every channel under it are unchanged. Allocates.
-fn before_fader(project: &Project, track: TrackId) -> Project {
-    let mut out = project.clone();
-    for channel in &mut out.channels {
-        channel.solo = false;
+/// The project a freeze renders, and the one its cache key is taken from
+/// (`docs/spec/track-freeze.md` › The cache): `track` alone with its channel, and the tracks its
+/// devices' keys listen to (and what plays into those), each playing into a neutral main channel
+/// with no devices, so neither another track's latency nor a fader above it moves the render.
+/// `track`'s own strip is neutral: volume 1, centered, not muted, its mixer lanes left out and off
+/// the crossfader; no channel is soloed and nothing sends. Names, colors, markers, take lanes,
+/// the launcher's clips and the controller mappings are left out, as nothing of them is heard
+/// in the arrangement. Allocates.
+pub fn freeze_project(project: &Project, track: TrackId) -> Project {
+    let own = project.track(track).and_then(|t| t.channel);
+    // The channels heard in the render: the track's own, every device key's source, and what
+    // plays into either, until nothing more is added.
+    let mut kept: Vec<ChannelId> = own.into_iter().collect();
+    loop {
+        let before = kept.len();
+        let mut found: Vec<ChannelId> = Vec::new();
+        for channel in project.channels.iter().filter(|c| kept.contains(&c.id)) {
+            for (_, device) in walk_devices(&channel.devices) {
+                found.extend(device.inputs.iter().map(|input| input.source.channel()));
+            }
+        }
+        found.extend(project.channels.iter().filter(|c| c.output.is_some_and(|o| kept.contains(&o))).map(|c| c.id));
+        for id in found {
+            if !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        if kept.len() == before {
+            break;
+        }
     }
-    let own = out.track(track).and_then(|t| t.channel);
-    if let Some(t) = out.tracks.iter_mut().find(|t| t.id == track) {
-        t.crossfade_assign = CrossfadeAssign::Off;
+    let master = project.channels.iter().find(|c| c.role == ChannelRole::Master).map(|c| c.id);
+    kept.retain(|id| Some(*id) != master);
+
+    let mut out = Project {
+        transport: project.transport.clone(),
+        crossfader: Crossfader(Crossfader::CENTER),
+        ..Project::default()
+    };
+    out.transport.loop_enabled = false;
+    out.transport.loop_range = None;
+    out.tracks = project
+        .tracks
+        .iter()
+        .filter(|t| t.channel.is_some_and(|c| kept.contains(&c)))
+        .map(|t| Track {
+            id: t.id,
+            content: t.content,
+            channel: t.channel,
+            parent: t.parent.filter(|p| project.track(*p).and_then(|p| p.channel).is_some_and(|c| kept.contains(&c))),
+            crossfade_assign: CrossfadeAssign::Off,
+            ..Track::new(t.id, "")
+        })
+        .collect();
+    let kept_tracks: Vec<TrackId> = out.tracks.iter().map(|t| t.id).collect();
+    out.channels = project
+        .channels
+        .iter()
+        .filter(|c| kept.contains(&c.id))
+        .map(|c| {
+            let mut channel = Channel {
+                output: c.output.filter(|o| kept.contains(o)),
+                sends: Vec::new(),
+                solo: false,
+                cue: false,
+                ..c.clone()
+            };
+            channel.name.clear();
+            if Some(c.id) == own {
+                channel.volume = 1.0;
+                channel.pan = 0.0;
+                channel.mute = false;
+                channel.automation.retain(|lane| !MIXER_PARAMS.contains(&lane.param.as_str()));
+            }
+            channel
+        })
+        .collect();
+    if let Some(id) = master {
+        out.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(id, "") });
     }
-    if let Some(channel) = own.and_then(|id| out.channel_mut(id)) {
-        channel.volume = 1.0;
-        channel.pan = 0.0;
-        channel.mute = false;
-        channel.automation.retain(|lane| !MIXER_PARAMS.contains(&lane.param.as_str()));
-    }
+    out.arrangement.lanes = project
+        .arrangement
+        .lanes
+        .iter()
+        .filter(|lane| lane.track.is_some_and(|t| kept_tracks.contains(&t)))
+        .map(|lane| ArrangementLane { name: String::new(), ..lane.clone() })
+        .collect();
+    let used: Vec<ContentId> =
+        out.arrangement.lanes.iter().flat_map(|lane| lane.clips.iter().map(|clip| clip.content)).collect();
+    out.contents = project
+        .contents
+        .iter()
+        .filter(|c| used.contains(&c.id))
+        .map(|c| ClipContent { name: String::new(), ..c.clone() })
+        .collect();
     out
 }
 

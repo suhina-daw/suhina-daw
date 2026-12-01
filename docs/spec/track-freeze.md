@@ -4,6 +4,11 @@ read_when: freeze, frozen track, unfreeze, track.freeze, track.unfreeze, freeze 
 type: spec
 status: planned
 last_verified: 2026-12-01
+covers:
+  - crates/engine/src/freeze.rs
+  - crates/engine/src/freeze_tests.rs
+  - crates/session/src/freeze_cache.rs
+  - crates/session/src/freeze_cache_tests.rs
 ---
 
 # Track freeze
@@ -37,8 +42,13 @@ after it: no second render path. The render
 - runs on the export pool ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 1), so
   playback goes on while it renders, with a progress and a cancel; a cancelled freeze leaves the
   track as it was and no file behind;
-- keeps the track's latency compensation, so the frozen file lines up sample for sample where
-  the live chain played;
+- renders the track **alone**: a copy of the project (`freeze_project`) holding only the track,
+  its channel, the tracks its devices' keys listen to (`docs/spec/sidechain.md`) and what plays
+  into those, all into a neutral main channel without devices, so no other track's latency moves
+  the file. The player puts the track's own chain latency back, so the frozen file lines up
+  sample for sample where the live chain played;
+- leaves out the launcher, names, colors, markers, take lanes, sends and the loop region, which
+  are not heard in the arrangement's render of the track;
 - goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
   reverb or delay tail is kept;
 - is written as 32-bit float WAV at the engine's sample rate, so for devices whose output
@@ -58,13 +68,15 @@ is derived data and never lives in the project or beside its samples
 ## The cache
 
 - The file is `<settings>/freeze/<key>.wav`, beside the other derived caches.
-- `<key>` is a SHA-256 hash (the `sha2` crate the workspace already uses) of everything the
-  render depends on: the track and its channel with their devices, states and device lanes, the
-  clips and contents on its lanes, each audio file they play by its name, size and modification
-  time (by its hash once the manifest of
-  [ADR 0026](../decisions/0026-project-folder-and-package.md) › 2 holds one), the transport with
-  its tempo map and time signatures, and the sample rate. The same track in the same state finds
-  the same file again.
+- `<key>` is a SHA-256 hash of the cache's version,
+  the sample rate, the project the freeze renders (above: the track and its channel with their
+  devices, states and device lanes, the clips and contents on its lanes, the transport with its
+  tempo map and time signatures) and each audio file they play by its name, size and
+  modification time (by its hash once the manifest of
+  [ADR 0026](../decisions/0026-project-folder-and-package.md) › 2 holds one). The same track in
+  the same state finds the same file again; an edit on another track, a rename or the track's
+  own fader does not change it. The project enters the key in the text form Suhina prints it in,
+  so a version of Suhina that prints it differently finds no file and renders again.
 - A frozen track whose file is **missing** (another computer, a cleared cache) or whose key has
   **changed** (a tempo edit, another sample rate) loads its plug-ins, plays live, and renders
   again in the background, as a fresh freeze does. Opening a project never waits for a render.
@@ -108,6 +120,12 @@ the track live otherwise.
 - The fader, pan, mute and send levels of a frozen track still change its output.
 - All by rendering a fixed number of frames offline, never by waiting (AGENTS.md rule 7).
 
+## Not yet
+
+Built so far: the render (`suhina_engine::FreezeRender`, `freeze_project`) and the cache's key and
+file. Not yet: the commands, the `frozen` flag in the project, the player that replaces the chain,
+unloading the plug-ins, the cleanup and everything in the app.
+
 ## Open questions
 
 1. **Launcher clips.** Rendering each launcher clip of the track to a file of its own would let
@@ -119,3 +137,12 @@ the track live otherwise.
    prototype split a leaf track's chain before the fader off in the same place. The freeze's
    player could take the place of a chain rendered ahead once that exists, so that a frozen
    track is a chain rendered ahead whose queue never runs dry. Asked in #1738.
+
+## Sources
+
+Suhina's own design, from its decisions: [ADR 0038](../decisions/0038-rendering-on-several-cores.md)
+(the cut before the fader, the export pool), [ADR 0026](../decisions/0026-project-folder-and-package.md)
+› 5 (derived data outside the project), [ADR 0005](../decisions/0005-edits-while-playing.md) (a new
+graph while playing), [ADR 0010](../decisions/0010-project-files.md) (format versions) and
+[export.md](export.md) › Sources (the node render). No other program was observed for it; the
+render's behaviour is measured with Suhina's own offline renders (`crates/engine/src/freeze_tests.rs`).

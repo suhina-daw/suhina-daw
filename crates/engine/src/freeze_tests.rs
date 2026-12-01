@@ -97,3 +97,55 @@ fn the_job_reports_progress_and_ends_as_the_one_call_does() {
     assert!(!job.step(512), "a complete job renders nothing more");
     assert_eq!(max_diff(&job.finish(), &frozen(&echo, 512)), 0.0);
 }
+
+/// Track 1 of `project` with track 2 beside it: a limiter (which has latency) on its own channel.
+fn with_limiter_track(one: &Project) -> Project {
+    let mut two = one.clone();
+    two.channels.push(Channel { devices: vec![device("limiter", &[])], ..Channel::new(ChannelId(2), "lim") });
+    two.tracks.push(Track { channel: Some(ChannelId(2)), ..Track::new(TrackId(2), "lim") });
+    two
+}
+
+#[test]
+fn another_tracks_latency_does_not_move_the_render() {
+    let one = project(vec![note(0.0, 1.0, 69)], 2.0, vec![]);
+    let two = with_limiter_track(&one);
+    assert_eq!(max_diff(&frozen(&one, 512), &frozen(&two, 512)), 0.0);
+    assert_eq!(frozen(&one, 512).len(), frozen(&two, 512).len());
+}
+
+#[test]
+fn the_freeze_project_changes_with_what_is_heard_and_not_with_the_rest() {
+    let one = project(vec![note(0.0, 1.0, 69)], 2.0, vec![device("utility", &[])]);
+    let of = |p: &Project| format!("{:?}", super::freeze_project(p, TrackId(1)));
+    let base = of(&one);
+
+    // Not heard in the render: another track, names, the strip, the loop region, the launcher.
+    let mut same = with_limiter_track(&one);
+    same.tracks[0].name = "renamed".into();
+    same.channels[0].name = "renamed".into();
+    same.channels[0].volume = 0.3;
+    same.transport.loop_range = Some(LoopRange { start: 1.0, end: 2.0 });
+    same.launcher = Launcher::default();
+    assert_eq!(of(&same), base);
+
+    // Heard: the tempo, a device's parameter, a note.
+    let mut tempo = one.clone();
+    tempo.transport.tempo_bpm = 90.0;
+    assert_ne!(of(&tempo), base);
+    let mut param = one.clone();
+    param.channels[0].devices = vec![device("utility", &[("gain", 0.5)])];
+    assert_ne!(of(&param), base);
+    let other_note = project(vec![note(0.0, 1.0, 70)], 2.0, vec![device("utility", &[])]);
+    assert_ne!(of(&other_note), base);
+}
+
+#[test]
+fn a_device_keys_source_track_is_kept() {
+    let mut keyed = with_limiter_track(&project(vec![note(0.0, 1.0, 69)], 2.0, vec![]));
+    keyed.channels[0].devices =
+        vec![Device { inputs: vec![DeviceInput::key(ChannelId(2), TapPoint::PostFx)], ..device("compressor", &[]) }];
+    let frozen = super::freeze_project(&keyed, TrackId(1));
+    let tracks: Vec<TrackId> = frozen.tracks.iter().map(|t| t.id).collect();
+    assert_eq!(tracks, vec![TrackId(1), TrackId(2)]);
+}
