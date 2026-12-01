@@ -12,6 +12,9 @@ const CONTINUATION_KEY: &str = "instrument_continuation";
 const MORPH_KEY: &str = "instrument_continuation_morph";
 /// A continuation of 160 stereo partials is about 104 KiB.
 const CONTINUATION_BYTES: usize = 1 << 20;
+const GRAINS_KEY: &str = "instrument_hold_grains";
+/// Grains of 4 s of 160 stereo harmonics at 48 kHz are about 2.3 MB.
+const GRAINS_BYTES: usize = 8 << 20;
 
 impl Device {
     /// Opaque modal bytes. The native profile codec validates their contents before rendering.
@@ -69,6 +72,22 @@ impl Device {
         self.extensions.0.retain(|ext| !(ext.format == "suhina" && ext.key == MORPH_KEY));
     }
 
+    /// The grains Hold style Recording plays (`docs/spec/instrument-grain-hold.md`), opaque here.
+    pub fn instrument_hold_grains(&self) -> Option<&[u8]> {
+        self.instrument_extension(GRAINS_KEY)
+    }
+
+    pub fn set_instrument_hold_grains(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > GRAINS_BYTES {
+            return Err("hold grains need 1 byte to 8 MiB");
+        }
+        self.store_instrument_extension(GRAINS_KEY, bytes)
+    }
+
+    pub fn clear_instrument_hold_grains(&mut self) {
+        self.extensions.0.retain(|ext| !(ext.format == "suhina" && ext.key == GRAINS_KEY));
+    }
+
     fn instrument_extension(&self, key: &str) -> Option<&[u8]> {
         if !matches!(&self.kind, DeviceKind::Builtin(id) if id == "instrument") {
             return None;
@@ -80,8 +99,19 @@ impl Device {
         if !matches!(&self.kind, DeviceKind::Builtin(id) if id == "instrument") {
             return Err("a continuation needs an Instrument");
         }
-        if bytes.is_empty() || bytes.len() > CONTINUATION_BYTES {
+        if bytes.len() > CONTINUATION_BYTES {
             return Err("a continuation needs 1 byte to 1 MiB");
+        }
+        self.store_instrument_extension(key, bytes)
+    }
+
+    /// Replaces the Instrument's extension `key` with 1 or more bytes.
+    fn store_instrument_extension(&mut self, key: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        if !matches!(&self.kind, DeviceKind::Builtin(id) if id == "instrument") {
+            return Err("a continuation needs an Instrument");
+        }
+        if bytes.is_empty() {
+            return Err("an Instrument extension needs at least 1 byte");
         }
         self.extensions.0.retain(|ext| !(ext.format == "suhina" && ext.key == key));
         self.extensions.0.push(Extension { format: "suhina".into(), key: key.into(), data: bytes.to_vec() });
@@ -125,8 +155,18 @@ mod tests {
         device.clear_instrument_continuation_morph();
         assert!(device.instrument_continuation().is_none() && device.instrument_continuation_morph().is_none());
         assert_eq!(device.instrument_modal_profile(), Some([1].as_slice()));
+        // The grains live beside it, with their own, larger bound.
+        device.set_instrument_continuation(&[6]).unwrap();
+        device.set_instrument_hold_grains(&vec![7; CONTINUATION_BYTES + 1]).unwrap();
+        assert_eq!(device.instrument_hold_grains().map(<[u8]>::len), Some(CONTINUATION_BYTES + 1));
+        assert!(device.set_instrument_hold_grains(&[]).is_err());
+        assert!(device.set_instrument_hold_grains(&vec![0; GRAINS_BYTES + 1]).is_err());
+        device.clear_instrument_hold_grains();
+        assert!(device.instrument_hold_grains().is_none());
+        assert_eq!(device.instrument_continuation(), Some([6].as_slice()));
         let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
         assert!(sampler.set_instrument_continuation(&[1]).is_err());
+        assert!(sampler.set_instrument_hold_grains(&[1]).is_err());
         assert!(sampler.instrument_continuation().is_none());
     }
 }

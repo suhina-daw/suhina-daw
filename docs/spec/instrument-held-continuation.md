@@ -37,7 +37,9 @@ model and get none.
 It belongs to the Instrument's Sample layer: **Continue**, the fifth Sample playback, plays the
 recording like Sustain and lets the continuation take over where Sustain would hold in segments.
 `instrument.fitContinuation` fits it on the loop region, `instrument.acceptContinuation` stores it
-on the Instrument (below).
+on the Instrument (below). Hold style Recording plays the same note on from grains of the
+recording's own held part instead ([A held note from its own grains](instrument-grain-hold.md)),
+fitted in the same job and stored beside it.
 
 ## What is fitted
 
@@ -252,11 +254,12 @@ zeros. A continuation that does not decode leaves held notes holding in segments
   `instrument.analysis` reports the fitted `continuation` (`f0`, `vibratoHz`, `vibratoCents`,
   `joinSeconds`, `releaseSeconds`, `partials`, `stereo`). A change of the sample, its trim, root or
   loop region makes the job stale.
-- `instrument.acceptContinuation` stores the current fit, sets Source to Sample and Sample
+- `instrument.acceptContinuation` stores the current fit (and the same held part's grains, or
+  removes an older fit's: [grain hold](instrument-grain-hold.md)), sets Source to Sample and Sample
   playback to Continue, overriding their automation lanes, in one undo step; it is refused while a
   device group's macro maps either ([device groups](device-groups.md) › Macros). Loading another
-  sample with `device.loadSample` removes the continuation, which was the old recording's, in
-  the same undo step; held notes then hold in segments until a new one is accepted.
+  sample with `device.loadSample` removes the continuation and its grains, which were the old
+  recording's, in the same undo step; held notes then hold in segments until a new one is accepted.
 - `instrument.setContinuationMorph` copies another Instrument's continuation (`fromTrack`,
   `fromDevice`) as this one's morph target, or removes it with `clear`, in one undo step.
 

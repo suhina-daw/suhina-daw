@@ -18,6 +18,7 @@ use suhina_dsp::{
 use crate::nodes::stretch as warp;
 use crate::sample_continuation::{ContinuationControls, ContinuationPlayer, ModelHold, fade_in, widen};
 use suhina_dsp::continuation::Continuation;
+use suhina_dsp::grain_hold::GrainHold;
 
 #[cfg(test)]
 #[path = "sample_envelope_tests.rs"]
@@ -630,13 +631,19 @@ impl Sampler {
         self.warp = vec![warp::Voice::new(self.rate); VOICES];
     }
 
-    /// Sets the held-note continuation and the one it morphs toward (Continue playback), or
-    /// none; builds its generators for the current rate. Off the audio thread: allocates.
-    pub fn set_continuation(&mut self, own: Option<Arc<Continuation>>, other: Option<Arc<Continuation>>) {
+    /// Sets the held-note continuation, the one it morphs toward and the same held part's grains
+    /// (Continue playback), or none; builds their generators for the current rate. Off the audio
+    /// thread: allocates.
+    pub fn set_continuation(
+        &mut self,
+        own: Option<Arc<Continuation>>,
+        other: Option<Arc<Continuation>>,
+        grains: Option<Arc<GrainHold>>,
+    ) {
         for voice in &mut self.voices {
             voice.model.generator = None;
         }
-        self.continuation = own.map(|own| Box::new(ContinuationPlayer::new(own, other, self.rate)));
+        self.continuation = own.map(|own| Box::new(ContinuationPlayer::new(own, other, grains, self.rate)));
     }
 
     /// Whether a continuation is set.
@@ -667,7 +674,7 @@ impl Sampler {
                 .is_some_and(|voice| voice.active && voice.model.generator == Some(slot));
             if owner.is_some() && !playing {
                 player.free(slot);
-            } else if playing && let Some(generator) = player.generators.get_mut(slot) {
+            } else if playing && let Some(generator) = player.hold(slot) {
                 generator.set_vibrato(controls.depth, controls.rate);
             }
         }
@@ -728,17 +735,14 @@ fn continue_voice(
     let slot = v.model.generator?;
     let player = player?;
     let crossfade = player.crossfade();
-    let generator = player.generators.get_mut(slot)?;
+    let generator = player.hold(slot)?;
     generator.set_pitch_ratio(v.step / v.model.step.max(1e-12));
     if !v.model.joined && v.position >= v.model.join {
         v.model.joined = true;
         v.model.fade = 0;
     }
     if !v.model.joined {
-        // Two control frames per control frame's time: the lookahead fills before the join.
-        if v.model.tick.is_multiple_of((generator.control_samples() / 2).max(1)) {
-            generator.produce(1);
-        }
+        generator.before_join(v.model.tick);
         v.model.tick = v.model.tick.wrapping_add(1);
         return None;
     }
@@ -881,7 +885,7 @@ impl Device for Sampler {
             self.continuation = Some(if player.rate == rate {
                 player
             } else {
-                Box::new(ContinuationPlayer::new(player.own.clone(), player.other.clone(), rate))
+                Box::new(ContinuationPlayer::new(player.own.clone(), player.other.clone(), player.grains.clone(), rate))
             });
         }
         self.reset();

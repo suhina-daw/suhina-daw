@@ -337,6 +337,21 @@ pub(super) fn hold_page(ui: &mut Canvas) {
     );
     ui.text("Hold title", &spaced("Held note continuation"), [56.0, 190.0, 500.0, 20.0], 15.0, TextAlign::Left, INK);
     ui.choice_labelled(PAGE_ID, SAMPLE, "Done", "DONE", [776.0, 190.0, 48.0, 20.0], "Back to the sample layer");
+    // Hold style: the fitted model, or grains of the recording's own held part.
+    for (value, name, label, x, w, tooltip) in [
+        (0, "Model", "MODEL", 566.0, 56.0, "The fitted model carries the note on: new material of the same kind"),
+        (
+            1,
+            "Recording",
+            "RECORDING",
+            652.0,
+            84.0,
+            "Grains of the recording's own held part carry the note on, with its stereo and vibrato",
+        ),
+    ] {
+        ui.choice_labelled("hold_style", value, name, label, [x, 190.0, w, 20.0], tooltip);
+        radio_dot(ui, "hold_style", value, [x - 10.0, 199.0]);
+    }
     for (n, (id, name, caption, format, tooltip)) in [
         (
             "width",
@@ -364,7 +379,7 @@ pub(super) fn hold_page(ui: &mut Canvas) {
             "Hold morph",
             "Morph",
             TextFormat::Percent,
-            "Morph toward the second continuation set with instrument.setContinuationMorph; next note",
+            "Morph toward the second continuation set with instrument.setContinuationMorph; next note; not with Recording",
         ),
     ]
     .into_iter()
@@ -374,7 +389,7 @@ pub(super) fn hold_page(ui: &mut Canvas) {
     }
     ui.text(
         "Hold note",
-        "Sample playback Continue: the recording plays to the loop's end, then the fitted continuation carries the note on.",
+        "Sample playback Continue: the recording plays to the loop's end, then the fitted model or its own grains carry the note on.",
         [56.0, 320.0, 768.0, 16.0],
         10.5,
         TextAlign::Left,

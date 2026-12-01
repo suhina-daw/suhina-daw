@@ -840,9 +840,16 @@ pub trait Device: Send {
 
     /// Prepare a held note's continuation (`docs/spec/instrument-held-continuation.md`) off the
     /// audio thread, as [`load_model_state`](Self::load_model_state) does for the model: `state`
-    /// is the continuation's encoding, and `morph` the encoding of the one it morphs toward. A
-    /// rejected continuation leaves held notes holding as before.
-    fn load_continuation_state(&mut self, _state: &[u8], _morph: Option<&[u8]>) -> Result<(), DeviceError> {
+    /// is the continuation's encoding, `morph` the encoding of the one it morphs toward, and
+    /// `grains` the encoding of the same held part's grains for Hold style Recording
+    /// (`docs/spec/instrument-grain-hold.md`). A rejected continuation leaves held notes holding
+    /// as before; rejected grains or morph target are left out.
+    fn load_continuation_state(
+        &mut self,
+        _state: &[u8],
+        _morph: Option<&[u8]>,
+        _grains: Option<&[u8]>,
+    ) -> Result<(), DeviceError> {
         Err(DeviceError::InvalidModelState("this device has no continuation"))
     }
 

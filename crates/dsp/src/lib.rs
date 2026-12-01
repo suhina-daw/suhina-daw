@@ -38,6 +38,7 @@ pub mod first_order;
 pub mod fm;
 pub mod follower;
 pub mod gain;
+pub mod grain_hold;
 pub mod iir_oversample;
 pub mod lfo;
 pub mod measurement;

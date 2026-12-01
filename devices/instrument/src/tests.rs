@@ -249,6 +249,12 @@ fn every_parameter_is_reachable_and_each_page_carries_its_own() {
         }
         assert!(!on(BODY, source, "soft_pedal") && !on(SAMPLE, source, "key_low"));
     }
+    // Hold style on the Hold page: Model and Recording.
+    let styles: Vec<_> = editor.controls.iter().filter(|c| bound(c, "hold_style")).map(|c| c.gesture).collect();
+    assert_eq!(styles, [UiGesture::Set(0), UiGesture::Set(1)], "Model, Recording");
+    for source in [1.0, 2.0] {
+        assert!(on(HOLD, source, "hold_style") && !on(SAMPLE, source, "hold_style"));
+    }
     let playback: Vec<_> = editor.controls.iter().filter(|c| bound(c, "playback")).map(|c| c.gesture).collect();
     assert_eq!(
         playback,

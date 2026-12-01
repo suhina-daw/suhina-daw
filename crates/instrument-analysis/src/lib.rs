@@ -10,6 +10,7 @@ use suhina_dsp::{Resampler, pitch::Yin};
 
 pub mod compare;
 pub mod continuation;
+mod grain_hold;
 mod key;
 pub mod modal;
 mod notes;
