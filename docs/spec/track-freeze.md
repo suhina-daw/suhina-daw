@@ -1,0 +1,118 @@
+---
+description: Freezing a track - its device chain before the fader rendered offline to a cached file outside the project and played instead of the devices, whose plug-ins are unloaded; unfreezing, what the project records, the cache, a missing or stale cache, what stays live, and the commands
+read_when: freeze, frozen track, unfreeze, track.freeze, track.unfreeze, freeze cache, CPU load, plug-in load, unload plug-ins, render a track, frozen
+type: spec
+status: planned
+last_verified: 2026-12-01
+---
+
+# Track freeze
+
+A track whose part is finished still costs its plug-ins' processing every block. **Freezing** a
+track renders what its devices make into a file once and plays that file instead, so its
+plug-ins can be unloaded; **unfreezing** loads them again with their saved states. The track
+stays as it is: its clips and devices are kept, only set aside, so a freeze is undone without
+loss. It is not a bounce (ADR 0016 item 12), which makes a new clip. Issue
+[#1738](https://github.com/suhina-daw/suhina-daw/issues/1738).
+
+## What is frozen
+
+- **A track with a channel**: an audio or MIDI track, its instrument and effects included. A
+  group, a return, Main and a folder are not frozen, as Studio mode renders only leaf tracks
+  ahead ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 6).
+- **The chain before the fader**: the track's clips through its devices, with the automation of
+  its device parameters. Volume, pan, mute, solo, the crossfader assign and the send levels stay
+  live and keep their automation, since they come after the cut
+  ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 6 cuts at the same place).
+- **The arrangement**, from the project's start to its end plus the tail (below). Launcher clips
+  on a frozen track are not rendered; launching one is refused with *Unfreeze the track to launch
+  its clips* (open question 1).
+
+## The render
+
+The freeze renders with the offline path the export uses (AGENTS.md rule 4;
+[export.md](export.md) › Sources), with the node's output taken **before its fader** instead of
+after it: no second render path. The render
+
+- runs on the export pool ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 1), so
+  playback goes on while it renders, with a progress and a cancel; a cancelled freeze leaves the
+  track as it was and no file behind;
+- keeps the track's latency compensation, so the frozen file lines up sample for sample where
+  the live chain played;
+- goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
+  reverb or delay tail is kept;
+- is written as 32-bit float WAV at the engine's sample rate, so for devices whose output
+  depends only on their input and state the frozen file is the live chain's output bit for bit.
+
+While it renders, the track plays live. When the file is complete, an edit swaps the chain for a
+player of the file ([ADR 0005](../decisions/0005-edits-while-playing.md)) and the plug-ins'
+hosts are unloaded.
+
+## What the project records
+
+The project records only that the track is frozen: a `frozen` flag on the track, in the
+document's next format version ([ADR 0010](../decisions/0010-project-files.md) › 3). The render
+is derived data and never lives in the project or beside its samples
+([ADR 0026](../decisions/0026-project-folder-and-package.md) › 5).
+
+## The cache
+
+- The file is `<settings>/freeze/<key>.wav`, beside the other derived caches.
+- `<key>` is a BLAKE3 hash of everything the render depends on: the track's clips and their
+  audio files' hashes, its devices and their states, its device automation, the tempo map and
+  time signatures, the project's length and the sample rate. The same track in the same state
+  finds the same file on any computer with that cache.
+- A frozen track whose file is **missing** (another computer, a cleared cache) or whose key has
+  **changed** (a tempo edit, another sample rate) loads its plug-ins, plays live, and renders
+  again in the background, as a fresh freeze does. Opening a project never waits for a render.
+- A file no frozen track names is removed by the cache's cleanup; how large the cache may grow
+  is open question 2.
+
+## A frozen track in the app
+
+- Its devices are shown greyed and its clips locked: editing a clip or a device, arming the track
+  or launching one of its clips asks *Unfreeze the track?* first.
+- Fader, pan, mute, solo, sends and the crossfader assign work as on any track.
+- The track's header shows that it is frozen, and its right-click menu has **Freeze** or
+  **Unfreeze**.
+
+## Unfreezing
+
+Unfreezing loads the plug-ins with the states the project holds (the states saved when it was
+frozen, unchanged since), and the track plays live again once they are loaded; until then the
+frozen file goes on playing. The file stays in the cache, so freezing the same state again is
+instant.
+
+## Commands
+
+| Command | Params | Does |
+|---|---|---|
+| `track.freeze` | `track`: a track id or name | Renders the track and freezes it; refused for a group, return, Main or folder, and for an armed track |
+| `track.unfreeze` | `track`: a track id or name | Loads the track's devices again and plays it live |
+
+Both are undoable: undoing a freeze unfreezes, undoing an unfreeze freezes again from the cache.
+The CLI and MCP dispatch the same commands (AGENTS.md rule 6). An offline render of a project
+(`suhina-cli render`, the export) plays a frozen track's file when its key matches, and renders
+the track live otherwise.
+
+## Tests
+
+- A frozen track renders the same as the live chain, bit for bit, for built-in devices, and with
+  a test plug-in's hosts unloaded.
+- Unfreeze restores the devices and their states exactly; undo and redo cover freeze and
+  unfreeze.
+- Save and reopen keep the track frozen; a missing file and a changed key render again.
+- The fader, pan, mute and send levels of a frozen track still change its output.
+- All by rendering a fixed number of frames offline, never by waiting (AGENTS.md rule 7).
+
+## Open questions
+
+1. **Launcher clips.** Rendering each launcher clip of the track to a file of its own would let
+   a frozen track launch clips too. Proposed for later: this spec freezes the arrangement only.
+2. **Cache size.** A three-minute stereo track is about 70 MB at 48 kHz in 32-bit float. A limit
+   (oldest file removed first, never one an open project's frozen track uses) and a setting for
+   it may be needed.
+3. **Studio mode.** [#1509](https://github.com/suhina-daw/suhina-daw/issues/1509) and its
+   prototype split a leaf track's chain before the fader off in the same place. The freeze's
+   player could take the place of a chain rendered ahead once that exists, so that a frozen
+   track is a chain rendered ahead whose queue never runs dry. Asked in #1738.
