@@ -166,7 +166,11 @@ impl SlotFactory<'_> {
         }
         if let Some(continuation) = stored.instrument_continuation() {
             // A continuation that fails to load leaves held notes holding as before.
-            let _ = device.load_continuation_state(continuation, stored.instrument_continuation_morph());
+            let _ = device.load_continuation_state(
+                continuation,
+                stored.instrument_continuation_morph(),
+                stored.instrument_hold_grains(),
+            );
         }
         // What a chain gives a device that plays samples: the decoded sample, the manual slices
         // and the source corrections.

@@ -347,6 +347,7 @@ pub(crate) fn device_identity(
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             continuation.hash(&mut hasher);
             stored.instrument_continuation_morph().hash(&mut hasher);
+            stored.instrument_hold_grains().hash(&mut hasher);
             format!("{source}:continuation:{:016x}", hasher.finish())
         } else {
             source

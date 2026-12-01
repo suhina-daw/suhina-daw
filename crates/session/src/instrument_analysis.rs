@@ -11,6 +11,7 @@ use std::sync::{
 
 use serde_json::{Value, json};
 use suhina_dsp::continuation::Continuation;
+use suhina_dsp::grain_hold::GrainHold;
 use suhina_dsp::modal::model::{MODEL_MAGIC, MODEL_REVISION, ModelSet};
 use suhina_instrument_analysis::{Outcome, Report, modal};
 use suhina_model::{AudioData, ChannelId, Device, DeviceId, DeviceKind};
@@ -82,7 +83,7 @@ enum Prepared {
     Root(Report),
     Modal(Box<modal::Report>),
     Folder(Box<FolderReport>),
-    Continuation(Box<Continuation>),
+    Continuation(Box<(Continuation, Option<GrainHold>)>),
 }
 
 impl AnalysisPhase {
@@ -132,10 +133,12 @@ pub struct ContinuationSummary {
     pub release: f32,
     pub partials: usize,
     pub stereo: bool,
+    /// Whether the same held part's grains were found (Hold style Recording).
+    pub grains: bool,
 }
 
 impl ContinuationSummary {
-    fn of(continuation: &Continuation) -> Self {
+    fn of(continuation: &Continuation, grains: Option<&GrainHold>) -> Self {
         Self {
             f0: continuation.f0,
             vibrato_hz: continuation.vibrato_hz,
@@ -144,6 +147,7 @@ impl ContinuationSummary {
             release: continuation.release_start,
             partials: continuation.partials.len(),
             stereo: continuation.stereo,
+            grains: grains.is_some(),
         }
     }
 }
@@ -184,6 +188,7 @@ struct Job {
     comparison: Option<suhina_instrument_analysis::compare::Comparison>,
     folder: Option<FolderReport>,
     continuation: Option<Continuation>,
+    grains: Option<GrainHold>,
 }
 
 impl Drop for Job {
@@ -223,7 +228,11 @@ impl Job {
                             Prepared::Root(report) => self.report = Some(report),
                             Prepared::Modal(report) => self.modal = Some(*report),
                             Prepared::Folder(report) => self.folder = Some(*report),
-                            Prepared::Continuation(fitted) => self.continuation = Some(*fitted),
+                            Prepared::Continuation(fitted) => {
+                                let (continuation, grains) = *fitted;
+                                self.continuation = Some(continuation);
+                                self.grains = grains;
+                            }
                         }
                         self.phase = AnalysisPhase::Ready;
                     }
@@ -263,7 +272,7 @@ impl Job {
             model_recordings: None,
             comparison: self.comparison.clone(),
             folder: self.folder.clone(),
-            continuation: self.continuation.as_ref().map(ContinuationSummary::of),
+            continuation: self.continuation.as_ref().map(|c| ContinuationSummary::of(c, self.grains.as_ref())),
         }
     }
 }
@@ -497,7 +506,7 @@ pub(crate) fn start_continuation(session: &mut Session, params: &Value) -> Resul
         held: Some((loop_start, loop_end)),
     };
     spawn(session, AnalysisKind::Continuation, source, move |progress| {
-        suhina_instrument_analysis::continuation::fit(
+        suhina_instrument_analysis::continuation::fit_hold(
             &pcm.samples,
             pcm.sample_rate,
             pcm.channels,
@@ -518,17 +527,23 @@ pub(crate) fn accept_continuation(session: &mut Session, params: &Value) -> Resu
     }
     let fitted = job.continuation.as_ref().ok_or("the fit found no continuation")?;
     let bytes = fitted.encode();
-    let summary = ContinuationSummary::of(fitted);
+    let grains = job.grains.as_ref().map(GrainHold::encode);
+    let summary = ContinuationSummary::of(fitted, job.grains.as_ref());
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = suhina_model::device_at_mut(&mut channel.devices, &path).ok_or("the instrument is missing")?;
     device.set_instrument_continuation(&bytes)?;
+    // The grains belong to this continuation: an older fit's never stay beside a new one.
+    match &grains {
+        Some(grains) => device.set_instrument_hold_grains(grains)?,
+        None => device.clear_instrument_hold_grains(),
+    }
     let overridden = crate::instrument_profile::set_values(device, &[("source", 1.0), ("playback", 4.0)]);
     if let Some(job) = &mut session.analysis.current {
         job.pending_state = Some(bytes);
     }
     let result = json!({"accepted":true,"partials":summary.partials,"stereo":summary.stereo,
-        "joinSeconds":summary.join,"releaseSeconds":summary.release,"playback":"continue"});
+        "joinSeconds":summary.join,"releaseSeconds":summary.release,"grains":summary.grains,"playback":"continue"});
     Ok(with_override(result, overridden))
 }
 
@@ -670,6 +685,7 @@ fn spawn(
         comparison: None,
         folder: None,
         continuation: None,
+        grains: None,
     });
     Ok(json!({"job":id.to_string(),"kind":kind.as_str(),"status":"running"}))
 }
@@ -748,7 +764,7 @@ fn view_json(view: &AnalysisView) -> Value {
     });
     let continuation = view.continuation.map(|c| {
         json!({"f0":c.f0,"vibratoHz":c.vibrato_hz,"vibratoCents":c.vibrato_cents,"joinSeconds":c.join,
-            "releaseSeconds":c.release,"partials":c.partials,"stereo":c.stereo})
+            "releaseSeconds":c.release,"partials":c.partials,"stereo":c.stereo,"grains":c.grains})
     });
     json!({"job":view.job,"kind":view.kind.as_str(),"deviceId":view.device.0,"status":view.phase.as_str(),"completed":view.completed,"total":view.total,"modelRecordings":view.model_recordings,"report":report,"modal":modal,"folder":folder,"continuation":continuation,"acceptedRoot":view.accepted_root,"message":view.message})
 }

@@ -19,6 +19,7 @@ use suhina_dsp::continuation::{
     AR_ORDER, CONTROL_HZ, Continuation, DEMOD_HZ, Diffuse, GROUP_FROM, HISTORY, JITTER_ORDER, MAX_PARTIALS,
     MIN_CUTOFF_HZ, NOISE_POINTS, NoteModel, Partial, noise_point_hz,
 };
+use suhina_dsp::grain_hold::GrainHold;
 
 /// Seconds analyzed on each side of the held region, then dropped.
 const PAD_SECONDS: f64 = 0.15;
@@ -51,8 +52,21 @@ pub fn fit(
     channels: u16,
     held: Range<usize>,
     root_hz: f64,
-    mut progress: impl FnMut(usize, usize) -> bool,
+    progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<Continuation, Error> {
+    fit_hold(samples, sample_rate, channels, held, root_hz, progress).map(|(continuation, _)| continuation)
+}
+
+/// [`fit`], and the same held part's grain material for Hold style Recording
+/// (`docs/spec/instrument-grain-hold.md`), none when it is too short.
+pub fn fit_hold(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    held: Range<usize>,
+    root_hz: f64,
+    mut progress: impl FnMut(usize, usize) -> bool,
+) -> Result<(Continuation, Option<GrainHold>), Error> {
     let mut step = |done: usize| if progress(done, FIT_STEPS) { Ok(()) } else { Err(Error::Cancelled) };
     if !(1..=2).contains(&channels) || !(8000..=384_000).contains(&sample_rate) {
         return Err(Error::InvalidFormat);
@@ -258,8 +272,22 @@ pub fn fit(
     };
     step(6)?;
 
-    // 7. Where the recording's own release starts.
+    // 7. Where the recording's own release starts; the grain material.
     let release_start = release_start(samples, channels, sample_rate, join);
+    let grains = crate::grain_hold::measure(&crate::grain_hold::Fitted {
+        sample_rate: sr,
+        span_start: a,
+        decimation: ds,
+        mid: &demodulated,
+        side: &side_demodulated,
+        f0: &f0,
+        phi: &phi,
+        residual: &residual,
+        side_residual: &side_residual,
+        f0m,
+        material: t0..t1,
+        join,
+    });
 
     let mut continuation = Continuation {
         recording_rate: sample_rate as f32,
@@ -295,7 +323,7 @@ pub fn fit(
     step(7)?;
     continuation.validate().map_err(|_| Error::NoPitch)?;
     step(8)?;
-    Ok(continuation)
+    Ok((continuation, grains))
 }
 
 /// A normalized cross-correlation pitch track at `TRACK_HOP`, interpolated linearly to every
@@ -376,7 +404,7 @@ fn zero_phase_complex(values: &mut [C], cutoff: f64, rate: f64) {
     }
 }
 
-fn zero_phase(values: &[f64], cutoff: f64, rate: f64) -> Vec<f64> {
+pub(crate) fn zero_phase(values: &[f64], cutoff: f64, rate: f64) -> Vec<f64> {
     let mut complex: Vec<C> = values.iter().map(|v| C::new(*v, 0.0)).collect();
     zero_phase_complex(&mut complex, cutoff, rate);
     complex.into_iter().map(|c| c.re).collect()
@@ -1142,7 +1170,7 @@ fn geometric_mean(values: &[f64]) -> f64 {
     if logs.is_empty() { 0.0 } else { mean(&logs).exp() }
 }
 
-fn median(values: &[f64]) -> f64 {
+pub(crate) fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     median_mut(&mut sorted)
 }

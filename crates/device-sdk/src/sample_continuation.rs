@@ -3,8 +3,9 @@
 
 //! A held note continued past its recording, in the shared sample runtime: the Instrument's
 //! Continue playback (`docs/spec/instrument-held-continuation.md` › How it plays). A note plays
-//! the recording up to the continuation's join, crossfades into the model over 40 ms, and at
-//! note-off crossfades back into the recording's own release where it has one.
+//! the recording up to the continuation's join, crossfades into the model over 40 ms (or, with
+//! Hold style Recording, into the recording's own grains: `docs/spec/instrument-grain-hold.md`),
+//! and at note-off crossfades back into the recording's own release where it has one.
 //!
 //! [`ContinuationPlayer::new`] allocates its generators (off the audio thread); claiming,
 //! playing and splicing do not.
@@ -13,6 +14,8 @@ use std::sync::Arc;
 
 use suhina_dsp::continuation::voice::{Generator, Prepared};
 use suhina_dsp::continuation::{Continuation, NoteModel};
+use suhina_dsp::grain_hold::GrainHold;
+use suhina_dsp::grain_hold::voice::{Generator as GrainGenerator, Prepared as GrainPrepared};
 
 /// Notes that can continue at once; a further note holds in segments as before.
 pub const POOL: usize = 8;
@@ -34,11 +37,13 @@ pub struct ContinuationControls {
     pub rate: f64,
     /// Morph toward the second continuation, 0..1.
     pub morph: f64,
+    /// Hold style Recording: the recording's own grains, where there are some.
+    pub recording: bool,
 }
 
 impl Default for ContinuationControls {
     fn default() -> Self {
-        Self { enabled: false, width: 1.0, depth: 1.0, rate: 0.0, morph: 0.0 }
+        Self { enabled: false, width: 1.0, depth: 1.0, rate: 0.0, morph: 0.0, recording: false }
     }
 }
 
@@ -48,8 +53,12 @@ pub struct ContinuationPlayer {
     pub(crate) other: Option<Arc<Continuation>>,
     pub(crate) rate: f64,
     pub(crate) generators: Vec<Generator>,
-    /// The voice each generator plays for.
+    /// The grains and their generators, one per slot, when the continuation has them.
+    pub(crate) grains: Option<Arc<GrainHold>>,
+    grain_generators: Vec<GrainGenerator>,
+    /// The voice each slot plays for, and whether it plays grains.
     pub(crate) owners: [Option<usize>; POOL],
+    plays_grains: [bool; POOL],
     scratch: Box<NoteModel>,
     other_scratch: Box<NoteModel>,
     /// The upcoming model and the release's opening, for a splice.
@@ -58,10 +67,22 @@ pub struct ContinuationPlayer {
 }
 
 impl ContinuationPlayer {
-    pub fn new(own: Arc<Continuation>, other: Option<Arc<Continuation>>, rate: f64) -> Self {
+    pub fn new(
+        own: Arc<Continuation>,
+        other: Option<Arc<Continuation>>,
+        grains: Option<Arc<GrainHold>>,
+        rate: f64,
+    ) -> Self {
         let prepared = Prepared::new(&own, rate);
         let prepared_other = other.as_ref().map(|o| Prepared::new(o, rate));
         let generators = (0..POOL).map(|_| Generator::new(&prepared, prepared_other.as_ref())).collect();
+        let grain_generators = grains
+            .as_ref()
+            .map(|g| {
+                let prepared = Arc::new(GrainPrepared::new(g, rate));
+                (0..POOL).map(|_| GrainGenerator::new(&prepared)).collect()
+            })
+            .unwrap_or_default();
         let crossfade = (CROSSFADE_SECONDS * rate) as usize + 1;
         let search = (SPLICE_SEARCH_SECONDS * rate) as usize + 1;
         Self {
@@ -69,7 +90,10 @@ impl ContinuationPlayer {
             other,
             rate,
             generators,
+            grains,
+            grain_generators,
             owners: [None; POOL],
+            plays_grains: [false; POOL],
             scratch: Box::default(),
             other_scratch: Box::default(),
             upcoming: vec![0.0; search + crossfade + SPLICE_STRIDE],
@@ -101,6 +125,20 @@ impl ContinuationPlayer {
         seed: u64,
     ) -> Option<usize> {
         let slot = self.owners.iter().position(Option::is_none)?;
+        if controls.recording
+            && let Some(generator) = self.grain_generators.get_mut(slot)
+        {
+            generator.start(ratio, seed);
+            generator.set_vibrato(controls.depth);
+            if let (Some(owner), Some(grains)) = (self.owners.get_mut(slot), self.plays_grains.get_mut(slot)) {
+                *owner = Some(voice);
+                *grains = true;
+            }
+            return Some(slot);
+        }
+        if let Some(grains) = self.plays_grains.get_mut(slot) {
+            *grains = false;
+        }
         self.scratch.transposed(&self.own, ratio, self.rate);
         let mut other_weight = 0.0;
         if let Some(other) = &self.other
@@ -128,6 +166,14 @@ impl ContinuationPlayer {
         if let Some(owner) = self.owners.get_mut(slot) {
             *owner = None;
         }
+        if let Some(generator) = self.grain_generators.get_mut(slot) {
+            generator.stop();
+        }
+    }
+
+    /// What slot `slot` plays: its model generator or its grains.
+    pub(crate) fn hold(&mut self, slot: usize) -> Option<&mut dyn Hold> {
+        hold_of(&self.plays_grains, &mut self.generators, &mut self.grain_generators, slot)
     }
 
     /// Where and how loud the recording's release takes over from the model of `slot`: the
@@ -149,8 +195,8 @@ impl ContinuationPlayer {
             let [l, r] = super::sample_instrument::read_frame(source, channels, start + i as f64 * step);
             *value = ((l + r) / 2.0) as f32;
         }
-        let generator = self.generators.get_mut(slot)?;
         let wanted = (search + length + SPLICE_STRIDE).min(self.upcoming.len());
+        let generator = hold_of(&self.plays_grains, &mut self.generators, &mut self.grain_generators, slot)?;
         generator.upcoming(self.upcoming.get_mut(..wanted)?);
         let opening = self.opening.get(..length)?;
         let upcoming = self.upcoming.get(..wanted)?;
@@ -185,6 +231,72 @@ impl ContinuationPlayer {
         let model_energy: f64 = upcoming.iter().skip(lag).take(length).map(|v| f64::from(*v).powi(2)).sum();
         let gain = if opening_energy > 0.0 { (model_energy / opening_energy).sqrt().clamp(0.7, 1.4) } else { 1.0 };
         Some((lag, gain, start))
+    }
+}
+
+/// Slot `slot`'s model generator or grains, from the player's fields.
+fn hold_of<'a>(
+    plays_grains: &[bool; POOL],
+    generators: &'a mut [Generator],
+    grain_generators: &'a mut [GrainGenerator],
+    slot: usize,
+) -> Option<&'a mut dyn Hold> {
+    if plays_grains.get(slot).copied().unwrap_or(false) {
+        grain_generators.get_mut(slot).map(|g| g as &mut dyn Hold)
+    } else {
+        generators.get_mut(slot).map(|g| g as &mut dyn Hold)
+    }
+}
+
+/// What a continuing note plays after the join: the model's generator or the grains'. Real-time
+/// safe: nothing here allocates.
+pub(crate) trait Hold {
+    /// What the note's pitch is moved by on top of its key.
+    fn set_pitch_ratio(&mut self, ratio: f64);
+    fn set_vibrato(&mut self, depth: f64, rate: f64);
+    /// One sample before the join: the model fills its lookahead, two frames per frame's time.
+    fn before_join(&mut self, tick: usize);
+    /// `[mid, side]`.
+    fn next_sample(&mut self) -> [f32; 2];
+    /// The next mid samples, not consumed.
+    fn upcoming(&mut self, out: &mut [f32]);
+}
+
+impl Hold for Generator {
+    fn set_pitch_ratio(&mut self, ratio: f64) {
+        Generator::set_pitch_ratio(self, ratio);
+    }
+    fn set_vibrato(&mut self, depth: f64, rate: f64) {
+        Generator::set_vibrato(self, depth, rate);
+    }
+    fn before_join(&mut self, tick: usize) {
+        if tick.is_multiple_of((Generator::control_samples(self) / 2).max(1)) {
+            self.produce(1);
+        }
+    }
+    fn next_sample(&mut self) -> [f32; 2] {
+        Generator::next_sample(self)
+    }
+    fn upcoming(&mut self, out: &mut [f32]) {
+        Generator::upcoming(self, out);
+    }
+}
+
+impl Hold for GrainGenerator {
+    fn set_pitch_ratio(&mut self, ratio: f64) {
+        GrainGenerator::set_pitch_ratio(self, ratio);
+    }
+    /// The grains keep the recorded vibrato's rate: their time runs as recorded.
+    fn set_vibrato(&mut self, depth: f64, _rate: f64) {
+        GrainGenerator::set_vibrato(self, depth);
+    }
+    /// The grains need no lookahead: a frame is made when it is heard.
+    fn before_join(&mut self, _tick: usize) {}
+    fn next_sample(&mut self) -> [f32; 2] {
+        GrainGenerator::next_sample(self)
+    }
+    fn upcoming(&mut self, out: &mut [f32]) {
+        GrainGenerator::upcoming(self, out);
     }
 }
 

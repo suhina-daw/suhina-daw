@@ -639,15 +639,21 @@ fn continuation_lifecycle() {
     assert_eq!(status["status"], "ready", "{status}");
     let f0 = status["continuation"]["f0"].as_f64().unwrap();
     assert!((f0 - 220.0).abs() < 3.0, "{status}");
+    assert_eq!(status["continuation"]["grains"], true, "{status}");
     assert_eq!(session.project(), &before, "a continuation fit changes nothing until accepted");
     let depth = session.undo_steps();
     let accepted = run(&mut session, "instrument.acceptContinuation", json!({"job":job["job"]}));
     assert_eq!(accepted["playback"], "continue", "{accepted}");
+    assert_eq!(accepted["grains"], true, "{accepted}");
     assert_eq!(session.undo_steps().0, depth.0 + 1);
     let device = &session.project().channels[0].devices[0];
     let bytes = device.instrument_continuation().unwrap().to_vec();
     let continuation = suhina_dsp::continuation::Continuation::decode(&bytes).unwrap();
     assert!((1.0..=1.8).contains(&continuation.join), "{}", continuation.join);
+    // The same held part's grains are stored beside it, with the same join.
+    let grains = suhina_dsp::grain_hold::GrainHold::decode(device.instrument_hold_grains().unwrap()).unwrap();
+    assert_eq!(grains.join, continuation.join);
+    assert_eq!(grains.channels, 1);
     assert_eq!(device.params.iter().find(|p| p.id == "playback").map(|p| p.value), Some(4.0));
     // An Instrument on a second track morphs toward the first one's continuation.
     session.execute("device.add", &json!({"track":2,"id":"instrument"})).unwrap();
@@ -667,6 +673,7 @@ fn continuation_lifecycle() {
         session.execute("edit.undo", &json!({})).unwrap();
     }
     assert!(session.project().channels[0].devices[0].instrument_continuation().is_none());
+    assert!(session.project().channels[0].devices[0].instrument_hold_grains().is_none());
 }
 
 /// The test project with a second instrument track.
