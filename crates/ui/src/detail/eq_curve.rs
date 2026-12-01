@@ -386,7 +386,7 @@ impl Address {
 
 /// Whether the EQ at `at` on `track` takes Delete for its bands, as its panel was drawn in this
 /// frame or the last: it has a band selected, so Delete deletes the band and not the EQ
-/// ([`ask_to_delete_band`]), or Delete took its last selected band and the EQ was not picked
+/// ([`ask_band_key`]), or Delete took its last selected band and the EQ was not picked
 /// again since, so Delete does nothing (`PanelState::emptied`).
 pub(crate) fn has_selected_band(ctx: &egui::Context, track: TrackId, at: &DeviceAt) -> bool {
     let address = Address::new(track, at);

@@ -492,7 +492,7 @@ pub struct BrowserState {
     voices: HashMap<PathBuf, Arc<Vec<(usize, String)>>>,
     info: HashMap<PathBuf, FileInfo>,
     asked: HashSet<(PathBuf, bool)>,
-    /// The samples whose tempo a carry asked to be detected ([`Browser::detect_tempo`]).
+    /// The samples whose tempo a carry asked to be detected ([`BrowserState::detect_tempo`]).
     tempo_asked: HashSet<PathBuf>,
     reader: Option<Reader>,
     /// Bumped when the tree must be listed again (a folder opened, refreshed).
