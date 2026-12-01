@@ -3767,3 +3767,38 @@ fn the_arrangement_toolbars_grid_button_opens_the_grid_entries() {
     assert!(harness.query_by_label("Narrow grid").is_none(), "the pick closed the menu");
     assert_ne!(shown(&harness), before, "the grid changed");
 }
+
+/// With the tracks zoomed so tall that they fill the view many times over, the wheel still
+/// scrolls on past the last track to the empty space under it, where the grid goes on and the
+/// buttons that add a track are.
+#[test]
+fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
+    let mut harness = arrangement_app();
+    let at = harness.get_by_label("Clip Beat B on Drums at bar 17").rect().center_top() + egui::vec2(0.0, 6.0);
+    harness.hover_at(at);
+    harness.run();
+    let wheel = |delta: f32, modifiers: Modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    // Alt and the wheel make every lane as tall as it goes.
+    harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    for _ in 0..20 {
+        harness.input_mut().events.push(wheel(200.0, Modifiers::ALT));
+        harness.run();
+    }
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    // The wheel alone, down as far as it goes.
+    for _ in 0..80 {
+        harness.input_mut().events.push(wheel(-400.0, Modifiers::NONE));
+        harness.run();
+    }
+    let button = harness.query_by_label("+ Audio track").map(|n| n.rect());
+    let button = button.expect("the empty space under the tracks is in view");
+    let screen = harness.ctx.content_rect();
+    assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
+}
