@@ -3,8 +3,9 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 covers:
+  - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
   - crates/ui/src/session/mixer_strip.rs
   - crates/ui/src/settings/view_settings.rs
@@ -281,7 +282,8 @@ first surface in the theme's recording red, the second in its accent, the third 
 color — clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank
 Select arrows. A reordered track or presentation folder between two of the window's columns breaks
 the outline into separate visible runs; it never encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth is refused. It is not saved and
-records no undo step; a surface that has not reported one, or whose program stops, draws nothing.
+records no undo step. It draws nothing while a surface has not reported a window, after the
+surface clears it with `surface.clearWindow` because its device left, or when its program stops.
 The Clip/Dev and Detail View actions queue for the window's next frame, at most eight at a
 time; a further action is refused rather than silently lost.
 

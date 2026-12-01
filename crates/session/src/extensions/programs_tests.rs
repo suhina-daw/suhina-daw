@@ -94,11 +94,15 @@ fn a_stop_while_the_runner_connects_ends_the_start_without_a_crash() {
     use std::io::Read;
     let mut line = String::new();
     announced.read_to_string(&mut line).expect("the announcement is read");
-    assert!(pid.load(std::sync::atomic::Ordering::Relaxed) != 0, "the child was spawned");
+    assert_eq!(line.trim(), "started", "the runner announced itself");
 
     to.send(ToProgram::Stop).expect("the stop is sent");
     let watch_result = result.recv().expect("the watch thread ended");
     assert_eq!(watch_result, Ok(()), "the stop is not a crash");
+    // The watch stores the pid right after the spawn returns, which can be after the child has
+    // already announced itself: the pid is read once the watch's result is in, which orders
+    // the store before the load, never between the announcement and the stop.
+    assert!(pid.load(std::sync::atomic::Ordering::Relaxed) != 0, "the child was spawned");
     let queue = events.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(!queue.iter().any(|event| matches!(event, Event::Crashed(_))), "{queue:?}");
     let _ = std::fs::remove_dir_all(&dir);

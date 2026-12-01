@@ -282,6 +282,14 @@ impl Fake {
         handler.call::<()>((inputs, outputs)).unwrap();
     }
 
+    /// The controller unplugged: no input or output port is left.
+    fn unplugged(&self) {
+        let inputs = self.lua.create_table().unwrap();
+        let outputs = self.lua.create_table().unwrap();
+        let handler: mlua::Function = self.lua.named_registry_value("on_ports").unwrap();
+        handler.call::<()>((inputs, outputs)).unwrap();
+    }
+
     /// A selection state: `track`'s `device` with the Utility's parameters.
     fn selection(&self, token: u64, track: u32, path: u32) {
         self.selection_with_gain(token, track, path, 0.0);
@@ -1338,6 +1346,20 @@ fn the_launcher_window_is_reported_to_the_window() {
     fake.press(96);
     let command = fake.last_command();
     assert_eq!((command.track, command.scene), (Some(1), Some(1)), "{command:?}");
+}
+
+/// Unplugging the controller clears the Launcher outline; plugging it back in reports the
+/// window again.
+#[test]
+fn unplugging_the_controller_clears_the_launcher_window() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.launcher_grid(&[(10, "Intro")]);
+    assert_eq!(fake.last_command().id, "surface.setWindow");
+    fake.unplugged();
+    assert_eq!(fake.last_command().id, "surface.clearWindow", "{:?}", fake.commands());
+    fake.ports();
+    assert_eq!(fake.last_command().id, "surface.setWindow", "{:?}", fake.commands());
 }
 
 /// CC 15 sets the crossfader, and a track's note 66 button cycles A, B and off; the strip

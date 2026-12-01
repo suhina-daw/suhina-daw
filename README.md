@@ -165,8 +165,9 @@ How a release is made: [`docs/releasing.md`](docs/releasing.md).
 
 ```sh
 # Open a Live Set in the desktop app and launch its clips and scenes with the mouse; the
-# plug-in host is built first, since the app runs plug-ins in it (scan in Settings › Plug-ins)
-cargo build --release -p suhina-plugin-host
+# helpers it starts are built first: the plug-in host (scan in Settings › Plug-ins) and the
+# Lua runner a surface program's script runs in, such as a MIDI controller's
+cargo build --release -p suhina-plugin-host -p suhina-lua-runner
 cargo run --release -p suhina -- path/to/set.als
 
 # Play a Live Set on the default audio device (release builds play heavy sets smoothly)
@@ -226,7 +227,8 @@ protocol, which needs nothing more):
 | Arch, Manjaro, EndeavourOS | `alsa-lib pkgconf` |
 
 Building the whole workspace also builds `suhina-plugin-host`, the program the desktop app
-runs plug-ins in; it has to sit next to `suhina`:
+runs plug-ins in, and `suhina-lua-runner`, the program a surface program's Lua script runs in;
+both have to sit next to `suhina`:
 
 ```sh
 cargo build --release
@@ -264,7 +266,7 @@ bindgen, which needs libclang:
 2. Build with the feature:
 
 ```sh
-cargo build --release -p suhina -p suhina-cli -p suhina-plugin-host --features suhina/asio,suhina-cli/asio
+cargo build --release -p suhina -p suhina-cli -p suhina-plugin-host -p suhina-lua-runner --features suhina/asio,suhina-cli/asio
 ```
 
 The SDK's host files are in [`third_party/asiosdk`](third_party/asiosdk/VENDORED.md), used under

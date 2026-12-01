@@ -338,15 +338,30 @@ fn step_message(
         // The program's own message to the host; the host never sends one.
         Message::QuitReset { .. } => {}
         Message::Ports { inputs, outputs } => {
+            let mut queue_full = false;
             let call = {
                 let mut runner = runner.borrow_mut();
                 runner.inputs = inputs.clone();
                 runner.outputs = outputs.clone();
                 // A handler never runs inside another handler: while one waits on its answer,
-                // the ports apply and their handler waits its turn — the message queues, and
-                // runs again when it is taken.
-                if runner.script_dead || runner.waiting.is_some() { None } else { runner.ports.clone() }
+                // the message queues, and its handler runs when the wait is over.
+                if runner.script_dead {
+                    None
+                } else if runner.waiting.is_some() {
+                    if runner.queued.len() >= WAIT_QUEUE_MAX {
+                        queue_full = true;
+                    } else {
+                        runner.queued.push_back(message.clone());
+                    }
+                    None
+                } else {
+                    runner.ports.clone()
+                }
             };
+            if queue_full {
+                let _ = emit(link, runner, &Message::Error { message: "the runner's queue is full".into() });
+                return Err("the queue of messages waiting on a handler's answer is full".into());
+            }
             if let Some(handler) = call {
                 call_ports(link, runner, lua, handler, inputs, outputs)?;
             }

@@ -241,6 +241,46 @@ fn the_ports_handler_hears_the_ports_as_they_are_and_again_when_they_change() {
     runner.quit();
 }
 
+/// A port change that arrives while a handler waits for an answer still reaches `on_ports`
+/// when the wait ends: the message queues rather than being dropped.
+#[test]
+fn a_port_change_during_a_wait_reaches_the_ports_handler() {
+    let mut runner = Harness::new(
+        r#"
+        suhina.on_ports(function(inputs, outputs)
+            for _, out in ipairs(outputs) do
+                suhina.send(out, suhina.midi.cc(1, 9, #inputs))
+            end
+        end)
+        suhina.on_port_message(function(bytes)
+            if bytes == "\x90\x3c\x7f" then
+                suhina.command("transport.stop", {})
+            end
+        end)
+        "#,
+    );
+    // The handshake's ports: one input, sent before `ready`.
+    let sent = runner.line();
+    assert_eq!(sent["op"], "send", "{sent}");
+    assert_eq!(sent["bytes"], "b10901");
+    assert_eq!(runner.line()["op"], "ready", "the script loaded");
+
+    // A press waits on its command; the ports change while it waits.
+    runner.send(json!({ "op": "port_message", "port": "Pad in", "timestamp": 1, "bytes": "903c7f" }));
+    let command = runner.line();
+    assert_eq!(command["op"], "command", "{command}");
+    let token = command["token"].as_u64().expect("the command's token");
+    runner.send(json!({ "op": "ports", "inputs": ["Pad in", "Other"], "outputs": ["Pad"] }));
+    runner.send(json!({ "op": "command_result", "token": token, "ok": true, "error": null }));
+    runner.send(json!({ "op": "ping", "id": 9 }));
+
+    // The queued port change runs when the wait ends, before the next line is read.
+    let sent = runner.line();
+    assert_eq!(sent, json!({ "op": "send", "port": "Pad", "bytes": "b10902" }));
+    assert_eq!(runner.line(), json!({ "op": "pong", "id": 9 }));
+    runner.quit();
+}
+
 /// The API's command, read and subscribe, with the tokens carried through.
 #[test]
 fn commands_reads_and_subscriptions_round_trip() {
