@@ -58,10 +58,13 @@ is derived data and never lives in the project or beside its samples
 ## The cache
 
 - The file is `<settings>/freeze/<key>.wav`, beside the other derived caches.
-- `<key>` is a BLAKE3 hash of everything the render depends on: the track's clips and their
-  audio files' hashes, its devices and their states, its device automation, the tempo map and
-  time signatures, the project's length and the sample rate. The same track in the same state
-  finds the same file on any computer with that cache.
+- `<key>` is a SHA-256 hash (the `sha2` crate the workspace already uses) of everything the
+  render depends on: the track and its channel with their devices, states and device lanes, the
+  clips and contents on its lanes, each audio file they play by its name, size and modification
+  time (by its hash once the manifest of
+  [ADR 0026](../decisions/0026-project-folder-and-package.md) › 2 holds one), the transport with
+  its tempo map and time signatures, and the sample rate. The same track in the same state finds
+  the same file again.
 - A frozen track whose file is **missing** (another computer, a cleared cache) or whose key has
   **changed** (a tempo edit, another sample rate) loads its plug-ins, plays live, and renders
   again in the background, as a fresh freeze does. Opening a project never waits for a render.
