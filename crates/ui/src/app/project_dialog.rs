@@ -205,6 +205,9 @@ pub struct SavePrompt {
     pub focus: bool,
     /// Collect and save: the audio from outside the folder is copied into it first.
     pub collect: bool,
+    /// Save a copy as an Ableton Live Set (`.als`) instead of the Suhina project: the project
+    /// keeps its own file, and what the set cannot hold is listed after the save.
+    pub live_set: bool,
 }
 
 /// What the user did with the save prompt.
@@ -240,11 +243,13 @@ fn draw_save(
 ) -> Option<SaveChoice> {
     let mut closed: Option<SaveChoice> = None;
     let title = if prompt.template { "Save as template" } else { "Save project" };
+    // The format choice: a Suhina project, or a copy as a Live Set (not for templates).
+    let rows = if prompt.template { 2 } else { 3 };
     let panel = panel(
         ui,
         dialog,
         area,
-        Vec2::new(SAVE_WIDTH, 2.0 * (LINE + 4.0) + LINE + PAD + dialog::BUTTON_HEIGHT),
+        Vec2::new(SAVE_WIDTH, rows as f32 * (LINE + 4.0) + LINE + PAD + dialog::BUTTON_HEIGHT),
         title,
         &mut closed,
     );
@@ -274,9 +279,21 @@ fn draw_save(
     let focus = std::mem::take(&mut prompt.focus);
     let mut entered = field(ui, "Name", &mut prompt.name, focus);
     entered |= field(ui, "Folder", &mut prompt.folder, false);
+    if !prompt.template {
+        let r = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
+        widgets::text_in(&painter, r, Align2::LEFT_CENTER, "Format", small.clone(), caption);
+        let check = Rect::from_min_max(Pos2::new(r.left() + label_width, r.top()), r.max);
+        let label = "A copy as an Ableton Live Set (.als)";
+        if widgets::check_box(ui, &painter, check, Id::unique("save-live-set"), label, prompt.live_set).clicked() {
+            prompt.live_set = !prompt.live_set;
+        }
+        y += LINE + 4.0;
+    }
     let name = prompt.name.trim();
+    let extension =
+        if prompt.live_set { suhina_session::LIVE_SET_EXTENSION } else { suhina_session::PROJECT_EXTENSION };
     let path = (!name.is_empty() && !name.contains(['/', '\\', ':']))
-        .then(|| Path::new(prompt.folder.trim()).join(format!("{name}.{}", suhina_session::PROJECT_EXTENSION)));
+        .then(|| Path::new(prompt.folder.trim()).join(format!("{name}.{extension}")));
     let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let text = match &path {
         Some(path) if path.exists() => format!("{} is there already and will be replaced", path.display()),
@@ -305,6 +322,73 @@ fn draw_save(
         Some(path) if saved || entered => Some(SaveChoice::Save(path)),
         _ => None,
     }
+}
+
+/// Shows what a Live Set saved to `path` could not hold, over `area`, until OK or Escape.
+/// Returns true when it is closed.
+pub fn show_live_set_report(ui: &Ui, area: Rect, path: &Path, warnings: &[String]) -> bool {
+    let style_class = dialog::enter("live-set-report");
+    crate::kit::floating::area(ui.ctx(), Id::unique("live-set-report"), crate::kit::floating::Kind::Own)
+        .order(egui::Order::Foreground)
+        .fixed_pos(area.min)
+        .show(ui.ctx(), |ui| {
+            let mut styled_ui = style_class.ui(ui);
+            let ui = &mut *styled_ui;
+            ui.set_min_size(area.size());
+            draw_live_set_report(ui, &style_class, area, path, warnings)
+        })
+        .inner
+}
+
+/// The Live Set report's close button was pressed.
+struct ReportClosed;
+
+impl CloseChoice for ReportClosed {
+    fn close() -> Self {
+        ReportClosed
+    }
+}
+
+/// Most lines of the report shown at once; the rest scroll.
+const REPORT_LINES: usize = 12;
+
+fn draw_live_set_report(
+    ui: &mut Ui,
+    dialog: &crate::kit::element::Entered,
+    area: Rect,
+    path: &Path,
+    warnings: &[String],
+) -> bool {
+    let mut closed: Option<ReportClosed> = None;
+    let shown = warnings.len().clamp(1, REPORT_LINES);
+    let height = (shown as f32 + 1.5) * LINE + PAD + dialog::BUTTON_HEIGHT;
+    let width = SAVE_WIDTH * 1.6;
+    let panel = panel(ui, dialog, area, Vec2::new(width, height), "Saved as a Live Set", &mut closed);
+    let painter = ui.painter_at(area);
+    let small = theme::ui_font(theme::TEXT_SMALL);
+    let head = Rect::from_min_size(panel.min, Vec2::new(panel.width(), LINE));
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let heading = if warnings.is_empty() {
+        format!("{name}: everything was written.")
+    } else {
+        format!("{name}: left out or changed for Live ({}):", warnings.len())
+    };
+    widgets::text_in(&painter, head, Align2::LEFT_CENTER, &heading, theme::ui_font(theme::TEXT), name_ink());
+    let list = Rect::from_min_size(
+        Pos2::new(panel.left(), panel.top() + 1.5 * LINE),
+        Vec2::new(panel.width(), shown as f32 * LINE),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    egui::ScrollArea::vertical().max_height(list.height()).show(&mut child, |ui| {
+        for warning in warnings {
+            let galley = ui.painter().layout(format!("• {warning}"), small.clone(), hint_ink(), list.width() - 12.0);
+            let (r, _) =
+                ui.allocate_exact_size(Vec2::new(list.width() - 12.0, galley.size().y.max(LINE)), Sense::hover());
+            widgets::paint_text(ui.painter(), r.min, galley, hint_ink());
+        }
+    });
+    let clicked = dialog::actions(ui, &painter, panel, &[dialog::Action::new("OK", "Close the list")]);
+    clicked == Some(0) || closed.is_some() || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
 }
 
 /// What the user answered when asked about a project's unsaved changes.
@@ -923,151 +1007,5 @@ pub(crate) fn kind(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-
-    fn dialog(lists: Lists) -> Harness<'static, (DialogState, Option<Choice>)> {
-        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
-            move |ui, (state, chosen): &mut (DialogState, Option<Choice>)| {
-                let area = ui.max_rect();
-                if let Some(choice) = show(ui, area, state, &lists) {
-                    *chosen = Some(choice);
-                }
-            },
-            (DialogState::default(), None),
-        )
-    }
-
-    #[test]
-    fn the_dialog_makes_new_projects_and_opens_recent_ones() {
-        let lists = Lists {
-            recent: vec![PathBuf::from("songs/Night.suhina")],
-            templates: vec![
-                PathBuf::from("templates/Beat.suhina"),
-                PathBuf::from("templates/Groove.suhina"),
-                PathBuf::from("templates/Old.als"),
-            ],
-            templates_folder: "templates".into(),
-            new_returns: true,
-            ..Lists::default()
-        };
-        let mut harness = dialog(lists);
-        harness.run();
-        harness.get_by_label("New blank project").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: true }));
-        // The other way, for this project only (#898).
-        harness.get_by_label("New blank project without returns").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: false }));
-        harness.get_by_label("Template Beat").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::NewFromTemplate("templates/Beat.suhina".into())));
-        harness.get_by_label("Template Groove").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::NewFromTemplate("templates/Groove.suhina".into())));
-        harness.get_by_label("Recent Night").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::Open("songs/Night.suhina".into())));
-    }
-
-    /// Projects and templates of the same name: each row opens its own (#1229).
-    #[test]
-    fn rows_of_the_same_name_open_their_own_project() {
-        let lists = Lists {
-            recent: vec![PathBuf::from("a/Song.suhina"), PathBuf::from("b/Song.suhina")],
-            templates: vec![PathBuf::from("templates/Song.suhina"), PathBuf::from("templates/Song.als")],
-            templates_folder: "templates".into(),
-            ..Lists::default()
-        };
-        let mut harness = dialog(lists);
-        harness.run();
-        for (label, at, choice) in [
-            ("Recent Song", 0, Choice::Open("a/Song.suhina".into())),
-            ("Recent Song", 1, Choice::Open("b/Song.suhina".into())),
-            ("Template Song", 0, Choice::NewFromTemplate("templates/Song.suhina".into())),
-            ("Template Song", 1, Choice::NewFromTemplate("templates/Song.als".into())),
-        ] {
-            let mut rows: Vec<_> = harness.query_all_by_label(label).collect();
-            assert_eq!(rows.len(), 2, "{label}");
-            rows.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
-            rows[at].click();
-            harness.run();
-            assert_eq!(harness.state().1, Some(choice));
-        }
-    }
-
-    #[test]
-    fn a_typed_path_is_opened_and_escape_closes() {
-        let mut harness = dialog(Lists::default());
-        harness.run();
-        harness.get_by_label("Project path").click();
-        harness.run();
-        harness.get_by_label("Project path").type_text("\"C:/songs/a.als\"");
-        harness.run();
-        harness.get_by_label("Open the project at the path").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::Open("C:/songs/a.als".into())));
-        harness.state_mut().1 = None;
-        harness.key_press(Key::Escape);
-        harness.run();
-        assert_eq!(harness.state().1, Some(Choice::Close));
-    }
-
-    #[test]
-    fn the_save_prompt_makes_the_path_from_name_and_folder() {
-        let prompt =
-            SavePrompt { template: false, name: String::new(), folder: "songs".into(), focus: true, collect: false };
-        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
-            |ui, (prompt, chosen): &mut (SavePrompt, Option<SaveChoice>)| {
-                let area = ui.max_rect();
-                if let Some(choice) = show_save(ui, area, prompt) {
-                    *chosen = Some(choice);
-                }
-            },
-            (prompt, None),
-        );
-        harness.run();
-        // Without a name there is nothing to save.
-        harness.get_by_label("Save").click();
-        harness.run();
-        assert_eq!(harness.state().1, None);
-        harness.get_by_label("Name").click();
-        harness.run();
-        harness.get_by_label("Name").type_text("Night drive");
-        harness.run();
-        harness.get_by_label("Save").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(SaveChoice::Save(Path::new("songs").join("Night drive.suhina"))));
-        harness.get_by_label("Cancel saving").click();
-        harness.run();
-        assert_eq!(harness.state().1, Some(SaveChoice::Cancel));
-    }
-
-    #[test]
-    fn the_offer_of_a_backup_opens_shows_or_ignores_it() {
-        for (label, choice) in [
-            ("Open the backup", RecoveryChoice::Open),
-            ("Show the backup's folder", RecoveryChoice::ShowFolder),
-            ("Ignore the backup", RecoveryChoice::Ignore),
-            ("Close Backup found", RecoveryChoice::Ignore),
-        ] {
-            let mut harness =
-                Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
-                    |ui, chosen: &mut Option<RecoveryChoice>| {
-                        let area = ui.max_rect();
-                        if let Some(choice) = show_recovery(ui, area, "Song", "2026-10-15 14:05", true) {
-                            *chosen = Some(choice);
-                        }
-                    },
-                    None,
-                );
-            harness.run();
-            harness.get_by_label(label).click();
-            harness.run();
-            assert_eq!(*harness.state(), Some(choice), "{label}");
-        }
-    }
-}
+#[path = "project_dialog_tests.rs"]
+mod tests;

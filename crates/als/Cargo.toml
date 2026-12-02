@@ -1,6 +1,6 @@
 [package]
 name = "suhina-als"
-description = "Reads Live Sets (.als) into the Suhina project model"
+description = "Reads Live Sets (.als) into the Suhina project model and writes the model as one"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+suhina-project-file.workspace = true
 suhina-engine.workspace = true
 suhina-device-registry.workspace = true
 suhina-device-pitch.workspace = true

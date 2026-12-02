@@ -8,13 +8,22 @@ use super::*;
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "project.save",
-        label: "Save the project as a Suhina project (.suhina) with its plug-ins' state as it is now; without a path, to the project file it was opened from or last saved to",
+        label: "Save the project as a Suhina project (.suhina) with its plug-ins' state as it is now, or a copy as an Ableton Live Set (.als); without a path, to the project file it was opened from or last saved to",
         params: &[
-            optional("path", ParamType::Path(PathKind::WriteFile), "file to save to; .suhina is added when missing"),
+            optional(
+                "path",
+                ParamType::Path(PathKind::WriteFile),
+                "file to save to; .suhina (or .als with format als) is added when missing",
+            ),
             optional(
                 "copy",
                 ParamType::Bool,
                 "true writes a copy (a template, a backup) and the project stays with its own file",
+            ),
+            optional(
+                "format",
+                ParamType::Text,
+                "suhina (default) or als: a Live Set, always a copy, with a list of what it could not hold; a path ending in .als also picks als",
             ),
         ],
         kind: CommandKind::READ,
@@ -165,8 +174,26 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         },
         Some(_) => return Err("path must be text".into()),
     };
+    let als = match Args::new(params).value("format") {
+        None => crate::is_live_set(&path),
+        Some(Value::String(f)) if f.trim().eq_ignore_ascii_case("suhina") => false,
+        Some(Value::String(f)) if f.trim().eq_ignore_ascii_case("als") => true,
+        Some(_) => return Err("format must be suhina or als".into()),
+    };
+    if als {
+        let (written, warnings) = session.save_live_set(&path)?;
+        return Ok(json!({
+            "path": written.display().to_string(),
+            "copy": true,
+            "format": "als",
+            "warnings": warnings,
+        }));
+    }
+    if crate::is_live_set(&path) {
+        return Err("a .als path saves a Live Set; use format als, or a .suhina path".into());
+    }
     let written = session.save(&path, copy)?;
-    Ok(json!({ "path": written.display().to_string(), "copy": copy }))
+    Ok(json!({ "path": written.display().to_string(), "copy": copy, "format": "suhina" }))
 }
 
 fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError> {

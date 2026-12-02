@@ -150,10 +150,18 @@ fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>
         },
         Some(_) => return Err("path must be text".into()),
     };
-    if !suhina_session::is_project_file(&path) {
+    // A Live Set (format als, or a path ending in .als) gets the extension the command adds.
+    let als = match params.get("format") {
+        Some(Value::String(f)) => f.trim().eq_ignore_ascii_case("als"),
+        _ => suhina_session::is_live_set(&path),
+    };
+    let extension = if als { suhina_session::LIVE_SET_EXTENSION } else { suhina_session::PROJECT_EXTENSION };
+    if als && suhina_session::is_project_file(&path) {
+        path.set_extension(extension);
+    } else if !(if als { suhina_session::is_live_set(&path) } else { suhina_session::is_project_file(&path) }) {
         let mut name = path.file_name().map(|n| n.to_os_string()).ok_or("give the project a file name")?;
         name.push(".");
-        name.push(suhina_session::PROJECT_EXTENSION);
+        name.push(extension);
         path.set_file_name(name);
     }
     let text = path.to_str().ok_or("the path is not valid text")?;

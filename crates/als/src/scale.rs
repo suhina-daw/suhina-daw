@@ -50,7 +50,13 @@ const NAMES: [(&str, Option<ScaleMode>); 35] = [
     ("Messiaen 7", None),
 ];
 
-/// The scale of a `MidiClip`: `Ok(None)` when its Scale Mode is off or not stored, `Err` with
+/// The position in Live's Scale Name list of the scale that is Suhina's `mode`: what a writer
+/// stores in `ScaleInformation/Name` (the reverse of [`clip_scale`]).
+pub(crate) fn live_scale_index(mode: ScaleMode) -> Option<usize> {
+    NAMES.iter().position(|(_, m)| *m == Some(mode))
+}
+
+/// The scale of a `MidiClip`:`Ok(None)` when its Scale Mode is off or not stored, `Err` with
 /// the reason when it is on but the stored scale is not one Suhina can hold.
 pub(crate) fn clip_scale(clip: Node) -> Result<Option<Scale>, String> {
     if boolean(clip, &["IsInKey"]) != Some(true) {

@@ -131,6 +131,56 @@ pub fn bank(preset: &Preset, buffer: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The reverse of [`bank`]: what a Live Set's `VstPreset` says about a standard VST2 bank, and
+/// its buffer in the layout [`bank`] reads (the chunk's bytes, or each program's 28-byte name
+/// then its values as little-endian 32-bit floats). `None` for anything that is not a whole chunk
+/// bank or bank of programs.
+pub fn unbank(bank: &[u8]) -> Option<(Preset, Vec<u8>)> {
+    if bank.get(..4)? != b"CcnK" {
+        return None;
+    }
+    let kind = word(bank, 8)?;
+    let id = word(bank, 16)?;
+    let version = word(bank, 20)? as i32;
+    let programs = word(bank, PROGRAM_COUNT)? as usize;
+    let current = word(bank, 28)? as i32;
+    if programs > MAX_COUNT {
+        return None;
+    }
+    match kind {
+        CHUNK_BANK => {
+            let size = word(bank, BANK_HEADER)? as usize;
+            let chunk = bank.get(BANK_HEADER + 4..(BANK_HEADER + 4).checked_add(size)?)?;
+            let preset = Preset { kind, id, version, programs, current, parameters: 0, little_endian: true };
+            Some((preset, chunk.to_vec()))
+        }
+        PROGRAM_BANK => {
+            let mut buffer = Vec::new();
+            let mut parameters = None;
+            let mut at = BANK_HEADER;
+            for _ in 0..programs {
+                if bank.get(at..at + 4)? != b"CcnK" || bank.get(at + 8..at + 12)? != VALUES_PROGRAM {
+                    return None;
+                }
+                let size = word(bank, at + 4)? as usize;
+                let program = bank.get(at..at.checked_add(8)?.checked_add(size)?)?;
+                let values = program_values_of(program)?;
+                if *parameters.get_or_insert(values.len()) != values.len() {
+                    return None;
+                }
+                buffer.extend_from_slice(program.get(PROGRAM_VALUES - NAME..PROGRAM_VALUES)?);
+                for value in values {
+                    buffer.extend_from_slice(&value.to_le_bytes());
+                }
+                at = at.checked_add(8)?.checked_add(size)?;
+            }
+            let preset = Preset { kind, id, version, programs, current, parameters: parameters?, little_endian: true };
+            Some((preset, buffer))
+        }
+        _ => None,
+    }
+}
+
 /// The plug-in's own chunk a chunk bank (`CcnK` … `FBCh`) holds, as it gave it; `None` for a
 /// program bank or anything else.
 pub fn chunk(bank: &[u8]) -> Option<&[u8]> {

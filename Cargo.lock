@@ -5549,6 +5549,7 @@ dependencies = [
  "suhina-engine",
  "suhina-model",
  "suhina-plugins",
+ "suhina-project-file",
 ]
 
 [[package]]

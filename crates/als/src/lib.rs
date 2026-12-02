@@ -1,7 +1,8 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reads Live Sets (`.als`) into the Suhina project model.
+//! Reads Live Sets (`.als`) into the Suhina project model, and writes the model back as one
+//! (`write.rs`).
 //!
 //! The format is described in `docs/spec/als-format.md`, which was written from Live Sets we
 //! authored ourselves. This reader covers what that spec covers: tempo, tracks, mixer, sends,
@@ -11,6 +12,12 @@
 
 mod devices;
 mod scale;
+mod write;
+mod write_devices;
+mod write_sampler;
+mod xml;
+
+pub use write::{SampleProbe, Written, write_file, write_gzip, write_xml, write_xml_with};
 
 use std::fmt;
 use std::io::Read;

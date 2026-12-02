@@ -26,6 +26,7 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli fm-synth voices <file.syx>
        suhina-cli theme (pack <theme-folder> [-o <out.theme.suhina>] | validate (<file.theme.suhina> | <folder>))
        suhina-cli commands [--markdown]
+       suhina-cli save <project> -o <out.suhina | out.als> [--format suhina|als]
        suhina-cli mcp [--read-root <dir>] [--write-root <dir>] [--audio]
        suhina-cli mcp --attach
        suhina-cli audio devices
@@ -46,6 +47,8 @@ commands:
             node, with the file's extension choosing the format there (wav, flac, ogg or mp3)
   play      play a project once on the default audio output, or with --launcher launch its
             clips and scenes by typing commands
+  save      open a project, Live Set or FL Studio project and save it as a Suhina project or a
+            copy as an Ableton Live Set (.als; what the set cannot hold is listed)
   commands  list every command the MCP server and the UI run, with what it does; --markdown
             prints the table in docs/commands.md
   mcp       serve the Model Context Protocol on stdin/stdout for agents; files can be read only
@@ -214,9 +217,44 @@ fn subcommand(name: &str) -> Option<Subcommand> {
         "audio" => audio_devices,
         "plugins" => plugins,
         "commands" => list_commands,
+        "save" => save_as,
         "mcp" => mcp,
         _ => return None,
     })
+}
+
+/// `suhina-cli save <project> -o <out> [--format suhina|als]`: opens a project (or a Live Set or
+/// FL Studio project it imports) and saves it through `project.save`, as a Suhina project or a
+/// Live Set; a Live Set's warnings say what it could not hold.
+fn save_as(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: suhina-cli save <project> -o <out.suhina | out.als> [--format suhina|als]";
+    let mut input = None;
+    let mut output = None;
+    let mut format = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-o" | "--output" => output = Some(rest.next().ok_or(USAGE)?.clone()),
+            "--format" => format = Some(rest.next().ok_or(USAGE)?.clone()),
+            _ if input.is_none() && !arg.starts_with('-') => input = Some(PathBuf::from(arg)),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(input), Some(output)) = (input, output) else { return Err(USAGE.into()) };
+    let (mut session, warnings) = suhina_session::Session::open(&input).map_err(|e| e.to_string())?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    let mut params = serde_json::json!({ "path": output, "copy": true });
+    if let Some(format) = format {
+        params["format"] = serde_json::json!(format);
+    }
+    let saved = session.execute("project.save", &params).map_err(|e| e.to_string())?;
+    for warning in saved["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+        eprintln!("left out: {warning}");
+    }
+    println!("{}", saved["path"].as_str().unwrap_or_default());
+    Ok(())
 }
 
 /// `suhina-cli commands [--markdown]`.

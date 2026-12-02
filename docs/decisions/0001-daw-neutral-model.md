@@ -4,7 +4,7 @@ read_when: changing the model, track, channel, clip content, lane, pattern, impo
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/scale.rs
@@ -71,9 +71,10 @@ Its key ideas:
    - a **launcher**: scenes and per-track slot columns
 2. **Per-format extensions.** Every object carries an `Extensions` list where an importer keeps
    data the core does not model, keyed by format, verbatim, so that a future exporter for the
-   same format can write it back and lose nothing the core does not understand yet. No such
-   exporter exists yet (there is no `.als` writer); Suhina's own project file keeps the
-   extensions when a project is saved.
+   same format can write it back and lose nothing the core does not understand yet. The `.als`
+   writer (`crates/als/src/write.rs`, `docs/spec/als-format.md` › Writing a Live Set) writes back
+   the Live extensions it knows (a VST3 controller state, a VST2 plug-in's path); Suhina's own
+   project file keeps every extension when a project is saved.
 3. **Formats live in their own crates** (`crates/als`, later `crates/flp`, `crates/dawproject`) and
    convert to and from the core. Adding a format never requires changing another format.
 

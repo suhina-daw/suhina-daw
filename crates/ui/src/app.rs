@@ -683,6 +683,8 @@ pub struct App {
     pick_request: Option<PickRequest>,
     /// The name and folder asked for when a project is saved under a new name or as a template.
     save_prompt: Option<SavePrompt>,
+    /// After a copy was saved as a Live Set: its file and what it could not hold.
+    live_set_report: Option<(PathBuf, Vec<String>)>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
@@ -947,6 +949,7 @@ impl App {
             forget_request: None,
             pick_request: None,
             save_prompt: None,
+            live_set_report: None,
             export_dialog: None,
             export: None,
             export_project: None,
@@ -2354,6 +2357,7 @@ impl App {
                     folder: folder.display().to_string(),
                     focus: true,
                     collect,
+                    live_set: false,
                 });
             }
         }
@@ -2369,12 +2373,16 @@ impl App {
         let Some(id) = self.projects.active() else { return };
         let name = self.projects.name(id).unwrap_or("Template").to_string();
         let folder = self.templates_folder().display().to_string();
-        self.save_prompt = Some(SavePrompt { template: true, name, folder, focus: true, collect: false });
+        self.save_prompt =
+            Some(SavePrompt { template: true, name, folder, focus: true, collect: false, live_set: false });
     }
 
     /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
     /// saved.
     fn save_to(&mut self, path: &Path, template: bool) -> bool {
+        if suhina_session::is_live_set(path) {
+            return self.save_live_set(path);
+        }
         let params = json!({ "path": path.display().to_string(), "copy": template });
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
@@ -2384,6 +2392,31 @@ impl App {
                 if !template {
                     self.saved_path = Some(written);
                 }
+                true
+            }
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                false
+            }
+        }
+    }
+
+    /// Saves a copy of the active project as a Live Set at `path` and lists what it could not
+    /// hold. The project keeps its own file and its unsaved changes.
+    fn save_live_set(&mut self, path: &Path) -> bool {
+        let params = json!({ "path": path.display().to_string(), "format": "als" });
+        match self.projects.execute("project.save", &params) {
+            Ok(saved) => {
+                let written = saved["path"].as_str().map_or_else(|| path.to_path_buf(), PathBuf::from);
+                let warnings: Vec<String> = saved["warnings"]
+                    .as_array()
+                    .map(|w| w.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                self.status = Status::Done(match warnings.len() {
+                    0 => format!("Saved a Live Set copy {}", written.display()),
+                    n => format!("Saved a Live Set copy {}; {n} things left out or changed", written.display()),
+                });
+                self.live_set_report = Some((written, warnings));
                 true
             }
             Err(e) => {
@@ -2420,7 +2453,9 @@ impl App {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
                     let collected = !prompt.collect || self.collect_into(&path);
-                    let saved = collected && self.save_to(&path, prompt.template);
+                    // A Live Set is a copy: the project still has its changes, so closing or
+                    // quitting after it waits.
+                    let saved = collected && self.save_to(&path, prompt.template) && !prompt.live_set;
                     if let Some(leaving) = self.save_then.take()
                         && saved
                     {
@@ -2435,6 +2470,11 @@ impl App {
                 }
                 None => self.save_prompt = Some(prompt),
             }
+        }
+        if let Some((path, warnings)) = self.live_set_report.take()
+            && !project_dialog::show_live_set_report(ui, window, &path, &warnings)
+        {
+            self.live_set_report = Some((path, warnings));
         }
         if let Some(mut state) = self.export_dialog.take() {
             match export_dialog::show_export(ui, window, &mut state) {
@@ -2458,6 +2498,7 @@ impl App {
         // a project, the question about a clip's plug-in edits among them.
         let other_dialog = self.unsaved_prompt.is_some()
             || self.save_prompt.is_some()
+            || self.live_set_report.is_some()
             || self.project_dialog.is_some()
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()

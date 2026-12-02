@@ -195,6 +195,27 @@ fn project_save_writes_only_below_the_write_root() {
 }
 
 #[test]
+fn project_save_as_a_live_set_gets_the_als_extension() {
+    let (dir, _) = roots("save-als");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let workspace = Workspace::new(Some(&dir.join("inside")), Some(&dir.join("out"))).unwrap();
+    let save = |params: Value, source: Option<&Path>| confine(&workspace, "project.save", params, source);
+    let path = |v: Value| v["path"].as_str().unwrap().to_string();
+    assert!(path(save(json!({ "path": "song", "format": "als" }), None).unwrap()).ends_with("song.als"));
+    assert!(path(save(json!({ "path": "song.als" }), None).unwrap()).ends_with("song.als"));
+    assert!(path(save(json!({ "path": "song.suhina", "format": "als" }), None).unwrap()).ends_with("song.als"));
+    // Without a path, beside the project's own file.
+    let own = dir.join("out").join("own.suhina");
+    std::fs::write(&own, b"x").unwrap();
+    let own = own.canonicalize().unwrap();
+    assert!(path(save(json!({ "format": "als" }), Some(&own)).unwrap()).ends_with("own.als"));
+    // Outside the write root it is refused like any save.
+    let outside = dir.join("outside").join("song.als").display().to_string();
+    assert!(save(json!({ "path": outside }), None).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn project_export_writes_only_below_the_write_root() {
     let (dir, read_only) = roots("export");
     std::fs::create_dir_all(dir.join("out")).unwrap();

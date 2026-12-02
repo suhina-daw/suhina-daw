@@ -136,6 +136,13 @@ pub use relink::{MAX_RELINK, search as find_candidates};
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
+/// The extension of an Ableton Live Set, which Suhina imports and can save a copy as.
+pub const LIVE_SET_EXTENSION: &str = "als";
+
+/// Whether `path` names a Live Set (`.als`, any case).
+pub fn is_live_set(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(LIVE_SET_EXTENSION))
+}
 pub use track_kind::takes_any_kind;
 pub use zipped::{ZippedProject, default_extract_folder, extract_zipped_project, zipped_project};
 
@@ -1563,6 +1570,37 @@ impl Session {
         Ok(path)
     }
 
+    /// Saves a copy of the project as an Ableton Live Set (`.als`) at `path`, adding the
+    /// extension when it is missing. The project keeps its own file and its unsaved changes: a
+    /// Live Set holds less than a Suhina project, so it is always a copy. Returns the file written
+    /// and what the Live Set could not hold (`docs/spec/als-format.md` › Writing a Live Set).
+    pub fn save_live_set(&mut self, path: &Path) -> Result<(PathBuf, Vec<String>), CommandError> {
+        let mut path = path.to_path_buf();
+        if is_project_file(&path) {
+            path.set_extension(LIVE_SET_EXTENSION);
+        } else if !is_live_set(&path) {
+            let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            if name.is_empty() {
+                return Err("give the Live Set a file name".into());
+            }
+            name.push(".");
+            name.push(LIVE_SET_EXTENSION);
+            path.set_file_name(name);
+        }
+        let to = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+        let (mut project, _) = self.heard();
+        suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
+        // A sampler's start, end and slices are fractions of its file; Live keeps them in frames.
+        let probe = |file: &str| {
+            let at = if Path::new(file).is_absolute() { PathBuf::from(file) } else { to.join(file) };
+            let info = suhina_media::info::sample_info(&at).ok()?;
+            let rate = f64::from(info.sample_rate?);
+            Some(((info.duration_seconds? * rate).round(), rate))
+        };
+        let warnings = suhina_als::write_file(&path, &project, &probe).map_err(|e| CommandError::new(e.to_string()))?;
+        Ok((path, warnings))
+    }
+
     /// The project as it would be saved into `folder`: with the running plug-ins' state as it
     /// is now ([`Session::project_as_heard`]) and audio paths relative to `folder`.
     pub(crate) fn snapshot(&mut self, folder: &Path) -> Project {
@@ -2213,6 +2251,44 @@ mod tests {
 
         session.execute("project.save", &json!({ "path": path })).unwrap();
         assert!(!session.has_unsaved_changes());
+        let _clean = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_as_a_live_set_writes_a_copy_and_keeps_the_projects_own_file() {
+        let dir = std::env::temp_dir().join(format!("suhina-save-als-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::new(blank_project());
+        let own = dir.join("song.suhina");
+        session.execute("project.save", &json!({ "path": own.display().to_string() })).unwrap();
+        session.execute("transport.setTempo", &json!({ "bpm": 133 })).unwrap();
+        assert!(session.has_unsaved_changes());
+
+        let saved = session
+            .execute("project.save", &json!({ "path": dir.join("song").display().to_string(), "format": "als" }))
+            .unwrap();
+        assert_eq!(saved["format"], "als");
+        assert_eq!(saved["copy"], true);
+        assert!(saved["warnings"].is_array());
+        let written = PathBuf::from(saved["path"].as_str().unwrap());
+        assert_eq!(written, dir.join("song.als"));
+        let back = suhina_als::read_file(&written).unwrap().project;
+        assert_eq!(back.transport.tempo_bpm, 133.0);
+        assert_eq!(back.tracks.len(), session.project().tracks.len());
+        // The project still belongs to its own file and still has its change to save.
+        assert_eq!(session.source(), Some(own.as_path()));
+        assert!(session.has_unsaved_changes());
+
+        // A path ending in .als picks the format; without a path it goes beside the own file.
+        let by_name =
+            session.execute("project.save", &json!({ "path": dir.join("b.als").display().to_string() })).unwrap();
+        assert_eq!(by_name["format"], "als");
+        let beside = session.execute("project.save", &json!({ "format": "als" })).unwrap();
+        assert_eq!(PathBuf::from(beside["path"].as_str().unwrap()), dir.join("song.als"));
+        // A .als path is never written as a Suhina project.
+        let wrong = json!({ "path": dir.join("c.als").display().to_string(), "format": "suhina" });
+        assert!(session.execute("project.save", &wrong).is_err());
+        assert!(session.execute("project.save", &json!({ "format": "mp3" })).is_err());
         let _clean = std::fs::remove_dir_all(&dir);
     }
 }

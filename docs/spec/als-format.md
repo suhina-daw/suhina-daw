@@ -1,13 +1,17 @@
 ---
-description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, locators
-read_when: reading .als, importer, XML element, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
+description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, locators; and how Suhina writes one
+read_when: reading .als, writing .als, importer, XML element, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
   - crates/als/src/scale.rs
+  - crates/als/src/write.rs
+  - crates/als/src/write_devices.rs
+  - crates/als/src/write_sampler.rs
+  - crates/als/tests/write.rs
   - crates/plugins/src/vst2.rs
   - crates/als/tests/synthetic.rs
   - crates/als/tests/corpus.rs
@@ -513,6 +517,64 @@ stored differently then.
 Only Pitch has a Suhina device; the importer maps it and keeps the other seven as placeholders
 ([device import](device-import.md)), which pass notes on unchanged. Not observed yet: the MIDI
 Effect Rack, and a Max MIDI effect (series 8, file `406`).
+
+## Writing a Live Set
+
+Suhina saves a copy of a project as a Live Set (`project.save` with `format: "als"`, Save As ›
+*A copy as an Ableton Live Set*, `suhina-cli save … -o song.als`). The writer
+(`crates/als/src/write.rs`, `write_devices.rs`, `write_sampler.rs`) is the reader turned round:
+every value the sections above say the importer reads is written where the importer reads it, in
+the same unit, so a set read, written and read again is the same project (`crates/als/tests/write.rs`).
+The project keeps its own `.suhina` file; the `.als` is always a copy.
+
+The writer puts `MajorVersion="5"`, `MinorVersion="12.0_12402"` and `Creator="Suhina"` on
+`<Ableton>`, one element per line, and only the elements listed here; Live fills in the rest with
+its defaults when it opens the set.
+
+| Model | Written as | Notes |
+|---|---|---|
+| Tracks | `MidiTrack`, `AudioTrack`, `GroupTrack`, `ReturnTrack` in `Tracks` | The project's order, return tracks last (Live keeps them after the others). A track holding notes and audio becomes a MIDI track and its audio clips are left out. Track ids start at 8. |
+| A track's group | `TrackGroupId`, and `AudioOut/GroupTrack` when the channel plays into it | Any other output is written as `AudioOut/Main`, with a warning. |
+| Mixer | `Mixer/Volume`, `Pan`, `Speaker` (`Manual` and an `AutomationTarget` with a new id) | Solo and cue are left out. |
+| Sends | one `TrackSendHolder` per return track on every track, `−∞` (`0.0003162277571`) where there is none; `LiveSet/SendsPre/SendPreBool`, one per return | Live switches pre/post per return, not per send: a return any pre-fader send goes to is pre-fader for all. |
+| Tempo, signature | `MainTrack/DeviceChain/Mixer/Tempo` and `TimeSignature`, with their envelopes in `MainTrack/AutomationEnvelopes` | The start values are the default events; a tempo step after an earlier breakpoint is two events on one time (the tempo held, then the new one), a ramp one event. A signature change is an `EnumEvent` on the first beat of its bar. |
+| Loop region, markers | `LiveSet/Transport`, `LiveSet/Locators/Locators/Locator` | |
+| Scenes, slots | `Scenes/Scene` (`Name`, `Tempo`, `IsTempoEnabled`); each MIDI and audio track's `MainSequencer/ClipSlotList` and `FreezeSequencer/ClipSlotList`, one slot per scene | A scene's time signature is left out. |
+| Clips | `MidiClip`/`AudioClip` in a slot's `Value` or in `MainSequencer/ClipTimeable` (MIDI) or `Sample` (audio) `/ArrangerAutomation/Events` | Every clip carries its own content. Unlooped arrangement clips keep their end marker at the content's end; `OutMarker` is the content's length in beats. An unwarped clip cannot loop in Live and is written unlooped. |
+| Notes | `KeyTrack` per key, `MidiNoteEvent` with `Time`, `Duration`, `Velocity` and `OffVelocity` (0–127), `IsEnabled="false"` when muted | A note's MIDI channel and velocity range are left out. |
+| Clip scale | `IsInKey` and `ScaleInformation` | A scale Live does not list is left out. |
+| Audio | `SampleRef/FileRef` (`RelativePath` beside the set, `Path`), `DefaultDuration`, `DefaultSampleRate`; `WarpMarkers`, `IsWarped`, `WarpMode` `4`, `SampleVolume`, `PitchCoarse`, `PitchFine` | A warped clip without markers gets two that play the file at its own speed at the project tempo. Every stretch mode is written as `4` (Complex) until the other codes are known. Gain envelopes are left out. |
+| Built-in devices | the Live device the importer maps from (see *Devices* and the device specs), each value in Live's unit | EQ: bands 1–8 are curve A and 9–16 curve B; the Mode comes from where those bands are placed. Bands 17–24 and tilt shelves have no place in EQ Eight. The sampler is a Simpler with one zone over the whole file; its start, end, loop and slices need the file's length, which the save reads from the file. |
+| Device groups | `AudioEffectGroupDevice`, or `InstrumentGroupDevice` when a chain on a MIDI track plays notes; `Branches/…Branch` with `Name`, `IsSoloed`, `DeviceChain/…DeviceChain` (with an `Id`, which Live requires) and `MixerDevice`; `MacroControls.n` (0–127) and `MacroDisplayNames.n` | What a macro controls is left out. |
+| Plug-ins | `PluginDevice/PluginDesc/Vst3PluginInfo` (`Name`, `Uid/Fields.0–3`, `DeviceType` 1 for the instrument, `ProcessorState`, `ControllerState` from the `Vst3ControllerState` extension) or `VstPluginInfo` (`PlugName`, `UniqueId`, `Path` from `VstPath`, the bank taken apart into `VstPreset`) | Parameter values set over a plug-in's state are left out; its state is written. |
+
+Left out, with a warning each (the list Save As shows): CLAP plug-ins, Suhina devices with no
+Live counterpart, `.sd` effect graphs, placeholders for Live devices whose settings Suhina never
+kept, automation other than tempo and time signature (the importer reads none yet), side-chain
+inputs, ARA hosts, clip colours, fades, follow actions, launch settings and swing, track colours,
+take lanes, controller mappings, the crossfader, the project's swing and scale.
+
+**What Live itself requires** (Live 12.4.16, macOS, opening the writer's test sets by hand): the
+importer never needed these, but without them Live refuses the set or stops after loading it.
+
+- Every MIDI and audio track has a `FreezeSequencer/ClipSlotList` with one slot per scene, like
+  its `MainSequencer` (without it: "Slot count mismatch").
+- A group track has `Slots/GroupTrackSlot`, one per scene; a group with no track in it is refused
+  ("Empty track group").
+- `LiveSet/SendsPre` has one `SendPreBool` per return track, and every track's `Sends` one
+  `TrackSendHolder` per return track (without the list, Live stopped after loading a set with
+  return tracks).
+- Every chain inside a rack (`AudioToAudioDeviceChain`, `MidiToAudioDeviceChain`) has an `Id`
+  ("Not all list members have Ids").
+- The main track's `FreezeSequencer` does not take a `ClipSlotList` directly ("Unknown class");
+  the writer puts the main track's slots in an `AudioSequencer` inside it, as Live's own sets do.
+- `NextPointeeId` is above every `AutomationTarget` and `ModulationTarget` id ("NextPointeeId is
+  too low"). Continuous values (not switches or choices from a list) carry a `ModulationTarget`.
+
+**Not settled yet:** the bigger test set (`crates/als/tests/write.rs`, written with
+`SUHINA_ALS_WRITE_DIR`) still made Live 12.4.16 quit right after loading it in the last checks,
+which ran while the test Mac's screen was locked, so their result is not reliable. Opening the
+written sets in Live by hand, and saving one from Live to compare, is the next step.
 
 ## Noise: ignore when importing or diffing
 
