@@ -144,7 +144,17 @@ pub(super) fn parameter_cell(
             .map_or_else(|| crate::kit::element::DEVICE_CONTROL.attribute("kind", "value").look().color(), rgb);
         widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
     }
-    if response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
+    // A parameter a macro maps follows the macro (`macro_map`): marked, its own moves send
+    // nothing, and its right-click unmaps it; any other's offers Map to macro.
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
+    let mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
+    if let (Some(targets), Some(response)) = (&targets, &response) {
+        if mapped {
+            crate::detail::macro_map::mark(painter, slider_rect, crate::detail::device_canvas::colors().accent);
+        }
+        crate::detail::macro_map::menu(response, track, targets, &parameter.id, actions);
+    }
+    if !mapped && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
         // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
         let gesture =
             crate::interaction::commands::gesture(format_args!("param:{}:{}:{}", track.0, at.value(), parameter.id));
