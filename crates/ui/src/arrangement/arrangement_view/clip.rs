@@ -1740,7 +1740,16 @@ pub(super) fn paint_clip(
         let name_rect =
             Rect::from_min_max(Pos2::new(left, rect.top() + 3.0), Pos2::new(rect.right() - 5.0, bar.bottom() - 3.0));
         let font = theme::ui_font(look.font_size);
-        widgets::text_in(painter, name_rect, Align2::LEFT_CENTER, &clip.name, font, text_color);
+        // The name in its bar is where a rename in place types on it (Ctrl+R), over the strip noted
+        // above: the field lies on the name, and the name is left out while it is typed on.
+        let name_key = Id::unique((crate::app::NAME_RECT_CLIP, u64::from(clip.id.0)));
+        if !crate::app::renaming(painter.ctx(), name_key) {
+            widgets::text_in(painter, name_rect, Align2::LEFT_CENTER, &clip.name, font, text_color);
+        }
+        let pass = painter.ctx().cumulative_pass_nr();
+        let spot =
+            crate::app::NameSpot { rect: name_rect, pass, fill: look.fill, text: text_color, size: look.font_size };
+        crate::app::note_name_spot(painter.ctx(), name_key, spot, true);
     }
     let marks = wave_area(rect);
     let has_name = bar.is_some();

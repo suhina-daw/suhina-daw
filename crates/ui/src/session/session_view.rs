@@ -1276,13 +1276,14 @@ fn column_header(
         );
         text.min.x = (type_rect.right() + 3.0).min(text.right());
     }
-    widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
+    if !crate::app::renaming(ui.ctx(), name_key) {
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    }
     // The name's place, for a rename in place (Ctrl+R, #696).
     let pass = ui.ctx().cumulative_pass_nr();
-    ui.ctx().data_mut(|d| {
-        let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
-        d.insert_temp(Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0))), spot);
-    });
+    let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
+    crate::app::note_name_spot(ui.ctx(), name_key, spot, true);
 }
 
 #[allow(clippy::too_many_arguments)]

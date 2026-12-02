@@ -1378,8 +1378,10 @@ fn a_clip_takes_its_radius_opacity_and_name_color_from_the_sheet() {
     assert!(round && faded && red_name, "round {round}, faded {faded}, red name {red_name}");
 }
 
+/// A track's name is typed on where it reads: the field has nothing behind it, and the header
+/// leaves its own name out meanwhile, so only the field's text is drawn there.
 #[test]
-fn a_rename_in_place_covers_the_name_drawn_under_it() {
+fn a_rename_in_place_types_on_the_name_with_nothing_behind_it() {
     use egui_kittest::kittest::Queryable;
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
@@ -1392,15 +1394,27 @@ fn a_rename_in_place_covers_the_name_drawn_under_it() {
         .with_size((1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    harness.state_mut().rename = Some((json!({ "rename_track": track }), "Renamed".into(), false));
+    let name = harness.state().session().unwrap().project().tracks[0].name.clone();
+    harness.state_mut().rename = Some((json!({ "rename_track": track }), name.clone(), false));
+    harness.run();
     harness.run();
     let field = harness.get_by_label("Track name").rect();
-    // The back is the name's own color (#916), opaque, so nothing drawn under it shows through.
-    assert!(
-        harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field))),
-        "an opaque back under the field"
-    );
+    let behind = harness.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field)
+                && rect.rect.width() < field.width() + 8.0)
+    });
+    assert!(!behind, "no back of its own under the field");
+    let drawn_in_field = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == name && field.expand(2.0).contains(text.pos + text.galley.size() / 2.0))
+        })
+        .count();
+    assert_eq!(drawn_in_field, 1, "the name drawn once there, by the field");
 }
 
 #[test]

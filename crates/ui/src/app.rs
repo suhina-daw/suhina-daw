@@ -2486,21 +2486,12 @@ impl App {
             let (mut keep, mut apply) = (true, None);
             // The field sits on the clip's name, where the views drew it last frame: Enter or a
             // click elsewhere renames, Escape leaves the name as it was.
-            let track = target.get("track").and_then(serde_json::Value::as_u64).unwrap_or(0);
             // A device by its track and place, a track by its id, an arrangement clip by its id,
             // a slot's clip by its track and scene.
             let renamed_device = target.get("rename_device").and_then(serde_json::Value::as_u64);
             let device = target.get("device").cloned().unwrap_or(serde_json::Value::Null);
             let renamed_track = target.get("rename_track").and_then(serde_json::Value::as_u64);
-            let key = match (renamed_device, renamed_track, target.get("clip").and_then(serde_json::Value::as_u64)) {
-                (Some(track), _, _) => device_name_key(track, &device),
-                (None, Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
-                (None, None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
-                (None, None, None) => {
-                    let scene = target.get("scene").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    egui::Id::unique((NAME_RECT_SLOT, track, scene))
-                }
-            };
+            let key = rename_key(&target);
             let what = if renamed_device.is_some() {
                 "Device name"
             } else if renamed_track.is_some() {
@@ -2515,7 +2506,7 @@ impl App {
                 None => keep = false,
                 Some(spot) => {
                     // The field takes the name's own place and colors, with no frame of its
-                    // own, the whole name selected to type over (#916).
+                    // own (#916): the name as it reads, the cursor after it.
                     let rect = spot.rect;
                     crate::kit::floating::area(
                         ui.ctx(),
@@ -2549,14 +2540,20 @@ impl App {
                         );
                         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, what));
                         let covered = field.rect.union(rect);
-                        ui.painter().set(back, egui::Shape::rect_filled(covered, 2.0, spot.fill.to_opaque()));
+                        // A name is typed on where it reads, with nothing behind it: its view
+                        // leaves its own name out meanwhile ([`renaming`]). A field that opens
+                        // elsewhere (a folded strip's, a clip slot's) keeps a back in the name's
+                        // color.
+                        let on_name = ui.ctx().data(|d| d.get_temp::<bool>(key.with(ON_NAME))).unwrap_or(false);
+                        if !on_name {
+                            ui.painter().set(back, egui::Shape::rect_filled(covered, 2.0, spot.fill.to_opaque()));
+                        }
                         if !focused {
                             field.request_focus();
                             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id) {
-                                let all = egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(draft.chars().count()),
-                                );
+                                // The name stays as it reads, the cursor after it, nothing selected.
+                                let end = egui::text::CCursor::new(draft.chars().count());
+                                let all = egui::text::CCursorRange::two(end, end);
                                 state.cursor.set_char_range(Some(all));
                                 state.store(ui.ctx(), field_id);
                             }
@@ -3419,6 +3416,7 @@ impl App {
         self.frame_ctx = Some(ui.ctx().clone());
         crate::detail::eq_curve::note_press(ui.ctx());
         crate::detail::detail_view::note_frame_start(ui.ctx());
+        note_renamed(ui.ctx(), self.rename.as_ref().map(|(target, _, _)| target));
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);
@@ -4729,6 +4727,52 @@ pub(crate) fn device_name_key(track: u64, device: &serde_json::Value) -> egui::I
     egui::Id::unique((NAME_RECT_DEVICE, track, device.to_string()))
 }
 
+/// Where the window keeps the name spot key of the name being typed on, if any.
+const RENAMED: &str = "renamed-name";
+
+/// The key the name spot of a rename in place's `target` is kept under: a device by its track
+/// and place, a track by its id, an arrangement clip by its id, a slot's clip by its track and
+/// scene.
+fn rename_key(target: &serde_json::Value) -> egui::Id {
+    let number = |name: &str| target.get(name).and_then(serde_json::Value::as_u64);
+    match (number("rename_device"), number("rename_track"), number("clip")) {
+        (Some(track), _, _) => device_name_key(track, target.get("device").unwrap_or(&serde_json::Value::Null)),
+        (None, Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
+        (None, None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
+        (None, None, None) => {
+            egui::Id::unique((NAME_RECT_SLOT, number("track").unwrap_or(0), number("scene").unwrap_or(0)))
+        }
+    }
+}
+
+/// Notes, before anything is drawn this frame, which name is being typed on (`target`, the
+/// rename in place's), so its view leaves that name out ([`renaming`]).
+fn note_renamed(ctx: &egui::Context, target: Option<&serde_json::Value>) {
+    let key = target.map(rename_key);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(RENAMED), key));
+}
+
+/// Whether the name kept under `key` (its name spot's key) is being typed on in place: its view
+/// then leaves it out, so the field, with nothing behind it, reads as the name itself.
+pub(crate) fn renaming(ctx: &egui::Context, key: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<Option<egui::Id>>(egui::Id::unique(RENAMED))).flatten() == Some(key)
+}
+
+/// Whether the name of the device at `at` on `track` is being typed on in place ([`renaming`]).
+pub(crate) fn renaming_device(ctx: &egui::Context, track: TrackId, at: &detail_view::DeviceAt) -> bool {
+    renaming(ctx, device_name_key(u64::from(track.0), &at.value()))
+}
+
+/// Notes where a view drew a name this pass (`spot`, under `key`), for a rename in place:
+/// `on_name` when the field lies on the name as drawn, so it is typed on there with nothing
+/// behind it and the view leaves the name out while it is ([`renaming`]).
+pub(crate) fn note_name_spot(ctx: &egui::Context, key: egui::Id, spot: NameSpot, on_name: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(key, spot);
+        d.insert_temp(key.with(ON_NAME), on_name);
+    });
+}
+
 /// Room a device's name field keeps after the name, to type on (points).
 const DEVICE_NAME_ROOM: f32 = 24.0;
 /// The narrowest a device's name field is, for a short name (points).
@@ -4748,6 +4792,7 @@ pub(crate) fn note_device_name(
     at: &detail_view::DeviceAt,
     name: &str,
     spot: (Rect, egui::Color32, egui::Color32, f32),
+    on_name: bool,
 ) {
     let (room, fill, text, size) = spot;
     let width = painter.layout_no_wrap(name.to_string(), theme::ui_font(size), text).size().x;
@@ -4757,8 +4802,14 @@ pub(crate) fn note_device_name(
     let ctx = painter.ctx();
     let pass = ctx.cumulative_pass_nr();
     let key = device_name_key(u64::from(track.0), &at.value());
-    ctx.data_mut(|d| d.insert_temp(key, NameSpot { rect, pass, fill, text, size }));
+    note_name_spot(ctx, key, NameSpot { rect, pass, fill, text, size }, on_name);
 }
+
+/// Where a name spot says whether its field lies on the name its view draws ([`note_name_spot`]):
+/// typed on there with nothing behind it, the view leaving its own name out; a field that opens
+/// elsewhere (a folded strip's, across over what is beside it; a clip slot's, over the slot) keeps
+/// a back in the name's color.
+const ON_NAME: &str = "on-name";
 
 /// Where a view drew a name last frame, for a rename in place: its place, the pass it was drawn
 /// in, the colors behind and of the text and the text's size, so the field reads as the name

@@ -455,13 +455,16 @@ fn device_strip(
     let ink = if device.enabled { bright } else { dim };
     if across {
         let name = Rect::from_min_max(Pos2::new(switch.right() + PAD, header.top()), header.max);
-        widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
+        if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+            widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
+        }
         crate::app::note_device_name(
             painter,
             track,
             &device.at,
             &device.name,
             (name, header_fill, ink, theme::TEXT_SMALL),
+            true,
         );
         drop(own);
         if selected {
@@ -495,6 +498,7 @@ fn device_strip(
         &device.at,
         &device.name,
         (across, header_fill, ink, theme::TEXT_SMALL),
+        false,
     );
     drop(own);
     if selected {
@@ -1533,13 +1537,16 @@ fn device_panel(
     };
     let name =
         Rect::from_min_max(Pos2::new(name_left, header.top()), Pos2::new(name_right.max(name_left), header.bottom()));
-    widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+        widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    }
     crate::app::note_device_name(
         painter,
         track,
         &device.at,
         &device.name,
         (name, header_fill, name_color, theme::TEXT),
+        true,
     );
     widgets::text_in(
         painter,

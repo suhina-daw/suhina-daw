@@ -176,13 +176,17 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     }
                 }
                 let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(header.right() - 32.0);
-                widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), ink);
+                if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+                    let font = theme::ui_font(theme::TEXT);
+                    widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, font, ink);
+                }
                 crate::app::note_device_name(
                     &painter,
                     track,
                     &device.at,
                     &device.name,
                     (name, header_fill, ink, theme::TEXT),
+                    true,
                 );
                 let close =
                     Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));

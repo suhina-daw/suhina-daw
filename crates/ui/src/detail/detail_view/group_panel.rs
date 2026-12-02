@@ -263,13 +263,16 @@ pub(super) fn group_panel(
         Pos2::new(switch.right() + PAD, header.top()),
         Pos2::new((mix_row.left() - PAD).max(switch.right() + PAD), header.bottom()),
     );
-    widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+        widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    }
     crate::app::note_device_name(
         painter,
         track,
         &device.at,
         &device.name,
         (name, header_fill, name_color, theme::TEXT),
+        true,
     );
     let mix = value_row(
         ui,

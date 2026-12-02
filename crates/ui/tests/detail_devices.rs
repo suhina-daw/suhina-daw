@@ -605,8 +605,20 @@ fn press_at(harness: &mut Harness<'static, App>, at: Pos2) {
     harness.run();
 }
 
-/// Ctrl+R with a device's panel pressed last opens its name in its header to type over: Enter
-/// renames it (`device.rename`), Escape and an emptied name leave it as it was.
+/// Whether a text shape reading `text` was drawn in the last frame.
+fn drew_text(harness: &Harness<'static, App>, text: &str) -> usize {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        .count()
+}
+
+/// Ctrl+R with a device's panel pressed last types on its name where it reads, as it reads: the
+/// field has nothing behind it, the panel leaves its own name out (so the name is drawn once),
+/// and the cursor goes after it, nothing selected. Enter renames the device (`device.rename`),
+/// Escape and an emptied name leave it as it was.
 #[test]
 fn ctrl_r_renames_the_device_pressed_last() {
     let mut harness = arrangement();
@@ -614,43 +626,50 @@ fn ctrl_r_renames_the_device_pressed_last() {
     harness.get_by_label("Show Devices").click();
     harness.run();
     let name = |harness: &Harness<'static, App>| project_now(harness).channels[0].devices[0].name.clone();
-    let open = |harness: &mut Harness<'static, App>| {
-        let panel = harness.get_by_label("Device Utility").rect();
+    let open = |harness: &mut Harness<'static, App>, label: &str| {
+        let panel = harness.get_by_label(&format!("Device {label}")).rect();
         press_at(harness, Pos2::new(panel.left() + 40.0, panel.top() + 6.0));
         harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
         harness.run();
         harness.run();
-        assert!(harness.query_by_label("Device name").is_some(), "its name opens to type over");
+        let field = harness.get_by_label("Device name");
+        assert_eq!(field.value().as_deref(), Some(label), "the name as it reads");
+        let field = field.rect();
         // On the name, not over the rest of the header nor the picked panel's outline above it.
-        let field = harness.get_by_label("Device name").rect();
         assert!(field.top() > panel.top() + 1.0, "under the outline: {field:?} in {panel:?}");
         assert!(field.width() < panel.width() / 2.0, "the name's width: {field:?} in {panel:?}");
+        assert_eq!(drew_text(harness, label), 1, "the name drawn once, by the field");
+        assert!(
+            !harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field)
+                    && rect.rect.width() < field.width() + 8.0)),
+            "nothing behind the field"
+        );
     };
-    open(&mut harness);
-    harness.event(egui::Event::Text("Width".into()));
+    open(&mut harness, "Utility");
+    // The cursor is after the name, nothing selected: what is typed goes on the end.
+    harness.event(egui::Event::Text(" Two".into()));
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(name(&harness), "Width", "Enter renames the device");
+    assert_eq!(name(&harness), "Utility Two", "Enter renames the device");
     assert!(harness.query_by_label("Device name").is_none(), "and closes the field");
-    let panel = harness.get_by_label("Device Width").rect();
-    press_at(&mut harness, Pos2::new(panel.left() + 40.0, panel.top() + 6.0));
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
-    harness.run();
-    harness.run();
-    harness.event(egui::Event::Text("Gone".into()));
+    open(&mut harness, "Utility Two");
+    harness.event(egui::Event::Text(" Gone".into()));
     harness.run();
     harness.key_press(Key::Escape);
     harness.run();
-    assert_eq!(name(&harness), "Width", "Escape leaves the name");
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    assert_eq!(name(&harness), "Utility Two", "Escape leaves the name");
     harness.run();
-    harness.run();
-    harness.key_press(Key::Backspace);
+    assert_eq!(drew_text(&harness, "Utility Two"), 1, "and the panel draws it again");
+    open(&mut harness, "Utility Two");
+    for _ in 0.."Utility Two".len() {
+        harness.key_press(Key::Backspace);
+    }
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(name(&harness), "Width", "an emptied name leaves it too");
+    assert_eq!(name(&harness), "Utility Two", "an emptied name leaves it too");
 }
 
 /// An `.sd` effect with an expanded panel: a gain node, its Power toggle in both panels.
