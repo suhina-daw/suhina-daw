@@ -794,6 +794,8 @@ pub struct App {
     applied_grid: Option<&'static str>,
     /// How the plug-ins' own windows look, as last given to the hosts.
     window_look_sent: Option<suhina_plugins::protocol::WindowLook>,
+    /// The key map's shortcuts the plug-ins' own windows pass on, as last given to the hosts.
+    editor_keys_sent: Option<Vec<suhina_plugins::protocol::KeyChord>>,
     /// How much of the browser shows, 0 to 1, while it slides in or out (#708).
     browser_part: f32,
     /// The hosts' reader threads wake this window ([`suhina_plugins::set_waker`]).
@@ -991,6 +993,7 @@ impl App {
             device_carry: None,
             applied_grid: None,
             window_look_sent: None,
+            editor_keys_sent: None,
             browser_part: 1.0,
             waker_set: false,
             selection_drag: None,
@@ -2484,17 +2487,27 @@ impl App {
             // The field sits on the clip's name, where the views drew it last frame: Enter or a
             // click elsewhere renames, Escape leaves the name as it was.
             let track = target.get("track").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            // A track by its id, an arrangement clip by its id, a slot's clip by its track and scene.
+            // A device by its track and place, a track by its id, an arrangement clip by its id,
+            // a slot's clip by its track and scene.
+            let renamed_device = target.get("rename_device").and_then(serde_json::Value::as_u64);
+            let device = target.get("device").cloned().unwrap_or(serde_json::Value::Null);
             let renamed_track = target.get("rename_track").and_then(serde_json::Value::as_u64);
-            let key = match (renamed_track, target.get("clip").and_then(serde_json::Value::as_u64)) {
-                (Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
-                (None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
-                (None, None) => {
+            let key = match (renamed_device, renamed_track, target.get("clip").and_then(serde_json::Value::as_u64)) {
+                (Some(track), _, _) => device_name_key(track, &device),
+                (None, Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
+                (None, None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
+                (None, None, None) => {
                     let scene = target.get("scene").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     egui::Id::unique((NAME_RECT_SLOT, track, scene))
                 }
             };
-            let what = if renamed_track.is_some() { "Track name" } else { "Clip name" };
+            let what = if renamed_device.is_some() {
+                "Device name"
+            } else if renamed_track.is_some() {
+                "Track name"
+            } else {
+                "Clip name"
+            };
             let now = ui.ctx().cumulative_pass_nr();
             let place =
                 ui.ctx().data(|d| d.get_temp::<NameSpot>(key)).filter(|spot| now.saturating_sub(spot.pass) <= 2);
@@ -2554,6 +2567,15 @@ impl App {
                         } else if field.lost_focus() && focused {
                             let name = draft.trim();
                             apply = match (renamed_track, target.get("clips")) {
+                                // A device keeps a name too: an empty one leaves it as it was.
+                                _ if renamed_device.is_some() => {
+                                    renamed_device.filter(|_| !name.is_empty()).map(|track| {
+                                        Action::new(
+                                            "device.rename",
+                                            json!({ "track": track, "device": device.clone(), "name": name }),
+                                        )
+                                    })
+                                }
                                 // A track keeps a name: an empty one leaves it as it was.
                                 (Some(_), _) if name.is_empty() => None,
                                 (Some(track), _) => {
@@ -3396,6 +3418,7 @@ impl App {
     fn ui_content(&mut self, ui: &mut Ui) {
         self.frame_ctx = Some(ui.ctx().clone());
         crate::detail::eq_curve::note_press(ui.ctx());
+        crate::detail::detail_view::note_frame_start(ui.ctx());
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);
@@ -4696,6 +4719,46 @@ pub(crate) const NAME_RECT_CLIP: &str = "clip-name-rect";
 pub(crate) const NAME_RECT_SLOT: &str = "slot-name-rect";
 /// Where a track's name is drawn in its header, by track id, in the view shown (#696).
 pub(crate) const NAME_RECT_TRACK: &str = "track-name-rect";
+/// Where a device's name is drawn in its panel's header, by its track's id and its place
+/// ([`device_name_key`]).
+const NAME_RECT_DEVICE: &str = "device-name-rect";
+
+/// The key a device's name spot is kept under: its track's id and its place as `device.rename`
+/// takes it ([`crate::detail::detail_view::DeviceAt::value`]), as text.
+pub(crate) fn device_name_key(track: u64, device: &serde_json::Value) -> egui::Id {
+    egui::Id::unique((NAME_RECT_DEVICE, track, device.to_string()))
+}
+
+/// Room a device's name field keeps after the name, to type on (points).
+const DEVICE_NAME_ROOM: f32 = 24.0;
+/// The narrowest a device's name field is, for a short name (points).
+const DEVICE_NAME_LEAST: f32 = 80.0;
+/// How far a device's name field stays inside its header above and below (points): the picked
+/// panel's outline runs along the header's top, and the field never covers it.
+const DEVICE_NAME_INSET: f32 = 2.0;
+
+/// Notes where a device's name was drawn this pass, in its panel's header (the chain's panel,
+/// its folded strip, a group's panel or the expanded panel), for a rename in place (Ctrl+R). The
+/// field covers the name and a little room after it, never the rest of the header (the maker's
+/// name, its controls) nor the picked panel's outline above it: `room` is where the name may go,
+/// and the field is `name` wide in it, at least [`DEVICE_NAME_LEAST`].
+pub(crate) fn note_device_name(
+    painter: &egui::Painter,
+    track: TrackId,
+    at: &detail_view::DeviceAt,
+    name: &str,
+    spot: (Rect, egui::Color32, egui::Color32, f32),
+) {
+    let (room, fill, text, size) = spot;
+    let width = painter.layout_no_wrap(name.to_string(), theme::ui_font(size), text).size().x;
+    let width = (width + DEVICE_NAME_ROOM).max(DEVICE_NAME_LEAST).min(room.width());
+    let rect =
+        Rect::from_min_size(room.min, egui::vec2(width, room.height())).shrink2(egui::vec2(0.0, DEVICE_NAME_INSET));
+    let ctx = painter.ctx();
+    let pass = ctx.cumulative_pass_nr();
+    let key = device_name_key(u64::from(track.0), &at.value());
+    ctx.data_mut(|d| d.insert_temp(key, NameSpot { rect, pass, fill, text, size }));
+}
 
 /// Where a view drew a name last frame, for a rename in place: its place, the pass it was drawn
 /// in, the colors behind and of the text and the text's size, so the field reads as the name

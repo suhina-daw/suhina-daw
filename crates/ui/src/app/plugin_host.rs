@@ -27,10 +27,26 @@ pub(super) fn window_look(shortcuts: bool) -> suhina_plugins::protocol::WindowLo
     }
 }
 
+/// The app's shortcuts a plug-in's editor window passes on to it, as the hosts name them: the keys
+/// of the actions that act on the project or the window as a whole
+/// ([`crate::settings::keymap::from_plugin_window`]). Every other key stays with the plug-in.
+pub(super) fn editor_keys(keymap: &crate::settings::keymap::Keymap) -> Vec<suhina_plugins::protocol::KeyChord> {
+    keymap
+        .plugin_window_keys()
+        .into_iter()
+        .map(|shortcut| suhina_plugins::protocol::KeyChord {
+            key: shortcut.key.name().to_string(),
+            ctrl: shortcut.modifiers.command || shortcut.modifiers.ctrl || shortcut.modifiers.mac_cmd,
+            shift: shortcut.modifiers.shift,
+            alt: shortcut.modifiers.alt,
+        })
+        .collect()
+}
+
 impl App {
     /// The plug-ins' own windows: the button on one of their panels set whether their shortcuts
-    /// come here (`toggled`), which the setting keeps; and they follow the theme and the setting,
-    /// given to the hosts when either changed.
+    /// come here (`toggled`), which the setting keeps; and they follow the theme, the setting and
+    /// the key map (which of its keys they pass on), given to the hosts when one changed.
     pub(super) fn follow_plugin_windows(&mut self, toggled: Option<bool>) {
         if let Some(on) = toggled {
             self.settings.plugin_window_shortcuts = on;
@@ -40,6 +56,11 @@ impl App {
         if self.window_look_sent != Some(look) {
             suhina_plugins::set_window_look(look);
             self.window_look_sent = Some(look);
+        }
+        let keys = editor_keys(&self.keymap);
+        if self.editor_keys_sent.as_ref() != Some(&keys) {
+            suhina_plugins::set_editor_keys(keys.clone());
+            self.editor_keys_sent = Some(keys);
         }
     }
 }

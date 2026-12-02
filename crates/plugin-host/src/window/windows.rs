@@ -1180,7 +1180,7 @@ pub(crate) fn pump() {
                 // AltGr comes as the right Alt with a left Ctrl.
                 let altgr = held(VK_RMENU) && held(VK_LCONTROL);
                 let modifiers = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
-                if let Some(press) = super::shortcut_press(key, modifiers, altgr, repeat) {
+                if let Some(press) = super::app_shortcut(key, modifiers, altgr, repeat) {
                     super::caught_shortcut(press);
                     SHORTCUTS_HELD.with(|h| {
                         let mut held = h.borrow_mut();

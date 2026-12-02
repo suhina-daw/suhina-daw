@@ -83,8 +83,11 @@ moved when the key was pressed, it lit the device beside them for a frame while 
 panels and the chain's scroll still stood. With none left, nothing is picked. An undo of a single
 device's removal picks that device again.
 
-The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V) and the mute key 0 act on the picked devices
-while a device's panel was pressed last: one in the chain, or the device's expanded panel
+The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V), the mute key 0 and the rename key Ctrl+R act on
+the picked devices while a device's panel was pressed last (Ctrl+R on the one picked last: its
+name opens to type over in its header, as Rename in its menu does, `device.rename`; on a folded
+strip, whose name is written up the strip, the field opens across from the strip's header; Enter
+keeps it, Escape or an emptied name leaves it): one in the chain, or the device's expanded panel
 anywhere on it (its display, a band, its header). A press on a menu or popup, one a panel
 opened among them, keeps them there; a press on a view (the Arrangement, the Launcher, the chain's
 empty part, a clip) gives them back to what it pressed, though the device stays picked. So with

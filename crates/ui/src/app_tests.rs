@@ -2281,6 +2281,39 @@ fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
     assert_eq!(harness.state().window_look_sent.map(|l| l.shortcuts), Some(false), "and goes back to the windows");
 }
 
+/// The plug-ins' own windows pass on the shortcuts that act on the project or the window as a
+/// whole (save, undo, record, the view's Tab), and keep with the plug-in those that act on what is
+/// selected behind it: Ctrl+R renames, F2 colors, Ctrl+C copies. A key moved in the key map
+/// follows.
+#[test]
+fn plug_in_windows_pass_on_only_the_window_wide_shortcuts() {
+    use suhina_plugins::protocol::KeyChord;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let chord = |key: &str, ctrl: bool, shift: bool| KeyChord { key: key.into(), ctrl, shift, alt: false };
+    let keys = harness.state().editor_keys_sent.clone().expect("the hosts were given the keys");
+    for passed in
+        [chord("S", true, false), chord("Z", true, false), chord("F9", false, false), chord("Tab", false, false)]
+    {
+        assert!(keys.contains(&passed), "{passed:?} goes to the app");
+    }
+    for kept in [chord("R", true, false), chord("F2", false, false), chord("C", true, false), chord("D", true, false)] {
+        assert!(!keys.contains(&kept), "{kept:?} stays with the plug-in");
+    }
+    let mut keymap = harness.state().keymap.clone();
+    keymap.set("file.save", vec![crate::settings::keymap::Shortcut::parse("Ctrl+Shift+W").expect("a key")]);
+    harness.state_mut().set_keymap(keymap);
+    harness.run();
+    let keys = harness.state().editor_keys_sent.clone().expect("given again");
+    assert!(keys.contains(&chord("W", true, true)), "the moved key goes");
+    assert!(!keys.contains(&chord("S", true, false)), "the old one stays with the plug-in");
+}
+
 /// Where the pick goes once devices leave a chain: to the first shown device after them, or the
 /// last shown one before when they were the last, by where it is after the removal; never the
 /// clip host, which its chain does not show; nowhere when none is left.

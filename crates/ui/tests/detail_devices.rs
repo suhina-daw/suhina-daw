@@ -590,6 +590,69 @@ fn a_built_in_devices_generated_panel_edits_its_parameters() {
     assert_eq!(value(&harness, 0, "followScale"), Some(1.0));
 }
 
+/// A press at `at`, the primary button down and up in one frame.
+fn press_at(harness: &mut Harness<'static, App>, at: Pos2) {
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
+
+/// Ctrl+R with a device's panel pressed last opens its name in its header to type over: Enter
+/// renames it (`device.rename`), Escape and an emptied name leave it as it was.
+#[test]
+fn ctrl_r_renames_the_device_pressed_last() {
+    let mut harness = arrangement();
+    open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    let name = |harness: &Harness<'static, App>| project_now(harness).channels[0].devices[0].name.clone();
+    let open = |harness: &mut Harness<'static, App>| {
+        let panel = harness.get_by_label("Device Utility").rect();
+        press_at(harness, Pos2::new(panel.left() + 40.0, panel.top() + 6.0));
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+        harness.run();
+        harness.run();
+        assert!(harness.query_by_label("Device name").is_some(), "its name opens to type over");
+        // On the name, not over the rest of the header nor the picked panel's outline above it.
+        let field = harness.get_by_label("Device name").rect();
+        assert!(field.top() > panel.top() + 1.0, "under the outline: {field:?} in {panel:?}");
+        assert!(field.width() < panel.width() / 2.0, "the name's width: {field:?} in {panel:?}");
+    };
+    open(&mut harness);
+    harness.event(egui::Event::Text("Width".into()));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(name(&harness), "Width", "Enter renames the device");
+    assert!(harness.query_by_label("Device name").is_none(), "and closes the field");
+    let panel = harness.get_by_label("Device Width").rect();
+    press_at(&mut harness, Pos2::new(panel.left() + 40.0, panel.top() + 6.0));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    harness.run();
+    harness.run();
+    harness.event(egui::Event::Text("Gone".into()));
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(name(&harness), "Width", "Escape leaves the name");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    harness.run();
+    harness.run();
+    harness.key_press(Key::Backspace);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(name(&harness), "Width", "an emptied name leaves it too");
+}
+
 /// An `.sd` effect with an expanded panel: a gain node, its Power toggle in both panels.
 fn expanded_device() -> Device {
     use suhina_device_sdk::ui::{CustomControl, DeviceUi, UiBinding, UiGesture};

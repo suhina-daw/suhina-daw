@@ -433,6 +433,7 @@ fn device_strip(
     let header_el = crate::kit::element::DEVICE_HEADER.enter();
     header_el.paint_with(painter, header, crate::kit::element::Native { radius: 0.0, fill: header_el.background() });
     let (bright, dim) = (header_el.color(), hint_ink());
+    let header_fill = header_el.background();
     drop(header_el);
     let switch = if across {
         Rect::from_min_size(Pos2::new(header.left() + PAD, header.center().y - ON_SWITCH / 2.0), Vec2::splat(ON_SWITCH))
@@ -455,6 +456,13 @@ fn device_strip(
     if across {
         let name = Rect::from_min_max(Pos2::new(switch.right() + PAD, header.top()), header.max);
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT_SMALL), ink);
+        crate::app::note_device_name(
+            painter,
+            track,
+            &device.at,
+            &device.name,
+            (name, header_fill, ink, theme::TEXT_SMALL),
+        );
         drop(own);
         if selected {
             let edge = strip_element(device, true).enter().accent();
@@ -478,6 +486,16 @@ fn device_strip(
     painter
         .with_clip_rect(room.intersect(painter.clip_rect()))
         .add(egui::epaint::TextShape::new(at, galley, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+    // Its name is written up the strip, too narrow to type in: a rename in place (Ctrl+R) opens
+    // across, beside the strip's header, over what is next to it.
+    let across = Rect::from_min_size(Pos2::new(content.left(), header.top()), Vec2::new(STRIP_RENAME_WIDTH, ROW));
+    crate::app::note_device_name(
+        painter,
+        track,
+        &device.at,
+        &device.name,
+        (across, header_fill, ink, theme::TEXT_SMALL),
+    );
     drop(own);
     if selected {
         let edge = strip_element(device, true).enter().accent();
@@ -485,6 +503,10 @@ fn device_strip(
     }
     strip.clicked()
 }
+
+/// How wide the field is that a folded strip's name is renamed in (Ctrl+R), opening across from
+/// the strip's header, since its name is written up the narrow strip.
+const STRIP_RENAME_WIDTH: f32 = 160.0;
 
 /// Where a folded strip's name, laid out `size` and turned a quarter to the left (its top toward
 /// the strip's left, read from the bottom up), starts: centered across the strip and along the
@@ -1319,6 +1341,7 @@ fn device_panel(
     let header_el = crate::kit::element::DEVICE_HEADER.enter();
     header_el.paint_with(painter, header, crate::kit::element::Native { radius: 0.0, fill: header_el.background() });
     let (bright, dim) = (header_el.color(), hint_ink());
+    let header_fill = header_el.background();
     let switch = Rect::from_min_size(
         Pos2::new(header.left() + PAD, header.center().y - ON_SWITCH / 2.0),
         Vec2::splat(ON_SWITCH),
@@ -1511,6 +1534,13 @@ fn device_panel(
     let name =
         Rect::from_min_max(Pos2::new(name_left, header.top()), Pos2::new(name_right.max(name_left), header.bottom()));
     widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    crate::app::note_device_name(
+        painter,
+        track,
+        &device.at,
+        &device.name,
+        (name, header_fill, name_color, theme::TEXT),
+    );
     widgets::text_in(
         painter,
         Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom())),

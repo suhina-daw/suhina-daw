@@ -656,6 +656,9 @@ struct Group {
     next_ping: u64,
     /// How the editors' windows look, as last sent to the current process (`window_look`).
     look_sent: Option<protocol::WindowLook>,
+    /// The app's shortcuts the editors' windows pass on, as last sent to the current process
+    /// (`editor_keys`).
+    keys_sent: Option<Vec<protocol::KeyChord>>,
 }
 
 impl Group {
@@ -671,6 +674,7 @@ impl Group {
             ram: None,
             next_ping: 0,
             look_sent: None,
+            keys_sent: None,
         }
     }
 
@@ -686,6 +690,22 @@ impl Group {
         let mut writer = lock(&process.control);
         if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
             self.look_sent = Some(look);
+        }
+    }
+
+    /// Sends the process the app's shortcuts its editors' windows pass on unless it has them
+    /// already. Never waits for an answer (there is none); a line that cannot be written is sent
+    /// again next time.
+    fn send_keys(&mut self, keys: &[protocol::KeyChord]) {
+        if self.keys_sent.as_deref() == Some(keys) {
+            return;
+        }
+        let Some(process) = &self.process else { return };
+        let mut line = Message::EditorKeys { keys: keys.to_vec() }.encode();
+        line.push('\n');
+        let mut writer = lock(&process.control);
+        if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
+            self.keys_sent = Some(keys.to_vec());
         }
     }
 
@@ -1707,6 +1727,7 @@ pub fn take_transport_keys() -> u32 {
 /// Takes in what every host sent, without waiting for a group that is busy.
 fn drain_groups() {
     let look = *lock(&WINDOW_LOOK);
+    let keys = lock(&EDITOR_KEYS).clone();
     let groups = lock(&GROUPS);
     for group in groups.values().filter_map(Weak::upgrade) {
         if let Some(mut group) = try_lock(&group) {
@@ -1715,6 +1736,9 @@ fn drain_groups() {
             // that changes; a process busy with a request is told on a later call.
             if let Some(look) = look {
                 group.send_look(look);
+            }
+            if let Some(keys) = &keys {
+                group.send_keys(keys);
             }
         }
     }
@@ -1730,6 +1754,19 @@ static WINDOW_LOOK: Mutex<Option<protocol::WindowLook>> = Mutex::new(None);
 /// later is told once it runs. The window calls it on every frame; only a change is sent.
 pub fn set_window_look(look: protocol::WindowLook) {
     *lock(&WINDOW_LOOK) = Some(look);
+    drain_groups();
+}
+
+/// The app's shortcuts the editors' windows pass on to the app, as the window last said
+/// ([`set_editor_keys`]).
+static EDITOR_KEYS: Mutex<Option<Vec<protocol::KeyChord>>> = Mutex::new(None);
+
+/// Sets which of the app's shortcuts the editors' windows pass on to the app (those that act on
+/// the project or the window as a whole); every other key stays with the plug-in. Every host
+/// process running is told now or on a later call, one started later once it runs. The window
+/// calls it when its key map changes; only a change is sent.
+pub fn set_editor_keys(keys: Vec<protocol::KeyChord>) {
+    *lock(&EDITOR_KEYS) = Some(keys);
     drain_groups();
 }
 

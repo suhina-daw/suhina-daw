@@ -652,6 +652,19 @@ impl App {
                 self.open_color_window(None);
             }
             "selection.rename" => {
+                // A device panel pressed last: the device's name, in its header, as Rename in its
+                // menu does (`device.rename`). A device that stays selected while a clip or a
+                // track was pressed since is not: the key renames what was pressed.
+                if self.device_focus
+                    && let Some((track, at)) = self.selected_device.clone()
+                    && let Some(name) = self.session().and_then(|s| {
+                        let devices = &s.project().channel_of_track(track)?.devices;
+                        suhina_engine::model::device_at(devices, &at.0).map(|d| d.name.clone())
+                    })
+                {
+                    self.rename = Some((json!({ "rename_device": track.0, "device": at.value() }), name, false));
+                    return;
+                }
                 // A track header clicked last: the track's name, in its header (#696).
                 let focused_track = match self.shown {
                     View::Arrangement if self.arrangement.track_focus => {

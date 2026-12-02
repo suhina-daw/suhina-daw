@@ -752,6 +752,10 @@ fn answer<W: Write>(instances: &mut Instances, writer: &Shared<W>, message: Mess
             window::set_look(look);
             return None;
         }
+        Message::EditorKeys { keys } => {
+            window::set_editor_keys(keys);
+            return None;
+        }
         Message::AraUpdate { instance, document } => {
             match instances.get_mut(&instance).map(|l| l.ara_update(&document)) {
                 Some(Ok(())) => Message::AraUpdated { instance },

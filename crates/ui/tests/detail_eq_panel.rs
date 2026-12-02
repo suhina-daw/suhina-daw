@@ -681,6 +681,49 @@ fn escape_closes_the_strips_menu_before_the_strip() {
     assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
 }
 
+/// With one EQ open as the strip, Escape on a band's menu of another EQ in the chain closes that
+/// menu, not the strip with it: the menu is drawn, and closed by the Escape, before the strip.
+#[test]
+fn escape_closes_another_eqs_menu_before_the_strip() {
+    let mut project = project();
+    let mut second = eq_device();
+    second.name = "EQ Two".into();
+    project.channels[0].devices.push(second);
+    let mut harness = window_with(project);
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let other = harness.get_by_label("Device EQ Two").rect();
+    let dot = harness
+        .get_all_by_label_contains("Band 3: ")
+        .find(|node| other.contains(node.rect().center()))
+        .expect("the second EQ's band 3 in the chain")
+        .rect()
+        .center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: dot,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: dot,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some(), "the second EQ's band menu is open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "Escape closed the menu");
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "and left the strip open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
+}
+
 /// Escape while a value of the strip's card is typed into cancels the typing, not the strip.
 #[test]
 fn escape_cancels_typing_in_the_strip_before_closing_it() {

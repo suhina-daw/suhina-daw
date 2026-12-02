@@ -90,6 +90,22 @@ pub(crate) const STRIP_LOWEST: f32 = 80.0;
 /// smaller. A canvas marked `strip` opens instead as a strip at the bottom of `area`, over the
 /// device row, scaled to the strip's width and as tall as that makes it.
 /// Its controls change the same parameters as the compact panel, through `device.setParam`.
+/// Where the window keeps whether a popup was open when this frame began ([`note_frame_start`]).
+const POPUP_AT_START: &str = "expanded-popup-open-at-frame-start";
+
+/// Notes, before anything is drawn this frame, whether a menu or other popup is open anywhere in
+/// the window. A popup drawn before the expanded panel (a band's menu in another device of the
+/// chain) closes on this frame's Escape before the panel looks, so the panel asks this instead.
+pub(crate) fn note_frame_start(ctx: &egui::Context) {
+    let open = egui::Popup::is_any_open(ctx);
+    ctx.data_mut(|d| d.insert_temp(Id::unique(POPUP_AT_START), open));
+}
+
+/// Whether a popup was open when this frame began, or is open now.
+fn popup_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(Id::unique(POPUP_AT_START))).unwrap_or(false) || egui::Popup::is_any_open(ctx)
+}
+
 /// The close button and Escape close it.
 /// Returns whether the panel was pressed in this frame: a press on it picks the device as a press
 /// on its panel in the chain does, so the edit keys and the mute key act on it.
@@ -142,6 +158,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 let header_el = crate::kit::element::DEVICE_HEADER.enter();
                 painter.rect_filled(header, 0.0, header_el.background());
                 let ink = header_el.color();
+                let header_fill = header_el.background();
                 drop(header_el);
                 if canvas.strip {
                     // The header is the strip's handle: dragged up it grows, down it shrinks; a double
@@ -158,13 +175,14 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                     }
                 }
-                widgets::text_in(
+                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(header.right() - 32.0);
+                widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), ink);
+                crate::app::note_device_name(
                     &painter,
-                    header.shrink2(Vec2::new(PAD * 2.0, 0.0)),
-                    Align2::LEFT_CENTER,
+                    track,
+                    &device.at,
                     &device.name,
-                    theme::ui_font(theme::TEXT),
-                    ink,
+                    (name, header_fill, ink, theme::TEXT),
                 );
                 let close =
                     Rect::from_min_size(Pos2::new(header.right() - 28.0, header.top() + 3.0), Vec2::new(24.0, 20.0));
@@ -181,12 +199,13 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 {
                     painter.line_segment([close.center() + from, close.center() + to], egui::Stroke::new(1.3, cross));
                 }
-                // Escape closes a menu open in the strip, or cancels what is typed into one of its
-                // values, before it closes the strip.
+                // Escape closes a menu open in the strip or anywhere else (a band's menu in another
+                // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
+                // what is typed into one of its values, before it closes the strip.
                 let escape = (!ui.ctx().egui_wants_keyboard_input()
                     || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
                     && !ui.ctx().text_edit_focused()
-                    && !egui::Popup::is_any_open(ui.ctx())
+                    && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.clicked() || escape {

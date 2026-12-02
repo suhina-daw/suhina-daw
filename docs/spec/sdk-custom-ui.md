@@ -53,7 +53,9 @@ axis). The strip starts as tall as the canvas at the strip's width; dragging its
 changes its height (80 points to the whole main area, kept per device while the app runs) and a
 double click on the header fits it again. A canvas with `"accent_on": true` fills a
 button that is on with the theme's accent rather than the control's active color. The close button, Escape or a second click on
-the header button closes it, and it closes by itself when its device is no longer shown (another
+the header button closes it (Escape only while no menu is open anywhere in the window, a band's
+menu in another device of the chain too, and nothing is typed: that Escape closes the menu or
+lets the typing go first), and it closes by itself when its device is no longer shown (another
 track selected, the device removed). Its controls send the same `device.setParam` as the compact
 panel's, so undo, automation and presets do not depend on which is open. No zoom: canvases
 scroll and never scale. A canvas with a host-drawn display that lays out from its own rectangle

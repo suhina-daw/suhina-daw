@@ -121,20 +121,47 @@ fn shortcut_key_name(key: u8) -> Option<String> {
     }
 }
 
+thread_local! {
+    /// The app's shortcuts the editors' windows pass on, as the engine last said
+    /// (`editor_keys`); `None` before it has said.
+    static EDITOR_KEYS: std::cell::RefCell<Option<Vec<suhina_plugins::protocol::KeyChord>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Takes in which of the app's shortcuts the editors' windows pass on (`editor_keys`).
+pub(crate) fn set_editor_keys(keys: Vec<suhina_plugins::protocol::KeyChord>) {
+    EDITOR_KEYS.with(|k| *k.borrow_mut() = Some(keys));
+}
+
+/// [`shortcut_press`] with the keys the engine last said the windows pass on.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn app_shortcut(
+    key: u8,
+    modifiers: (bool, bool, bool),
+    altgr: bool,
+    repeat: bool,
+) -> Option<suhina_plugins::protocol::ShortcutPress> {
+    EDITOR_KEYS.with(|k| shortcut_press(key, modifiers, altgr, repeat, k.borrow().as_deref()))
+}
+
 /// Whether a key pressed in an editor window is one of the app's shortcuts rather than the
 /// plug-in's: Ctrl or Alt held with a key (not Ctrl+Space, the plug-in's, nor Alt+F4, which
 /// closes the window), a function key, or Tab. Plain keys, and Shift with them, stay with the
 /// plug-in (its own arrows, Delete, letters), and so does everything while one of its text
 /// fields has the keyboard. A key with AltGr (`altgr`: the right Alt, which comes with a left Ctrl
 /// on the layouts that have it) stays with the plug-in too: it types a character there (`@`, `{`,
-/// `€`), never a shortcut. `key` is a Windows virtual-key code. Returns the press to send, or
-/// `None`.
+/// `€`), never a shortcut. Once the app has said which of its shortcuts the windows pass on
+/// (`keys`, those that act on the project or the window as a whole), a key that is none of them
+/// stays with the plug-in too: Ctrl+R and F2 would act on what the app has selected behind the
+/// plug-in, and the plug-in may use them itself. `key` is a Windows virtual-key code. Returns
+/// the press to send, or `None`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn shortcut_press(
     key: u8,
     (ctrl, shift, alt): (bool, bool, bool),
     altgr: bool,
     repeat: bool,
+    keys: Option<&[suhina_plugins::protocol::KeyChord]>,
 ) -> Option<suhina_plugins::protocol::ShortcutPress> {
     if altgr {
         return None;
@@ -150,6 +177,11 @@ fn shortcut_press(
         _ => ctrl || alt || function,
     };
     let name = shortcut_key_name(key).filter(|_| wanted)?;
+    let passed =
+        |k: &suhina_plugins::protocol::KeyChord| k.key == name && k.ctrl == ctrl && k.shift == shift && k.alt == alt;
+    if keys.is_some_and(|keys| !keys.iter().any(passed)) {
+        return None;
+    }
     Some(suhina_plugins::protocol::ShortcutPress { key: name, ctrl, shift, alt, repeat })
 }
 

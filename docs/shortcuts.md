@@ -35,6 +35,11 @@ above the list.
 
 F2 opens the selected tracks’ floating [color window](spec/color-picker.md). Its key can be changed in Settings › Keys.
 
+Ctrl+R (`selection.rename`) renames what was pressed last, in place over its name: a device whose
+panel was pressed last (`device.rename`), else the track whose header was clicked last, else the
+selected clip or clips. Enter keeps the name, Escape or an emptied name leaves it as it was
+([device-chains.md](spec/device-chains.md)).
+
 ## Presets
 
 The **Preset** row above the list offers three sets of keys, for three ways of working, and
