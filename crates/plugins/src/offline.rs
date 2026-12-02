@@ -80,7 +80,7 @@ pub fn render_started(
     events: &[Event],
     tail_frames: usize,
 ) -> Result<Rendered, PluginError> {
-    let latency = plugin.latency();
+    let latency = plugin.settle_latency();
     let input_frames = input.len() / 2;
     let wanted = input_frames + tail_frames;
     // Run long enough that the delayed output covers what is wanted.

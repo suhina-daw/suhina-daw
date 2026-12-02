@@ -172,6 +172,22 @@ keeps the project edit and reports that the playing engine could not follow it; 
 undo or reduce latency and retry. This does not establish seamless transitions for a running
 plug-in that changes its physical latency before a replacement graph is ready.
 
+## Offline renders
+
+An offline render builds its graph once, so every plug-in's latency has to be known before. A
+plug-in may report it only after it was given its saved settings: it takes them, asks for a
+restart, and has the new latency when it is active again. The host serves that between two
+messages and reports the latency before it answers the next one. So the render gives each plug-in
+its settings, asks its host once more, and plans with the latency known when the answer comes; a
+new one is asked about again, at most eight times. Nothing waits for a length of time. A latency
+that a plug-in changes later, while the render runs, is not followed: by an automation lane, say,
+or by a parameter value of the project that its saved settings do not hold, which reaches it with
+the first block.
+
+The latency a render drops from its start is the whole delay up to the output: what every track is
+lined up to, and the main channel's devices after it. The render of one track or group stops below
+the main channel, so that channel's devices do not count there.
+
 ## Later work
 
 These slices do not establish the complete PDC guarantee. Native instrument and MIDI-effect

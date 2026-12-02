@@ -1015,8 +1015,9 @@ impl Renderer {
         Plugins { info, steps: std::mem::take(&mut self.plugin_steps), processors, carried: true }
     }
 
-    /// The delay latency compensation adds to everything, in frames: the most any track's
-    /// devices add.
+    /// How late everything comes out, in frames: the most any track's devices add, which latency
+    /// compensation brings every track to, and then what the main channel's devices add. A node
+    /// render ([`RenderOptions::source`]) stops below the main channel, so its devices add nothing.
     pub fn latency(&self) -> u32 {
         self.graph.latency
     }
