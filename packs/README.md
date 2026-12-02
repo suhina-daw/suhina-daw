@@ -14,6 +14,7 @@ it for the device it names ([shipped scripts](../docs/spec/shipped-scripts.md)).
 | `packs/nam-amp-modeler/` | `.nam` models the NAM Amp Modeler runs | 18 |
 | `packs/nam-cab-loader/` | `.wav` cabinet responses the NAM Cab Loader runs | 26 |
 | `packs/apc40-mkii/` | the Lua surface program the runner runs for the APC40 MkII, with its provenance README and CC0 text | 4 |
+| `packs/launch-control-3/` | the Lua surface program the runner runs for the Novation Launch Control 3, with its provenance README and CC0 text | 4 |
 
 ## Licences
 

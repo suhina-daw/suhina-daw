@@ -25,15 +25,26 @@ pub struct ShippedScript {
 /// Every shipped script, in the order the unpack walks them. A test keeps this list and the
 /// `packs/<id>/` folders the same, so a file added to a pack is never forgotten here.
 pub fn scripts() -> &'static [ShippedScript] {
-    static SCRIPTS: &[ShippedScript] = &[ShippedScript {
-        id: "apc40-mkii",
-        files: &[
-            ("extension.json", include_bytes!("../../../packs/apc40-mkii/extension.json")),
-            ("script.lua", include_bytes!("../../../packs/apc40-mkii/script.lua")),
-            ("README.md", include_bytes!("../../../packs/apc40-mkii/README.md")),
-            ("LICENSE-CC0.txt", include_bytes!("../../../packs/apc40-mkii/LICENSE-CC0.txt")),
-        ],
-    }];
+    static SCRIPTS: &[ShippedScript] = &[
+        ShippedScript {
+            id: "apc40-mkii",
+            files: &[
+                ("extension.json", include_bytes!("../../../packs/apc40-mkii/extension.json")),
+                ("script.lua", include_bytes!("../../../packs/apc40-mkii/script.lua")),
+                ("README.md", include_bytes!("../../../packs/apc40-mkii/README.md")),
+                ("LICENSE-CC0.txt", include_bytes!("../../../packs/apc40-mkii/LICENSE-CC0.txt")),
+            ],
+        },
+        ShippedScript {
+            id: "launch-control-3",
+            files: &[
+                ("extension.json", include_bytes!("../../../packs/launch-control-3/extension.json")),
+                ("script.lua", include_bytes!("../../../packs/launch-control-3/script.lua")),
+                ("README.md", include_bytes!("../../../packs/launch-control-3/README.md")),
+                ("LICENSE-CC0.txt", include_bytes!("../../../packs/launch-control-3/LICENSE-CC0.txt")),
+            ],
+        },
+    ];
     SCRIPTS
 }
 

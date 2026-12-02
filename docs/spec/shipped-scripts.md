@@ -62,6 +62,11 @@ one; ADR 0019 › 10).
   the script writes a ring only for a value the knob did not just report, so a session value
   trailing a turn cannot yank it back. The document, and the behaviour it comes from, are cited
   in the script's README.
+- The **Novation Launch Control 3**'s script (`packs/launch-control-3/`) puts the controller in
+  its DAW mode by the note the programmer's reference names, makes both encoder rows relative,
+  and follows the DAW Mixer / DAW Control mode the controller reports. Its layout follows the
+  controller's public user guide for a DAW; the README lists what it wires and what it does not
+  yet.
 
 ## Where it lands, and what runs
 
@@ -98,6 +103,11 @@ one; ADR 0019 › 10).
 - The shipped script's device section (`crates/lua-runner/tests/apc40.rs`): the pack's script
   runs against a stand-in Suhina; the dials, the bank pages, the switches left out and the device
   arrows are driven and the commands and rings they send are checked (#1679).
+- The Launch Control 3's script (`crates/lua-runner/tests/launch_control_3.rs`), against the
+  stand-in in `crates/lua-runner/tests/support/`: DAW mode and the relative rows when the ports
+  open, volume, pan and sends with clicks counted while the session's answer trails, the four
+  button meanings and their lights, Track and the bank that follows the selection, and the
+  device dials in banks of sixteen.
 - The whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
   pack's files: the mode message goes out when the ports open, a press of clip stop, activator,
   solo and record arm sends its command, and the trigger and state LEDs follow.
@@ -106,6 +116,6 @@ one; ADR 0019 › 10).
 
 ## Not yet
 
-- Shipping more than the first script, and a newer version offered in the window.
+- A newer version offered in the window.
 - Unpacking on a machine that never runs the desktop app: the CLI and the MCP server read the
   store only, and the app is the one that unpacks.

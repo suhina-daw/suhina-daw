@@ -16,6 +16,18 @@ fn temp(name: &str) -> std::path::PathBuf {
 }
 
 /// How many files every shipped script carries, together.
+/// A record in which every shipped script but `id` was removed by the user, so an install
+/// looks at `id` alone however many scripts the app carries.
+fn only(id: &str) -> Record {
+    let mut record = Record::default();
+    for script in scripts() {
+        if script.id != id {
+            record.scripts.insert(script.id.into(), RecordEntry { files: BTreeMap::new(), removed: true });
+        }
+    }
+    record
+}
+
 fn file_count() -> usize {
     scripts().iter().map(|script| script.files.len()).sum()
 }
@@ -71,7 +83,9 @@ fn a_blocked_folder_is_said_and_harmless() {
     std::fs::create_dir_all(&dir).unwrap();
     let midi = dir.join("Scripts").join("MIDI");
     std::fs::create_dir_all(&midi).unwrap();
-    std::fs::write(midi.join("apc40-mkii"), b"a file where the folder should go").unwrap();
+    for script in scripts() {
+        std::fs::write(midi.join(script.id), b"a file where the folder should go").unwrap();
+    }
     let (written, warnings) = unpack(&midi);
     assert_eq!(written, 0);
     assert_eq!(warnings.len(), scripts().len(), "{warnings:?}");
@@ -182,7 +196,7 @@ fn a_newer_shipped_version_replaces_an_untouched_copy() {
     let mut files: BTreeMap<String, String> =
         shipped.files.iter().map(|(name, bytes)| ((*name).to_string(), digest(bytes))).collect();
     files.insert("script.lua".into(), digest(old_script));
-    let mut record = Record::default();
+    let mut record = only(shipped.id);
     record.scripts.insert(shipped.id.into(), RecordEntry { files, removed: false });
     std::fs::create_dir_all(dir.join(shipped.id)).unwrap();
     for &(name, bytes) in shipped.files {
@@ -212,7 +226,7 @@ fn a_newer_shipped_version_leaves_an_edited_copy_alone() {
     let mut files: BTreeMap<String, String> =
         shipped.files.iter().map(|(name, bytes)| ((*name).to_string(), digest(bytes))).collect();
     files.insert("script.lua".into(), digest(b"-- the older shipped script\n"));
-    let mut record = Record::default();
+    let mut record = only(shipped.id);
     record.scripts.insert(shipped.id.into(), RecordEntry { files, removed: false });
     std::fs::create_dir_all(dir.join(shipped.id)).unwrap();
     std::fs::write(dir.join(shipped.id).join("script.lua"), b"-- my own\n").unwrap();
@@ -263,6 +277,7 @@ fn a_store_that_already_holds_the_id_is_left_alone() {
     let dir = temp("store-theirs");
     std::fs::create_dir_all(dir.join("apc40-mkii")).unwrap();
     std::fs::write(dir.join("apc40-mkii/script.lua"), b"-- mine\n").unwrap();
+    only("apc40-mkii").write(&dir).unwrap();
     let mut extensions = Extensions::new();
     extensions.force_root(&dir);
     let (installed, warnings) = install(&mut extensions);
