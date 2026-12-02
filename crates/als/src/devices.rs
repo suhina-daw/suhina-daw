@@ -224,7 +224,11 @@ fn eq(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
             };
             let id = |field: &str| format!("{curve}{}{field}", band + 1);
             p.set(&id("On"), manual_flag(values, "IsOn").map(toggle));
-            p.set(&id("Type"), step(values, "Mode", 8, "EQ Eight filter type", warn));
+            // EQ Eight's types are the EQ's types before the slopes: a cut lands as a Low or High
+            // Cut with its 12 or 48 dB/octave Slope.
+            let kind = step(values, "Mode", 8, "EQ Eight filter type", warn).map(suhina_model::eq_legacy_type);
+            p.set(&id("Type"), kind.map(|(kind, _)| kind));
+            p.set(&id("Slope"), kind.and_then(|(_, slope)| slope));
             p.set(&id("Frequency"), manual(values, "Freq"));
             p.set(&id("Gain"), manual(values, "Gain"));
             p.set(&id("Q"), manual(values, "Q"));

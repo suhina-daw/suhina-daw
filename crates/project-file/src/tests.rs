@@ -306,6 +306,7 @@ fn everything() -> Project {
                 device: Some(DeviceId(5)),
             }],
         }],
+        collapsed_devices: Vec::new(),
         next_id: 0,
     };
     // Every lane, clip and scene gets an id, as a project in the app has.
@@ -1544,11 +1545,22 @@ fn every_feature() -> Project {
         Device::new("Lost synth", DeviceKind::Foreign { format: "flp".into(), id: "Lost synth".into() });
     placeholder.mark_missing_instrument();
     project.channels[0].devices.push(placeholder);
-    // Version 17: a note's expression curves (#928).
+    // Version 19: an EQ whose band 1 is a 96 dB/octave low cut, its type moved by a lane.
+    let mut eq = Device::new("Cut EQ", DeviceKind::Builtin("eq".into()));
+    eq.params = vec![DeviceParam::new("a1Type", 0.0), DeviceParam::new("a1Slope", 8.0)];
+    let mut lane = AutomationLane::new("a1Type");
+    lane.insert(AutomationPoint::new(0.0, 0.0));
+    lane.insert(AutomationPoint::new(8.0, 2.0));
+    eq.automation.push(lane);
+    project.channels[0].devices.push(eq);
+    // Version 20: a note's expression curves (#928).
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
-    renumbered(project)
+    let mut project = renumbered(project);
+    // Version 18: a device folded to a strip (#1082).
+    project.collapsed_devices = vec![project.channels[0].devices[0].id];
+    project
 }
 
 /// All three curves, for a note one beat long.
@@ -1645,14 +1657,22 @@ fn a_file_of_every_version_reads() {
                 }
             }
         }
+        if version < 18 {
+            // Folded devices came with version 18 (#1082).
+            expected.collapsed_devices.clear();
+        }
+        if version < 19 {
+            // The EQ's cut slopes came with version 19.
+            expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
         if version < 16 {
             // The stretch modes' settings came with version 16.
             for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
                 clip.audio.warp = WarpSettings::default();
             }
         }
-        if version < 18 {
-            // A note's expression curves came with version 18 (#928).
+        if version < 20 {
+            // A note's expression curves came with version 20 (#928).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
@@ -1693,6 +1713,45 @@ fn what_is_written_is_the_current_versions_file() {
          in docs/spec/suhina-format.md › Versions",
         VERSION + 1
     );
+}
+
+/// An EQ saved before version 19 moves onto the types as they are now: a 48 dB low cut becomes a
+/// Low Cut with a 48 dB/octave Slope, a bell the bell's new index, a lane of a type its points'
+/// types, a 12 dB cut keeps the default Slope (docs/spec/eq.md › Projects saved before the cut
+/// slopes).
+#[test]
+fn an_eq_before_version_19_takes_the_cut_slopes() {
+    let text = r#"{ "format": "suhina", "version": 18, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "a1Type", "value": 0 }, { "id": "a2Type", "value": 3 }, { "id": "a9Type", "value": 1 } ],
+        "automation": [ { "param": "a2Type", "points": [ { "beat": 0, "value": 3 }, { "beat": 4, "value": 7 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("a version 18 file reads");
+    let eq = &project.channels[0].devices[0];
+    let value = |id: &str| eq.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("a1Type"), value("a1Slope")), (Some(0.0), Some(6.0)), "Low Cut 48");
+    assert_eq!(value("a2Type"), Some(2.0), "Bell");
+    assert_eq!((value("a9Type"), value("a9Slope")), (Some(0.0), Some(1.0)), "Low Cut 12");
+    let lane: Vec<f64> = eq.automation[0].points.iter().map(|p| p.value).collect();
+    assert_eq!(lane, [2.0, 5.0], "a bell, then a high cut");
+    assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
+}
+
+/// A project never holds the EQ's audition: a file that does (written by hand or by another
+/// program) is read without it, so no band is heard alone for good.
+#[test]
+fn an_eqs_stored_audition_is_dropped_when_read() {
+    let text = r#"{ "format": "suhina", "version": 19, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "audition", "value": 3 }, { "id": "auditionLevel", "value": 6 },
+                    { "id": "auditionKind", "value": 1 }, { "id": "a3Gain", "value": 2 } ],
+        "automation": [ { "param": "audition", "points": [ { "beat": 0, "value": 3 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("the file reads");
+    let eq = &project.channels[0].devices[0];
+    let ids: Vec<&str> = eq.params.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["a3Gain"], "only the stored values stay");
+    assert!(eq.automation.is_empty(), "and no lane of the audition");
 }
 
 #[test]
@@ -2142,17 +2201,17 @@ fn malformed_kept_lfos_are_refused() {
     assert!(error.contains("LFOs, more than"), "{error}");
 }
 
-/// A project without curves writes byte for byte what version 17 wrote, apart from the version,
+/// A project without curves writes byte for byte what version 19 wrote, apart from the version,
 /// and an empty curve list writes nothing.
 #[test]
-fn a_project_without_curves_writes_what_version_17_wrote() {
+fn a_project_without_curves_writes_what_version_19_wrote() {
     let mut project = every_feature();
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 17", 1);
-    let v17 = std::fs::read_to_string(version_file(17)).unwrap().replace("\r\n", "\n");
-    assert!(written == v17, "a project without curves writes something else than version 17 did");
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 19", 1);
+    let v19 = std::fs::read_to_string(version_file(19)).unwrap().replace("\r\n", "\n");
+    assert!(written == v19, "a project without curves writes something else than version 19 did");
     assert!(!written.contains("expression"));
 }
 

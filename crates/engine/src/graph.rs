@@ -303,7 +303,10 @@ impl Graph {
                     suhina_model::InputChannels::Mono(c) => (usize::from(c.checked_sub(1)?), usize::from(c - 1)),
                     suhina_model::InputChannels::Stereo(c) => (usize::from(c.checked_sub(1)?), usize::from(c)),
                 };
-                let (bus, (gain_left, gain_right)) = route(project, &chains, t.id)?;
+                // A track that is not heard (muted, or another track soloed) and has no chain
+                // still hears its input, at no gain: armed, it records it, so a take is never
+                // lost to a mute or a solo; only what it monitors is silent.
+                let (bus, (gain_left, gain_right)) = route(project, &chains, t.id).unwrap_or((0, (0.0, 0.0)));
                 let gains = (gain_left * AUDIO_HEADROOM, gain_right * AUDIO_HEADROOM);
                 Some(input::InputRoute { track: t.id, left, right, monitor: t.audio_input.monitor, bus, gains })
             })

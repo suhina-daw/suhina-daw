@@ -366,6 +366,7 @@ fn copy_parts(session: &mut Session, parts: Vec<(TrackId, Clip, ClipContent)>) -
     session.clipboards.tracks = parts.iter().map(|(track, _, _)| *track).collect();
     session.clipboards.clips = parts.into_iter().map(|(_, clip, content)| (clip, content)).collect();
     session.clipboards.span = None;
+    session.clipboards.slots = Vec::new();
     count
 }
 

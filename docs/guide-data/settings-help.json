@@ -405,6 +405,48 @@
       "docs/decisions/0006-plug-in-hosting.md"
     ]
   },
+  "Plugins/Editors/plugin_editor_on_add": {
+    "sourceFingerprint": "8174d7c3343cbd373c86419a6f860400ea8174acbdf66fecbc979c1f348ad503",
+    "summary": "Open a plug-in’s editor as soon as you add the plug-in.",
+    "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
+    "options": [
+      {
+        "name": "On",
+        "description": "A plug-in’s editor opens when the plug-in is added."
+      },
+      {
+        "name": "Off",
+        "description": "Editors open only when you ask. This is the default."
+      }
+    ],
+    "whenToChange": "Turn it on when you usually start editing a plug-in right after adding it, such as a synth you want to play with at once.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/app/plugin_host.rs"
+    ]
+  },
+  "Plugins/Editors/plugin_window_shortcuts": {
+    "sourceFingerprint": "d3014482e9edbf195b162d99d1e30e95127281089efb577d0c8aa24c9536575e",
+    "summary": "Let Suhina's shortcuts work while a plug-in's own window is in front.",
+    "description": "A key pressed while a plug-in's editor is in its own window goes to that window, not to Suhina. When this is on, Suhina's shortcuts pressed there (a key with Ctrl or Alt, such as Ctrl+S to save or Ctrl+Z to undo, a function key such as F9 to record, and Tab) run in Suhina as if you had pressed them in its own window. Plain keys, such as the letters, the arrows and Delete, stay with the plug-in, and so does every key while you type in one of the plug-in's text fields.\n\nThe keyboard at the left of the title bar of each plug-in window switches this setting from there: lit while the shortcuts go to Suhina, dim and struck through while they stay with the plug-in.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Suhina's shortcuts run in Suhina from a plug-in's window. This is the default."
+      },
+      {
+        "name": "Off",
+        "description": "Every key pressed in a plug-in's window goes to the plug-in, Space and the computer keyboard's notes apart."
+      }
+    ],
+    "whenToChange": "Turn it off when a plug-in has shortcuts of its own with Ctrl or Alt, such as its own undo, and you want them to reach it.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/plugin-host/src/window/windows.rs"
+    ]
+  },
   "Devices/NAM/nam_models_folder": {
     "sourceFingerprint": "8628f29ba5a6dd692d2cf31aff7b4e59f68c2e5815693437fbd17c8c16f62131",
     "summary": "Choose the folder supplying the NAM Amp Modeler model list.",
@@ -1107,7 +1149,7 @@
   "Arrangement/Track sizes/arrangement_track_size": {
     "sourceFingerprint": "f5c03a2f1e905bf9a71e0940f03483e10226addcea8dbb781d9c05fac1ab1714",
     "summary": "Choose the default Arrangement height for ordinary tracks.",
-    "description": "Applies the selected named height immediately to all ordinary tracks, replacing their previous manual height overrides. Newly created rows of this kind use it too. Heights of return tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+    "description": "The named height ordinary tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of return tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
     "options": [
       {
         "name": "Tiny",
@@ -1141,7 +1183,7 @@
   "Arrangement/Track sizes/arrangement_return_size": {
     "sourceFingerprint": "78a1096236cabac761de1c28d2210c9dba411fbf386176114d6da723b4012653",
     "summary": "Choose the default Arrangement height for return tracks.",
-    "description": "Applies the selected named height immediately to all return tracks, replacing their previous manual height overrides. Newly created rows of this kind use it too. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+    "description": "The named height return tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
     "options": [
       {
         "name": "Tiny",
@@ -1262,8 +1304,8 @@
   },
   "Arrangement/Tools/arrangement_grid": {
     "sourceFingerprint": "cf4e204d5bf10b8bf78d76727dfded8fda752be1a68795a77039fd74a18930c2",
-    "summary": "Choose the Arrangement's grid when Suhina starts.",
-    "description": "The Arrangement has a grid of its own, apart from the control bar's Quantize box: its lines, and where clips, fades, automation points and ruler clicks snap. This sets what it starts on.\n\nA fixed value keeps its lines that far apart (coarser when zoomed far out); an adaptive grid makes its lines finer as you zoom in. From there the grid menu (the toolbar, an empty lane's right-click menu, an automation lane's menu) and Ctrl+1 to Ctrl+4 change it; changing this setting sets the grid again.",
+    "summary": "Choose the Arrangement's grid when Suhina starts and in each project you open.",
+    "description": "The Arrangement has a grid of its own, apart from the control bar's Quantize box: its lines, and where clips, fades, automation points and ruler clicks snap. This sets what it starts on, when Suhina starts and in each project opened or made after.\n\nA fixed value keeps its lines that far apart (coarser when zoomed far out); an adaptive grid makes its lines finer as you zoom in. From there the grid menu (the toolbar, an empty lane's right-click menu, an automation lane's menu) and Ctrl+1 to Ctrl+4 change it; changing this setting sets the grid again.",
     "options": [
       {
         "name": "Adaptive widest",

@@ -1593,6 +1593,41 @@ fn the_randomizer_refuses_what_it_cannot_do() {
     assert!(run(&mut session, "device.randomize", json!({ "track": 1, "device": 0, "amount": 2 })).is_err());
 }
 
+/// `device.setCollapsed` (#1082): a device folds to a strip and opens again, kept by its id in the
+/// project's `collapsed_devices`, one undo step that leaves the device as it was; malformed
+/// requests are refused.
+#[test]
+fn a_device_folds_to_a_strip_and_opens_again() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let devices = |s: &Session| s.project().channels.iter().flat_map(|c| &c.devices).cloned().collect::<Vec<_>>();
+    let before = devices(&session);
+    let second = before[1].id;
+    let out =
+        run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": true })).unwrap();
+    assert_eq!(out["collapsed"], true);
+    assert_eq!(session.project().collapsed_devices, [second]);
+    assert_eq!(devices(&session), before, "the device itself is left as it was");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(session.project().collapsed_devices.is_empty(), "one undo step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project().collapsed_devices, [second]);
+    // Folding it again keeps it once.
+    run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": true })).unwrap();
+    assert_eq!(session.project().collapsed_devices, [second]);
+    run(&mut session, "device.setCollapsed", json!({ "track": "Keys", "device": 1, "collapsed": false })).unwrap();
+    assert!(session.project().collapsed_devices.is_empty(), "open again");
+    for bad in [
+        json!({ "track": "Keys", "device": 1 }),
+        json!({ "track": "Keys", "device": 1, "collapsed": "yes" }),
+        json!({ "track": "Keys", "device": 9, "collapsed": true }),
+        json!({ "track": "Nowhere", "device": 0, "collapsed": true }),
+    ] {
+        assert!(run(&mut session, "device.setCollapsed", bad.clone()).is_err(), "{bad}");
+    }
+}
+
 /// `device.rename`: the panel's name changes, one undo step; an empty or too long name is refused;
 /// a renamed plug-in is still found among the installed ones by the name it had.
 #[test]
@@ -1643,6 +1678,56 @@ fn a_device_is_renamed_and_a_renamed_plug_in_is_still_found() {
     assert_eq!(saved.channel(keys).unwrap().devices[0].plugin_name(), "Verb");
 }
 
+/// `device.audition` reaches an EQ inside a device group too, through its group's number, its
+/// branch and its place there (`MIXER_NESTED`), and the playing engine takes it (#1745).
+#[test]
+fn a_grouped_eq_is_auditioned() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    run(&mut session, "device.group", json!({ "track": "Keys", "device": 0 })).unwrap();
+    let mut renderer = suhina_engine::Renderer::stopped(
+        session.project(),
+        &suhina_engine::AudioPool::new(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let heard = run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3 }));
+    assert_eq!(heard.unwrap()["band"], json!(3.0), "a grouped EQ is heard alone");
+    // A level comes with the band, held to the EQ's range.
+    let loud =
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": 40 }));
+    assert_eq!(loud.unwrap()["level"], json!(12.0), "held to +12 dB");
+    // What it plays comes with the band too: its range, its detector or what it removes (#1746).
+    let delta = run(
+        &mut session,
+        "device.audition",
+        json!({ "track": "Keys", "device": "0/0/0", "band": 3, "listen": "delta" }),
+    );
+    assert_eq!(delta.unwrap()["listen"], json!("delta"));
+    let wrong =
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "listen": "all" }));
+    assert!(wrong.is_err_and(|e| e.contains("range, detector or delta")));
+    assert!(
+        run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 3, "level": "loud" }))
+            .is_err()
+    );
+    run(&mut session, "device.audition", json!({ "track": "Keys", "device": "0/0/0", "band": 0 })).unwrap();
+    assert!(
+        run(
+            &mut session,
+            "device.setParam",
+            json!({ "track": "Keys", "device": "0/0/0", "param": "auditionLevel", "value": 3 })
+        )
+        .is_err(),
+        "the level is never stored"
+    );
+    let mut block = [0.0f32; 2 * 256];
+    renderer.process(&mut block);
+    assert!(block.iter().all(|s| s.is_finite()));
+}
+
 /// `device.audition` reaches only the engine: the project keeps no audition value, so nothing is
 /// saved or undone; `device.setParam` cannot store one either (docs/spec/eq.md › Audition).
 #[test]
@@ -1655,10 +1740,13 @@ fn an_eqs_audition_is_never_stored() {
     let audition =
         devices[0]["params"].as_array().unwrap().iter().find(|p| p["id"] == "audition").map(|p| p["value"].clone());
     assert!(audition.is_none() || audition == Some(json!(0.0)), "the project holds no audition: {audition:?}");
-    assert!(
-        run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "audition", "value": 3 }))
-            .is_err()
-    );
+    for param in ["audition", "auditionKind"] {
+        assert!(
+            run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": param, "value": 2 }))
+                .is_err(),
+            "{param} is never stored"
+        );
+    }
     assert!(
         run(
             &mut session,
@@ -1672,4 +1760,28 @@ fn an_eqs_audition_is_never_stored() {
     assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 0, "band": 1.5 })).is_err());
     run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
     assert!(run(&mut session, "device.audition", json!({ "track": "Keys", "device": 1, "band": 1 })).is_err());
+}
+
+/// The EQ's spectral way and resolution are stored like any value, and have no lane: they set the
+/// delay, which the engine reads when it builds (#1746).
+#[test]
+fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    run(&mut session, "device.setParam", json!({ "track": "Keys", "device": 0, "param": "spectralWay", "value": 1 }))
+        .unwrap();
+    let stored = |session: &Session, id: &str| {
+        let keys = session.project().tracks.iter().find(|t| t.name == "Keys").and_then(|t| t.channel);
+        let channel = session.project().channels.iter().find(|c| Some(c.id) == keys).unwrap();
+        channel.devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+    };
+    assert_eq!(stored(&session, "spectralWay"), Some(1.0));
+    for param in ["spectralWay", "spectralResolution"] {
+        let refused = run(
+            &mut session,
+            "device.setAutomation",
+            json!({ "track": "Keys", "device": 0, "param": param, "points": [[0, 0], [4, 2]] }),
+        );
+        assert!(refused.is_err_and(|e| e.contains("cannot be automated")), "{param} has no lane");
+    }
 }

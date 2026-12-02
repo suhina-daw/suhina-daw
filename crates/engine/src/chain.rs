@@ -294,13 +294,15 @@ fn after_host(ara: &Option<AraHost>, buffer: &mut [f32], from: usize, to: usize)
 /// `fresh` (the copy the graph was built and compensated with) delays: a device may decide its
 /// delay when it is built, so the running one must not stay when the two differ, or the graph
 /// would compensate a delay the sound no longer has (docs/spec/plugin-delay-compensation.md ›
-/// Graph swaps). A plug-in or a group follows its new delay itself. Never allocates.
+/// Graph swaps). It must not stay either when the fresh copy was built otherwise (its
+/// [`Device::build_key`]: an EQ's transform, which a delay of none does not tell apart from no
+/// transform). A plug-in or a group follows its new delay itself. Never allocates.
 pub(crate) fn keeps_latency(running: &DeviceSlot, fresh: &DeviceSlot) -> bool {
     match (running, fresh) {
         (
             DeviceSlot::Device(running) | DeviceSlot::MidiDevice(running),
             DeviceSlot::Device(fresh) | DeviceSlot::MidiDevice(fresh),
-        ) => running.latency() == fresh.latency(),
+        ) => running.latency() == fresh.latency() && running.build_key() == fresh.build_key(),
         _ => true,
     }
 }
@@ -851,6 +853,10 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    // The input spectrum, where a panel asks for it, before the device runs.
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, *stage, buffer, run, pending, device_lanes, context, key);
                     // The analyser hears the device's output, so its line shows what the
                     // device made of the sound (docs/spec/eq.md › The panel › The analyser).
@@ -861,6 +867,7 @@ impl Chain {
                     // the audio callback never panics (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     *stage += 1;
                 }
@@ -868,7 +875,14 @@ impl Chain {
                     group.begin(
                         buffer,
                         pending,
-                        &crate::group::Span { from, to, context, sample_rate: *sample_rate, deadline: *deadline },
+                        &crate::group::Span {
+                            from,
+                            to,
+                            context,
+                            sample_rate: *sample_rate,
+                            deadline: *deadline,
+                            capture: capture.as_ref(),
+                        },
                     );
                     if group.is_waiting() {
                         *waiting = Some(*stage);
@@ -1005,12 +1019,18 @@ impl Chain {
         if let Some(DeviceSlot::Group(group)) = self.slots.get_mut(index) {
             let to = frames.min(MAX_BLOCK);
             let from = self.done.min(to);
+            let capture = self.spectrum.as_deref().map(|spectrum| Capture {
+                watched: spectrum.watched(self.track),
+                spectrum,
+                running: self.context.playing,
+            });
             group.resume(&crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
+                capture: capture.as_ref(),
             });
             if group.is_waiting() {
                 self.waiting = Some(index);
@@ -1382,6 +1402,9 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, index, buffer, run, pending, device_lanes, context, key);
                     // The watch is keyed by the device's position in the project: `build`
                     // omits a disabled device, and a slot index would shift the row. `get`,
@@ -1389,11 +1412,12 @@ impl Chain {
                     // device itself still runs (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     index += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline);
+                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline, capture.as_ref());
                     index += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1539,6 +1563,15 @@ impl Chain {
     pub(crate) fn set_live_branch(&mut self, group: usize, branch: usize, what: crate::BranchValue, value: f64) {
         if let Some(group) = crate::group::find_group(&mut self.slots, group) {
             group.set_branch(branch, what, value);
+        }
+    }
+
+    /// Sets parameter `param` of the device at index `device` in branch `branch` of the group
+    /// numbered `group` ([`crate::group_number`]), as a [`crate::MIXER_NESTED`] message does.
+    /// Never allocates.
+    pub(crate) fn set_nested_param(&mut self, group: usize, branch: usize, device: usize, param: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_device_param(branch, device, param, value);
         }
     }
 
@@ -1754,8 +1787,8 @@ pub(crate) const ANSWER_SLICE: Duration = Duration::from_micros(50);
 /// shared by every path that runs the chain's devices — [`Chain::advance`], the event
 /// overflow's flush and `complete`'s rest, whose devices run through [`Chain::run`] — so a
 /// watched device's every span is appended once, on a bus or a return too.
-struct Capture<'a> {
-    watched: [Option<spectrum::Watched>; spectrum::ROWS],
+pub(crate) struct Capture<'a> {
+    watched: [Option<spectrum::Watched>; spectrum::ALL_ROWS],
     spectrum: &'a spectrum::Spectrum,
     /// The transport's state for the block. While it is stopped, the chain buffer was
     /// cleared this block: no input but a live monitor's reaches it, so appends of nothing
@@ -1766,20 +1799,56 @@ struct Capture<'a> {
 }
 
 impl Capture<'_> {
-    /// Appends the device at top-level `position`'s output span `from..to` of `buffer` to its
-    /// row's ring, after `run_device` ran it. Never allocates.
-    fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+    /// Appends the output span `from..to` of `buffer` of the device watched as `position` (its
+    /// top-level index, or inside a group its [`spectrum::device_key`]) to its row's ring, after
+    /// `run_device` ran it. Never allocates.
+    pub(crate) fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+        self.append_rows(position, buffer, from, to, false);
+    }
+
+    /// Stores the live response of the device at top-level `position`, after it ran, for the panel
+    /// that watches it on its own row (the EQ's moving cuts). Never allocates: the response is a
+    /// table on the stack.
+    pub(crate) fn respond(&self, position: usize, device: &dyn suhina_device_api::Device) {
         let row = position % spectrum::ROWS;
-        let Some(watch) =
-            self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
+        let Some(watch) = self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|w| w.device == position)
         else {
             return;
         };
-        let output = buffer.get(from * 2..to * 2).unwrap_or(&[]);
-        if !self.running && output.iter().all(|sample| sample.abs() <= 1.0e-6) {
+        let mut values = [0.0f32; suhina_device_api::MAX_LIVE_RESPONSE];
+        if device.live_response(&mut values) {
+            self.spectrum.respond(row, watch.generation, &values);
+        }
+    }
+
+    /// Appends the device at top-level `position`'s input span `from..to` of `buffer` to its rows'
+    /// input rings, before `run_device` runs it, where a panel asks for the input. Never
+    /// allocates.
+    pub(crate) fn append_input(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+        self.append_rows(position, buffer, from, to, true);
+    }
+
+    /// The span to every row that watches the device at `position`: its own row and the external
+    /// one; `input`, to their input rings where they ask for it.
+    fn append_rows(&self, position: usize, buffer: &[f32], from: usize, to: usize, input: bool) {
+        let span = buffer.get(from * 2..to * 2).unwrap_or(&[]);
+        if !self.running && span.iter().all(|sample| sample.abs() <= 1.0e-6) {
             return;
         }
-        self.spectrum.append(row, watch.generation, output, to - from);
+        for row in [position % spectrum::ROWS, spectrum::EXTERNAL_ROW] {
+            let Some(watch) =
+                self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
+            else {
+                continue;
+            };
+            if input {
+                if watch.input {
+                    self.spectrum.append_input(row, watch.generation, span, to - from);
+                }
+            } else {
+                self.spectrum.append(row, watch.generation, span, to - from);
+            }
+        }
     }
 }
 

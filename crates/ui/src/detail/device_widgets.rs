@@ -58,7 +58,7 @@ pub struct Lists {
 pub struct PanelState<'a> {
     /// The device's shown name, for the controls' accessible names ([`PanelState::label`]).
     pub name: String,
-    /// Whether the device runs: the body's switch says it with the header's square, and a
+    /// Whether the device runs: the body's switch says it with the header's power symbol, and a
     /// click asks for `device.setEnabled`.
     pub enabled: bool,
     /// The file the device runs, as the project holds it; empty when none.
@@ -271,7 +271,7 @@ fn set_file(actions: &mut Vec<Action>, track: TrackId, at: &DeviceAt, current: &
 }
 
 /// The device's on/off as a control in its body (nam spec › The panels): the header's
-/// square, bigger, lit while the device runs; a click turns the whole device off or on
+/// switch, bigger, lit while the device runs; a click turns the whole device off or on
 /// again, as the `0` key does.
 pub(crate) fn switch(
     ui: &Ui,

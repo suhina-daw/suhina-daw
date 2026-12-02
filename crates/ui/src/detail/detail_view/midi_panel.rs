@@ -371,7 +371,17 @@ fn setting_field(
     range: (f64, f64),
     shown: &dyn Fn(f64) -> String,
 ) -> Option<f64> {
-    let field = Field { range, per_point: 0.25, per_tick: 1.0, snap: whole, align: Align2::RIGHT_CENTER, dim: false };
+    let field = Field {
+        range,
+        per_point: 0.25,
+        per_tick: 1.0,
+        snap: whole,
+        align: Align2::RIGHT_CENTER,
+        dim: false,
+        semitones: false,
+        typed_over: false,
+        reset: None,
+    };
     let parse = |t: &str| plain_number(t);
     // Each place of the number is dragged on its own, as the tempo's are (› Value fields).
     let text = Text { shown, parse: &parse, places: Some(&value_places) };
