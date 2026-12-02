@@ -139,7 +139,8 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
         file(r#""params": { "volume": "loud" }"#),
         file(r#""nothing": 1"#),
         good.replace("suhina-preset", "other"),
-        good.replace(r#""version": 1"#, r#""version": 2"#),
+        good.replace(r#""version": 1"#, r#""version": 3"#),
+        good.replace(r#""version": 1"#, r#""version": 0"#),
         good.replace(r#""fm-synth""#, r#""nothing""#),
         good.replace(r#""instrument""#, r#""effect""#),
         good.replace(r#""Mine""#, r#""  ""#),
@@ -150,6 +151,42 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
     let mut large = good.into_bytes();
     large.resize(MAX_PRESET_BYTES + 1, b' ');
     assert!(preset(&large, 1).is_err());
+}
+
+/// An EQ preset of version 1 holds the types as they were before the cut slopes: a 48 dB high
+/// cut reads as a High Cut with a 48 dB/octave Slope, a bell as the bell now. One of version 2 is
+/// read as it is (docs/spec/eq.md › Projects saved before the cut slopes).
+#[test]
+fn an_eq_preset_of_version_1_takes_the_cut_slopes() {
+    let file = |version: u32| {
+        format!(
+            r#"{{ "format": "suhina-preset", "version": {version}, "device": "eq", "role": "effect", "name": "Old",
+                "params": {{ "a1Type": 7, "a2Type": 3 }} }}"#
+        )
+    };
+    let value = |read: &Preset, id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    let old = preset(file(1).as_bytes(), 1).unwrap();
+    assert_eq!(value(&old, "a1Type"), Some(5.0), "a high cut");
+    assert_eq!(value(&old, "a1Slope"), Some(6.0), "of 48 dB/octave");
+    assert_eq!(value(&old, "a2Type"), Some(2.0), "a bell");
+    let new = preset(file(2).as_bytes(), 1).unwrap();
+    assert_eq!(value(&new, "a1Type"), Some(7.0), "version 2 is the types as they are: a flat tilt");
+    assert_eq!(value(&new, "a2Type"), Some(3.0), "a notch");
+    let written = write_preset_file("eq", "New", None, &[("a1Type", 0.0)]).unwrap();
+    assert!(String::from_utf8_lossy(&written).contains(&format!(r#""version": {PRESET_VERSION}"#)));
+}
+
+/// An EQ preset that holds the audition is read with none: no band is heard alone once it loads.
+#[test]
+fn an_eq_presets_audition_is_dropped() {
+    let file = r#"{ "format": "suhina-preset", "version": 2, "device": "eq", "role": "effect", "name": "Held",
+        "params": { "audition": 3, "auditionLevel": 6, "auditionKind": 1, "a3Gain": 2 } }"#;
+    let read = preset(file.as_bytes(), 1).unwrap();
+    let value = |id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    assert_eq!(value("audition"), Some(0.0));
+    assert_eq!(value("auditionLevel"), Some(0.0));
+    assert_eq!(value("auditionKind"), Some(0.0));
+    assert_eq!(value("a3Gain"), Some(2.0), "the stored values stay");
 }
 
 #[test]

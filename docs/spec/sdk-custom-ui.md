@@ -53,10 +53,14 @@ axis). The strip starts as tall as the canvas at the strip's width; dragging its
 changes its height (80 points to the whole main area, kept per device while the app runs) and a
 double click on the header fits it again. A canvas with `"accent_on": true` fills a
 button that is on with the theme's accent rather than the control's active color. The close button, Escape or a second click on
-the header button closes it, and it closes by itself when its device is no longer shown (another
+the header button closes it (Escape only while no menu is open anywhere in the window, a band's
+menu in another device of the chain too, and nothing is typed: that Escape closes the menu or
+lets the typing go first), and it closes by itself when its device is no longer shown (another
 track selected, the device removed). Its controls send the same `device.setParam` as the compact
 panel's, so undo, automation and presets do not depend on which is open. No zoom: canvases
-scroll and never scale.
+scroll and never scale. A canvas with a host-drawn display that lays out from its own rectangle
+(the EQ's `eq_curve`) follows its room instead: given a taller place (up to 1200 points) the canvas
+grows to it, that widget with it, and its other controls keep their places and sizes.
 
 ## Layouts for built-in devices
 
@@ -233,7 +237,17 @@ starts at the press and moves the value as far as the pointer moves, Shift for p
 the pointer hidden and held still as a slider's handle does, and back on the value's place on
 release), toggle, momentary.
 Bindings map normalized coordinates to parameter units with optional logarithmic mapping.
-Keyboard arrows edit axes, Shift provides fine adjustment, double click resets defaults;
+Keyboard arrows edit axes, Shift provides fine adjustment, double click resets defaults; on a
+parameter in semitones (unit `st`, a pitch or a transpose) an arrow steps one semitone and Shift
+with it an octave. A value control takes the keys once clicked, as every value control in the
+window does, until a click elsewhere: in a docked panel too, where the window keeps egui's focus
+for its shortcuts. A number typed then and Enter sets its value; what is typed shows on the
+control's value text (its readout, the text drawing bound to its parameter, such as a knob's
+`0 st` under it), so a knob stays in sight, and over the whole control when it has no readout or
+is its own text (a button, a number). The number is read in the unit the value is shown in (the
+number field's format, else its readout's): a percentage or a balance in hundredths (50 is 50 %),
+seconds shown as milliseconds in milliseconds, anything else as it is. A knob in the generated
+parameter list shows it on the value beside or under it in the same way;
 Space/Enter activate buttons. A gesture `{"set": 3}` sets the X parameter to the literal integer 3; its value must be inside the declared range. The control name and values are exposed to accessibility.
 A `{"tab": 2}` gesture selects value 2, or returns to zero when already selected. A segmented `set` or `tab` button is drawn on while its parameter holds that value.
 A `graphic` widget (`{"kind": "graphic", "drawing": [...]}`) draws its own drawings and takes no

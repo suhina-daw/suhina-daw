@@ -88,7 +88,7 @@ comes in as it (otherwise as a placeholder):
 | Hybrid Reverb | convolution and algorithmic reverb | own convolution, the reverb | planned |
 | Saturator | saturator ([spec](saturator.md)) | own, oversampled | DSP done; import done |
 | Roar | multi-stage saturation | own, oversampled | planned |
-| EQ Eight | EQ ([spec](eq.md)) | own (`dsp` state-variable filters) | DSP done; import done (no analyser, Audition or oversampling yet) |
+| EQ Eight | EQ ([spec](eq.md)) | own (`dsp` state-variable filters) | DSP done; import done: curve A on bands 1–8 and curve B on 9–16 with the placements its mode gives, a cut as a Low or High Cut with its 12 or 48 dB/octave Slope, the global gain, Scale and Adaptive Q ([`eq.md`](eq.md) › Import, › Projects saved with two curves, › Projects saved before the cut slopes); oversampling is not taken |
 | Auto Filter | filter | own (`dsp` filters) | planned |
 | Operator | FM synth | MSFA (Apache-2.0) via Dexed | DSP done ([spec](fm-synth.md)): time envelopes, waveforms, filter and shaper, LFO, matrix, its algorithms; import planned, waits for authored sets |
 | Wavetable | wavetable synth | Vital (GPL-3.0), under its own name | planned |

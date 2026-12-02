@@ -57,13 +57,15 @@ impl AudioView {
     }
 
     /// The file position, in seconds, `elapsed` project beats after the clip starts, as the
-    /// engine plays it.
+    /// engine plays it. Before the start (`elapsed` below 0: the earlier passes a drag of a
+    /// looping clip's left edge reaches) as `clip.trim` makes them: back inside the loop from an
+    /// offset in it, straight back to the content's start from an intro, the loop before that.
     pub fn seconds(&self, elapsed: f64) -> f64 {
         let mut beat = self.offset + elapsed * self.rate;
-        if let Some((start, end)) = self.loop_range
-            && beat >= end
+        if let Some((start, end)) = self.loop_range.filter(|(s, e)| e > s)
+            && (beat >= end || beat < 0.0 || (self.offset >= start && beat < start))
         {
-            beat = start + (beat - end).rem_euclid(end - start);
+            beat = start + (beat - start).rem_euclid(end - start);
         }
         if self.markers.len() < 2 {
             return beat * self.seconds_per_beat;
@@ -1081,7 +1083,97 @@ pub fn note_marks(content: &ClipContent, clip: &Clip) -> Vec<NoteMark> {
             None => break,
         }
     }
+    // A looping clip's marks also go back before its start, as far as its left edge can be
+    // dragged into earlier passes (to the song's start), so they show while it is dragged.
+    if let Some((loop_start, loop_end)) = repeat {
+        let room = LOOP_DRAG_ROOM.min(clip.start.max(0.0));
+        marks.extend(marks_before(&notes, clip.offset, (loop_start, loop_end), room, MAX_MARKS - marks.len()));
+    }
     marks
+}
+
+/// The marks of the passes before a looping clip's start, back `room` beats, at most `most` of
+/// them, as `clip.trim` makes them when the left edge goes there: an intro before the loop (an
+/// offset before the loop's start) plays straight back to the content's start, and before that,
+/// or from inside the loop, the loop goes on backwards.
+fn marks_before(
+    notes: &[&suhina_engine::model::Note],
+    offset: f64,
+    (loop_start, loop_end): (f64, f64),
+    room: f64,
+    most: usize,
+) -> Vec<NoteMark> {
+    let mut marks = Vec::new();
+    let pass = loop_end - loop_start;
+    // Nothing to lay out: no loop to go back through, no room, or no marks left to give.
+    if pass.is_nan() || pass <= 0.0 || room.is_nan() || room <= 0.0 || most == 0 {
+        return marks;
+    }
+    // The engine starts a clip whose offset is past the loop's end at the loop's start.
+    let offset = if offset >= loop_end { loop_start } else { offset };
+    // An intro: the content before the offset, straight, back to the content's start.
+    let wrap_end = if offset < loop_start {
+        for note in notes.iter().filter(|n| n.time >= 0.0 && n.time < offset) {
+            let start = note.time - offset;
+            let length = note.duration.min(offset - note.time).max(0.0);
+            if start + length > -room && marks.len() < most {
+                marks.push(NoteMark { start, length, key: note.key });
+            }
+        }
+        -offset
+    } else {
+        0.0
+    };
+    // The loop, backwards: a note of it at `time` plays at `time - offset` and every pass before.
+    for note in notes.iter().filter(|n| n.time >= loop_start && n.time < loop_end) {
+        let length = note.duration.min(loop_end - note.time).max(0.0);
+        let first = note.time - offset;
+        // The last pass before `wrap_end` it plays in, then each one before, while in the room.
+        let mut start = first + ((wrap_end - first) / pass).floor() * pass;
+        if start >= wrap_end {
+            start -= pass;
+        }
+        while start + length > -room && marks.len() < most {
+            if start < wrap_end {
+                marks.push(NoteMark { start, length: length.min(wrap_end - start), key: note.key });
+            }
+            start -= pass;
+        }
+    }
+    marks
+}
+
+/// Where a looping clip starts another pass before its start, in beats from it (0 or less), back
+/// `room` beats, as [`marks_before`] lays its notes: the passes a drag of its left edge reaches.
+pub fn loop_seams_before(range: Option<LoopRange>, offset: f64, room: f64) -> Vec<f64> {
+    let Some(range) = range.filter(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start) else {
+        return Vec::new();
+    };
+    if !offset.is_finite() || !room.is_finite() || room <= 0.0 {
+        return Vec::new();
+    }
+    let pass = range.end - range.start;
+    let offset = if offset >= range.end { range.start } else { offset };
+    let mut seams = Vec::new();
+    // An intro starts where the content does; the loop's passes before it, or before the clip's
+    // start, each where the loop's start plays.
+    let wrap_end = if offset < range.start {
+        seams.push(-offset);
+        -offset
+    } else {
+        0.0
+    };
+    let mut at = range.start - offset;
+    while at > wrap_end + 1e-9 {
+        at -= pass;
+    }
+    while at > -room && seams.len() < MAX_MARKS {
+        seams.push(at);
+        at -= pass;
+    }
+    seams.retain(|s| *s > -room);
+    seams.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    seams
 }
 
 #[cfg(test)]

@@ -425,6 +425,10 @@ pub struct Picked {
     /// A device panel was clicked: the track and where the device is, to select (one inside a
     /// group too).
     pub clicked: Option<(TrackId, DeviceAt)>,
+    /// A device panel was pressed this frame anywhere in it, its controls included (a knob, the
+    /// header's buttons, a display): the device takes the edit keys, as a click on its
+    /// background does (#1355). The press of a click, or of a drag, a control keeps for itself.
+    pub pressed: Option<(TrackId, DeviceAt)>,
     /// How tall the device chain's panels are, in points, when the area shows only the chain:
     /// the detail area is kept no taller.
     pub content_height: Option<u32>,
@@ -522,6 +526,8 @@ pub struct Chain {
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
+    /// The devices folded to a strip (#1082), by id: the project's `collapsed_devices`.
+    pub collapsed: Vec<suhina_engine::model::DeviceId>,
 }
 
 /// What the detail area shows: a selected clip comes with its track's chain, since that chain
@@ -871,7 +877,7 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
-    Chain { track: id, name: track_name, devices, host, nam }
+    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone() }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a

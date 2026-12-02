@@ -84,6 +84,8 @@ what is inside it).
 | Plug-ins | Actions | Scan, Rescan all, Manage plug-ins (commands, set off above the folders) |
 | Plug-ins | Folders | Folders (each on or off, with its format; add with a format, or by the system's picker with nothing typed, remove) |
 | Plug-ins | Editors | Plug-in editors open in (Window, Device view; where the embed is not possible — macOS, or no display — a note says so, and on macOS the editors still open in a window of their own) |
+| Plug-ins | Editors | Open editor when added (off by default: on, a plug-in added to a track opens its editor once it has loaded) |
+| Plug-ins | Editors | Shortcuts in plug-in windows (on by default: Suhina's shortcuts pressed in a plug-in's own window run in Suhina; the button on the window's title bar switches it too, [plug-in hosting](plugin-hosting.md) › Editors) |
 | Devices | NAM | Amp models folder, Cabinet sounds folder ([nam spec](nam-amp-and-cab.md) › Folders) |
 | Devices | Instruments | Tone without instrument |
 | Devices | Device panels | Device chain layout, Devices beside piano roll, Long parameter lists, Detail area width |
@@ -357,9 +359,9 @@ Arrangement › Advanced › Exact track heights is on; the same bounded control
 
 Track sizes is an interdependent search group: a match on any of its settings shows the whole
 group and Exact track heights, so searching for the default also shows the per-size tuning. Default changes
-and tuning apply on the next frame, including while Settings is open. Changing a default replaces
-height overrides for that kind of row (regular tracks or returns); preset tuning preserves manual
-heights that do not match a named size.
+and tuning apply on the next frame, including while Settings is open. A changed default applies to
+the next project opened, not to the rows of the open one; preset tuning preserves manual heights
+that do not match a named size.
 
 ## Experimental surface materials
 
