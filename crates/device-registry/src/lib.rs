@@ -1180,7 +1180,10 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     }
     let mut params = Vec::with_capacity(info.params.len());
     for param in info.params.iter() {
+        // The EQ's audition is passing state a preset never holds; one a file carries is dropped.
+        let passing = id == "eq" && suhina_model::EQ_PASSING.contains(&&*param.id);
         let value = match values.get(&*param.id) {
+            _ if passing => param.default,
             None => param.default,
             Some(value) => value.as_f64().ok_or_else(|| format!("{} is not a number", param.id))?,
         };

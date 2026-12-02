@@ -472,3 +472,34 @@ fn a_block_of_slots_moves_or_copies_as_one() {
     assert!(across.is_err());
     assert_eq!(grid(&session), before, "nothing moved");
 }
+
+/// A block is counted across the tracks the window shows (`columns`): one it leaves out (folded
+/// away in a group) is never landed on, so a move or paste onto it is refused and nothing changes;
+/// the columns given in another order count the block in that order (#1317).
+#[test]
+fn a_block_counts_across_the_columns_given() {
+    let mut session = Session::new(project());
+    let before = grid(&session);
+    let column = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }]);
+    let shown = json!([1]);
+    let moved = run(
+        &mut session,
+        "clip.moveSlot",
+        json!({ "track": 1, "scene": 0, "slots": column, "columns": shown, "toTrack": 2, "toScene": 0 }),
+    );
+    assert!(moved.is_err(), "track 2 is not shown: {moved:?}");
+    run(&mut session, "clip.copy", json!({ "slots": column, "columns": shown })).unwrap();
+    let pasted = run(&mut session, "clip.paste", json!({ "track": 2, "scene": 0, "columns": shown }));
+    assert!(pasted.is_err(), "nor pasted on: {pasted:?}");
+    assert_eq!(grid(&session), before, "refusals change nothing");
+
+    // Shown right to left, track 2 is the block's first column: pasted with its top-left on track 2,
+    // track 1's clip lands one place right of it, on track 1 (in project order it would land on 2).
+    let row = json!([{ "track": 1, "scene": 0 }, { "track": 2, "scene": 0 }]);
+    run(&mut session, "clip.copy", json!({ "slots": row, "columns": [2, 1] })).unwrap();
+    run(&mut session, "clip.paste", json!({ "track": 2, "scene": 1, "columns": [2, 1] })).unwrap();
+    assert_eq!(slot_name(&session, 1, 1), before[0][0], "track 1's clip, one place right of the block's start");
+    assert_eq!(slot_name(&session, 2, 1), before[1][1], "track 2's slot was empty in the block: left as it was");
+    assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": [9] })).is_err(), "an unknown track");
+    assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": 1 })).is_err(), "not a list");
+}

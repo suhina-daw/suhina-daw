@@ -1499,6 +1499,20 @@ impl Device for Eq {
         self.spectral.as_ref().filter(|_| self.spectral_on).map_or(0, |block| block.latency() as u32)
     }
 
+    /// The transform it runs, if any: its way and its frame. A band made Spectral, or a
+    /// resolution changed, needs a transform built for it, which a parameter set on a running EQ
+    /// does not make; in the Low Latency way the delay is none either way, so the swap reads this.
+    fn build_key(&self) -> u64 {
+        self.spectral.as_ref().filter(|_| self.spectral_on).map_or(0, |block| {
+            let way = match block.way() {
+                Way::LowLatency => 1,
+                Way::LookAhead => 2,
+                Way::LinearPhase => 3,
+            };
+            ((block.frame() as u64) << 2) | way
+        })
+    }
+
     fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {
         self.sample_rate = check_sample_rate(sample_rate)?;
         // A new rate needs a new transform.

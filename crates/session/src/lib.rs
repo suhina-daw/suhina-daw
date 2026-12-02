@@ -136,6 +136,7 @@ pub use relink::{MAX_RELINK, search as find_candidates};
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
+pub use track_kind::takes_any_kind;
 pub use zipped::{ZippedProject, default_extract_folder, extract_zipped_project, zipped_project};
 
 /// What makes the devices a project names: the device registry, handed to every renderer the

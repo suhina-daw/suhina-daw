@@ -1165,6 +1165,9 @@ pub fn value_active(ctx: &egui::Context) -> bool {
         .is_some_and(|(_, drawn)| pass.saturating_sub(drawn) <= 2);
     // A control that reads separators too (a time signature, `3/4`) takes `/` and Space.
     let separators = active && ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SEPARATORS))).unwrap_or(false);
+    // Tab only when the control holding the keys hands them on with it ([`value_tab`]); after any
+    // other control it still switches views.
+    let tabs = active && takes_tab(ctx);
     active
         && ctx.input(|i| {
             i.events.iter().any(|event| match event {
@@ -1177,8 +1180,8 @@ pub fn value_active(ctx: &egui::Context) -> bool {
                                 | egui::Key::Enter
                                 | egui::Key::Escape
                                 | egui::Key::Backspace
-                                | egui::Key::Tab
-                        ) || (separators && *key == egui::Key::Space))
+                        ) || (tabs && *key == egui::Key::Tab)
+                            || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
                     c.is_ascii_digit() || matches!(c, '-' | '.' | ',') || (separators && matches!(c, '/' | ' '))
@@ -1218,6 +1221,8 @@ pub(crate) fn value_tab(ui: &Ui, response: &Response) -> Option<(bool, String)> 
     if !ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id) {
         return None;
     }
+    // Marks this control as one that reads Tab, so [`value_active`] keeps Tab from the window.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TABS), response.id));
     let mut back = None;
     ctx.input_mut(|i| {
         i.events.retain(|event| match event {
@@ -1243,6 +1248,16 @@ pub(crate) fn value_tab(ui: &Ui, response: &Response) -> Option<(bool, String)> 
 
 /// Whether the control holding the keys reads `/` and Space as separators: see [`hold_value_keys`].
 const SEPARATORS: &str = "active-value-separators";
+/// The last value control that read Tab ([`value_tab`]).
+const TABS: &str = "active-value-tabs";
+
+/// Whether the control holding the keys hands them on with Tab: it called [`value_tab`].
+fn takes_tab(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        let held = d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)).map(|(id, _)| id);
+        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(TABS)) == held
+    })
+}
 
 /// Makes `id` the value control that takes this frame's keys, for a control that reads them
 /// itself rather than through [`drag_value`]; `separators` says it reads `/` and Space too, so

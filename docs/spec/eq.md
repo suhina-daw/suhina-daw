@@ -3,7 +3,7 @@ description: The built-in parametric EQ of up to 24 bands - its parameters, the 
 read_when: eq, equaliser, equalizer, parametric eq, 24 bands, cut slope, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - devices/eq/**
   - crates/dsp/src/svf.rs
@@ -84,7 +84,8 @@ held four cut types of fixed steepness (*Projects saved before the cut slopes*).
 | 535 | `auditionKind` | Audition Kind | Range, Detector, Delta | Range | choice |
 
 `audition`, `auditionLevel` and `auditionKind` are never stored: `device.setParam` refuses them, a
-project and an import never hold them, and only `device.audition` sets them, through the engine
+project and an import never hold them (a project or preset file that does is read without them),
+and only `device.audition` sets them, through the engine
 (*Audition* below). `spectralWay` and `spectralResolution` are stored like any value but have no lane: they
 set the delay, which the engine reads when it builds, so setting either builds the graph anew
 and an automation lane of them is refused (*Dynamic and Spectral bands* › The ways).
@@ -229,9 +230,10 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   the knee. Negative Range turns the band down as it gets louder, positive turns it up.
 - **Auto Threshold** puts the threshold over the band's own level instead of the Threshold value:
   the detector's mean square averaged over 1 s, read as the level a sine of that mean square peaks
-  at, plus 3 dB, and never under −60 dB (so silence moves nothing). What rises over the band's
-  usual level moves it, at any playing level: a sound's onset, or a louder passage, is turned down
-  while the average catches up, and a steady sound is left alone once it has. Off at first, so a
+  at, less 3 dB (the band's RMS level), and never under −60 dB (so silence moves nothing). What
+  rises over the band's usual level moves it, at any playing level: a sound's onset, or a louder
+  passage, is turned down hard while the average catches up, and a steady sound, its peaks 3 dB
+  over its RMS, a quarter of the Range once it has. Off at first, so a
   band keeps the threshold it shows; the panel shows "Auto" in place of the threshold while it is
   on.
 - **Dynamic:** the band's gain is its set gain plus the gain change, and its filter is retuned
@@ -266,7 +268,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     level a Dynamic band's detector reads. With Tilt on (at first) each bin's power is weighted
     3 dB per octave around 1 kHz, so the highs trigger a little more. The band's bins move while
     that level passes the Threshold (with Auto Threshold, the band's own level averaged over 1 s
-    plus 3 dB, as a Dynamic band's), opening over a 6 dB knee around it (a smooth step); under it
+    plus 3 dB: its bins open fully 3 dB over the threshold, so at a Dynamic band's RMS level a
+    steady band would lose nearly its whole Range), opening over a 6 dB knee around it (a smooth step); under it
     nothing moves, and at −60 dB the band is nearly always open. A single bin of a mix lies tens
     of dB under the band's level, so a threshold on each bin would leave a mix's band untouched.
     A Soft band has no threshold: it is open while its own level is over −90 dB.
@@ -399,15 +402,15 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
   while a panel watches), and the panel adds each part to the curves of the placements that hear
   it, gliding to each new response over 60 ms rather than jumping to every hop's, and asking
   for frames for the glide only while what is left of it would move the curve by half a pixel
-  or more. A device inside a group is not watched, so its panel keeps the readouts' first Spectral band
-  and the others' deepest cuts.
+  or more. A device inside a group is watched as one on the top level is (by its path's key,
+  below), so its panel moves with what plays too.
 
 ### Audition
 
 While a band is held to listen (the panel's listen button, or its dot while the Audition switch
 is on), the EQ plays that band alone. What it plays is `auditionKind`, which `device.audition`'s
-optional `listen` sets (`range`, `detector` or `delta`, kept until another is given; the panel's
-mode menu picks it under "Listen to", panel state for all its bands, and the listen buttons carry
+optional `listen` sets (`range`, `detector` or `delta`, kept until another is given; the arrow at the
+right of a listen button opens its menu, "Listen to", panel state for all its bands, and the listen buttons carry
 "D" or "Δ" while it is not the range):
 
 - **Range** (at first): only the range that band works on, without its boost or cut: a band pass at
@@ -487,12 +490,14 @@ Measurements in canvas px, `[x, y, w, h]`:
   `[26, 2, 20, 18]`, previous and next
   `[50, 2, 19, 18]`, `[71, 2, 19, 18]`; the shape menu `[2, 22, 88, 18]` (the type's glyph and
   name, a cut's with its slope, "Low Cut 48"; the menu lists the types and, for a cut, its nine
-  slopes under them); the placement menu `[2, 42, 44, 18]` (its name in its colour), listen `[48, 42, 20, 18]`
-  (the listen mode's switch) and delete `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
+  slopes under them); the placement menu `[2, 42, 38, 18]` (its name in its colour), listen `[42, 42, 26, 18]`
+  (the listen mode's switch, and at its right an arrow that opens "Listen to": the band's range,
+  what its detector hears, what it removes, the last two for a Dynamic or Spectral band) and delete
+  `[70, 42, 20, 18]`; the mode's menu `[2, 62, 64, 16]`
   (the mode written out, Static, Dynamic or Spectral, in the band's colour; the menu lists the
-  three, a mode the type cannot take dimmed, then "Detector hears the sidechain", "Auto
-  threshold", "Auto attack and release", "Free detector range" and, for a Spectral band, "Tilt"
-  and "Soft", each a switch of its parameter, dimmed for a Static band; picking Dynamic or Spectral
+  three, a mode the type cannot take dimmed, then, for a Dynamic or Spectral band only, under
+  "Dynamics": "Detector hears the sidechain", "Auto threshold", "Auto attack and release", "Free
+  detector range" and, for a Spectral band, "Tilt" and "Soft", each a switch of its parameter; picking Dynamic or Spectral
   shows the dynamics' dials) and the dials' switch `[68, 62, 22, 16]` (between the main dials and
   the dynamics' dials, for a Dynamic or Spectral band; while the dynamics take more rows than the
   column has, it steps through their pages first); then three dials (more in a taller panel, one
@@ -623,6 +628,17 @@ Measurements in canvas px, `[x, y, w, h]`:
   Once Delete has taken the last selected band, the next Delete does nothing until the EQ is
   picked again (a click on its panel or a band), so a key pressed once too often does not take the
   EQ. A click on the background clears the selection.
+- **The edit keys.** While the EQ has the keys (it is the one picked device, the window's last
+  press landed in its display or band column, in the chain or expanded, and it has a band
+  selected or its expanded panel is open),
+  every edit key acts on its bands, or on nothing when it has none to act on, as the piano roll's
+  act on its notes: Delete removes the selected bands, Ctrl+C copies them, Ctrl+X copies and
+  removes them, Ctrl+D copies them into the free slots, Ctrl+V pastes the copied bands and Ctrl+A
+  selects every band in use; rename, split, consolidate, group and the take keys do nothing. None
+  reaches the EQ itself, the clip the detail area shows or the view behind it. A press anywhere
+  else, its panel's header in the chain say, gives them back: with the expanded panel open, a pick
+  of the EQ in the chain and Ctrl+X cuts the EQ. The mute key 0
+  still turns the EQ off.
 - **Switches on the display.** At its bottom left (in the strip at its top left), every 20 px: the
   piano keys (the frequency axis drawn as a keyboard along the display's bottom; while it shows, a
   dragged dot lands on the nearest note, the other selected bands keeping their distance from it,
@@ -723,7 +739,8 @@ double-click time and distance, whatever was clicked just before, and a third st
 | Card | Tab, Shift+Tab | sets what is typed and goes on to the next value, Frequency → Gain (a cut's Slope) → Q |
 | Column, list | drag a value | sets it (Shift for precision); a double-click resets it |
 | Listen button | hold | plays the band alone; dragged sideways, it moves the band's frequency; up or down, the level it is heard at |
-| Keys | Delete, Backspace | removes the selected bands while the EQ is the picked device |
+| Keys | Delete, Backspace | removes the selected bands while the EQ has the keys |
+| Keys | Ctrl+C, Ctrl+X, Ctrl+D, Ctrl+V, Ctrl+A | copy, cut, duplicate and paste bands, and select every band, while the EQ has the keys |
 | Keys | Ctrl+Z | undoes, as everywhere |
 
 ### The analyser
@@ -733,8 +750,8 @@ While sound plays through the device, the display also draws the spectrum of wha
 response curve, on the same frequency axis and across the display's height, so the area and the
 curve tell one story: where the curve pulls the sound down, the area follows. With nothing
 playing it holds the last spectrum; a bypassed EQ runs in no chain and draws no area. Its settings
-add the device's **input** (what went in, a lighter shade behind the output's, so a cut shows as
-the input standing over the output) and another EQ's output as an **external** outline, with the
+add the device's **input** (what went in, in the theme's accent behind the output's gray, so a
+cut shows as the input standing over the output in a hue of its own) and another EQ's output as an **external** outline, with the
 bands where both outputs are strong marked.
 
 - **The tap.** The chain pass on the audio thread mixes a watched device's output block to mono
@@ -761,10 +778,12 @@ bands where both outputs are strong marked.
   does; the chain pass appends a device's output to its own row and to the external row when that
   watches it. The row watches one device at a time, so one panel shows its external spectrum: the
   one whose settings chose an EQ last, or, once that panel is not drawn or lets its EQ go, the
-  next that has one (the others dim the EQ's name in their settings). A device inside a
-  device group's branches is not tapped yet, and its panel claims no watch — its branch-local
-  index would name a top-level device's row — so it draws only the response curve (issue #1050
-  keys watches by the device's path, which lifts this).
+  next that has one (the others dim the EQ's name in their settings). A watch names
+  a device by a key of its path (`spectrum::device_key`): a top-level device by its index, one
+  inside a device group's branches by its whole path hashed into the keys from 2³¹ up, never by
+  its branch-local index, which would name a top-level device's row. A group's branch appends
+  each watched device of its own, input, output and live response, as the chain pass does, so a
+  grouped EQ's analyser shows as a top-level one's.
 - **The bands.** The UI reads the ring's newest samples, as many as the resolution (8192 at
   first), applies a Hann window of that length and an FFT (rustfft, already in the tree; a plan
   and a window kept for each length), and folds the spectrum into 256 bands spaced logarithmically over
@@ -788,10 +807,12 @@ bands where both outputs are strong marked.
   engine stops, the area holds the last shown levels. The monitor a panel reads is its own
   session's: the frame carries the active session's meter monitor, and none while that session
   has no player, so a panel never reads the previous session's engine as its own.
-- **Settings.** A right click on the analyser switch opens its settings: in the compact panel a
-  popup over the display (260 wide; a click outside closes it), in the strip a column 260 px wide
-  at the display's right, 6 px in from it and under the range button (another right click closes
-  it). Panel state like the rest, rows of buttons with the chosen one lit:
+- **Settings.** The arrow beside the analyser switch (a click), or a right click on the switch,
+  opens its settings: in the compact panel a popup over the display (260 wide; a click outside
+  closes it), in the strip a column 260 px wide at the display's right, 6 px in from it and under
+  the range button (another click on the arrow, or right click, closes it). In a strip too low for
+  its rows they go on in columns side by side, as many rows to a column as fit, so none runs past
+  the display. Panel state like the rest, rows of buttons with the chosen one lit:
   - **Spectrum:** Output (on at first) and Input, each a switch; both off draws no area.
   - **Range:** the level at the display's bottom, 60, 90 or 120 dB below full scale (60 at first).
   - **Resolution:** the transform's length, 1024, 2048, 4096 or 8192 points (8192 at first). A
@@ -801,14 +822,15 @@ bands where both outputs are strong marked.
   - **Fall:** Fast 0.3 s, Medium 1.2 s, Slow 3 s.
   - **Tilt:** 0, 3 or 4.5 dB per octave around 1 kHz (0 at first; a mix's falling top then reads
     flatter).
-  - **Freeze:** On holds each band's highest reading until it is switched off; held down, On
+  - **Freeze:** On holds the spectrum still as it was when it came on, until it is switched off; held down, On
     holds the analyser for as long as it is, and a press longer than a click leaves the setting.
   - **External:** None (at first) or another EQ on a chain's top level, named "Track · Device",
-    stepped with the arrows or a click on the name; an EQ inside a group is not tapped and not
-    offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
+    stepped with the arrows, or picked from the list a click on the name opens (the
+    settings stay open while it is); an EQ inside a group is not offered. Its output is drawn as an outline in the theme's text colour. Where both it and this
     EQ's output are strong — each band within 18 dB of its own spectrum's loudest band and above
-    the display's bottom — the area under the lower of the two is marked in the theme's warning
-    ink. An EQ that leaves the project is let go. The app lists the EQs once for each change to
+    the display's bottom — the area under the lower of the two is marked as a heat map: in the
+    theme's warning ink where the clash is mild, turning to its error ink as the weaker of the two
+    nears its own loudest band. An EQ that leaves the project is let go. The app lists the EQs once for each change to
     the project (`publish_externals`).
 
   The hover readout (the frequency, with its note while the piano keys show) is the display's

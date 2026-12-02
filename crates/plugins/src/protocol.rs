@@ -6,10 +6,10 @@
 //!
 //! Every message has an `op`. Engine to host: `hello`, `load`, `reconfigure`, `unload`, `ping`, `get_state`,
 //! `set_state`, `get_params`, `set_param`, `open_editor`, `place_editor`, `close_editor`,
-//! `fit_editor`, `editor_title`, `window_look`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
+//! `fit_editor`, `editor_title`, `window_look`, `editor_keys`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
 //! `editor_opened`, `editor_closed`, `editor_resized`, `latency_changed`, `ara_updated`, `ara_exported`, `ara_imported`, `memory`,
 //! `transport_key`, `typed_key`, `shortcut_key`, `shortcuts_toggled`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
-//! `editor_title`, `window_look`, `ara_select` and `quit` (so the engine never waits on them).
+//! `editor_title`, `window_look`, `editor_keys`, `ara_select` and `quit` (so the engine never waits on them).
 //! `editor_closed` also comes unasked, when the user closes an editor's window; `editor_resized`
 //! only comes unasked, when a plug-in gives its editor a new size, `latency_changed` only
 //! comes unasked, when a running plug-in reports another latency, `memory` only comes unasked,
@@ -365,6 +365,19 @@ pub struct ShortcutPress {
 /// The longest key name a `shortcut_key` carries (`ArrowDown`, `PageDown`, `F24`).
 const MAX_KEY_NAME: usize = 16;
 
+/// A key with the modifiers held with it, as the app's key map names it (`S`, `F9`, `Tab`): one
+/// of the app's shortcuts an editor window passes on (`editor_keys`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChord {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// The most keys an `editor_keys` carries: the key map binds a few hundred at most.
+pub const MAX_EDITOR_KEYS: usize = 1024;
+
 /// How the editors' own windows look and behave, from the app's theme and settings: the title
 /// bar Suhina draws over each editor (its background, its words, the line under it and the lit
 /// button's accent), and whether the app's shortcuts pressed there go to the app.
@@ -553,6 +566,14 @@ pub enum Message {
     /// How the editors' own windows look, for every editor of the process: sent once the process
     /// has said hello and again when the theme or the setting changes. Not answered.
     WindowLook(WindowLook),
+    /// The app's shortcuts an editor window passes on to the app: those that act on the project
+    /// or the window as a whole (save, undo, record, play, the views). Every other key stays with
+    /// the plug-in, Ctrl+R and F2 among them, which in the app would act on what it has selected
+    /// behind the plug-in. Sent once the process runs and again when the key map changes. Not
+    /// answered.
+    EditorKeys {
+        keys: Vec<KeyChord>,
+    },
     /// The button on an editor window's title bar switched whether the app's shortcuts pressed there
     /// go to the app (unasked): the app keeps it as its setting and sends `window_look` back.
     ShortcutsToggled {
@@ -727,6 +748,7 @@ impl Message {
             | Self::TypedKey { .. }
             | Self::ShortcutKey(_)
             | Self::WindowLook(_)
+            | Self::EditorKeys { .. }
             | Self::ShortcutsToggled { .. }
             | Self::AraPlayback(_)
             | Self::Quit => None,
@@ -804,6 +826,13 @@ impl Message {
                 "border": color_hex(look.border),
                 "accent": color_hex(look.accent),
                 "shortcuts": look.shortcuts,
+            }),
+            Self::EditorKeys { keys } => json!({
+                "op": "editor_keys",
+                "keys": keys
+                    .iter()
+                    .map(|k| json!({ "key": k.key, "ctrl": k.ctrl, "shift": k.shift, "alt": k.alt }))
+                    .collect::<Vec<_>>(),
             }),
             Self::ShortcutsToggled { on } => json!({ "op": "shortcuts_toggled", "on": on }),
             Self::EditorTitle { instance, title } => {
@@ -1010,6 +1039,22 @@ impl Message {
                     accent: color("accent")?,
                     shortcuts: value.get("shortcuts").and_then(Value::as_bool)?,
                 })
+            }
+            "editor_keys" => {
+                let keys = value.get("keys")?.as_array()?;
+                if keys.len() > MAX_EDITOR_KEYS {
+                    return None;
+                }
+                let chord = |k: &Value| {
+                    let flag = |name: &str| k.get(name).and_then(Value::as_bool);
+                    Some(KeyChord {
+                        key: k.get("key")?.as_str().filter(|n| !n.is_empty() && n.len() <= MAX_KEY_NAME)?.to_string(),
+                        ctrl: flag("ctrl")?,
+                        shift: flag("shift")?,
+                        alt: flag("alt")?,
+                    })
+                };
+                Self::EditorKeys { keys: keys.iter().map(chord).collect::<Option<Vec<_>>>()? }
             }
             "shortcuts_toggled" => Self::ShortcutsToggled { on: value.get("on").and_then(Value::as_bool)? },
             "editor_title" => {

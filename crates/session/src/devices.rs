@@ -1798,6 +1798,7 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
         };
         return set_plugin_param(session, params, track, &path, param, value);
     }
+    let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let mut edits = Vec::new();
     let (param_index, value) = match &device.kind {
@@ -1886,25 +1887,28 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     }
     let mut messages = Vec::new();
     let mut off = false;
+    let mut all_live = true;
     for (param_index, id, value) in edits {
         match device.params.iter_mut().find(|p| p.id == id) {
             Some(stored) => stored.value = value,
             None => device.params.push(DeviceParam::new(id.clone(), value)),
         }
         off |= crate::automation::override_lane(&mut device.automation, |l| l.param == id);
-        if let [index] = path.as_slice() {
-            messages.push(ParamEdit { track, device: *index, param: param_index, value });
+        match live.and_then(|live| live.edit(track, param_index, value)) {
+            Some(edit) => messages.push(edit),
+            None => all_live = false,
         }
     }
-    // A playing engine takes this as messages, without a new graph; one that turned a lane
-    // off needs the new graph, which holds the values too, and so does a device inside a group.
+    // A playing engine takes this as messages, without a new graph, a device inside a group too
+    // (through its group's number, `MIXER_NESTED`), so a band moved while it is heard alone stays
+    // heard alone; one that turned a lane off needs the new graph, which holds the values too.
     // An EQ band's mode, slot or type can make it Spectral or stop it being so, which changes the
     // EQ's delay: the engine reads a delay when it builds, so these take a new graph.
     // So do its spectral way and resolution, which set the delay too.
     let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
         && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
             || matches!(param, "spectralWay" | "spectralResolution"));
-    if !off && !delay_may_change && path.len() == 1 {
+    if !off && !delay_may_change && all_live {
         session.sync.param_edits = messages;
     }
     Ok(with_override(json!({ "device": path_value(&path), "param": param, "value": value }), off))
@@ -1942,6 +1946,49 @@ pub(crate) fn set_params(session: &mut Session, params: &Value) -> Result<Value,
     }
     session.sync.param_edits = if new_graph { Vec::new() } else { messages };
     Ok(json!({ "params": set }))
+}
+
+/// Where a playing engine takes a device's parameter as a message: by its index on the chain's top
+/// level, or inside a group through the group's number, its branch and its index there
+/// (`MIXER_NESTED`). `None` for a path that names no device.
+#[derive(Clone, Copy)]
+enum LiveDevice {
+    Top(usize),
+    Nested { group: usize, branch: usize, index: usize },
+}
+
+impl LiveDevice {
+    fn of(devices: &[suhina_model::Device], path: &[usize]) -> Option<Self> {
+        match path {
+            [index] => Some(Self::Top(*index)),
+            [group @ .., branch, index] => suhina_engine::group_number(devices, group).map(|group| Self::Nested {
+                group,
+                branch: *branch,
+                index: *index,
+            }),
+            [] => None,
+        }
+    }
+
+    /// The message that sets parameter `param` of this device on `track` to `value`; `None` for a
+    /// nested one whose numbers do not fit a `MIXER_NESTED` message's fields (a plug-in's
+    /// parameter id past 16 bits, say), which then takes a new graph.
+    fn edit(self, track: suhina_model::TrackId, param: usize, value: f64) -> Option<ParamEdit> {
+        Some(match self {
+            Self::Top(device) => ParamEdit { track, device, param, value },
+            Self::Nested { group, branch, index }
+                if group >= 1 << 20 || branch >= 1 << 12 || index >= 1 << 12 || param >= 1 << 16 =>
+            {
+                return None;
+            }
+            Self::Nested { group, branch, index } => ParamEdit {
+                track,
+                device: suhina_engine::MIXER_NESTED,
+                param: suhina_engine::nested_param(group, branch, index, param),
+                value,
+            },
+        })
+    }
 }
 
 /// `device.audition`: an EQ's band heard alone, or the whole EQ again with band 0. The value goes
@@ -2055,6 +2102,7 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
     let track = track_or_main_id(&session.project, params)?;
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no randomizer".into()) };
     let info = suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
@@ -2067,6 +2115,7 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
         .ok_or_else(|| format!("{} has no randomizer", info.name))?;
     let mut messages = Vec::new();
     let mut off = false;
+    let mut all_live = true;
     for (param_index, value) in changes.iter().copied() {
         let Some(spec) = info.params.get(param_index) else { continue };
         match device.params.iter_mut().find(|p| p.id == spec.id) {
@@ -2074,11 +2123,12 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
             None => device.params.push(DeviceParam::new(&*spec.id, value)),
         }
         off |= crate::automation::override_lane(&mut device.automation, |l| l.param == spec.id);
-        if let [index] = path.as_slice() {
-            messages.push(ParamEdit { track, device: *index, param: param_index, value });
+        match live.and_then(|live| live.edit(track, param_index, value)) {
+            Some(edit) => messages.push(edit),
+            None => all_live = false,
         }
     }
-    if !off && path.len() == 1 {
+    if !off && all_live {
         session.sync.param_edits = messages;
     }
     Ok(with_override(json!({ "device": path_value(&path), "changed": changes.len() }), off))
@@ -2097,6 +2147,7 @@ fn set_plugin_param(
     let id = plugin_param_id(param)?;
     let value = plugin_value(session, track, path, id, value)?;
     let channel = device_channel(session, params)?;
+    let live = LiveDevice::of(&channel.devices, path);
     let device = device_at_mut(&mut channel.devices, path).ok_or("the device is missing")?;
     // A project or preset may name one parameter twice; the engine keeps the last, so a set
     // updates that one rather than leaving the audible value behind.
@@ -2110,8 +2161,8 @@ fn set_plugin_param(
     let off = crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(id));
     // A plug-in's parameter goes to the engine by its id.
     let param = usize::try_from(id).map_err(|_| "the parameter id is too large")?;
-    if !off && let [index] = path {
-        session.sync.param_edits = vec![ParamEdit { track, device: *index, param, value }];
+    if !off && let Some(edit) = live.and_then(|live| live.edit(track, param, value)) {
+        session.sync.param_edits = vec![edit];
     }
     Ok(with_override(json!({ "device": path_value(path), "param": id, "value": value }), off))
 }

@@ -3,7 +3,7 @@ description: Keyboard shortcuts in the desktop app: the default keys, the keymap
 read_when: shortcuts, keys, keymap, Ctrl+drag copies notes, Alt+drag velocity, left edge, keymap.json, keymap preset, workflow mode, workflow menu, workflow settings, Custom mode, double-click, Draw-first, Select-first, Mouse-first, mouse switches, right click deletes, left click draws, Alt right plays, rebind, cut copy paste, duplicate, mute clips, hotkeys, quantise, Ctrl+U, piano roll keys, tool keys, number keys choose a tool, arrow keys, select all, mute tool key, grid keys, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, narrow grid, widen grid, triplet grid, snap to grid, Z, Shift+Z, zoom to selection, zoom to clip, ruler zoom
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/ui/src/settings/keymap.rs
   - crates/ui/src/settings/settings_view.rs
@@ -34,6 +34,13 @@ the action; **Reset all** goes back to the defaults. A key bound to two actions 
 above the list.
 
 F2 opens the selected tracks’ floating [color window](spec/color-picker.md). Its key can be changed in Settings › Keys.
+
+Ctrl+R (`selection.rename`) renames what was pressed last, in place on its name: a device whose
+panel was pressed last (`device.rename`), else the track whose header was clicked last, else the
+selected clip or clips. The name is typed on as it reads, with the cursor after it, nothing
+selected and no back of its own (a clip slot's field, which covers the slot, keeps one). Enter or
+a click elsewhere keeps the name, Escape (or an emptied device or track name) leaves it as it was
+([device-chains.md](spec/device-chains.md)).
 
 ## Presets
 

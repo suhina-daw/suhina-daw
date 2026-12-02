@@ -176,13 +176,17 @@ fn a_band_rises_quickly_and_falls_slowly_across_frames() {
     assert!(shown > top - 18.0, "but 300 ms on it is still most of the way up, {shown} against {top}");
 }
 
+/// A top-level device is watched by its index, one inside a group by its path's key, apart from
+/// every top-level index, so its panel never shows a top-level device's spectrum as its own.
 #[test]
-fn only_a_top_level_device_is_watched_by_the_analyser() {
+fn a_device_is_watched_by_its_path() {
     use crate::detail::detail_view::DeviceAt;
     assert_eq!(watch_key(&DeviceAt(vec![3])), Some(3), "a top-level device by its index");
     assert_eq!(watch_key(&DeviceAt(vec![])), None, "no path, no watch");
-    assert_eq!(watch_key(&DeviceAt(vec![1, 0, 0])), None, "a grouped device is not tapped");
-    assert_eq!(watch_key(&DeviceAt(vec![2, 1, 3, 0, 1])), None, "nested groups too");
+    let grouped = watch_key(&DeviceAt(vec![1, 0, 0])).expect("a grouped device is watched");
+    assert!(grouped >= 1 << 31, "apart from the top level's indices: {grouped}");
+    assert_eq!(Some(grouped), Some(spectrum::device_key(&[1, 0, 0])), "the key the group's branch taps by");
+    assert_ne!(watch_key(&DeviceAt(vec![2, 1, 3, 0, 1])), Some(grouped), "nested groups have their own");
 }
 
 #[test]
@@ -562,9 +566,35 @@ fn the_overlap_is_where_both_spectra_are_strong() {
     external[25..40].fill(-15.0);
     external[35] = -12.0;
     let marked = overlap(&own, &external, -60.0);
-    let at: Vec<usize> = (0..ANALYSER_BANDS).filter(|&band| marked[band]).collect();
+    let at: Vec<usize> = (0..ANALYSER_BANDS).filter(|&band| marked[band] > 0.0).collect();
     assert_eq!(at, [25, 27, 28, 29], "both strong; band 26 is 30 dB under the output's loudest");
-    assert!(overlap(&[-70.0; ANALYSER_BANDS], &[-70.0; ANALYSER_BANDS], -60.0).iter().all(|m| !m), "below the floor");
+    assert!(
+        overlap(&[-70.0; ANALYSER_BANDS], &[-70.0; ANALYSER_BANDS], -60.0).iter().all(|m| *m == 0.0),
+        "below the floor"
+    );
+    // The heat: the weaker of the two against its own loudest. The output's −20 is 10 dB under
+    // its −10 top, the external's −15 3 dB under its −12.
+    assert!((marked[25] - (1.0 - 10.0 / 18.0) as f32).abs() < 1e-6, "{}", marked[25]);
+    // Two spectra at their tops in the same band clash hardest.
+    let peak = |band: usize| {
+        let mut levels = [-90.0; ANALYSER_BANDS];
+        levels[band] = -10.0;
+        levels
+    };
+    assert_eq!(overlap(&peak(12), &peak(12), -60.0)[12], 1.0);
+}
+
+/// The overlap's mark runs from the theme's warning ink, a mild clash, to its error ink, a hard
+/// one, as a heat map does.
+#[test]
+fn the_overlaps_heat_runs_from_warning_to_error() {
+    let opaque = |c: Color32| {
+        let [r, g, b, _] = c.to_array();
+        [r, g, b]
+    };
+    let strength = ANALYSER_OVERLAP;
+    assert_eq!(opaque(overlap_color(0.0)), opaque(crate::kit::element::warning_ink().gamma_multiply(strength)));
+    assert_eq!(opaque(overlap_color(1.0)), opaque(crate::kit::element::error_ink().gamma_multiply(strength)));
 }
 
 /// One panel at a time shows its external spectrum: the external row watches one device. The
@@ -690,4 +720,30 @@ fn a_dense_line_keeps_one_point_a_pixel_and_its_peaks() {
 fn the_glide_asks_for_frames_only_while_it_shows() {
     assert!(still_moving(&[0.0, -3.0], &[0.0, -2.0], 0.2));
     assert!(!still_moving(&[0.0, -3.0], &[0.05, -2.9], 0.2));
+}
+
+/// The analyser's settings in a low strip go on in columns side by side rather than past its
+/// bottom: all seven rows in one column while they fit, fewer per column as it gets lower.
+#[test]
+fn the_analysers_settings_go_on_in_columns_where_the_strip_is_low() {
+    let whole = 24.0 + SPECTRUM_ROWS as f32 * SPECTRUM_ROW + 6.0;
+    assert_eq!(spectrum_columns(whole), (SPECTRUM_ROWS, 1));
+    assert_eq!(spectrum_columns(whole + 200.0), (SPECTRUM_ROWS, 1));
+    assert_eq!(spectrum_columns(30.0 + 3.0 * SPECTRUM_ROW), (3, 3));
+    assert_eq!(spectrum_columns(30.0 + 4.0 * SPECTRUM_ROW), (4, 2));
+    assert_eq!(spectrum_columns(10.0), (1, SPECTRUM_ROWS), "too low for a row: one a column");
+}
+
+/// Frozen, the analyser holds its spectrum as it was when Freeze came on: a louder reading does
+/// not raise it, a quieter one does not lower it; unfrozen, it follows again.
+#[test]
+fn a_frozen_analyser_holds_its_spectrum_still() {
+    let follower = AttackRelease::new(ANALYSER_ATTACK, 0.3, 60.0);
+    let mut levels = [-40.0f32; ANALYSER_BANDS];
+    step_levels(&mut levels, &[-10.0; ANALYSER_BANDS], true, &follower);
+    assert_eq!(levels, [-40.0; ANALYSER_BANDS], "a louder reading leaves it");
+    step_levels(&mut levels, &[-90.0; ANALYSER_BANDS], true, &follower);
+    assert_eq!(levels, [-40.0; ANALYSER_BANDS], "a quieter one too");
+    step_levels(&mut levels, &[-10.0; ANALYSER_BANDS], false, &follower);
+    assert!(levels.iter().all(|l| *l > -40.0), "unfrozen, it rises again");
 }

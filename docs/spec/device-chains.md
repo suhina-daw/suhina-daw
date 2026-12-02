@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -57,7 +57,7 @@ A double-click on a device's header folds it to a thin strip in its chain (#1082
 double-click on the strip opens its panel again, as wide as it was. It works the same for every
 device: built-in effects, instruments and MIDI effects, device groups and hosted plug-ins
 (`device.setCollapsed {track, device, collapsed}`, one undo step). The strip keeps the on switch
-(the power symbol) at its top and the device's name written up the strip under it; in the
+(the power symbol) at its top and the device's name written up the strip under it, in the middle of the room under the switch; in the
 stacked layout, where the strip runs across, the switch is at its left and the name after it.
 A folded device is picked, carried to another place or track and removed as its panel is: a
 click picks it, a drag carries it, a right-click opens its menu, Delete removes it.
@@ -83,13 +83,22 @@ moved when the key was pressed, it lit the device beside them for a frame while 
 panels and the chain's scroll still stood. With none left, nothing is picked. An undo of a single
 device's removal picks that device again.
 
-The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V) and the mute key 0 act on the picked devices
-while a device's panel was pressed last: one in the chain, or the device's expanded panel
+The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V), the mute key 0 and the rename key Ctrl+R act on
+the picked devices while a device's panel was pressed last (Ctrl+R on the one picked last: its
+name is typed on where it reads, as it reads, with the cursor after it, nothing selected and no
+back of its own, the panel leaving its own name out meanwhile, as Rename in its menu does,
+`device.rename`; on a folded strip, whose name is written up the strip, the field opens across
+from the strip's header with a back in the header's color; Enter or a click elsewhere keeps it,
+Escape or an emptied name leaves it as it was): one in the chain, or the device's expanded panel
 anywhere on it (its display, a band, its header). A press on a menu or popup, one a panel
 opened among them, keeps them there; a press on a view (the Arrangement, the Launcher, the chain's
 empty part, a clip) gives them back to what it pressed, though the device stays picked. So with
 a clip shown and a device picked, a click on the clip and 0 turn the clip off, not the device,
-and a click in an EQ's expanded panel and Delete delete its selected band, not the clip.
+and a click in an EQ's expanded panel and Delete delete its selected band, not the clip. An EQ
+pressed last in its display or band column, with a band selected or its expanded panel open,
+keeps every edit key for its bands ([eq.md](eq.md) › The edit keys): Ctrl+X then cuts a band,
+never the EQ. Picked again by its header in the chain, the keys are the device's: Ctrl+X cuts the
+EQ, the expanded panel open or not.
 
 ## Instruments and their notes
 

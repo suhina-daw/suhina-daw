@@ -939,6 +939,13 @@ pub trait Device: Send {
     fn latency(&self) -> u32 {
         0
     }
+
+    /// What the device decided when it was built that a parameter set on it later cannot change
+    /// (a transform it made, its size), as a number: a graph swap keeps a running device only
+    /// while its build key is the new copy's, and otherwise takes the new copy. Never allocates.
+    fn build_key(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(test)]

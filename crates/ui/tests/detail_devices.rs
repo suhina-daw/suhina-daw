@@ -590,6 +590,88 @@ fn a_built_in_devices_generated_panel_edits_its_parameters() {
     assert_eq!(value(&harness, 0, "followScale"), Some(1.0));
 }
 
+/// A press at `at`, the primary button down and up in one frame.
+fn press_at(harness: &mut Harness<'static, App>, at: Pos2) {
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
+
+/// Whether a text shape reading `text` was drawn in the last frame.
+fn drew_text(harness: &Harness<'static, App>, text: &str) -> usize {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        .count()
+}
+
+/// Ctrl+R with a device's panel pressed last types on its name where it reads, as it reads: the
+/// field has nothing behind it, the panel leaves its own name out (so the name is drawn once),
+/// and the cursor goes after it, nothing selected. Enter renames the device (`device.rename`),
+/// Escape and an emptied name leave it as it was.
+#[test]
+fn ctrl_r_renames_the_device_pressed_last() {
+    let mut harness = arrangement();
+    open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    let name = |harness: &Harness<'static, App>| project_now(harness).channels[0].devices[0].name.clone();
+    let open = |harness: &mut Harness<'static, App>, label: &str| {
+        let panel = harness.get_by_label(&format!("Device {label}")).rect();
+        press_at(harness, Pos2::new(panel.left() + 40.0, panel.top() + 6.0));
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+        harness.run();
+        harness.run();
+        let field = harness.get_by_label("Device name");
+        assert_eq!(field.value().as_deref(), Some(label), "the name as it reads");
+        let field = field.rect();
+        // On the name, not over the rest of the header nor the picked panel's outline above it.
+        assert!(field.top() > panel.top() + 1.0, "under the outline: {field:?} in {panel:?}");
+        assert!(field.width() < panel.width() / 2.0, "the name's width: {field:?} in {panel:?}");
+        assert_eq!(drew_text(harness, label), 1, "the name drawn once, by the field");
+        assert!(
+            !harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field)
+                    && rect.rect.width() < field.width() + 8.0)),
+            "nothing behind the field"
+        );
+    };
+    open(&mut harness, "Utility");
+    // The cursor is after the name, nothing selected: what is typed goes on the end.
+    harness.event(egui::Event::Text(" Two".into()));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(name(&harness), "Utility Two", "Enter renames the device");
+    assert!(harness.query_by_label("Device name").is_none(), "and closes the field");
+    open(&mut harness, "Utility Two");
+    harness.event(egui::Event::Text(" Gone".into()));
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(name(&harness), "Utility Two", "Escape leaves the name");
+    harness.run();
+    assert_eq!(drew_text(&harness, "Utility Two"), 1, "and the panel draws it again");
+    open(&mut harness, "Utility Two");
+    for _ in 0.."Utility Two".len() {
+        harness.key_press(Key::Backspace);
+    }
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(name(&harness), "Utility Two", "an emptied name leaves it too");
+}
+
 /// An `.sd` effect with an expanded panel: a gain node, its Power toggle in both panels.
 fn expanded_device() -> Device {
     use suhina_device_sdk::ui::{CustomControl, DeviceUi, UiBinding, UiGesture};
@@ -772,4 +854,43 @@ fn the_device_tokens_reach_the_panels_from_the_root_and_from_one_device() {
     assert!(harness.query_by_label("Close expanded panel").is_some());
     assert!(count(&expanded, magenta) > count(&compact, magenta), "the expanded canvas takes #device-fm-synth's");
     assert_eq!(count(&expanded, display), count(&compact, display), "and none of the default");
+}
+
+/// A strip without a display (Multiband's) is not held at the EQ's readable height: it opens as
+/// tall as its canvas fits and its header drags it lower, so its stretched canvas is not
+/// distorted (#1745).
+#[test]
+fn a_strip_without_a_display_drags_lower_than_the_eqs_least() {
+    let mut project = project();
+    let params = suhina_device_registry::info("multiband")
+        .map(|info| info.params.iter().map(|p| DeviceParam::new(&*p.id, p.default)).collect())
+        .unwrap_or_default();
+    project.channels[0].devices = vec![Device {
+        name: "Multiband".into(),
+        kind: DeviceKind::Builtin("multiband".into()),
+        params,
+        ..device("Multiband")
+    }];
+    let mut harness = arrangement();
+    harness.state_mut().set_session(Session::new(project), &[]);
+    harness.run();
+    open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    harness.get_by_label("Expand Multiband").click();
+    harness.run();
+    let opened = harness.get_by_label("Close expanded panel").rect();
+    let header = opened.center() - vec2(200.0, 0.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    for step in 1..=6 {
+        harness.hover_at(header + vec2(0.0, 40.0 * step as f32));
+        harness.run();
+    }
+    harness.drop_at(header + vec2(0.0, 240.0));
+    harness.run();
+    let after = harness.get_by_label("Close expanded panel").rect();
+    assert!(after.top() - opened.top() > 100.0, "dragged down from {opened:?} to {after:?}");
 }

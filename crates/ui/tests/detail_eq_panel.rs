@@ -184,11 +184,11 @@ fn grouped_eq_project() -> Project {
     project
 }
 
-/// A grouped EQ's panel claims no watch: nothing inside a group is tapped yet, and its
-/// branch-local index would name a top-level device's row and show that device's spectrum as
-/// its own (#1050 keeps the real fix; docs/spec/eq.md › The panel › The analyser).
+/// A grouped EQ's panel watches the grouped EQ by its path's key, so its analyser shows: never by
+/// its branch-local index, which would name a top-level device's row and show that device's
+/// spectrum as its own (docs/spec/eq.md › The panel › The analyser).
 #[test]
-fn a_grouped_eqs_panel_claims_no_watch() {
+fn a_grouped_eqs_panel_watches_it_by_its_path() {
     let mut renderer = suhina_engine::Renderer::stopped(
         &grouped_eq_project(),
         &suhina_engine::AudioPool::new(),
@@ -218,9 +218,11 @@ fn a_grouped_eqs_panel_claims_no_watch() {
         .ctx
         .data(|d| d.get_temp::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum")))
         .expect("the frame carries the monitor");
-    // The grouped EQ's branch-local index is 0: no row may watch it, or a top-level device at
+    // The grouped EQ's branch-local index is 0: no row may watch that, or a top-level device at
     // index 0 would be tapped into that row and show as the grouped EQ's own spectrum.
-    assert!(monitor.spectrum().appended(TrackId(1), 0).is_none(), "the grouped panel claims no watch");
+    assert!(monitor.spectrum().appended(TrackId(1), 0).is_none(), "not by its index in the branch");
+    let key = suhina_engine::spectrum::device_key(&[0, 0, 0]);
+    assert!(monitor.spectrum().appended(TrackId(1), key).is_some(), "by its path's key");
 }
 
 /// A grouped EQ's panel edits the grouped EQ: every `device.setParam` it writes carries the
@@ -617,6 +619,128 @@ fn the_strip_keeps_a_readable_height() {
     harness.run();
     let after = harness.get_by_label("EQ response display").rect();
     assert!(after.height() >= 190.0, "dragged down, it stops readable: {after:?}");
+}
+
+/// Drags a band list cell up by `up` points in steps, Shift held for the last `fine` of them.
+fn drag_cell(harness: &mut Harness<'static, App>, label: &str, up: usize, fine: usize) {
+    let at = harness.get_by_label(label).rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for step in 1..=up {
+        if step == up - fine + 1 {
+            harness.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        }
+        harness.hover_at(at - vec2(0.0, step as f32));
+        harness.run();
+    }
+    harness.drop_at(at - vec2(0.0, up as f32));
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+/// Shift held for part of one drag of a band list cell does not offset the next drag.
+#[test]
+fn a_cells_shift_drag_leaves_the_next_drag_as_it_is() {
+    let plain = {
+        let mut harness = window();
+        harness.get_by_label("Expand EQ").click();
+        harness.run();
+        let before = parameter(&harness, "a3Gain");
+        drag_cell(&mut harness, "Band 3 Gain in the list", 20, 0);
+        parameter(&harness, "a3Gain") - before
+    };
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    drag_cell(&mut harness, "Band 3 Gain in the list", 20, 10);
+    let before = parameter(&harness, "a3Gain");
+    drag_cell(&mut harness, "Band 3 Gain in the list", 20, 0);
+    let second = parameter(&harness, "a3Gain") - before;
+    assert!(plain.abs() > 0.1, "a plain drag moves the gain: {plain}");
+    assert!((second - plain).abs() < 1e-6, "the second drag moved {second}, a plain one {plain}");
+}
+
+/// Escape closes a band's menu open in the strip, not the strip with it.
+#[test]
+fn escape_closes_the_strips_menu_before_the_strip() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    harness.get_by_label_contains("Band 3: ").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some(), "the band's menu is open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "Escape closed the menu");
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "and left the strip open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
+}
+
+/// With one EQ open as the strip, Escape on a band's menu of another EQ in the chain closes that
+/// menu, not the strip with it: the menu is drawn, and closed by the Escape, before the strip.
+#[test]
+fn escape_closes_another_eqs_menu_before_the_strip() {
+    let mut project = project();
+    let mut second = eq_device();
+    second.name = "EQ Two".into();
+    project.channels[0].devices.push(second);
+    let mut harness = window_with(project);
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let other = harness.get_by_label("Device EQ Two").rect();
+    let dot = harness
+        .get_all_by_label_contains("Band 3: ")
+        .find(|node| other.contains(node.rect().center()))
+        .expect("the second EQ's band 3 in the chain")
+        .rect()
+        .center();
+    harness.hover_at(dot);
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: dot,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: dot,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some(), "the second EQ's band menu is open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "Escape closed the menu");
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "and left the strip open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
+}
+
+/// Escape while a value of the strip's card is typed into cancels the typing, not the strip.
+#[test]
+fn escape_cancels_typing_in_the_strip_before_closing_it() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let frequency = parameter(&harness, "a3Frequency");
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.get_by_label("Band 3 Frequency on its card").click();
+    harness.run();
+    harness.event(egui::Event::Text("440".into()));
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "the strip stays open");
+    assert_eq!(parameter(&harness, "a3Frequency"), frequency, "nothing typed was set");
 }
 
 /// A drag on band 3's dot by `by` with `modifiers` held throughout, in steps.
@@ -1499,24 +1623,33 @@ fn a_band_made_with_alt_is_dynamic_and_with_alt_shift_spectral() {
     assert_eq!(parameter(&harness, "a11Mode"), 0.0, "which stays Static");
 }
 
-/// The mode's menu picks what a band heard alone plays; the listen switch then carries its mark
+/// The listen button's own menu picks what a band heard alone plays, and the switch then carries
+/// its mark; the mode's menu holds the modes and a Dynamic band's switches, nothing of listening
 /// (#1746).
 #[test]
-fn the_mode_menu_picks_what_a_band_heard_alone_plays() {
+fn the_listen_menu_picks_what_a_band_heard_alone_plays() {
     let mut harness = window();
     harness.get_by_label_contains("Band 3: ").click();
     harness.run();
     harness.get_by_label("Band 3 mode").click();
     harness.run();
+    assert!(harness.query_by_label("Auto threshold").is_none(), "a Static band's menu has no dynamics");
     harness.get_by_label("Dynamic").click();
     harness.run();
-    assert!(!painted_text(&harness, "Δ"), "no mark while it plays the range");
     harness.get_by_label("Band 3 mode").click();
+    harness.run();
+    assert!(harness.query_by_label("Auto threshold").is_some(), "a Dynamic band's switches");
+    assert!(harness.query_by_label("Tilt").is_none(), "Tilt is a Spectral band's");
+    assert!(harness.query_by_label("What it removes (Delta)").is_none(), "listening is not the mode's");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!painted_text(&harness, "Δ"), "no mark while it plays the range");
+    harness.get_by_label("Listen to").click();
     harness.run();
     harness.get_by_label("What it removes (Delta)").click();
     harness.run();
     assert!(painted_text(&harness, "Δ"), "the listen switch's mark");
-    harness.get_by_label("Band 3 mode").click();
+    harness.get_by_label("Listen to").click();
     harness.run();
     harness.get_by_label("What its detector hears").click();
     harness.run();
@@ -1597,8 +1730,9 @@ fn the_analysers_external_spectrum_watches_another_eq() {
     assert!(harness.query_by_label("Analyser external: None").is_some(), "around to None");
 }
 
-/// In the strip, a right click on the analyser's switch opens its settings as a column at the
-/// display's right, and another closes it (#1745).
+/// In the strip, a right click on the analyser's switch opens its settings at the display's
+/// right, and another closes it (#1745); in a strip too low for its rows they go on in columns
+/// beside, every one inside the display, none past its bottom.
 #[test]
 fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
     let mut harness = window();
@@ -1607,11 +1741,14 @@ fn the_strips_analyser_settings_are_a_column_at_the_displays_right() {
     harness.get_by_label(ANALYSER).click_secondary();
     harness.run();
     let display = harness.get_by_label("EQ response display").rect();
+    for label in
+        ["Analyser spectrum: Output", "Analyser range: 120 dB", "Analyser freeze: Off", "Analyser external: None"]
+    {
+        let row = harness.get_by_label(label).rect();
+        assert!(display.contains_rect(row), "{label}: {row:?} in {display:?}");
+    }
     let range = harness.get_by_label("Analyser range: 120 dB").rect();
-    assert!(
-        range.right() <= display.right() - 6.0 && range.right() > display.right() - 30.0,
-        "{range:?} in {display:?}"
-    );
+    assert!(range.right() <= display.right() - 6.0, "{range:?} in {display:?}");
     harness.get_by_label("Analyser range: 120 dB").click();
     harness.run();
     assert!(harness.query_by_label("Analyser range: 120 dB").is_some(), "the column stays open");
@@ -1667,4 +1804,152 @@ fn a_playing_eqs_panel_draws_within_its_budget() {
     }
     assert!(most > 10_000, "the panel drew its analyser and curves: {most} indices");
     assert!(most < 45_000, "the panel's frame takes {most} indices");
+}
+
+/// The bands in use, by number.
+fn bands_in_use(harness: &Harness<'static, App>) -> Vec<usize> {
+    (1..=24).filter(|n| parameter(harness, &format!("a{n}InUse")) >= 0.5).collect()
+}
+
+/// The clips in the Arrangement, all lanes together.
+fn clip_count(harness: &Harness<'static, App>) -> usize {
+    harness.state().session().unwrap().project().arrangement.lanes.iter().map(|l| l.clips.len()).sum()
+}
+
+/// Band 3 pressed (it is selected and its EQ has the keys), then the pointer away from the panel.
+fn select_band_3(harness: &mut Harness<'static, App>) {
+    harness.get_by_label_contains("Band 3: ").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+}
+
+/// With a band selected, Ctrl+X cuts the band, not the EQ or the clip, and Ctrl+V pastes it back,
+/// as the piano roll's keys act on its notes.
+#[test]
+fn ctrl_x_cuts_the_selected_band_and_ctrl_v_pastes_it() {
+    let mut harness = window();
+    let (before, clips) = (bands_in_use(&harness), clip_count(&harness));
+    select_band_3(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "the EQ stays");
+    assert_eq!(clip_count(&harness), clips, "the clips stay");
+    assert!(parameter(&harness, "a3InUse") < 0.5, "band 3 is cut");
+    let frequency = parameter(&harness, "a3Frequency");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    harness.run();
+    assert_eq!(bands_in_use(&harness), before, "pasted into the free slot 3");
+    assert!((parameter(&harness, "a3Frequency") - frequency).abs() < 1e-9, "as it was");
+}
+
+/// With a band selected, Ctrl+D copies the band, not the EQ; Ctrl+A selects every band, so
+/// Delete then takes them all and leaves the EQ.
+#[test]
+fn ctrl_d_duplicates_the_band_and_ctrl_a_selects_every_band() {
+    let mut harness = window();
+    let before = bands_in_use(&harness);
+    select_band_3(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "one EQ");
+    assert_eq!(bands_in_use(&harness).len(), before.len() + 1, "one band more");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(bands_in_use(&harness).is_empty(), "every band is gone");
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "the EQ stays");
+}
+
+/// With the EQ's expanded panel open and pressed where no band is, the edit keys have nothing to
+/// act on: Ctrl+X, Ctrl+D and Delete leave the EQ and the clip as they are.
+#[test]
+fn the_expanded_eqs_edit_keys_reach_nothing_behind_it() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let displays: Vec<egui::Rect> = harness.query_all_by_label("EQ response display").map(|n| n.rect()).collect();
+    let strip = displays.iter().copied().max_by(|a, b| a.width().total_cmp(&b.width())).expect("the strip's display");
+    let empty = egui::pos2(strip.left() + 40.0, strip.top() + 12.0);
+    harness.hover_at(empty);
+    harness.run();
+    harness.drag_at(empty);
+    harness.run();
+    harness.drop_at(empty);
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    let (bands, clips) = (bands_in_use(&harness), clip_count(&harness));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 1, "one EQ");
+    assert_eq!(clip_count(&harness), clips, "the clips stay");
+    assert_eq!(bands_in_use(&harness), bands, "no band was selected, none is taken");
+}
+
+/// The arrow beside the analyser's switch opens its settings with a plain click, in the compact
+/// panel and in the strip, as the right click on the switch does.
+#[test]
+fn the_arrow_beside_the_analyser_opens_its_settings() {
+    let mut harness = window();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_none());
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_some(), "the compact panel's popup");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_some(), "the strip's column");
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    assert!(harness.query_by_label("Analyser range: 90 dB").is_none(), "a second click closes it");
+}
+
+/// A click on the External row's name lists None and the other EQs; picking one watches it, as
+/// the arrows do, with the analyser's settings left open (#1745).
+#[test]
+fn the_external_rows_list_picks_another_eq() {
+    let (project, other, device, name) = two_eqs();
+    let (mut harness, _renderer) = window_with_a_player_for(project);
+    harness.get_by_label("Analyser settings").click();
+    harness.run();
+    harness.get_by_label("Analyser external: None").click();
+    harness.run();
+    harness.get_by_label(&name).click();
+    harness.run();
+    assert!(monitor(&harness).spectrum().appended(other, device).is_some(), "the external row watches it");
+    assert!(harness.query_by_label(&format!("Analyser external: {name}")).is_some(), "the settings stay open");
+}
+
+/// With the EQ's expanded panel open, a band selected in it, a pick of the EQ in the chain (its
+/// panel's header) gives the edit keys back to the devices: Ctrl+X cuts the EQ, as for any device,
+/// without closing the expanded panel first.
+#[test]
+fn a_pick_in_the_chain_gives_the_expanded_eqs_keys_back_to_the_devices() {
+    let mut harness = window();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    select_band_3(&mut harness);
+    // A click on the panel's header in the chain, by its name: the device, not its display.
+    let panel = harness.get_by_label("Device EQ").rect();
+    let header = egui::pos2(panel.center().x, panel.top() + 6.0);
+    harness.hover_at(header);
+    harness.run();
+    harness.drag_at(header);
+    harness.run();
+    harness.drop_at(header);
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 5.0));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project().channels[0].devices.len(), 0, "Ctrl+X cut the EQ");
 }

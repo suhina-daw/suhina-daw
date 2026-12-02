@@ -20,9 +20,41 @@ pub(super) const SLOTS: Param = optional(
      their clips keep their places relative to each other, across the tracks in project order and down the scenes",
 );
 
+/// The `columns` parameter: the tracks a block is counted across.
+pub(super) const COLUMNS: Param = optional(
+    "columns",
+    ParamType::Items,
+    "with slots (or a copied block), the tracks a block is counted across, left to right, as the window shows      them (id or name each; a track folded away in a group or a group's own column left out); default: every      track with clip slots, in project order",
+);
+
 /// The launcher's columns as the Launcher view shows them: in the project's track order.
 pub(crate) fn view_columns(p: &Project) -> Vec<usize> {
     p.tracks.iter().filter_map(|t| p.launcher.columns.iter().position(|c| c.track == t.id)).collect()
+}
+
+/// The columns a block is counted across: the tracks `params.columns` names, in its order, or
+/// every track with clip slots ([`view_columns`]). A track the window hides (folded in a group) is
+/// left out of the list it sends, so a block never counts, moves into or lands on one it cannot see.
+pub(super) fn block_columns(p: &Project, params: &Value) -> Result<Vec<usize>, CommandError> {
+    let Some(list) = Args::new(params).value("columns") else { return Ok(view_columns(p)) };
+    let list = list.as_array().ok_or("columns must be a list of tracks")?;
+    if list.len() > MAX_SLOTS {
+        return Err(format!("columns names {} tracks, more than {MAX_SLOTS}", list.len()).into());
+    }
+    let mut order = Vec::with_capacity(list.len());
+    for item in list {
+        let track = track_at(p, &json!({ "track": item }), "track")?;
+        let column = p
+            .launcher
+            .columns
+            .iter()
+            .position(|c| c.track == track)
+            .ok_or("each of columns must be a track with clip slots")?;
+        if !order.contains(&column) {
+            order.push(column);
+        }
+    }
+    Ok(order)
 }
 
 /// The slots `params.slots` names, as (column, scene), each once, in the order given.
@@ -107,7 +139,7 @@ fn moved(
 pub(super) fn copy(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p = &session.project;
     let slots = slot_list(p, params)?;
-    let order = view_columns(p);
+    let order = block_columns(p, params)?;
     let place = |column: usize| order.iter().position(|c| *c == column);
     let left = slots.iter().filter_map(|(c, _)| place(*c)).min().ok_or("the slots' tracks are not shown")?;
     let top = slots.iter().map(|(_, s)| *s).min().unwrap_or(0);
@@ -139,9 +171,9 @@ pub(super) fn copy(session: &mut Session, params: &Value) -> Result<Value, Comma
 /// `clip.paste` of a copied block on a slot: the block's top-left on `column` and `scene`, each
 /// clip a copy in its place, replacing the clips there; refused, with nothing placed, when part of
 /// it would leave the launcher or land on a track that cannot play it.
-pub(super) fn paste(session: &mut Session, column: usize, scene: usize) -> Result<Value, CommandError> {
+pub(super) fn paste(session: &mut Session, params: &Value, column: usize, scene: usize) -> Result<Value, CommandError> {
     let p = &session.project;
-    let order = view_columns(p);
+    let order = block_columns(p, params)?;
     let anchor = order.iter().position(|c| *c == column).ok_or("the track's slots are not shown")?;
     let copied = session.clipboards.clips.clone();
     let offsets = session.clipboards.slots.clone();
@@ -201,7 +233,7 @@ pub(super) fn move_block(session: &mut Session, params: &Value) -> Result<Value,
     if !slots.contains(&grabbed) {
         slots.push(grabbed);
     }
-    let order = view_columns(p);
+    let order = block_columns(p, params)?;
     let to_column = match Args::new(params).value("toTrack") {
         None => grabbed.0,
         Some(_) => {

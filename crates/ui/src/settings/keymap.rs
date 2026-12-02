@@ -168,7 +168,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 107] = [
     ("selection.duplicate", "Duplicate the selected clips, or the selected notes in the piano roll", "Edit"),
     ("selection.delete", "Delete the selected clips or device, or the selected notes in the piano roll", "Edit"),
     ("selection.mute", "Mute or unmute the selected clips or notes, or turn the device clicked last off or on", "Edit"),
-    ("selection.rename", "Rename the selected clip", "Edit"),
+    ("selection.rename", "Rename the selected clip, track or device", "Edit"),
     ("selection.selectAll", "Select every clip in the arrangement", "Edit"),
     ("selection.split", "Split the selected clip where it was clicked", "Edit"),
     ("selection.consolidate", "Consolidate the selected clip into a new one", "Edit"),
@@ -321,6 +321,34 @@ pub fn in_piano_roll(action: &str) -> bool {
 /// Whether `action` is left alone while the piano roll has the keyboard ([`in_piano_roll`]).
 pub fn not_in_piano_roll(action: &str) -> bool {
     !in_piano_roll(action)
+}
+
+/// The actions whose every id runs from a key pressed in a plug-in's editor window: the window's
+/// that act on the project or the window as a whole.
+const FROM_PLUGIN_WINDOW_NAMESPACES: [&str; 6] = ["file.", "edit.", "project.", "help.", "settings.", "transport."];
+
+/// The views a key pressed in a plug-in's editor window switches.
+const FROM_PLUGIN_WINDOW: [&str; 9] = [
+    "view.toggle",
+    "view.session",
+    "view.arrangement",
+    "view.detail",
+    "view.editor",
+    "view.devices",
+    "view.plugin",
+    "view.browser",
+    "view.computerKeyboard",
+];
+
+/// Whether `action` runs from a key pressed in a plug-in's editor window
+/// (docs/spec/plugin-hosting.md › Keys in an editor's window): saving, undo, playback and
+/// recording, the views. What acts on what the window has selected behind the plug-in (renaming,
+/// its color, copy and paste, deleting, the Arrangement's tools and grid, the piano roll's keys)
+/// stays with the plug-in, which may use the key itself, and so does any action added later until
+/// it is listed.
+pub fn from_plugin_window(action: &str) -> bool {
+    FROM_PLUGIN_WINDOW_NAMESPACES.iter().any(|namespace| action.starts_with(namespace))
+        || FROM_PLUGIN_WINDOW.contains(&action)
 }
 
 /// Whether `a` and `b` can both run on the same key press, so one key for both is a conflict. The
@@ -840,6 +868,18 @@ impl Keymap {
 
     pub fn keys(&self, action: &str) -> &[Shortcut] {
         self.bindings.get(action).map_or(&[], Vec::as_slice)
+    }
+
+    /// The keys of the actions a key pressed in a plug-in's editor window runs
+    /// ([`from_plugin_window`]), each once, in the key map's order.
+    pub fn plugin_window_keys(&self) -> Vec<Shortcut> {
+        let mut keys: Vec<Shortcut> = Vec::new();
+        for key in self.bindings.iter().filter(|(id, _)| from_plugin_window(id)).flat_map(|(_, keys)| keys) {
+            if !keys.contains(key) {
+                keys.push(*key);
+            }
+        }
+        keys
     }
 
     /// The first key of an action as menus show it, if it has one.
