@@ -249,6 +249,44 @@ impl App {
                 if self.piano_has_keyboard() => {}
             "pianoRoll.loop" if self.audio_editor_has_keyboard() => actions.extend(self.audio_editor_loop()),
             _ if crate::settings::keymap::piano_roll_only(action) => actions.extend(self.piano_key(action)),
+            // While an EQ has the keys (it has a band selected, or its expanded panel is open, and
+            // it was pressed last), the edit keys act on its bands, or on nothing when it has none
+            // to act on: never on the EQ itself, the clip or the view behind it, as the piano
+            // roll's keys act on its notes. Its panel does, when it is drawn later in this frame.
+            "selection.delete"
+            | "selection.copy"
+            | "selection.cut"
+            | "selection.paste"
+            | "selection.duplicate"
+            | "selection.selectAll"
+            | "selection.rename"
+            | "selection.split"
+            | "selection.consolidate"
+            | "selection.group"
+            | "selection.takeUp"
+            | "selection.takeDown"
+                if let Some((track, at)) = self.eq_with_keys() =>
+            {
+                use crate::detail::eq_curve::{BandKey, ask_band_key};
+                let key = match action {
+                    "selection.delete" => BandKey::Delete,
+                    "selection.copy" => BandKey::Copy,
+                    "selection.cut" => BandKey::Cut,
+                    "selection.paste" => BandKey::Paste,
+                    "selection.duplicate" => BandKey::Duplicate,
+                    "selection.selectAll" => BandKey::SelectAll,
+                    _ => return,
+                };
+                if let Some(ctx) = self.frame_ctx.clone() {
+                    suhina_plugins::trace!(
+                        "{action}: the EQ {} on track {} has the keys: {}",
+                        at.value(),
+                        track.0,
+                        crate::detail::eq_curve::band_state(&ctx, track, &at)
+                    );
+                    ask_band_key(&ctx, track, &at, key);
+                }
+            }
             // Lane headers or group headings picked: Delete takes them out of the track's layout,
             // one undo step (#1322).
             "selection.delete" if self.shown == View::Arrangement && self.arrangement.automation.has_picks() => {
@@ -360,23 +398,32 @@ impl App {
                     return;
                 };
                 let slots: Vec<Value> = picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                // The tracks a block is counted across, as the view shows them (#1317); none
+                // before the view was drawn, when the commands count every track with slots.
+                let with_columns = |mut params: Value| {
+                    self.view.add_slot_columns(&mut params);
+                    params
+                };
                 match action {
                     "selection.paste" => {
-                        actions.push(Action::new("clip.paste", json!({ "track": track.0, "scene": scene })));
+                        let params = with_columns(json!({ "track": track.0, "scene": scene }));
+                        actions.push(Action::new("clip.paste", params));
                     }
-                    "selection.copy" => actions.push(Action::new("clip.copy", json!({ "slots": slots }))),
+                    "selection.copy" => {
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
+                    }
                     "selection.cut" => {
-                        actions.push(Action::new("clip.copy", json!({ "slots": slots })));
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
                         actions.push(Action::new("clip.delete", json!({ "slots": slots })));
                     }
                     _ => {
                         // Below the block: by as many scenes as it is tall.
                         let top = picked.iter().map(|(_, s)| *s).min().unwrap_or(scene);
                         let bottom = picked.iter().map(|(_, s)| *s).max().unwrap_or(scene);
-                        let params = json!({
+                        let params = with_columns(json!({
                             "track": track.0, "scene": scene, "slots": slots,
                             "toScene": scene + (bottom - top + 1), "copy": true,
-                        });
+                        }));
                         actions.push(Action::new("clip.moveSlot", params));
                     }
                 }
@@ -517,15 +564,6 @@ impl App {
                             crate::detail::eq_curve::band_state(ctx, track, &at)
                         );
                     }
-                    // An EQ with a band selected deletes the band, not itself: its panel does,
-                    // when it is drawn later in this frame.
-                    if self.device_picks().len() < 2
-                        && let Some(ctx) = self.frame_ctx.clone()
-                        && crate::detail::eq_curve::has_selected_band(&ctx, track, &at)
-                    {
-                        crate::detail::eq_curve::ask_to_delete_band(&ctx, track, &at);
-                        return;
-                    }
                     let picks = self.device_picks();
                     let devices = self.picked_devices();
                     if picks.len() > 1 {
@@ -614,6 +652,19 @@ impl App {
                 self.open_color_window(None);
             }
             "selection.rename" => {
+                // A device panel pressed last: the device's name, in its header, as Rename in its
+                // menu does (`device.rename`). A device that stays selected while a clip or a
+                // track was pressed since is not: the key renames what was pressed.
+                if self.device_focus
+                    && let Some((track, at)) = self.selected_device.clone()
+                    && let Some(name) = self.session().and_then(|s| {
+                        let devices = &s.project().channel_of_track(track)?.devices;
+                        suhina_engine::model::device_at(devices, &at.0).map(|d| d.name.clone())
+                    })
+                {
+                    self.rename = Some((json!({ "rename_device": track.0, "device": at.value() }), name, false));
+                    return;
+                }
                 // A track header clicked last: the track's name, in its header (#696).
                 let focused_track = match self.shown {
                     View::Arrangement if self.arrangement.track_focus => {

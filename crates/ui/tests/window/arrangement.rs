@@ -2467,21 +2467,35 @@ fn the_take_lanes_button_hides_them_and_a_comped_part_takes_the_takes_color() {
 }
 
 /// The rename field opens with the whole name selected, so typing replaces it (#916).
+/// A rename in place starts from the name as it reads, the cursor after it and nothing selected:
+/// what is typed goes on the end, and Escape leaves the name as it was.
 #[test]
-fn renaming_in_place_starts_with_the_whole_name_selected() {
+fn renaming_in_place_keeps_the_name_with_the_cursor_after_it() {
     let mut harness = arrangement_app();
     harness.get_by_label("Track Bass").click();
     harness.run();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
     harness.run();
     harness.run();
-    harness.get_by_label("Track name").type_text("Sub");
+    assert_eq!(harness.get_by_label("Track name").value().as_deref(), Some("Bass"), "the name as it reads");
+    harness.event(egui::Event::Text(" Sub".into()));
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    let names: Vec<String> =
-        harness.state().session().unwrap().project().tracks.iter().map(|t| t.name.clone()).collect();
-    assert!(names.contains(&"Sub".to_string()), "typing replaced the selected name: {names:?}");
+    let names = |harness: &Harness<'static, App>| -> Vec<String> {
+        harness.state().session().unwrap().project().tracks.iter().map(|t| t.name.clone()).collect()
+    };
+    assert!(names(&harness).contains(&"Bass Sub".to_string()), "typed on the end: {:?}", names(&harness));
+    harness.get_by_label("Track Bass Sub").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    harness.run();
+    harness.run();
+    harness.event(egui::Event::Text(" Gone".into()));
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(names(&harness).contains(&"Bass Sub".to_string()), "Escape leaves it: {:?}", names(&harness));
 }
 
 /// A click on the piano roll's ruler sets where playback starts, at that beat of the clip on the
@@ -3766,4 +3780,39 @@ fn the_arrangement_toolbars_grid_button_opens_the_grid_entries() {
     harness.run();
     assert!(harness.query_by_label("Narrow grid").is_none(), "the pick closed the menu");
     assert_ne!(shown(&harness), before, "the grid changed");
+}
+
+/// With the tracks zoomed so tall that they fill the view many times over, the wheel still
+/// scrolls on past the last track to the empty space under it, where the grid goes on and the
+/// buttons that add a track are.
+#[test]
+fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
+    let mut harness = arrangement_app();
+    let at = harness.get_by_label("Clip Beat B on Drums at bar 17").rect().center_top() + egui::vec2(0.0, 6.0);
+    harness.hover_at(at);
+    harness.run();
+    let wheel = |delta: f32, modifiers: Modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    // Alt and the wheel make every lane as tall as it goes.
+    harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    for _ in 0..20 {
+        harness.input_mut().events.push(wheel(200.0, Modifiers::ALT));
+        harness.run();
+    }
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    // The wheel alone, down as far as it goes.
+    for _ in 0..80 {
+        harness.input_mut().events.push(wheel(-400.0, Modifiers::NONE));
+        harness.run();
+    }
+    let button = harness.query_by_label("+ Audio track").map(|n| n.rect());
+    let button = button.expect("the empty space under the tracks is in view");
+    let screen = harness.ctx.content_rect();
+    assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
 }

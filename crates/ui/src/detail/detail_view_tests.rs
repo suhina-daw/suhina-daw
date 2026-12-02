@@ -2747,3 +2747,18 @@ fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
     });
     assert!(folded, "{:?}", harness.state());
 }
+
+/// A folded strip's name sits in the middle of the room under its switch, across and along the
+/// strip; a name as long as the room starts at its bottom and ends at its top.
+#[test]
+fn a_folded_strips_name_is_centered_under_its_switch() {
+    let room = Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(20.0, 230.0));
+    // 40 points long, 12 high: from 150 up to 110, the middle of 30..230.
+    let at = strip_name_origin(room, Vec2::new(40.0, 12.0));
+    assert_eq!(at, Pos2::new(4.0, 150.0));
+    // As long as the room: never above its top.
+    let at = strip_name_origin(room, Vec2::new(200.0, 12.0));
+    assert_eq!(at.y, 230.0);
+    let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
+    assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}

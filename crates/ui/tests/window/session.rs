@@ -117,6 +117,33 @@ fn a_folded_group_hides_its_columns_in_the_session_view() {
     assert!(harness.state().actions.is_empty());
 }
 
+/// A block of slots is counted across the track columns the view shows: a group's own column is
+/// never in it, nor, while the group is folded, the tracks inside it (#1317).
+#[test]
+fn a_block_of_slots_counts_only_the_track_columns_shown() {
+    let mut project = project_with_a_group();
+    project.tracks[0].parent = Some(suhina_engine::model::TrackId(20));
+    let drums = project.tracks[0].id;
+    let group = project.tracks.pop().unwrap();
+    project.tracks.insert(0, group);
+    let view =
+        SessionHarness { grid: TrackGrid::build(&project, None), state: SessionViewState::default(), actions: vec![] };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(SIZE).build_ui_state(
+        |ui, v: &mut SessionHarness| session_view::show(ui, &v.grid, &[], &mut v.state, &mut v.actions),
+        view,
+    );
+    theme::install(&harness.ctx);
+    harness.run();
+    let columns = harness.state().state.slot_columns().to_vec();
+    assert!(!columns.contains(&suhina_engine::model::TrackId(20)), "no group column: {columns:?}");
+    assert!(columns.contains(&drums), "the track in the group, unfolded");
+    harness.get_by_label("Fold Group").click();
+    harness.run();
+    let columns = harness.state().state.slot_columns().to_vec();
+    assert!(!columns.contains(&drums), "folded away: {columns:?}");
+    assert!(!columns.is_empty());
+}
+
 #[test]
 fn dragging_a_session_column_header_moves_the_track() {
     let mut harness = window(demo_app());
@@ -1055,6 +1082,56 @@ fn launching_a_clip_grays_the_arrangement_until_back_to_arrangement() {
         }
     }
     assert!(!back, "the arrangement is back");
+}
+
+/// A block of slots selected with Shift and dragged by one of its clips moves as one: the clip
+/// dragged lands where it is dropped and the others keep their places beside it, in one undo step
+/// (#1317).
+#[test]
+fn a_selected_block_of_slots_dragged_by_one_clip_moves_as_one() {
+    let content = |h: &Harness<'static, App>, track: u32, scene: usize| {
+        h.state().session().and_then(|s| {
+            let p = s.project();
+            p.launcher
+                .columns
+                .iter()
+                .find(|c| c.track == TrackId(track))
+                .and_then(|c| c.slots.get(scene))
+                .and_then(|s| s.clip.as_ref())
+                .map(|c| c.content)
+        })
+    };
+    let mut harness = window(demo_app());
+    let (root, walk) = (content(&harness, 2, 0), content(&harness, 2, 1));
+    // Bass' Root and Walk (scenes 1 and 2), dragged by Walk to Keys' empty scene 6.
+    harness.get_by_label("Select Root on Bass (scene 1)").click();
+    harness.run();
+    harness.get_by_label("Select Walk on Bass (scene 2)").click_modifiers(Modifiers::SHIFT);
+    harness.run();
+    let from = harness.get_by_label("Select Walk on Bass (scene 2)").rect().center();
+    let to = harness.get_by_label("Stop Keys (scene 6)").rect().center();
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    harness.run();
+    assert_eq!(
+        (content(&harness, 3, 4), content(&harness, 3, 5)),
+        (root, walk),
+        "the block one track right, 4 scenes down"
+    );
+    assert_eq!((content(&harness, 2, 0), content(&harness, 2, 1)), (None, None), "Bass' slots emptied");
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) if text == "Moved 2 clips"),
+        "{:?}",
+        harness.state().status()
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!((content(&harness, 2, 0), content(&harness, 2, 1)), (root, walk), "one undo puts it back");
 }
 
 #[test]

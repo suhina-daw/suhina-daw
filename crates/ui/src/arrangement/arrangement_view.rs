@@ -69,6 +69,9 @@ const RULER: f32 = ROW;
 const DEFAULT_LANE: f32 = 40.0;
 const MIN_LANE: f32 = 14.0;
 const MAX_LANE: f32 = 400.0;
+/// Empty space the lanes scroll on past the last track, however tall the tracks are, so the
+/// grid and the drop area under them can always be reached.
+const ROOM_BELOW_TRACKS: f32 = 120.0;
 /// How much a point of wheel movement with Alt held grows the lanes (as a power of e).
 const LANE_ZOOM_PER_POINT: f32 = 0.004;
 /// Heights at which a header shows its next group (components › Track header levels).
@@ -694,7 +697,7 @@ fn show_lanes(
     }
     // An automation lane made taller past the bottom keeps its edge in view (#1322).
     state.scroll.y += state.automation.take_follow_resize(lanes_area);
-    state.scroll.y = state.scroll.y.clamp(0.0, (content_height - lanes_area.height()).max(0.0));
+    state.scroll.y = state.scroll.y.clamp(0.0, (content_height + ROOM_BELOW_TRACKS - lanes_area.height()).max(0.0));
 
     let (scroll_x, beat_width) = (state.scroll.x, state.beat_width);
     let axis = crate::kit::time_axis::TimeViewport::scrolled(time.left(), scroll_x, beat_width);
@@ -1830,7 +1833,8 @@ fn show_lanes(
         };
         let (dx, dy) = (past(now.x, time.left(), time.right()), past(now.y, lanes_area.top(), lanes_area.bottom()));
         if dx != 0.0 || dy != 0.0 {
-            let most_y = (lanes_end - lanes_area.top() + state.scroll.y - lanes_area.height()).max(0.0);
+            let most_y =
+                (lanes_end + ROOM_BELOW_TRACKS - lanes_area.top() + state.scroll.y - lanes_area.height()).max(0.0);
             state.scroll.x = (state.scroll.x + dx).max(0.0);
             state.scroll.y = (state.scroll.y + dy).clamp(0.0, most_y);
             ui.ctx().request_repaint();
@@ -2257,8 +2261,11 @@ fn show_lanes(
                     _ => None,
                 };
                 let target_row = target_track.and_then(|t| rows.iter().find(|r| r.track == t));
-                let target_audio =
-                    target_track.and_then(|t| timeline.lanes.iter().find(|l| l.track == t)).map(|l| !l.notes);
+                // An empty track takes the first file's kind, as the drop turns it.
+                let target_audio = target_track.and_then(|t| timeline.lanes.iter().find(|l| l.track == t)).map(|l| {
+                    let empty = probe.empty_tracks.contains(&l.track);
+                    crate::interaction::drop::target_kind(!l.notes, empty, &probe.dropped)
+                });
                 let ghosts = crate::interaction::drop::ghost_layout(
                     &probe.dropped,
                     target_audio,

@@ -1678,6 +1678,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     // move onto the slots so it sounds as it did (docs/spec/eq.md › Projects saved with two
     // curves). The ids tell, so no format version marks it.
     suhina_model::eq_device_to_slots(&mut device);
+    // Nor does a project hold the EQ's audition: one a file carries is dropped.
+    suhina_model::eq_drop_passing(&mut device);
     Ok(device)
 }
 

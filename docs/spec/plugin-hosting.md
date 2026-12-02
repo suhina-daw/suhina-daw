@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -683,12 +683,22 @@ editor's view creation otherwise kept and dereferenced as null, #1223); Wayland 
 
 **Keys in an editor's window.** A key pressed in an editor's window (floating or embedded)
 goes to the host's process, never to Suhina's window, so the host passes Suhina's keys on and
-keeps them from the plug-in, unless one of the plug-in's text fields has the keyboard: Space
+keeps them from the plug-in, unless one of the plug-in's text fields has the keyboard (a field
+the system knows as one: a system Edit or RichEdit control, or one that shows a system caret; a
+field a plug-in draws all by itself is not seen, and its Ctrl and Alt keys go to Suhina): Space
 plays and stops (`transport_key`); while the computer keyboard plays notes, its note keys play
 them (`typed_key`, #944); and on Windows the app's shortcuts run as if pressed in Suhina's
-window (`shortcut_key`): a key with Ctrl or Alt (Ctrl+S saves, Ctrl+Z undoes, Alt+E shows the
-gain envelope), a function key (F9 records) and Tab or Shift+Tab. Ctrl+Space and Alt+F4 stay
-the plug-in's and the system's. A plain key, or Shift with one (the arrows, Delete, the
+window (`shortcut_key`): a key with Ctrl or Alt, a function key, or Tab or Shift+Tab, when it
+is the key of an action that acts on the project or the window as a whole (Ctrl+S saves, Ctrl+Z
+undoes, F9 records, Tab switches the view; `keymap::from_plugin_window` lists them: the `file.`,
+`edit.`, `project.`, `help.`, `settings.` and `transport.` actions and the views). The window
+sends the host those keys (`editor_keys`) when it starts and when the key map changes. A key of
+an action that acts on what Suhina has selected behind the plug-in stays with the plug-in, which
+may use it itself: Ctrl+R (rename), F2 (color), Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+D, Ctrl+A, Alt+E
+(the gain envelope), the Arrangement's grid keys, and any action added later until it is listed.
+Before the window has said, the host passes on every such key. Ctrl+Space and Alt+F4 stay
+the plug-in's and the system's, and a key with AltGr (the right Alt, which types `@`, `{` or `€`
+on the layouts that have it) is always the plug-in's. A plain key, or Shift with one (the arrows, Delete, the
 letters), stays with the plug-in, which may use it in its own editor. The window runs a
 `shortcut_key` through its key map like a key of its own, so a key bound in Settings follows
 too. Settings › Plug-ins › **Shortcuts in plug-in windows** (on by default) keeps them all with

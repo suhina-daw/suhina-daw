@@ -28,7 +28,7 @@ fn shortcut_keys_are_named_as_the_key_map_names_them() {
 /// Ctrl+Space, Alt+F4 and Alt+Tab stay with the plug-in.
 #[test]
 fn which_keys_in_an_editor_window_are_the_apps() {
-    let app = |key: u8, ctrl: bool, shift: bool, alt: bool| shortcut_press(key, ctrl, shift, alt, false);
+    let app = |key: u8, ctrl: bool, shift: bool, alt: bool| shortcut_press(key, (ctrl, shift, alt), false, false, None);
     let s = app(b'S', true, false, false).expect("Ctrl+S");
     assert_eq!((s.key.as_str(), s.ctrl, s.shift, s.alt), ("S", true, false, false));
     assert!(app(b'Z', true, true, false).is_some(), "Ctrl+Shift+Z");
@@ -43,6 +43,36 @@ fn which_keys_in_an_editor_window_are_the_apps() {
     assert!(app(0x73, false, false, true).is_none(), "Alt+F4");
     assert!(app(0x09, false, false, true).is_none(), "Alt+Tab");
     assert!(app(0x11, true, false, false).is_none(), "Ctrl alone");
+}
+
+/// A key with AltGr types a character in the plug-in (`@`, `{`, `€` on a Finnish or German layout),
+/// though it comes with Ctrl and Alt held: it never runs a shortcut.
+#[test]
+fn altgr_keys_stay_with_the_plug_in() {
+    for key in [b'2', b'7', b'0', b'E', 0xDB] {
+        assert!(shortcut_press(key, (true, false, true), true, false, None).is_none(), "AltGr with {key:#x}");
+        assert!(shortcut_press(key, (true, true, true), true, false, None).is_none(), "AltGr+Shift with {key:#x}");
+    }
+    assert!(shortcut_press(b'E', (true, false, true), false, false, None).is_some(), "Ctrl+Alt+E without AltGr");
+}
+
+/// Once the app has said which of its shortcuts the windows pass on, only those go to it: Ctrl+R
+/// and F2, which would act on what it has selected behind the plug-in, stay with the plug-in.
+#[test]
+fn only_the_keys_the_app_passes_on_are_its() {
+    use suhina_plugins::protocol::KeyChord;
+    let chord = |key: &str, ctrl: bool, shift: bool| KeyChord { key: key.into(), ctrl, shift, alt: false };
+    let keys =
+        [chord("S", true, false), chord("Z", true, false), chord("F9", false, false), chord("Tab", false, false)];
+    let app = |key: u8, ctrl: bool, shift: bool| shortcut_press(key, (ctrl, shift, false), false, false, Some(&keys));
+    assert!(app(b'S', true, false).is_some(), "Ctrl+S saves");
+    assert!(app(b'Z', true, false).is_some(), "Ctrl+Z undoes");
+    assert!(app(0x78, false, false).is_some(), "F9 records");
+    assert!(app(0x09, false, false).is_some(), "Tab switches the view");
+    assert!(app(b'R', true, false).is_none(), "Ctrl+R stays with the plug-in");
+    assert!(app(0x71, false, false).is_none(), "F2 stays with the plug-in");
+    assert!(app(b'Z', true, true).is_none(), "Ctrl+Shift+Z is another key, passed on only when named");
+    assert!(app(b'A', false, false).is_none(), "a plain letter still stays");
 }
 
 /// The shortcuts caught are taken once, in the order they came.

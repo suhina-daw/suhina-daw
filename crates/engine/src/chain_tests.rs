@@ -554,6 +554,44 @@ fn a_watched_eqs_live_response_holds_its_spectral_cut() {
     assert!(response[points..].iter().all(|g| *g == 0.0), "no other placement");
 }
 
+/// In the Low Latency way a band made Spectral on a playing EQ is heard after the swap: the
+/// transform it needs has no delay, as no transform has, so the swap tells them apart by how the
+/// EQ was built, not by its delay.
+#[test]
+fn a_band_made_spectral_in_the_low_latency_way_cuts_after_the_swap() {
+    let eq = |mode: f64| {
+        device(
+            "eq",
+            &[
+                ("spectralWay", 0.0),
+                ("a3Mode", mode),
+                ("a3Frequency", 262.0),
+                ("a3Q", 0.5),
+                ("a3Range", -12.0),
+                ("a3Threshold", -60.0),
+                ("a3Detail", 0.9),
+            ],
+        )
+    };
+    let tone = project(vec![note(0.0, 8.0, 60)], 8.0, vec![eq(0.0)]);
+    let mut renderer = Renderer::build(
+        &tone,
+        RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    assert_eq!(renderer.latency(), 0);
+    let mut controller = renderer.controller();
+    let before = left(&blocks(&mut renderer, 40, 480));
+    let before = peak(&before[9_600..]);
+    controller.update(&project(vec![note(0.0, 8.0, 60)], 8.0, vec![eq(2.0)])).unwrap();
+    let after = left(&blocks(&mut renderer, 100, 480));
+    let after = peak(&after[24_000..]);
+    assert!(before > 0.05, "the tone sounds: {before}");
+    assert!(after < before * 0.7, "the Spectral band cuts it after the swap: {before} then {after}");
+}
+
 #[test]
 fn a_skipped_device_keeps_the_watch_at_its_project_position() {
     // A disabled utility first: `build` omits it, so the chain's slot 0 is the enabled one
@@ -957,4 +995,39 @@ fn a_key_switched_off_is_not_read() {
     assert!((tail(&render(&off)) - tail(&plain)).abs() < 1e-5, "switched off, nothing is ducked");
     off.channels[0].devices[0].inputs[0].enabled = true;
     assert!(tail(&render(&off)) < tail(&plain) * 0.5, "switched on, it ducks");
+}
+
+/// A watched device inside a group lands in its spectrum ring as one on the top level does,
+/// watched by its path's key ([`crate::spectrum::device_key`]): the utility in the group's branch
+/// 12 dB down, its ring holds the tone 12 dB under the group's input (docs/spec/eq.md › The
+/// analyser).
+#[test]
+fn a_watched_device_inside_a_group_holds_its_output() {
+    let inner = device("utility", &[("gain", -12.0)]);
+    let group =
+        Device::group("Group", DeviceGroup::with_branches(vec![Branch { devices: vec![inner], ..Branch::new("") }]));
+    let grouped = project(vec![note(0.0, 8.0, 60)], 8.0, vec![group]);
+    let mut renderer = Renderer::build(
+        &grouped,
+        RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.controller().meter_monitor_arc();
+    let spectrum = monitor.spectrum();
+    let key = crate::spectrum::device_key(&[0, 0, 0]);
+    assert!(key >= 1 << 31, "a grouped device's key is apart from the top level's indices: {key}");
+    spectrum.watch(key % crate::spectrum::ROWS, TrackId(1), key);
+    spectrum.hear_input(key % crate::spectrum::ROWS, true);
+    blocks(&mut renderer, 4, 480);
+    let (samples, valid) = spectrum.samples(TrackId(1), key).expect("the grouped device has output");
+    assert!(valid >= 4 * 480, "{valid} frames of a 4-block play");
+    let output = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (input, _) = spectrum.input_samples(TrackId(1), key).expect("and its input");
+    let input = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(input > 0.01, "the tone reaches the grouped device, peak {input}");
+    assert!((output - input * 0.25).abs() < 0.02, "the ring heard the grouped device's gain, {output} against {input}");
+    assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[0, 1, 0]), "another branch");
+    assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[1, 0, 0]), "another group");
 }

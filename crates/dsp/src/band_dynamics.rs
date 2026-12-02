@@ -21,8 +21,14 @@ pub const KNEE_DB: f64 = 6.0;
 pub const FULL_RANGE_OVER_DB: f64 = 12.0;
 /// How long the band's own level is averaged over for the automatic threshold, in seconds.
 pub const AUTO_AVERAGE_SECONDS: f64 = 1.0;
-/// How far over the band's averaged level the automatic threshold sits, in dB.
-pub const AUTO_HEADROOM_DB: f64 = 3.0;
+/// Where the automatic threshold sits against the level a sine of the band's averaged mean square
+/// peaks at, in dB: 3 dB under it, at the band's RMS level, so a steady sound is turned down a
+/// little (its peaks stand 3 dB over its RMS) and whatever rises over the band's usual level more.
+pub const AUTO_OFFSET_DB: f64 = -3.0;
+/// The same for a Spectral band, 3 dB over that level: its bins open fully 3 dB over their
+/// threshold (a smooth step, not a slope), so at the RMS level a steady band would be cut by
+/// nearly its whole range; over it, only what rises over the band's usual level opens.
+pub const SPECTRAL_AUTO_OFFSET_DB: f64 = 3.0;
 /// The lowest the automatic threshold goes, in dB (the Threshold's own lowest): silence moves
 /// nothing.
 pub const AUTO_THRESHOLD_FLOOR_DB: f64 = -60.0;
@@ -193,9 +199,16 @@ impl BandDynamics {
 }
 
 /// The automatic threshold over an averaged mean square: the level a sine of that mean square
-/// peaks at, plus [`AUTO_HEADROOM_DB`], never under [`AUTO_THRESHOLD_FLOOR_DB`].
+/// peaks at, plus [`AUTO_OFFSET_DB`] (the band's RMS level), never under
+/// [`AUTO_THRESHOLD_FLOOR_DB`].
 pub fn auto_threshold(mean_square: f64) -> f64 {
-    (10.0 * (2.0 * mean_square).max(1e-18).log10() + AUTO_HEADROOM_DB).max(AUTO_THRESHOLD_FLOOR_DB)
+    auto_threshold_at(mean_square, AUTO_OFFSET_DB)
+}
+
+/// The automatic threshold `offset` dB from the level a sine of `mean_square` peaks at, never
+/// under [`AUTO_THRESHOLD_FLOOR_DB`].
+pub fn auto_threshold_at(mean_square: f64, offset: f64) -> f64 {
+    (10.0 * (2.0 * mean_square).max(1e-18).log10() + offset).max(AUTO_THRESHOLD_FLOOR_DB)
 }
 
 /// The automatic attack and release for a band at `frequency`, `sustain` (0 to 1) being the share
@@ -306,12 +319,11 @@ mod tests {
         for n in 4_800..480_000 {
             late = dynamics.process([tone(0.5, 1_000.0, n); 2], [true, true], 0.0, -10.0);
         }
-        assert!(late > -0.5, "ten seconds of the same tone: the threshold sits over it, {late}");
+        // Ten seconds of the same tone: the threshold sits at its RMS level, 3 dB under its
+        // peaks, so it is turned down by a quarter of the range, far less than at its onset.
+        assert!(late < -0.5 && late > -3.0, "a steady tone is turned down a little: {late}");
         let threshold = dynamics.auto_threshold_db();
-        assert!(
-            (threshold - (-6.0 + AUTO_HEADROOM_DB)).abs() < 1.0,
-            "a −6 dB tone's level plus the headroom: {threshold}"
-        );
+        assert!((threshold - (-6.0 + AUTO_OFFSET_DB)).abs() < 1.0, "a −6 dB tone's RMS level: {threshold}");
     }
 
     /// The automatic times follow the band's frequency, and the release stretches while the band

@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -307,8 +307,10 @@ tracks`). In the Arrangement each file is drawn while it hovers as the clip it b
 length and where it lands: on the track under the pointer and, for the new tracks, in rows in the
 empty space below the tracks (as tall as a new track's lane, lower when they would not all fit
 there, as zoomed in, so every file shows), laid out as the drop places them (a sample as long as its tempo, the
-file's own or the project's, makes it; a MIDI file in whole bars). A file the browser has not read
-yet is drawn a bar long until it has. Files dragged in from the system (Explorer, Finder) show the same
+file's own or the project's, makes it, the tempo detected as the drop detects it, at any length,
+once the file has been read for it; a MIDI file in whole bars, one clip for each of its tracks; an
+empty track of the other kind drawn as taking the first file's kind, as the drop turns it). A file
+the browser has not read yet is drawn a bar long until it has. Files dragged in from the system (Explorer, Finder) show the same
 label and outline and land where the pointer is, as files from the browser do: on Windows, which
 sends the window no pointer moves during such a drag, the pointer is read from the screen.
 

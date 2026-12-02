@@ -184,8 +184,21 @@ pub struct DropProbe {
     /// first are shown too, below the tracks.
     pub separate: bool,
     /// The samples and MIDI files carried, in their order, with their lengths where known: the
-    /// Arrangement draws each where it will land, at its length (› [`ghost_layout`]).
+    /// Arrangement draws each where it will land, at its length (› [`ghost_layout`]). A MIDI file
+    /// of several tracks is one entry per track, as it becomes one clip per track.
     pub dropped: Vec<DroppedFile>,
+    /// The tracks a drop turns to the kind of its first file, as they hold no clip
+    /// (`suhina_session::takes_any_kind`).
+    pub empty_tracks: Vec<suhina_engine::model::TrackId>,
+}
+
+/// The kind (`true` audio) a track of kind `audio` has for a drop of `files`: an `empty` one takes
+/// the first file's kind, as `clip.addFiles` turns it.
+pub fn target_kind(audio: bool, empty: bool, files: &[DroppedFile]) -> bool {
+    match files.first() {
+        Some(first) if empty => first.audio,
+        _ => audio,
+    }
 }
 
 /// A sample or MIDI file carried onto the Arrangement: its kind, its name and its length in
@@ -285,6 +298,7 @@ impl DropProbe {
             area: None,
             separate: false,
             dropped: Vec::new(),
+            empty_tracks: Vec::new(),
         }
     }
 
@@ -298,6 +312,7 @@ impl DropProbe {
             area: None,
             separate: false,
             dropped: Vec::new(),
+            empty_tracks: Vec::new(),
         }
     }
 
@@ -312,6 +327,7 @@ impl DropProbe {
             area: None,
             separate: false,
             dropped: Vec::new(),
+            empty_tracks: Vec::new(),
         }
     }
 

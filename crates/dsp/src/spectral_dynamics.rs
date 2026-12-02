@@ -37,8 +37,8 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
 use crate::band_dynamics::{
-    AUTO_AVERAGE_SECONDS, AUTO_SUSTAIN_SECONDS, AUTO_SUSTAIN_STRETCH, FULL_RANGE_OVER_DB, KNEE_DB, auto_threshold,
-    softened,
+    AUTO_AVERAGE_SECONDS, AUTO_SUSTAIN_SECONDS, AUTO_SUSTAIN_STRETCH, FULL_RANGE_OVER_DB, KNEE_DB,
+    SPECTRAL_AUTO_OFFSET_DB, auto_threshold_at, softened,
 };
 
 /// The transform's length in frames a block is made with unless told otherwise (about 43 ms at
@@ -539,11 +539,13 @@ impl SpectralDynamics {
                 self.delta_now[side] = f64::from(*cell);
                 *cell = 0.0;
             }
+            // A non-finite sample is written as silence: one would stay in every spectrum it is in,
+            // and in the levels held from them.
             if let Some(cell) = self.input[side].get_mut(at) {
-                *cell = input[side] as f32;
+                *cell = finite(input[side]) as f32;
             }
             if let Some(cell) = self.key[side].get_mut(at) {
-                *cell = key.map_or(0.0, |k| k[side] as f32);
+                *cell = key.map_or(0.0, |k| finite(k[side]) as f32);
             }
         }
         self.at = (at + 1) % self.frame;
@@ -829,7 +831,7 @@ impl SpectralDynamics {
             let now = squared * to_power;
             let rises_at_once = self.way != Way::LinearPhase;
             let level = heard.get_mut(k).map_or(0.0, |h| {
-                *h = if rises_at_once && now > *h { now } else { now + (*h - now) * step };
+                *h = crate::flush(if rises_at_once && now > *h { now } else { now + (*h - now) * step });
                 *h
             });
             if k > 0 {
@@ -849,9 +851,13 @@ impl SpectralDynamics {
         let average = self.bands.get(index).map_or(0.0, |b| b.average);
         let average = mean_square + (average - mean_square) * average_step;
         if let Some(band) = self.bands.get_mut(index) {
-            band.average = average;
+            band.average = crate::flush(average);
         }
-        let threshold = if settings.auto_threshold { auto_threshold(average) } else { settings.threshold };
+        let threshold = if settings.auto_threshold {
+            auto_threshold_at(average, SPECTRAL_AUTO_OFFSET_DB)
+        } else {
+            settings.threshold
+        };
         let open = if settings.soft { opening(band_db - SOFT_FLOOR_DB) } else { opening(band_db - threshold) };
         // Running sums of the floored powers, so a neighbourhood's mean is one subtraction. The
         // mean is of the powers, not of the dB: dips between close tones (a dense mix, a rich
@@ -965,7 +971,7 @@ impl SpectralDynamics {
                 (band.attack.get(k).copied().unwrap_or(0.0), band.release.get(k).copied().unwrap_or(0.0));
             if let Some(gain) = band.gains.get_mut(k) {
                 let keep = if target.abs() > gain.abs() { attack } else { release };
-                *gain = target + (*gain - target) * keep;
+                *gain = crate::flush(f64::from(target + (*gain - target) * keep)) as f32;
             }
         }
         smooth_across(&mut band.gains);
@@ -1151,6 +1157,11 @@ fn mean(sums: &[f64], lo: usize, hi: usize) -> Option<f64> {
 }
 
 /// A light (1, 2, 1) / 4 smoothing across bins, so a notch has no hard edges.
+/// `x`, or silence when it is not a number or infinite.
+fn finite(x: f64) -> f64 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 fn smooth_across(gains: &mut [f32]) {
     let mut previous = gains.first().copied().unwrap_or(0.0);
     for k in 1..gains.len().saturating_sub(1) {

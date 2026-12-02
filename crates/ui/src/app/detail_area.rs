@@ -1269,6 +1269,28 @@ impl App {
         self.piano_roll.focused && self.detail_open && self.piano_roll_on_show() && self.piano_shows_the_selection()
     }
 
+    /// The EQ that has the keyboard: the one device picked, its panel (in the chain or expanded)
+    /// pressed last, and it has a band selected (or Delete just took its last one) or its expanded
+    /// panel is open. Then an edit key acts on its bands or on nothing, as the piano roll's do on
+    /// its notes.
+    pub(super) fn eq_with_keys(&self) -> Option<(TrackId, detail_view::DeviceAt)> {
+        if !self.device_focus || self.device_picks().len() > 1 {
+            return None;
+        }
+        let (track, at) = self.selected_device.clone()?;
+        let ctx = self.frame_ctx.as_ref()?;
+        let is_eq = self.session().is_some_and(|s| {
+            s.project().channel_of_track(track).is_some_and(|ch| {
+                suhina_engine::model::device_at(&ch.devices, &at.0)
+                    .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "eq"))
+            })
+        });
+        let expanded = detail_view::expanded(ctx).is_some_and(|open| open == (track, at.clone()));
+        let pressed = crate::detail::eq_curve::pressed_last(ctx, track, &at);
+        (is_eq && pressed && (expanded || crate::detail::eq_curve::has_selected_band(ctx, track, &at)))
+            .then_some((track, at))
+    }
+
     /// Whether the keyboard is the audio editor's: it, or its clip's panel, was pressed last and it
     /// is on show. Then an edit key acts on its warp markers or on nothing, never on the clip
     /// behind it, as for the piano roll.

@@ -1715,6 +1715,23 @@ fn an_eq_before_version_19_takes_the_cut_slopes() {
     assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
 }
 
+/// A project never holds the EQ's audition: a file that does (written by hand or by another
+/// program) is read without it, so no band is heard alone for good.
+#[test]
+fn an_eqs_stored_audition_is_dropped_when_read() {
+    let text = r#"{ "format": "suhina", "version": 19, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "audition", "value": 3 }, { "id": "auditionLevel", "value": 6 },
+                    { "id": "auditionKind", "value": 1 }, { "id": "a3Gain", "value": 2 } ],
+        "automation": [ { "param": "audition", "points": [ { "beat": 0, "value": 3 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("the file reads");
+    let eq = &project.channels[0].devices[0];
+    let ids: Vec<&str> = eq.params.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["a3Gain"], "only the stored values stay");
+    assert!(eq.automation.is_empty(), "and no lane of the audition");
+}
+
 #[test]
 fn a_group_reads_from_the_spec_example_with_defaults_filled_in() {
     let text = r#"{ "format": "suhina", "version": 2, "project": { "channels": [ { "id": 1, "devices": [ {

@@ -1173,10 +1173,14 @@ pub(crate) fn pump() {
                     // SAFETY: reads this thread's keyboard state; no pointers.
                     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(key)) < 0 }
                 };
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
+                };
                 let repeat = message.lParam & (1 << 30) != 0;
-                if let Some(press) = super::shortcut_press(key, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU), repeat)
-                {
+                // AltGr comes as the right Alt with a left Ctrl.
+                let altgr = held(VK_RMENU) && held(VK_LCONTROL);
+                let modifiers = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
+                if let Some(press) = super::app_shortcut(key, modifiers, altgr, repeat) {
                     super::caught_shortcut(press);
                     SHORTCUTS_HELD.with(|h| {
                         let mut held = h.borrow_mut();
