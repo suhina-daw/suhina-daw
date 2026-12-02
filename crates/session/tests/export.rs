@@ -320,3 +320,34 @@ fn an_export_takes_out_the_devices_latency() {
     let first = |s: &[f32]| s.iter().position(|v| v.abs() > 1e-4).unwrap();
     assert_eq!(first(&limited), first(&plain), "it starts where the project does");
 }
+
+/// The main channel's devices delay the mix after every track was lined up; an export takes that
+/// out too, so the file starts where the project does and keeps its end (#1780).
+#[test]
+fn an_export_takes_out_the_main_channels_latency() {
+    let export = |main: bool, track: bool| {
+        let mut project = one_track();
+        let limiter = || Device::new("Limiter", DeviceKind::Builtin("limiter".into()));
+        let mut channel = Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(100), "Main") };
+        if main {
+            channel.devices.push(limiter());
+        }
+        if track {
+            project.channels[0].devices.push(limiter());
+        }
+        project.channels.push(channel);
+        assert_eq!(project.assign_ids(), Ok(()));
+        let mut session = crate::support::toned(project);
+        let path = temp_file("main-latency", "wav");
+        run(&mut session, json!({ "path": path.display().to_string() })).unwrap();
+        samples_of(&path)
+    };
+    let plain = export(false, false);
+    let first = |s: &[f32]| s.iter().position(|v| v.abs() > 1e-4).unwrap();
+    let last = |s: &[f32]| s.iter().rposition(|v| v.abs() > 1e-4).unwrap();
+    for track in [false, true] {
+        let limited = export(true, track);
+        assert_eq!(first(&limited), first(&plain), "it starts where the project does (track too: {track})");
+        assert_eq!(last(&limited), last(&plain), "it keeps its end (track too: {track})");
+    }
+}

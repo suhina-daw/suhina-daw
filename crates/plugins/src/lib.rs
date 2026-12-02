@@ -83,6 +83,9 @@ const UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Editor closings (and sizes, and latencies) remembered for instances that have not asked yet.
 const MAX_CLOSED_EDITORS: usize = 4096;
 
+/// Most times [`Plugin::settle_latency`] asks a host whose plug-in keeps reporting new latencies.
+const SETTLE_ROUNDS: usize = 8;
+
 #[derive(Debug)]
 pub enum PluginError {
     Io(std::io::Error),
@@ -1129,6 +1132,26 @@ impl Plugin {
             group.drain();
             if let Some(latency) = group.take_latency(self.instance) {
                 self.latency = latency;
+            }
+        }
+        self.latency
+    }
+
+    /// The latency the plug-in has once the host has served what it asked for, for a render that
+    /// is planned with it once and cannot follow it later. A plug-in given its saved settings may
+    /// say only then that its latency changed. The host tells the engine so between two messages,
+    /// before it answers the next one, so a ping's answer comes after every change asked for by
+    /// then. Asked again while there is news, as a restart for a new latency may bring another, at
+    /// most [`SETTLE_ROUNDS`] times. A host that does not answer leaves the last latency known.
+    pub fn settle_latency(&mut self) -> u32 {
+        for _ in 0..SETTLE_ROUNDS {
+            let mut group = lock(&self.group);
+            if group.generation != self.generation || !group.ping(self.launch.timeout) {
+                break;
+            }
+            match group.take_latency(self.instance) {
+                Some(latency) if latency != self.latency => self.latency = latency,
+                _ => break,
             }
         }
         self.latency
