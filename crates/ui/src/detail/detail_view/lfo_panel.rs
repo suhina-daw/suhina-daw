@@ -175,8 +175,17 @@ fn fields(
             1 => |v| (v * 10.0).round() / 10.0,
             _ => |v| (v * 100.0).round() / 100.0,
         };
-        let spec =
-            Field { range, per_point: step.max(0.25), per_tick: 1.0, snap, align: Align2::RIGHT_CENTER, dim: false };
+        let spec = Field {
+            range,
+            per_point: step.max(0.25),
+            per_tick: 1.0,
+            snap,
+            align: Align2::RIGHT_CENTER,
+            dim: false,
+            semitones: false,
+            typed_over: false,
+            reset: None,
+        };
         let id = Id::unique(("piano-mpe-lfo-field", key));
         number_field(ui, painter, field, id, &format!("LFO {key}"), value, text, spec).map(|change| {
             send(actions, key, json!(to_param(change.value.clamp(range.0, range.1))), change.more);
