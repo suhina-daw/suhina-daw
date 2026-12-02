@@ -3,7 +3,8 @@
 
 //! What the views share: dragging and dropping, picking a value from a list, the context menus,
 //! groups inside groups, the grid of tracks and slots, the track color picker, the timelines'
-//! grid and how far they scroll, the grid menu, the toolbars' icon buttons and a MIDI key's name.
+//! grid and how far they scroll, the grid menu, the toolbars' icon buttons, a MIDI key's name and the program
+//! that shows the system's settings.
 
 pub mod color_picker;
 pub mod commands;
@@ -18,5 +19,6 @@ pub mod nesting;
 pub mod pick;
 pub mod scroll;
 pub mod status;
+pub mod system_settings;
 pub mod timeline_grid;
 pub mod toolbar;

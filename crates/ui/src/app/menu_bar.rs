@@ -113,7 +113,13 @@ impl App {
             Menu { title: "Edit", entries: edit },
             Menu { title: "View", entries: view },
             Menu { title: "Projects", entries: projects },
-            Menu { title: "Options", entries: vec![item("settings.open", "Settings").into()] },
+            Menu {
+                title: "Options",
+                entries: std::iter::once(item("settings.open", "Settings").into())
+                    // Only where there is a program that shows them (`interaction::system_settings`).
+                    .chain(self.system_settings.then(|| Item::new("menu.systemSettings", "System settings…").into()))
+                    .collect(),
+            },
             Menu {
                 title: "Help",
                 entries: vec![
@@ -184,6 +190,7 @@ impl App {
                 }
             }
             "settings.open" => self.settings_open = true,
+            "menu.systemSettings" if self.system_settings => self.system_settings_wanted = true,
             "menu.checkUpdates" => self.updates.open_dialog(),
             "help.about" => self.about_open = true,
             recent if recent.starts_with("menu.recent.") => {

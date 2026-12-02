@@ -191,3 +191,24 @@ fn hovering_another_title_switches_menus_and_a_click_on_the_open_one_closes_it()
     titles_frame(&ctx, press_and_release(first_at));
     assert!(titles_frame(&ctx, vec![]).is_empty(), "a click on the open title closed it");
 }
+
+#[test]
+fn system_settings_shows_in_options_only_where_there_is_a_program_and_asks_the_app_to_start_it() {
+    let ctx = egui::Context::default();
+    let mut app = crate::App::new();
+    let mut actions = Vec::new();
+    // Hidden (Linux without SUHINA_SYSTEM_SETTINGS_CMD): not in the menu, and its id does nothing.
+    app.system_settings = false;
+    assert!(find(&app.menus()[4].entries, "menu.systemSettings").is_none());
+    app.run_menu_item("menu.systemSettings", &ctx, &mut actions);
+    assert!(!app.take_system_settings_request());
+    // Shown: picking it asks the app once, and changes no project.
+    app.system_settings = true;
+    let menus = app.menus();
+    assert_eq!(menus[4].title, "Options");
+    assert!(find(&menus[4].entries, "menu.systemSettings").is_some_and(|item| item.enabled));
+    app.run_menu_item("menu.systemSettings", &ctx, &mut actions);
+    assert!(app.take_system_settings_request());
+    assert!(!app.take_system_settings_request(), "asked once");
+    assert!(actions.is_empty());
+}

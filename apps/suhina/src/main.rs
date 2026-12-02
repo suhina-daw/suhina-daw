@@ -608,6 +608,11 @@ impl Window {
         {
             self.app.set_status(Status::Error(e));
         }
+        if self.app.take_system_settings_request()
+            && let Err(e) = suhina_ui::interaction::system_settings::open()
+        {
+            self.app.set_status(Status::Error(e));
+        }
         // A file manager that could not be started on the thread that showed a file (Linux).
         if let Some(e) = theme_files::take_reveal_error() {
             self.app.set_status(Status::Error(e));

@@ -771,6 +771,10 @@ pub struct App {
     recovery: Vec<suhina_session::backup::Leftover>,
     recovery_open: Option<suhina_session::backup::Leftover>,
     reveal: Option<PathBuf>,
+    /// Whether Options › System settings… shows (`interaction::system_settings`), read once at
+    /// start, and whether it was chosen, for the app to start the program.
+    system_settings: bool,
+    system_settings_wanted: bool,
     /// The program's RAM (resident), as last measured, and when to measure again: the control
     /// bar shows it and once a second is often enough for a number that moves that slowly.
     ram: Option<u64>,
@@ -983,6 +987,8 @@ impl App {
             recovery: Vec::new(),
             recovery_open: None,
             reveal: None,
+            system_settings: crate::interaction::system_settings::available_here(),
+            system_settings_wanted: false,
             ram: None,
             held_cpu: None,
             next_ram: None,
@@ -1579,6 +1585,12 @@ impl App {
     /// backup, a plug-in's file, a missing file's folder, or a browser row.
     pub fn take_reveal_request(&mut self) -> Option<PathBuf> {
         self.reveal.take()
+    }
+
+    /// Whether Options › System settings… was chosen since this was last asked: the app starts
+    /// the program (`interaction::system_settings::open`) and reports what went wrong.
+    pub fn take_system_settings_request(&mut self) -> bool {
+        std::mem::take(&mut self.system_settings_wanted)
     }
 
     /// Before the app closes: backs up what quitting needs and waits a little for the backups to

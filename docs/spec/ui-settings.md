@@ -1,6 +1,6 @@
 ---
 description: The Settings window's pages and their headed sections, which setting is on which page, how a page scrolls, the search field, and the one table the window is drawn from
-read_when: Settings window, settings page, where a setting goes, adding a setting, settings scroll, settings search, settings table, settings_rows, page order, General page, Appearance page
+read_when: Settings window, System settings, OS settings, SUHINA_SYSTEM_SETTINGS_CMD, settings page, where a setting goes, adding a setting, settings scroll, settings search, settings table, settings_rows, page order, General page, Appearance page
 type: spec
 status: current
 last_verified: 2026-12-02
@@ -10,6 +10,8 @@ covers:
   - crates/ui/src/settings/track_sizes.rs
   - crates/ui/src/settings.rs
   - crates/ui/tests/settings_window.rs
+  - crates/ui/src/interaction/system_settings.rs
+  - crates/ui/src/interaction/system_settings_tests.rs
 ---
 
 # The Settings window
@@ -459,6 +461,26 @@ Holding the Background blur slider keeps the Settings live preview active even w
 Global liquid strength sliders are disabled while the active theme supplies liquid overrides. Their notes say the theme sets them in its `theme.css`, and that removing those rules there gives the sliders back. Stored global values remain unchanged and become editable again when inheritance is restored.
 
 Color-picker popups use an opaque readable surface even when Settings uses liquid transparency.
+
+## System settings
+
+Settings of the operating system (displays, networks, sound devices, power, users) are not
+Suhina's and never become pages of the Settings window. Options › System settings… opens the
+system's own settings program instead, so a box that runs Suhina full screen still reaches them:
+
+- **macOS:** `open x-apple.systempreferences:` (System Settings).
+- **Windows:** `explorer ms-settings:` (Settings).
+- **Linux and other systems:** the command line in the environment variable
+  `SUHINA_SYSTEM_SETTINGS_CMD`, such as `gnome-control-center` or `systemsettings`. It is split
+  into words the way a POSIX shell splits them (blanks, `'…'`, `"…"`, backslashes) but run
+  without a shell: nothing is expanded, and `;`, `|` or `$HOME` are plain text. While the
+  variable is unset or blank, the item is not in the menu. It is read once, when Suhina starts.
+
+The program is started without waiting for it: the window goes on drawing, and a thread of its
+own waits for the program to end. When it cannot be started, or the variable cannot be split (a
+quote that is not closed), the status line says so; the item stays in the menu then, so choosing
+it shows what is wrong. The item is not a command: it changes no project, and the CLI and agents
+(MCP) cannot run it, as they cannot run any other program of the user's system.
 
 ## Sources
 
