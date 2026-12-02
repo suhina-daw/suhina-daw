@@ -12,6 +12,9 @@ covers:
   - crates/engine/src/group.rs
   - crates/session/src/devices.rs
   - crates/session/src/device_groups.rs
+  - crates/session/src/macros.rs
+  - crates/ui/src/detail/macro_map.rs
+  - crates/ui/src/detail/detail_view/group_panel.rs
   - crates/ui/src/detail/detail_view.rs
 ---
 
@@ -23,11 +26,11 @@ covers:
   ([ADR 0006](../decisions/0006-plug-in-hosting.md)) and the model
   ([ADR 0001](../decisions/0001-daw-neutral-model.md)). Nothing here is observed from another
   program.
-- **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
-  groups in the engine with latency compensation, the commands, plug-ins inside groups and the
-  panel with Ctrl+G. Macros (7), group presets (8) and key ranges (9) are still planned; the model
-  already keeps the eight macros and their mappings. The questions the maintainer decides are in
-  *Open questions*, answered by the defaults this document chose. Where this document had to
+- **Status:** steps 1 to 7 of the *Implementation plan* are built (#147, #1776): the model and
+  file, groups in the engine with latency compensation, the commands, plug-ins inside groups, the
+  panel with Ctrl+G, and macros. Group presets (8) and key ranges (9) are still planned. An
+  automation lane on a macro does not move the macro's mapped parameters yet. The questions the
+  maintainer decides are in *Open questions*, answered by the defaults this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
 ## What it is
@@ -167,6 +170,9 @@ a device inside the group (at any depth) and a range on that parameter's travel:
   that names the macro. This keeps the value of every parameter defined by one source.
 - A macro in a nested group can be mapped by a macro of the outer group, as any other parameter,
   so a preset's controls stay usable after it is put inside another group.
+- Mapping a parameter sets it for the macro's value at once, so it follows the macro from the
+  start; unmapping it leaves it at the value it has. Chosen so the project never holds a mapped
+  parameter at a value its macro does not give it.
 
 Applying a macro:
 
@@ -180,7 +186,8 @@ Applying a macro:
   parameter events at their frames ([plug-in hosting](plugin-hosting.md) › Events in a block,
   #109), and a macro can take the same path once it is built. Mapping a plug-in parameter needs
   the plug-in running (its parameter list comes from `get_params`); a mapping to a plug-in that is
-  missing is kept and does nothing.
+  missing, or not running yet, is kept and does nothing. The macro's travel spans the plug-in's own
+  range linearly, as `device.pluginParams` lists it.
 
 ### Plug-ins and built-in devices inside a group
 
@@ -237,8 +244,11 @@ Selecting devices and pressing **Ctrl+G** (Cmd+G on macOS) groups them (those of
 branch, next to each other); **Ctrl+Shift+G**
 ungroups a group of one branch. The context menu of a device has **Group**, and of a group
 **Ungroup**, **Add branch**, **Save as preset…**. Dragging a device between branches or into and
-out of a group moves it. While a parameter is being mapped, right-clicking it offers **Map to
-macro ▸ Macro 1 … 8**. The visual design is settled with the UI issue, against the design brief.
+out of a group moves it. Right-clicking a parameter of a device inside a group offers **Map to
+macro ▸ Macro 1 … 8** of the group that holds the device; a mapped parameter shows a dot on its
+control, its own drags send nothing, and its right-click offers **Unmap from** its macro instead.
+A macro knob is dragged up and down (finer with Shift) and goes back to 0 on a double-click; a
+macro that maps nothing is drawn dim. The visual design is settled with the UI issue, against the design brief.
 
 ## Model
 

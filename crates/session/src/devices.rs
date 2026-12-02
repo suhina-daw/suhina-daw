@@ -1773,7 +1773,16 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     )
 }
 
+/// `device.setParam`: refused on a parameter a device group's macro maps, which follows the macro
+/// (docs/spec/device-groups.md › Macros); otherwise [`set_param_free`].
 pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    crate::macros::refuse_mapped(session, params)?;
+    set_param_free(session, params)
+}
+
+/// Sets a device's parameter as `device.setParam` does, a mapped one too: the path a macro sets
+/// the parameters it maps through. A group's `macro.N` sets those parameters in turn.
+pub(crate) fn set_param_free(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let param = Args::new(params).raw_str("param").ok_or("param must be a parameter id, from device.list")?;
     let mut value = Args::new(params).opt_f64("value")?;
     let normalized = Args::new(params).opt_f64("normalized")?;
@@ -1908,8 +1917,21 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
         && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
             || matches!(param, "spectralWay" | "spectralResolution"));
-    if !off && !delay_may_change && all_live {
+    let applies_macro =
+        matches!(&device.kind, DeviceKind::Group(_)).then(|| crate::macros::macro_number(param)).flatten();
+    let live = !off && !delay_may_change && all_live;
+    if live {
         session.sync.param_edits = messages;
+    }
+    // A macro sets the parameters it maps; a playing engine takes them as messages with the
+    // macro's own when every one of them can be, else they all come in one new graph.
+    if let Some(number) = applies_macro {
+        let own = std::mem::take(&mut session.sync.param_edits);
+        let mapped = crate::macros::apply(session, params, &path, number, value)?;
+        session.sync.param_edits = match mapped {
+            Some(mapped) if live => own.into_iter().chain(mapped).collect(),
+            _ => Vec::new(),
+        };
     }
     Ok(with_override(json!({ "device": path_value(&path), "param": param, "value": value }), off))
 }
@@ -2066,24 +2088,30 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
 pub const VALUE_EDITS: [&str; 2] = ["device.setParam", "device.setParams"];
 
 /// What a [`VALUE_EDITS`] call may change: the named device's parameter values and its
-/// automation lanes.
-pub(crate) type DeviceValues = (Vec<DeviceParam>, Vec<AutomationLane>);
+/// automation lanes, and for a device group the devices inside it, whose parameters its macros
+/// set.
+pub(crate) type DeviceValues = (Vec<DeviceParam>, Vec<AutomationLane>, Option<DeviceKind>);
 
-/// The parameter values and automation lanes of the device `params` names.
+/// The parameter values and automation lanes of the device `params` names, and what a group
+/// holds.
 pub(crate) fn values_of(session: &mut Session, params: &Value) -> Result<DeviceValues, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
-    Ok((device.params.clone(), device.automation.clone()))
+    let inside = matches!(device.kind, DeviceKind::Group(_)).then(|| device.kind.clone());
+    Ok((device.params.clone(), device.automation.clone(), inside))
 }
 
 /// Puts back what [`values_of`] kept, after a call that failed part of the way.
-pub(crate) fn restore_values(session: &mut Session, params: &Value, (values, lanes): DeviceValues) {
+pub(crate) fn restore_values(session: &mut Session, params: &Value, (values, lanes, inside): DeviceValues) {
     let Ok(channel) = device_channel(session, params) else { return };
     let Ok(path) = device_path(&channel.devices, params, "device") else { return };
     if let Some(device) = device_at_mut(&mut channel.devices, &path) {
         device.params = values;
         device.automation = lanes;
+        if let Some(kind) = inside {
+            device.kind = kind;
+        }
     }
 }
 
