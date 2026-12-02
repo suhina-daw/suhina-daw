@@ -58,6 +58,7 @@ mod lane_layout;
 mod launch;
 mod library;
 mod live_input;
+mod macros;
 mod mapping;
 mod meters;
 mod metronome_sounds;

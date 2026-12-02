@@ -110,6 +110,7 @@ fn popup_open(ctx: &egui::Context) -> bool {
 /// Returns whether the panel was pressed in this frame: a press on it picks the device as a press
 /// on its panel in the chain does, so the edit keys and the mute key act on it.
 pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox, actions: &mut Vec<Action>) -> bool {
+    crate::detail::macro_map::publish(ui.ctx(), track, &device.at, &device.macros);
     let Some((graph, canvas)) = device.graph.as_ref().and_then(|g| Some((g, g.expanded.as_ref()?))) else {
         return false;
     };

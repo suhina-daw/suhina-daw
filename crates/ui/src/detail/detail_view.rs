@@ -296,6 +296,8 @@ fn chain_row(
         if rect.left() > area.right() {
             break;
         }
+        // Its parameters' menus and marks read the macros around it (`macro_map`).
+        crate::detail::macro_map::publish(ui.ctx(), chain.track, &device.at, &device.macros);
         // Picks are of any device, inside a group too (Ctrl+G groups them, Delete removes them).
         let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
         // A plug-in's button and editor go in the panel's content box.
@@ -903,6 +905,7 @@ fn chain_stack_in(
     let limited: Vec<Option<DeviceBox>> = entries.iter().map(|d| limited_list(ui, chain.track, d)).collect();
     let entries: Vec<&DeviceBox> = entries.iter().zip(&limited).map(|(d, l)| l.as_ref().unwrap_or(d)).collect();
     for device in entries {
+        crate::detail::macro_map::publish(ui.ctx(), chain.track, &device.at, &device.macros);
         // Folded (#1082): a strip across the stack, as tall as a header.
         if chain.collapsed.contains(&device.id) {
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);

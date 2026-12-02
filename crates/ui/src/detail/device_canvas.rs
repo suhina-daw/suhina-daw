@@ -3244,6 +3244,25 @@ pub(crate) fn show(
                 ));
             }
         }
+        // A parameter a macro maps follows the macro (`macro_map`): its control is marked, its
+        // own moves send nothing and its right-click unmaps it; any other's offers Map to macro.
+        if let Some(targets) = crate::detail::macro_map::of(ui.ctx(), track, at) {
+            let bound: Vec<&str> = [control.x.as_ref(), control.y.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|b| b.parameter.as_str())
+                .filter(|id| parameters.iter().any(|p| p.id == *id))
+                .collect();
+            control_actions.retain(|a| {
+                a.id != "device.setParam" || a.params["param"].as_str().is_none_or(|id| targets.mapping(id).is_none())
+            });
+            if bound.iter().any(|id| targets.mapping(id).is_some()) {
+                crate::detail::macro_map::mark(&painter, bounds, colors().accent);
+            }
+            if let Some(first) = bound.first() {
+                crate::detail::macro_map::menu(&response, track, &targets, first, actions);
+            }
+        }
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
         response.widget_info(|| {

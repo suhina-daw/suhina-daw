@@ -2762,3 +2762,86 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
 }
+
+/// A device group's macros in its panel (docs/spec/device-groups.md › The device panel): the row
+/// of knobs shows once a macro maps a parameter, a knob's drag sets `macro.N`, and the devices
+/// inside know which of their parameters follow a macro and which group's macros to offer.
+#[test]
+fn a_group_shows_its_macros_once_one_maps_a_parameter() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let project_with = |mapped: bool| {
+        let mut project = Project::default();
+        project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+        let mut channel = Channel::new(ChannelId(1), "T");
+        let branch = Branch {
+            devices: vec![Device::new("Overdrive", DeviceKind::Builtin("overdrive".into()))],
+            ..Branch::new("B")
+        };
+        let mut group = DeviceGroup::with_branches(vec![branch]);
+        group.macros[1].name = "Crunch".into();
+        if mapped {
+            group.macros[1].mappings.push(MacroMapping {
+                device: MappedDevice::Nth(0),
+                param: "drive".into(),
+                min: 0.0,
+                max: 1.0,
+            });
+        }
+        channel.devices = vec![Device::group("G", group)];
+        project.channels.push(channel);
+        assert!(project.assign_ids().is_ok());
+        project
+    };
+    let detail_of = |mapped: bool| {
+        let Detail::Devices(chain) = build(&project_with(mapped), Some(TrackId(1)), None) else {
+            panic!("the track's devices")
+        };
+        chain
+    };
+    let chain = detail_of(true);
+    let group = chain.devices[0].group.as_ref().unwrap();
+    assert!(group.shows_macros());
+    assert_eq!((group.macros[1].name.as_str(), group.macros[1].mappings), ("Crunch", 1));
+    let inner = &group.branches[0].devices[0];
+    let (at, target, names) = inner.macros.group.clone().unwrap();
+    assert_eq!((at, target.as_str(), names.len()), (serde_json::json!(0), "0/0", 8));
+    let mapped = inner.macros.mapping("drive").unwrap();
+    assert_eq!((mapped.number, mapped.name.as_str(), mapped.target.as_str()), (2, "Crunch", "0/0"));
+    assert!(inner.macros.mapping("tone").is_none());
+    assert!(!detail_of(false).devices[0].group.as_ref().unwrap().shows_macros());
+
+    let harness_of = |mapped: bool| {
+        let detail = Detail::Devices(detail_of(mapped));
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                show_row(ui, &detail, &[], actions, &mut places);
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        harness
+    };
+    // Without a mapping the row is folded away.
+    assert!(harness_of(false).query_by_label("Crunch 0%").is_none());
+    let mut harness = harness_of(true);
+    let at = harness.get_by_label("Crunch 0%").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [10.0, 30.0, 60.0] {
+        harness.hover_at(at - Vec2::new(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - Vec2::new(0.0, 60.0));
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+    assert!(!set.is_empty(), "the drag sets the macro");
+    assert!(set.iter().all(|a| a.params["param"] == "macro.2" && a.params["device"] == 0));
+    assert!(set.last().unwrap().params["value"].as_f64().unwrap() > 0.0);
+}
