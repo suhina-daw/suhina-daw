@@ -959,6 +959,22 @@ fn pdc_parallel_branches_use_the_maximum_and_disabled_latency_does_not_count() {
     assert_eq!(renderer.latency(), 0);
 }
 
+/// The latency a render reports is all of it, the main channel's devices included, so a caller
+/// that drops it from the start begins at the project's first frame; a node render stops below
+/// the main channel, whose devices then delay nothing.
+#[test]
+fn pdc_the_reported_latency_includes_the_main_channels_devices() {
+    let (project, audio, _) = fixture(true, false, 0, Layout::Main);
+    for (track, main) in [(0, 0), (100, 0), (0, 257), (100, 257)] {
+        let build = |source| {
+            let options = RenderOptions { source, ..RenderOptions::PLAYING };
+            Renderer::build(&project, latency_inputs(&project, &audio, &[track, main]), RATE, options).unwrap()
+        };
+        assert_eq!(build(None).latency(), track + main);
+        assert_eq!(build(Some(TrackId(1))).latency(), track);
+    }
+}
+
 #[test]
 fn pdc_latency_limit_scales_with_rate_and_invalid_rates_are_rejected() {
     let (project, audio, _) = fixture(false, false, 0, Layout::Serial);

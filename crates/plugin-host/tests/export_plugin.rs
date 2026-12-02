@@ -771,3 +771,63 @@ fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
     until(&mut session, &mut renderer, "starting for the first time", runs);
     is_expected(played_peak(&mut session, &mut renderer), "unfrozen after opening");
 }
+
+/// A plug-in whose saved settings change its latency reports it only after taking them. The
+/// export is planned with the latency it has then: its file is the one without the plug-in,
+/// sample for sample, from the first frame, with the plug-in on a track or on Main, and a volume
+/// lane on the track stays on the sound it scales (#1780).
+#[test]
+fn an_export_follows_a_latency_the_saved_settings_bring() {
+    const DELAY: u32 = 3000;
+    let export = |on: Option<usize>| {
+        let mut project = project();
+        let mut device = project.channels[0].devices.remove(0);
+        device.state = Some(DELAY.to_le_bytes().to_vec().into());
+        // A dry track beside it, which shows whether the two are lined up.
+        let (track, lane) = (project.tracks[0].clone(), project.arrangement.lanes[0].clone());
+        project.tracks.push(Track { id: TrackId(2), channel: Some(ChannelId(2)), ..track });
+        project.channels.push(Channel::new(ChannelId(2), "Dry"));
+        project.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(2)), ..lane });
+        project.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(3), "Main") });
+        // Silent for the second beat.
+        project.channels[0].automation.push(AutomationLane {
+            param: "volume".into(),
+            enabled: true,
+            points: [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0)]
+                .into_iter()
+                .map(|(beat, value)| AutomationPoint::new(beat, value))
+                .collect(),
+        });
+        if let Some(channel) = on {
+            project.channels[channel].devices.push(device);
+        }
+        assert_eq!(project.assign_ids(), Ok(()));
+        let data = ExportData {
+            warnings: Vec::new(),
+            project,
+            audio: AudioPool::new(),
+            assets: DeviceAssets::new(),
+            plugins: Some(env_of("test:clap-delay")),
+            folder: None,
+            trusted: Trusted::default(),
+            title: String::new(),
+            implicit_tones: true,
+            frozen: Default::default(),
+        };
+        let path = std::env::temp_dir().join(format!("suhina-export-latency-{}-{on:?}.wav", std::process::id()));
+        let params = json!({ "path": path.display().to_string(), "overwrite": true });
+        let summary = export_from(&data, &params).unwrap();
+        assert_eq!(summary["warnings"], json!([]));
+        assert_eq!(summary["misses"], 0);
+        let samples = suhina_media::decode_file(&path).unwrap().samples;
+        let _ = std::fs::remove_file(&path);
+        samples
+    };
+    let plain = export(None);
+    assert!(plain.iter().any(|s| s.abs() > 0.1), "the notes sound");
+    for (channel, name) in [(0, "the track"), (2, "Main")] {
+        let delayed = export(Some(channel));
+        let off = plain.iter().zip(&delayed).position(|(a, b)| (a - b).abs() > 1e-4);
+        assert_eq!(off, None, "the plug-in on {name}: the first sample that differs");
+    }
+}
