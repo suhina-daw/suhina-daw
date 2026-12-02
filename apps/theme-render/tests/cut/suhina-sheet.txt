@@ -2,8 +2,13 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-sheet devices: clipped "-60"
+suhina-sheet devices: clipped "0.00 ms"
 suhina-sheet detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 suhina-sheet devices: clipped "Analog Clip"
+suhina-sheet devices: clipped "Choose a cab file…"
+suhina-sheet devices: clipped "NAM Cab Loader"
+suhina-sheet devices: clipped "No IR"
+suhina-sheet devices: clipped "Output"
 suhina-sheet devices: clipped "Slope"
 suhina-sheet launcher-scrolled: shortened "+ Audio track" as "+ Audio t…"
 suhina-sheet launcher-scrolled: shortened "+ MIDI track" as "+ MIDI tra…"

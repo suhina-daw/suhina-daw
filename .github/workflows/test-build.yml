@@ -334,7 +334,7 @@ jobs:
             features=(--features suhina/asio,suhina-cli/asio)
           fi
           for target in ${TARGETS//,/ }; do
-            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host --target "$target" "${features[@]}"
+            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target" "${features[@]}"
           done
       # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins
       # (docs/spec/plugin-hosting.md › 32-bit plug-ins on Windows), with the C runtime linked
@@ -355,7 +355,7 @@ jobs:
           VERSION: ${{ steps.name.outputs.version }}
         run: |
           mkdir -p "dist/$PACKAGE"
-          for bin in suhina-cli suhina suhina-plugin-host; do
+          for bin in suhina-cli suhina suhina-plugin-host suhina-lua-runner; do
             case "$RUNNER_OS" in
               Windows) cp "target/x86_64-pc-windows-msvc/release/$bin.exe" "dist/$PACKAGE/" ;;
               macOS)
@@ -371,7 +371,12 @@ jobs:
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           cp devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
           exe="dist/$PACKAGE/suhina-cli"
-          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; fi
+          runner="dist/$PACKAGE/suhina-lua-runner"
+          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; runner="$runner.exe"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then runner="dist/$PACKAGE/Suhina.app/Contents/MacOS/suhina-lua-runner"; fi
+          # The app starts surface programs' scripts in the runner beside itself; without it a
+          # controller's program never runs.
+          test -f "$runner"
           if [ "$RUNNER_OS" = "Windows" ]; then
             "$exe" audio devices > audio-devices.json
             jq -e '.hosts | any(.name == "ASIO")' audio-devices.json
@@ -469,7 +474,7 @@ jobs:
             features=(--features suhina/asio,suhina-cli/asio)
           fi
           for target in ${TARGETS//,/ }; do
-            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host --target "$target" "${features[@]}"
+            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target" "${features[@]}"
           done
       # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins
       # (docs/spec/plugin-hosting.md › 32-bit plug-ins on Windows), with the C runtime linked

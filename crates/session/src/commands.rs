@@ -35,6 +35,7 @@ mod registry;
 mod returns;
 mod scene;
 mod selection;
+mod slot_block;
 mod surface;
 pub(crate) mod take;
 mod tempo;

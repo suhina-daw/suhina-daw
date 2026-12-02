@@ -85,6 +85,13 @@ fn audio_clips_map_beats_to_file_seconds_like_the_engine() {
     assert_eq!(linear.seconds(2.0), 1.5);
     // Past the loop end it starts the loop again.
     assert_eq!(linear.seconds(3.5), 0.25);
+    // Before the start, the earlier passes a drag of the left edge reaches: the loop backwards
+    // from inside it (beat -1 is beat 3 of the loop).
+    assert_eq!(linear.seconds(-2.0), 1.5);
+    // From an intro before the loop: straight back to the file's start, then the loop.
+    let intro = AudioView { offset: 1.0, loop_range: Some((2.0, 4.0)), ..linear.clone() };
+    assert_eq!(intro.seconds(-0.5), 0.25);
+    assert_eq!(intro.seconds(-2.0), 1.5);
     let warped = AudioView { markers: vec![(0.0, 0.0), (4.0, 1.0)], loop_range: None, offset: 0.0, ..linear };
     assert_eq!(warped.seconds(2.0), 0.5);
     // Beyond the last marker the last segment carries on.
@@ -273,7 +280,7 @@ fn a_looping_clip_repeats_its_notes() {
     let marks = note_marks(content, clip);
     // Four notes a bar, sixteen bars in the clip; past its end the marks go on, for the passes
     // a drag of its right edge shows.
-    assert_eq!(marks.iter().filter(|m| m.start < clip.length).count(), 64);
+    assert_eq!(marks.iter().filter(|m| m.start >= 0.0 && m.start < clip.length).count(), 64);
     assert_eq!(marks[4].start, 4.0);
     assert!(marks.iter().any(|m| m.start >= clip.length));
 }
@@ -309,6 +316,50 @@ fn a_clip_without_a_loop_keeps_source_notes_for_a_live_right_edge_preview() {
     assert_eq!(visible, [0.0, 1.0]);
     let starts: Vec<f64> = marks.iter().map(|m| m.start).collect();
     assert_eq!(starts, [0.0, 1.0, 2.0], "the next source note is ready before the trim commits");
+}
+
+/// A looping clip's marks go back before its start too, for a drag of its left edge into earlier
+/// passes: the loop backwards from inside it, an intro straight back to the content's start and
+/// the loop before that, never before the song's start.
+#[test]
+fn a_looping_clip_marks_the_passes_before_its_start() {
+    let project = demo_project();
+    let mut clip = project.arrangement.lanes[0].clips[0].clone();
+    let content = project.content(clip.content).unwrap();
+    let before = |clip: &suhina_engine::model::Clip| {
+        let mut starts: Vec<f64> =
+            note_marks(content, clip).iter().filter(|m| m.start < 0.0).map(|m| m.start).collect();
+        starts.sort_by(f64::total_cmp);
+        starts
+    };
+    // Notes on every beat; the loop is beats 1 to 3, the clip starting at its start, at beat 10.
+    clip.loop_range = Some(suhina_engine::model::LoopRange { start: 1.0, end: 3.0 });
+    clip.offset = 1.0;
+    clip.start = 10.0;
+    assert_eq!(before(&clip), [-10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0]);
+    // An intro: the offset before the loop. Its note at beat 0 plays just before the start, the
+    // loop's passes before that.
+    clip.loop_range = Some(suhina_engine::model::LoopRange { start: 2.0, end: 4.0 });
+    assert_eq!(before(&clip), [-10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0]);
+    // At the song's start there is nothing before it.
+    clip.start = 0.0;
+    assert!(before(&clip).is_empty());
+}
+
+/// Where the passes before a looping clip's start begin, as the drag of its left edge shows them.
+#[test]
+fn a_looping_clip_marks_where_the_passes_before_its_start_begin() {
+    let range = |start, end| Some(suhina_engine::model::LoopRange { start, end });
+    // From the loop's start: the start itself, then every pass back.
+    assert_eq!(loop_seams_before(range(1.0, 3.0), 1.0, 7.0), [0.0, -2.0, -4.0, -6.0]);
+    // From inside the loop: where its start played before.
+    assert_eq!(loop_seams_before(range(1.0, 3.0), 2.0, 7.0), [-1.0, -3.0, -5.0]);
+    // An intro: where the content starts, and the loop's passes before it.
+    assert_eq!(loop_seams_before(range(2.0, 4.0), 1.0, 7.0), [-1.0, -3.0, -5.0]);
+    // An offset past the loop plays from the loop's start.
+    assert_eq!(loop_seams_before(range(1.0, 3.0), 5.0, 3.0), [0.0, -2.0]);
+    assert!(loop_seams_before(None, 1.0, 7.0).is_empty());
+    assert!(loop_seams_before(range(1.0, 3.0), 1.0, 0.0).is_empty());
 }
 
 /// The demo project with Drums and Bass inside a group, "Group", in front of them, as

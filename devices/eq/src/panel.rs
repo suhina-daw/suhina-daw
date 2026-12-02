@@ -44,7 +44,7 @@ fn curve(bounds: [f32; 4]) -> CustomControl {
         active_when: None,
         id: "eq-curve".into(),
         name: "EQ curve".into(),
-        tooltip: "Double-click the display to make a band. Drag a band's dot to move its frequency                   and gain, the wheel over it sets its Q, a double-click switches it, a right                   click picks its shape. The column edits the selected band."
+        tooltip: "Double-click the display to make a band. Drag a band's dot to move its frequency                   and gain, the wheel over it sets its Q, Alt+click switches it, a double-click types its frequency, a right                   click picks its shape. The column edits the selected band."
             .into(),
         bounds,
         widget: Some(Widget::EqCurve),

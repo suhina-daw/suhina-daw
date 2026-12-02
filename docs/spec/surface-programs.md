@@ -3,7 +3,7 @@ description: The surface-program protocol - how Suhina talks to a surface progra
 read_when: surface program, surface-program protocol, Lua runner, lua-runner, mlua, Lua 5.4, sandbox, script error, error boundary, send-back, subscribe, port message, system exclusive, control surface script
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-01
 covers:
   - crates/plugins/src/surface.rs
   - crates/lua-runner/**
@@ -20,11 +20,12 @@ What a surface program is and what it holds is in [MIDI controllers and mapping]
 and the runner that speaks it.
 
 Suhina embeds no scripting language. It ships the **Lua runner**: a separate executable, built
-from this tree, which runs one surface program's Lua script in a process of its own. The runner
-is not an extension and not a surface program; the script's folder is both. A runner process that
-crashes or hangs costs that program a restart, the way a plug-in host's process is restarted
-([ADR 0006](../decisions/0006-plug-in-hosting.md)); its ports fall back to their profiles
-meanwhile.
+from this tree, which runs one surface program's Lua script in a process of its own. The app starts
+it from beside its own executable, so every package carries `suhina-lua-runner` next to `suhina`.
+The runner is not an extension and not a surface program; the script's folder is both. A runner
+process that crashes or hangs costs that program a restart, the way a plug-in host's process is
+restarted ([ADR 0006](../decisions/0006-plug-in-hosting.md)): its ports fall back to their profiles
+while it is down, and the replacement hears the same ports again at its handshake.
 
 ## Transport
 
@@ -121,8 +122,9 @@ process, and the crate carries no first-party `unsafe`.
   calls the script's handler, a `state` the subscription's handler, an admin message is
   answered. Pings are answered between handlers, which is how a hang is seen (below).
 - **Waiting on answers.** `suhina.command` and `suhina.read` wait for their token's answer:
-  while one waits, the runner keeps answering pings and queues port messages, and runs their
-  handlers only after the waiting handler returns. A handler never runs inside another handler.
+  while one waits, the runner keeps answering pings and queues port messages, port changes and
+  states, and runs their handlers only after the waiting handler returns. A handler never runs
+  inside another handler.
 - **Quitting.** A script registers its own reset at load with `suhina.quit_reset(messages)`;
   when the app quits, the host writes those messages on each claimed output before the port
   closes, so a controller's LEDs go dark instead of keeping the last frame. The session does not
@@ -176,8 +178,9 @@ number, true and false themselves, and null `suhina.null` (a value that is neith
   with nothing heard from it (Suhina pings a running program at the plug-in host's health
   rhythm, every 250 ms, and any byte from it counts — a ping's answer, a send-back, a command
   or a read, whole or still arriving: a runner streaming megabytes of send-backs is alive even
-  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program, its ports on
-  their profiles meanwhile. A handler that runs longer than the deadline is such a hang — the
+  while its pong sits behind them), is a hang: Suhina ends the process and restarts the program,
+  its ports on their profiles meanwhile; the replacement hears the same ports again at its
+  handshake. A handler that runs longer than the deadline is such a hang — the
   amendment's price for a script whose stopping nobody can know in advance.
 - **The process's end, not the socket's silence, is the crash signal.** The host's reads take
   the control socket nonblocking, and a read that answers at once with nothing is "nothing now",

@@ -96,7 +96,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | convolution reverb | own convolution | planned |
 | saturator: eight curves, Color filters and their inverse, post clip, waveshaper, dry/wet | own, oversampled | done |
 | multi-stage saturation | own, oversampled | planned |
-| EQ: up to 24 bands of ten types (tilt shelf and flat tilt among them), each placed Stereo, Left, Right, Mid or Side and Static, Dynamic or Spectral, Scale, Adaptive Q | own (`dsp` state-variable filters) | done, with Dynamic and Spectral bands, Audition, draw mode, typed values, the band column, the response display, its output spectrum's analyser, a band list and an expanded strip; stock presets planned |
+| EQ: up to 24 bands of eight types (cuts of 6 to 96 dB/octave, tilt shelf and flat tilt among them), each placed Stereo, Left, Right, Mid or Side and Static, Dynamic or Spectral, Scale, Adaptive Q | own (`dsp` state-variable filters) | done, with Dynamic and Spectral bands (three ways of making the cuts), Audition, draw mode, typed values, the band column, the response display, its analyser (input, output and another EQ's spectrum), a band list, an expanded strip and eight stock presets |
 | filter | own (`dsp` filters) | planned |
 | FM synth: six operators, 43 algorithms, waveforms and drawn partials, DX7 and time envelopes, filter and shaper, two LFOs, modulation matrix, spread, randomizer ([spec](docs/spec/fm-synth.md)) | MSFA (Apache-2.0) via Dexed, own parts around it | done; import from Live Sets planned |
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
@@ -377,6 +377,24 @@ refused or suspended, never by losing its edits.
   installed beside the 64-bit one (`suhina-plugin-host-32.exe`): they are scanned, loaded,
   saved and shown with their editors like any other, each in its own sandboxed process. ARA is
   not available to 32-bit plug-ins.
+
+- The EQ has up to 24 bands: a double-click on its display makes a band there, delete frees its
+  slot without renumbering the others, and each band is placed Stereo, Left, Right, Mid or Side
+  with its own curve colour, or split into a left/right or mid/side pair. A tilt shelf and a flat
+  tilt join the band types, and a cut falls 6 to 96 dB per octave. A band can be Dynamic (its
+  gain moves with its level) or Spectral (only the narrow parts that stand out move), with its
+  range, threshold (or one that follows the band), attack and release (or times that follow the
+  band), a free detector range, detail, tilt and a Soft way; Spectral cuts are made linear-phase,
+  with look-ahead or with no delay at all, at a resolution of 1024 to 8192, and a live curve shows
+  every band that moves. The panel is a band column beside a display that grows with its room,
+  with an output meter: values can be typed (a frequency also as a note or as 6k3), several bands
+  selected and dragged together, copied and pasted, a band held to hear it alone (its range, what
+  its detector hears, or what it removes), a curve drawn to make bands, and the wheel, Ctrl, Alt
+  and Shift each do their part on a dot. The analyser shows the output, the input and another
+  EQ's output with the strong parts they share marked. Its expanded panel is a strip over the
+  device row, with the selected band's controls floating under the curve once the strip is tall;
+  while it is open the compact panel lists the bands. Eight stock presets ship with it. Projects
+  saved with the old two curves, or with the old fixed cuts, load with the same sound.
 
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and

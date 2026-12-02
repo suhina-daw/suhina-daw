@@ -55,7 +55,10 @@ pub fn is_project_file(path: &std::path::Path) -> bool {
 pub fn is_preset_file(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".preset.suhina"))
 }
-pub use eq_slots::{eq_device_to_slots, eq_slot_id, eq_two_curves_to_slots};
+pub use eq_slots::{
+    EQ_PASSING, eq_device_legacy_types, eq_device_to_slots, eq_drop_passing, eq_legacy_type, eq_legacy_types,
+    eq_slot_id, eq_two_curves_to_slots,
+};
 pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};
 pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -132,6 +135,10 @@ pub struct Project {
     /// expanded panels), for the devices that left the first one, so a panel opens where it was
     /// left. View state: saved with the project, never part of the sound or an undo step.
     pub panel_pages: Vec<PanelPage>,
+    /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
+    /// look, saved with the project, nothing the engine plays. A device that is gone stays,
+    /// unused, so an undo of its removal brings it back folded.
+    pub collapsed_devices: Vec<DeviceId>,
     /// The next id a clip, an arrangement lane or a scene gets: the three kinds share this
     /// counter, and a value is never handed out twice, deleted objects' included
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with

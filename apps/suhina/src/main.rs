@@ -35,6 +35,7 @@
 
 mod crash_log;
 mod data_folder;
+mod gpu_watch;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 #[cfg(target_os = "macos")]
@@ -330,6 +331,12 @@ fn main() -> ExitCode {
             // Agents' work and later starts' projects ask the window for a frame through it.
             let _ = repaint.set(cc.egui_ctx.clone());
             suhina_ui::kit::theme::install(&cc.egui_ctx);
+            // The graphics card's adapter, a lost device and its errors, and each frame's size, in
+            // the trace; a lost device leaves the window blank instead of closing it.
+            if let Some(gpu) = cc.wgpu_render_state.as_ref() {
+                gpu_watch::watch(gpu);
+            }
+            gpu_watch::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref().map(|gpu| gpu.device.clone()));
             let owner = native_window(cc);
             window.editors_embeddable = owner.is_some();
             window.app.set_editor_owner(owner);
@@ -1199,16 +1206,46 @@ fn native_window(cc: &eframe::CreationContext<'_>) -> Option<u64> {
 }
 
 /// eframe's wgpu settings: on Windows the DX12 swapchain is made from a DirectComposition visual,
-/// the kind that hands the window's alpha to the compositor.
+/// the kind that hands the window's alpha to the compositor, and only DX12 and GL are started.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     #[allow(unused_mut)]
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     #[cfg(target_os = "windows")]
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
+        create.instance_descriptor.backends = windows_backends(eframe::wgpu::Backends::from_env());
         create.instance_descriptor.backend_options.dx12.presentation_system =
             eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual;
     }
     options
+}
+
+/// The wgpu backends Suhina starts on Windows: the ones `WGPU_BACKEND` names, else DX12 with GL
+/// as the fallback. Vulkan is left out because wgpu lists the adapters of every backend it is
+/// given, and starting Vulkan loads the GPU's Vulkan driver and the layers installed on the
+/// machine even though the window is drawn with DX12. A faulty one crashes the app at launch:
+/// Intel's driver 31.0.101.2135 for UHD Graphics 620 does, with no layer loaded.
+#[cfg(any(target_os = "windows", test))]
+fn windows_backends(from_env: Option<eframe::wgpu::Backends>) -> eframe::wgpu::Backends {
+    from_env.unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL)
+}
+
+#[cfg(test)]
+mod wgpu_backend_tests {
+    use super::windows_backends;
+    use eframe::wgpu::Backends;
+
+    #[test]
+    fn windows_starts_dx12_and_gl_but_not_vulkan() {
+        let backends = windows_backends(None);
+        assert!(backends.contains(Backends::DX12));
+        assert!(backends.contains(Backends::GL));
+        assert!(!backends.contains(Backends::VULKAN));
+    }
+
+    #[test]
+    fn wgpu_backend_from_the_environment_wins() {
+        assert_eq!(windows_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+    }
 }
 
 /// The height of macOS's title bar and the radius of a window's corners, in points: 32 and 16

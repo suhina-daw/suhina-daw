@@ -3,7 +3,7 @@ description: Keyboard shortcuts in the desktop app: the default keys, the keymap
 read_when: shortcuts, keys, keymap, Ctrl+drag copies notes, Alt+drag velocity, left edge, keymap.json, keymap preset, workflow mode, workflow menu, workflow settings, Custom mode, double-click, Draw-first, Select-first, Mouse-first, mouse switches, right click deletes, left click draws, Alt right plays, rebind, cut copy paste, duplicate, mute clips, hotkeys, quantise, Ctrl+U, piano roll keys, tool keys, number keys choose a tool, arrow keys, select all, mute tool key, grid keys, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, narrow grid, widen grid, triplet grid, snap to grid, Z, Shift+Z, zoom to selection, zoom to clip, ruler zoom
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/ui/src/settings/keymap.rs
   - crates/ui/src/settings/settings_view.rs
@@ -34,6 +34,13 @@ the action; **Reset all** goes back to the defaults. A key bound to two actions 
 above the list.
 
 F2 opens the selected tracks’ floating [color window](spec/color-picker.md). Its key can be changed in Settings › Keys.
+
+Ctrl+R (`selection.rename`) renames what was pressed last, in place on its name: a device whose
+panel was pressed last (`device.rename`), else the track whose header was clicked last, else the
+selected clip or clips. The name is typed on as it reads, with the cursor after it, nothing
+selected and no back of its own (a clip slot's field, which covers the slot, keeps one). Enter or
+a click elsewhere keeps the name, Escape (or an emptied device or track name) leaves it as it was
+([device-chains.md](spec/device-chains.md)).
 
 ## Presets
 
@@ -131,7 +138,7 @@ Arrangement or the Launcher (the clip and slot keys below, the Arrangement's too
 | Copy, cut, paste the selected clips (`selection.copy`, `.cut`, `.paste`) | Ctrl+C, Ctrl+X, Ctrl+V |
 | Duplicate, delete the selected clips (`selection.duplicate`, `.delete`); in the piano roll, after a click in it, Delete deletes the selected notes instead. The duplicate key is Ctrl+D, or Ctrl+B with the Draw-first preset | Ctrl+D; Delete, Backspace |
 | Mute or unmute the selected clips, or with a range painted in the Arrangement the clips under it, or in the piano roll the selected notes (`selection.mute`) | 0 |
-| Select every clip in the arrangement (`selection.selectAll`); in the piano roll, after a click in it, every note instead | Ctrl+A |
+| Select every clip in the arrangement (`selection.selectAll`); with a track header selected, every track (the returns left out); in the piano roll, after a click in it, every note instead | Ctrl+A |
 | In the piano roll, after a click in it: copy, cut, paste, duplicate the selected notes (the same `selection.*` keys; with no note selected, or nothing copied for a paste, they act on the clip) | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D (Ctrl+B with Draw-first) |
 | In the piano roll: choose the Select, Draw, Paint, Erase, Slice, Mute tool (`pianoRoll.tool1` … `.tool6`, [spec](spec/ui-clip-editor.md) › Drawing notes, › Muting) | 1, 2, 3, 4, 5, 6 |
 | In the piano roll: select every note, clear the selection (`pianoRoll.selectAll`, `.deselect`) | Ctrl+A; Escape |

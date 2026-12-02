@@ -24,8 +24,8 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.delete",
-        label: "Delete arrangement clips as one undo step, or the clip in a track's slot of a scene",
-        params: &[CLIP, DELETE_CLIPS, DELETE_TRACK, CLIP_INDEX, CLIP_SCENE],
+        label: "Delete arrangement clips as one undo step, or the clip in a track's slot of a scene, or the clips of several slots (slots)",
+        params: &[CLIP, DELETE_CLIPS, DELETE_TRACK, CLIP_INDEX, CLIP_SCENE, super::slot_block::SLOTS],
         kind: CommandKind::EDIT,
         run: delete_clips,
         policy: Policy::DEFAULT,
@@ -150,9 +150,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.copy",
-        label: "Copy clips, with what they play, for clip.paste: arrangement clips by clips, or a clip slot's by track and scene",
+        label: "Copy clips, with what they play, for clip.paste: arrangement clips by clips, a clip slot's by track and scene, or several slots' as a block by slots",
         params: &[
             CLIP,
+            super::slot_block::SLOTS,
+            super::slot_block::COLUMNS,
             optional(
                 "clips",
                 ParamType::Clips,
@@ -202,6 +204,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             ),
             optional("stack", ParamType::Bool, "with start, true leaves clips under it as they are"),
             optional("replace", ParamType::Clip, "with track and start, remove this destination clip before pasting"),
+            super::slot_block::COLUMNS,
         ],
         kind: CommandKind::EDIT,
         run: paste_clip,
@@ -439,10 +442,13 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.moveSlot",
-        label: "Move a slot's clip to another track's slot; the two slots swap when the target has a clip",
+        label: "Move a slot's clip to another track's slot; the two slots swap when the target has a clip. With slots, the block of those slots moves (or with copy, is copied) so this slot lands on toTrack and toScene, the others keeping their places, replacing what is there",
         params: &[
             TRACK,
             SCENE,
+            super::slot_block::SLOTS,
+            super::slot_block::COLUMNS,
+            optional("copy", ParamType::Bool, "with slots, true copies the block instead of moving it"),
             optional(
                 "toTrack",
                 ParamType::Track,
@@ -1126,6 +1132,9 @@ fn set_clip_fades(session: &mut Session, params: &Value) -> Result<Value, Comman
 }
 
 fn copy_clips(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if Args::new(params).has("slots") {
+        return super::slot_block::copy(session, params);
+    }
     let p = &session.project;
     let mut copied: Vec<(Clip, ClipContent)> = Vec::new();
     let mut from: Vec<TrackId> = Vec::new();
@@ -1179,6 +1188,7 @@ fn copy_clips(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     session.clipboards.tracks = from;
     session.clipboards.under = under;
     session.clipboards.span = None;
+    session.clipboards.slots = Vec::new();
     Ok(json!({ "copied": names }))
 }
 
@@ -1240,6 +1250,13 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return crate::range::paste_to_sources(session, start, stack);
     }
     let track = track_id(&session.project, params)?;
+    // A block of slots: each clip checked against the track it lands on (› `slot_block::paste`).
+    if let PasteAt::Slot(scene) = at
+        && !session.clipboards.slots.is_empty()
+    {
+        let column = column_index(&session.project, params)?;
+        return super::slot_block::paste(session, params, column, scene);
+    }
     {
         let p = &session.project;
         let target = p.track(track).ok_or("the track is missing")?;
@@ -1357,6 +1374,9 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
 }
 
 fn delete_clips(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if Args::new(params).has("slots") {
+        return super::slot_block::delete(session, params);
+    }
     // A list of arrangement clips goes as one; otherwise a launcher slot's clip is named by
     // `scene`, an arrangement clip by `index`, the way the note commands name the clip they edit;
     // any one clip by `clip`.
@@ -1889,6 +1909,9 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 /// clip comes back to the source's slot (the two swap, nothing lost). The target must take the
 /// clip's kind: notes or audio.
 fn move_slot(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    if Args::new(params).has("slots") {
+        return super::slot_block::move_block(session, params);
+    }
     let from_column = column_index(session.project(), params)?;
     let from_scene = scene_index(session.project(), params)?;
     let to_track = match Args::new(params).value("toTrack") {

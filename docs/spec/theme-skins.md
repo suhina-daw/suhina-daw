@@ -3,7 +3,7 @@ description: Portable theme skins with SVG controls, level meter styles and mova
 read_when: theme skin, SVG controls, theme package, movable toolbar, meter style
 type: spec
 status: draft
-last_verified: 2026-11-26
+last_verified: 2026-12-02
 covers:
   - crates/ui/src/kit/platform.rs
   - crates/ui/src/kit/session_geometry.rs
@@ -1590,7 +1590,9 @@ of bars, and a slider id per parameter.
 - **Artwork variables:** before rasterising, `var()` in artwork takes the theme's resolved root
   variables; a track's color reaches artwork as `currentColor`.
 - **Knob values:** `value-position` (`right` by default, `left`, `top`, `bottom`,
-  `inside`, `none`); `none` hides a level bar's value. Mixer sends default to `bottom`.
+  `inside`, `none`); `none` hides a level bar's value. Mixer sends default to `bottom`. A
+  number typed into a knob shows where its value is (`right`, `left`, `top` or `bottom`), so
+  the knob stays in sight; with `inside` or `none` it covers the knob.
 - **Sizes:** `send { width; height }` within the sends row; `track-height` (20–400
   points) on `arrangement` for tracks without a height of their own; `piano-tool { height }`
   grows the toolbar band to the height plus 6 points.

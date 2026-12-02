@@ -45,7 +45,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 18;
+pub const VERSION: u64 = 20;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -328,11 +328,19 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
-    // From version 18; left out while every device's panel shows its first page.
+    // From version 20; left out while every device's panel shows its first page.
     if !p.panel_pages.is_empty() {
         let pages: Vec<Value> =
             p.panel_pages.iter().map(|page| json!({ "device": page.device.0, "page": page.page })).collect();
         out.insert("panel_pages".into(), Value::Array(pages));
+    }
+    // From version 18 (#1082): the devices folded to a strip, by id, in order, each once; left out
+    // when none is.
+    if !p.collapsed_devices.is_empty() {
+        let mut ids: Vec<u32> = p.collapsed_devices.iter().map(|d| d.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        out.insert("collapsed_devices".into(), json!(ids));
     }
     // Left out when there is none, so a project without one is written as before.
     if let Some(scale) = p.default_scale {
@@ -1253,6 +1261,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         controller_mappings,
         lane_layouts: read_lane_layouts(p)?,
         panel_pages: read_panel_pages(p)?,
+        collapsed_devices: read_collapsed_devices(p)?,
         next_id: optional_whole(p, "next_id", "project")?.unwrap_or(0),
     };
     // A file written before ids, or an object added by hand without one: the objects without an
@@ -1260,6 +1269,15 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // A stale `next_id` moves past the ids in use. Markers, automation points and tempo changes
     // got new ids as their lists were built: the file holds none (#763 › 1).
     project.assign_ids().map_err(|e| ProjectFileError(format!("project: {e}")))?;
+    // Before version 19 the EQ's cuts were four types of fixed steepness (Low Cut 48 and 12, High
+    // Cut 12 and 48): its bands and their type lanes move onto the types as they are now and the
+    // cuts' Slope, so each band sounds as it did (docs/spec/eq.md › Projects saved before the cut
+    // slopes).
+    if version < 19 {
+        for channel in &mut project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
     Ok(project)
 }
 
@@ -1302,7 +1320,7 @@ fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
 }
 
-/// The project's `panel_pages` (version 18 on): `{device, page}` each, a page from 1 to 15, a
+/// The project's `panel_pages` (version 20 on): `{device, page}` each, a page from 1 to 15, a
 /// device once.
 fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
     let listed = list(p, "panel_pages", "project")?;
@@ -1325,6 +1343,25 @@ fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
         pages.push(PanelPage { device, page });
     }
     Ok(pages)
+}
+
+/// The project's `collapsed_devices` (version 18 on): the devices folded to a strip, each a
+/// device's id.
+fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
+    let listed = list(p, "collapsed_devices", "project")?;
+    if listed.len() > 65_536 {
+        return Err("project.collapsed_devices: too many devices".into());
+    }
+    listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(DeviceId)
+                .ok_or_else(|| ProjectFileError(format!("project.collapsed_devices[{i}]: expected a device's id")))
+        })
+        .collect()
 }
 
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
@@ -1674,6 +1711,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     // move onto the slots so it sounds as it did (docs/spec/eq.md › Projects saved with two
     // curves). The ids tell, so no format version marks it.
     suhina_model::eq_device_to_slots(&mut device);
+    // Nor does a project hold the EQ's audition: one a file carries is dropped.
+    suhina_model::eq_drop_passing(&mut device);
     Ok(device)
 }
 

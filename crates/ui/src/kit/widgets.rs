@@ -553,7 +553,8 @@ const MIN_STACKED_KNOB: f32 = 10.0;
 /// A knob in `rect` at `position` (0 to 1) with its value `text` where the sheet puts it
 /// ([`ValuePosition`], `default` where it says nothing), in `ink` unless the sheet's `color` says
 /// otherwise, at its `font-size` (`font_size` where it says none). `el` is the control its caller
-/// entered (`pan`, `send`).
+/// entered (`pan`, `send`). With its value beside, above or below it, a number typed into the
+/// knob (`response`) shows there ([`typed_shows_at`]), so the knob stays in sight.
 #[allow(clippy::too_many_arguments)]
 pub fn knob_with_value(
     painter: &Painter,
@@ -608,6 +609,10 @@ pub fn knob_with_value(
         }
     };
     knob(painter, knob_area.center(), knob_area.width(), position, pointer, response);
+    if let Some(response) = response {
+        let apart = !matches!(place, ValuePosition::None | ValuePosition::Inside) && text_area.is_positive();
+        typed_shows_at(&response.ctx, response.id, apart.then(|| text_area.intersect(painter.clip_rect())));
+    }
     if place != ValuePosition::None && text_area.is_positive() {
         text_in(painter, text_area, align, text, theme::mono_font(size_text), ink);
     }
@@ -1160,6 +1165,9 @@ pub fn value_active(ctx: &egui::Context) -> bool {
         .is_some_and(|(_, drawn)| pass.saturating_sub(drawn) <= 2);
     // A control that reads separators too (a time signature, `3/4`) takes `/` and Space.
     let separators = active && ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SEPARATORS))).unwrap_or(false);
+    // Tab only when the control holding the keys hands them on with it ([`value_tab`]); after any
+    // other control it still switches views.
+    let tabs = active && takes_tab(ctx);
     active
         && ctx.input(|i| {
             i.events.iter().any(|event| match event {
@@ -1172,7 +1180,8 @@ pub fn value_active(ctx: &egui::Context) -> bool {
                                 | egui::Key::Enter
                                 | egui::Key::Escape
                                 | egui::Key::Backspace
-                        ) || (separators && *key == egui::Key::Space))
+                        ) || (tabs && *key == egui::Key::Tab)
+                            || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
                     c.is_ascii_digit() || matches!(c, '-' | '.' | ',') || (separators && matches!(c, '/' | ' '))
@@ -1182,8 +1191,73 @@ pub fn value_active(ctx: &egui::Context) -> bool {
         })
 }
 
+/// Makes the value control `id` the one that takes the keys, as a click on it does: what is typed
+/// next goes to it, with nothing typed yet (a double-click on an EQ's dot readies its Frequency,
+/// Tab hands the keys to the next value).
+pub(crate) fn activate_value(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(ACTIVE_VALUE), (id, pass));
+        d.remove::<bool>(egui::Id::unique(SEPARATORS));
+        d.remove::<String>(id.with("typed"));
+    });
+}
+
+/// Whether the value control `id` takes the keys now: it is the active one, and it was drawn in
+/// the last passes.
+pub(crate) fn is_active_value(ctx: &egui::Context, id: egui::Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)))
+        .is_some_and(|(active, drawn)| active == id && pass.saturating_sub(drawn) <= 2)
+}
+
+/// Tab, or Shift+Tab, pressed while the value control `response` takes the keys: it lets them go,
+/// and this gives what was typed into it (empty when nothing was) and whether Shift was held, for
+/// the caller to set the value and hand the keys on with [`activate_value`]. `None` otherwise.
+/// Read before the control's own keys ([`value_keys`]).
+pub(crate) fn value_tab(ui: &Ui, response: &Response) -> Option<(bool, String)> {
+    let ctx = ui.ctx();
+    let key = egui::Id::unique(ACTIVE_VALUE);
+    if !ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id) {
+        return None;
+    }
+    // Marks this control as one that reads Tab, so [`value_active`] keeps Tab from the window.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TABS), response.id));
+    let mut back = None;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.command && back.is_none() =>
+            {
+                back = Some(modifiers.shift);
+                false
+            }
+            _ => true,
+        });
+    });
+    let back = back?;
+    let typed_id = response.id.with("typed");
+    let typed = ctx.data_mut(|d| {
+        let typed = d.get_temp::<String>(typed_id).unwrap_or_default();
+        d.remove::<(egui::Id, u64)>(key);
+        d.remove::<String>(typed_id);
+        typed
+    });
+    Some((back, typed))
+}
+
 /// Whether the control holding the keys reads `/` and Space as separators: see [`hold_value_keys`].
 const SEPARATORS: &str = "active-value-separators";
+/// The last value control that read Tab ([`value_tab`]).
+const TABS: &str = "active-value-tabs";
+
+/// Whether the control holding the keys hands them on with Tab: it called [`value_tab`].
+fn takes_tab(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        let held = d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)).map(|(id, _)| id);
+        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(TABS)) == held
+    })
+}
 
 /// Makes `id` the value control that takes this frame's keys, for a control that reads them
 /// itself rather than through [`drag_value`]; `separators` says it reads `/` and Space too, so
@@ -1269,9 +1343,15 @@ pub(crate) fn chooser_keys(ui: &Ui, response: &Response, open: bool) -> (i32, bo
 
 /// The keys an active value control takes this frame: arrow steps (up is +1), and Enter with
 /// the number typed into it. Ctrl (Cmd) with a key leaves it to the window's shortcuts, as
-/// [`value_active`] says.
+/// [`value_active`] says. What is typed shows over the whole control: a control whose value text
+/// is only part of it shows it there with [`value_keys_at`].
 pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<String>) {
-    value_keys_accepting(ui, response, |c| c.is_ascii_digit() || matches!(c, '-' | '.' | ','))
+    value_keys_at(ui, response, response.rect)
+}
+
+/// What a typed number may hold: digits, a minus sign and a decimal point or comma.
+fn number_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
 }
 
 /// [`value_keys`] for a value that is typed with more than a number's characters: `accept` says
@@ -1282,7 +1362,31 @@ pub(crate) fn value_keys_accepting(
     response: &Response,
     accept: fn(char) -> bool,
 ) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, response.rect, accept)
+}
+
+/// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
+/// fader's value text): the ring still marks the whole control while it takes the keys, and what
+/// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
+/// sight.
+pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, typed_at, number_char)
+}
+
+/// The keys of [`value_keys`], what is typed shown over `typed_at` and made of what `accept` lets in.
+fn value_keys_with(
+    ui: &Ui,
+    response: &Response,
+    typed_at: Rect,
+    accept: fn(char) -> bool,
+) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
+    // A caller that gives no place of its own takes the one its control's painting keeps.
+    let typed_at = if typed_at == response.rect {
+        ctx.data(|d| d.get_temp::<Rect>(typed_place(response.id))).filter(Rect::is_positive).unwrap_or(typed_at)
+    } else {
+        typed_at
+    };
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
     let pass = ctx.cumulative_pass_nr();
@@ -1370,16 +1474,45 @@ pub(crate) fn value_keys_accepting(
     let look = TEXT_INPUT.attribute("kind", "typed").look();
     painter.rect_stroke(response.rect, radius, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
     if !typed.is_empty() {
-        painter.rect_filled(response.rect.shrink(1.0), 0.0, look.background());
-        painter.text(
-            response.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            &typed,
-            theme::mono_font(theme::TEXT_SMALL),
-            look.color(),
-        );
+        let galley = painter.layout_no_wrap(typed, theme::mono_font(theme::TEXT_SMALL), look.color());
+        let field = typed_field(response.rect, typed_at, galley.size());
+        painter.rect_filled(field, 0.0, look.background());
+        if field != response.rect.shrink(1.0) {
+            // Over the value text alone it is a field of its own, ringed like the control.
+            painter.rect_stroke(field, 2.0, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
+        }
+        painter.galley(field.center() - galley.size() / 2.0, galley, look.color());
     }
     (steps, fine, None)
+}
+
+/// Keeps `at`, where the value control `id` shows its value apart from itself (a knob's value
+/// beside or under it), for a number typed into it: [`value_keys`] shows it there from the next
+/// frame on. The control's painting keeps it each frame, as its keys are read before it is
+/// painted; `None` (its value shown on itself, or not at all) lets what is typed cover it.
+pub fn typed_shows_at(ctx: &egui::Context, id: Id, at: Option<Rect>) {
+    ctx.data_mut(|d| match at {
+        Some(at) => {
+            d.insert_temp(typed_place(id), at);
+        }
+        None => d.remove::<Rect>(typed_place(id)),
+    });
+}
+
+/// Where [`typed_shows_at`] keeps a control's place.
+fn typed_place(id: Id) -> Id {
+    id.with("typed-at")
+}
+
+/// Where a number typed into a value control shows: inside its ring over the whole `control` when
+/// the control shows its value all over itself, else over `typed_at`, its value text, widened
+/// about its center to fit the typed text (`text` is its size) with a little room.
+pub(crate) fn typed_field(control: Rect, typed_at: Rect, text: Vec2) -> Rect {
+    if typed_at == control {
+        return control.shrink(1.0);
+    }
+    let size = Vec2::new(typed_at.width().max(text.x + 6.0), typed_at.height().max(text.y + 2.0));
+    Rect::from_center_size(typed_at.center(), size)
 }
 
 /// The way a value control is dragged: up or down (up raises it), across (right raises it), or
@@ -1496,8 +1629,59 @@ pub fn drag_value_axis(
     default: f64,
     axis: DragAxis,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, true)
+    drag_value_axis_at(ui, response, preview, value, per_point, per_tick, range, default, axis, response.rect)
 }
+
+/// [`drag_value_axis`] for a control that shows its value in `typed_at`, apart from where it is
+/// dragged (a fader's dB readout): a number typed into it shows there ([`value_keys_at`]).
+#[allow(clippy::too_many_arguments)]
+pub fn drag_value_axis_at(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    per_point: f64,
+    per_tick: f64,
+    range: (f64, f64),
+    default: f64,
+    axis: DragAxis,
+    typed_at: Rect,
+) -> Drag {
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(typed_at), None)
+}
+
+/// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with
+/// it an octave (12) rather than a tenth, which the whole-semitone value would round away. The
+/// drag and the wheel are [`drag_value`]'s. A number typed into it shows over `typed_at` (a knob's
+/// semitones field under it, [`value_keys_at`]) where given, else over the control.
+#[allow(clippy::too_many_arguments)]
+pub fn drag_semitones(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    per_point: f64,
+    range: (f64, f64),
+    default: f64,
+    typed_at: Option<Rect>,
+) -> Drag {
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        1.0,
+        range,
+        default,
+        DragAxis::Vertical,
+        Some(typed_at.unwrap_or(response.rect)),
+        Some(OCTAVE),
+    )
+}
+
+/// The semitones Shift with an arrow key steps a value in semitones by.
+pub const OCTAVE: f64 = 12.0;
 
 /// [`drag_value`] for a control that reads its keys itself (a time signature, typed as `3/4`
 /// across its two numbers, [`hold_value_keys`]): the drag, the wheel and a double-click only.
@@ -1512,7 +1696,7 @@ pub fn drag_value_without_keys(
     range: (f64, f64),
     default: f64,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, false)
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1526,11 +1710,17 @@ fn drag_value_inner(
     range: (f64, f64),
     default: f64,
     axis: DragAxis,
-    keys: bool,
+    // Whether it takes the keys, and where a number typed into it shows.
+    keys: Option<Rect>,
+    // What Shift with an arrow key steps by instead of a tenth of `per_tick`.
+    shift_tick: Option<f64>,
 ) -> Drag {
     let _el = VALUE.response(response).enter();
     // Keys to the control clicked last: the arrows step it, Enter sets what was typed.
-    let (steps, fine, typed) = if keys { value_keys(ui, response) } else { (0, false, None) };
+    let (steps, fine, typed) = match keys {
+        Some(typed_at) => value_keys_at(ui, response, typed_at),
+        None => (0, false, None),
+    };
     if let Some(typed) = typed
         && let Ok(number) = typed.replace(',', ".").trim().parse::<f64>()
         && number.is_finite()
@@ -1539,7 +1729,12 @@ fn drag_value_inner(
         return Drag::Set(typed_value(number, range));
     }
     if steps != 0 {
-        let step = f64::from(steps) * per_tick * if fine { 0.1 } else { 1.0 };
+        let step = f64::from(steps)
+            * match (fine, shift_tick) {
+                (true, Some(tick)) => tick,
+                (true, None) => per_tick * 0.1,
+                (false, _) => per_tick,
+            };
         *preview = None;
         return Drag::Done(stepped(value, range, step));
     }

@@ -3,7 +3,7 @@ description: How Suhina ships a surface program's script inside the app — wher
 read_when: shipped script, bundled script, Suhina scripts folder, Scripts folder, Scripts/MIDI, unpack, starter script, controller script on first launch, APC40
 type: spec
 status: planned
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 covers:
   - apps/suhina/src/pack_materialize.rs
   - crates/session/src/extensions.rs
@@ -31,8 +31,9 @@ covers:
   controls switch the encoders, record the arrangement or a slot, set the tempo by tap, knob
   or nudge (each relative click reads the engine's current value before stepping, so delayed
   feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
-  arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window,
-  the device section locks its device (releasing it when the device is gone or replaced) and
+  arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window
+  and clears it when the device is unplugged, the device section locks its device (releasing it
+  when the device is gone or replaced) and
   holds its bank (with Bank Lock off a replacement at the same path starts its own bank; with
   it on the old bank is kept, clamped to the replacement's last), a stepped or listed
   plug-in parameter snaps to its panel's step, and Clip/Dev View and Detail View queue the

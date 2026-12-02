@@ -238,6 +238,18 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::UNHEARD,
     },
     CommandSpec {
+        id: "device.setCollapsed",
+        label: "Fold a device to a thin strip in its chain, or open it again: how the chain looks, saved with the project; the device plays on as it was",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("collapsed", ParamType::Bool, "true folds the device to a strip, false opens its panel again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_collapsed,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
         id: "device.setKey",
         label: "Make a device read another track's signal as its key (sidechain): a compressor or a plug-in with a sidechain input ducks to it; source \"none\" removes the key",
         params: &[
@@ -395,11 +407,21 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.audition",
-        label: "Listen to one band of an EQ on a track's own chain alone, the range it works on without its boost or cut, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
+        label: "Listen to one band of an EQ alone (inside a device group too): the range it works on without its boost or cut, what its detector hears, or what it removes, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
         params: &[
             DEVICE_TRACK,
             DEVICE,
             param("band", ParamType::Number, "the band to hear, 1 to 24, or 0 to hear the whole EQ again"),
+            optional(
+                "level",
+                ParamType::Number,
+                "the level the band plays at, in dB, -30 to +12 (kept until another is given)",
+            ),
+            optional(
+                "listen",
+                ParamType::Text,
+                "what the band plays: range (its range, at first), detector (what its detector hears) or delta (what it removes); a Static band plays its range (kept until another is given)",
+            ),
         ],
         kind: CommandKind::TRANSPORT,
         run: devices::audition,

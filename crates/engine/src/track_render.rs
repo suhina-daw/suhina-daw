@@ -112,6 +112,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
         controller_mappings: Vec::new(),
         lane_layouts: Vec::new(),
         panel_pages: Vec::new(),
+        collapsed_devices: Vec::new(),
     }
 }
 

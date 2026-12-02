@@ -205,7 +205,15 @@ pub(super) fn group_panel(
     let panel_box = rect;
     let rect = device_el.paint_with(painter, rect, crate::kit::element::Native { radius: 0.0, fill }).content;
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW));
-    let (bright, dim, off_name) = {
+    // A double-click on the header folds the device to a strip (#1082); one on a control in it
+    // (the switch, a button) or anywhere else in the panel does what it did.
+    if panel.double_clicked() && panel.interact_pointer_pos().is_some_and(|p| header.contains(p)) {
+        actions.push(Action::new(
+            "device.setCollapsed",
+            json!({ "track": track.0, "device": device.at.value(), "collapsed": true }),
+        ));
+    }
+    let (bright, dim, off_name, header_fill) = {
         let header_el = crate::kit::element::DEVICE_HEADER.enter();
         header_el.paint_with(
             painter,
@@ -213,7 +221,7 @@ pub(super) fn group_panel(
             crate::kit::element::Native { radius: 0.0, fill: header_el.background() },
         );
         let dim = super::hint_ink();
-        (header_el.color(), dim, header_el.own_color_or(dim))
+        (header_el.color(), dim, header_el.own_color_or(dim), header_el.background())
     };
     let switch = Rect::from_min_size(
         Pos2::new(header.left() + PAD, header.center().y - ON_SWITCH / 2.0),
@@ -256,7 +264,17 @@ pub(super) fn group_panel(
         Pos2::new(switch.right() + PAD, header.top()),
         Pos2::new((mix_row.left() - PAD).max(switch.right() + PAD), header.bottom()),
     );
-    widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
+        widgets::text_in(painter, name, Align2::LEFT_CENTER, &device.name, theme::ui_font(theme::TEXT), name_color);
+    }
+    crate::app::note_device_name(
+        painter,
+        track,
+        &device.at,
+        &device.name,
+        (name, header_fill, name_color, theme::TEXT),
+        true,
+    );
     let mix = value_row(
         ui,
         painter,

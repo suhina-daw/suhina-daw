@@ -1037,6 +1037,14 @@ pub struct StockPreset {
 
 /// Every stock preset's key and file.
 const STOCK_FILES: &[(&str, &str)] = &[
+    ("eq/vocal-clean-up", include_str!("../../../presets/eq/Vocal Clean-Up.eq.preset.suhina")),
+    ("eq/kick-punch", include_str!("../../../presets/eq/Kick Punch.eq.preset.suhina")),
+    ("eq/bass-room", include_str!("../../../presets/eq/Bass Room.eq.preset.suhina")),
+    ("eq/mid-side-widening", include_str!("../../../presets/eq/Mid-Side Widening.eq.preset.suhina")),
+    ("eq/gentle-master-tilt", include_str!("../../../presets/eq/Gentle Master Tilt.eq.preset.suhina")),
+    ("eq/de-esser", include_str!("../../../presets/eq/De-Esser.eq.preset.suhina")),
+    ("eq/resonance-tamer", include_str!("../../../presets/eq/Resonance Tamer.eq.preset.suhina")),
+    ("eq/telephone", include_str!("../../../presets/eq/Telephone.eq.preset.suhina")),
     ("fm-synth/warm-fm-bass", include_str!("../../../presets/fm-synth/Warm FM Bass.fm-synth.preset.suhina")),
     ("fm-synth/drawbar-organ", include_str!("../../../presets/fm-synth/Drawbar Organ.fm-synth.preset.suhina")),
     ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
@@ -1131,6 +1139,10 @@ fn check_preset_file(file: &str, info: &DeviceInfo) -> Result<(), String> {
     Ok(())
 }
 
+/// The version every preset file is written as, and the newest one read. Version 2 came with the
+/// EQ's cut slopes: an EQ preset of version 1 holds its types as they were before them.
+pub const PRESET_VERSION: u64 = 2;
+
 /// A device preset's file (ADR 0014) as a preset and its tags. A parameter it does not name takes
 /// its default, and one the device no longer has is left out.
 fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
@@ -1138,14 +1150,16 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     if file["format"] != "suhina-preset" {
         return Err("not a preset file".into());
     }
-    let version = file["version"].as_u64().filter(|v| matches!(v, 1 | 2));
-    if version.is_none() {
+    let version = file["version"].as_u64().filter(|v| (1..=PRESET_VERSION).contains(v));
+    let Some(version) = version else {
         return Err("a preset file of a version this Suhina does not know".into());
-    }
+    };
     let id = file["device"].as_str().ok_or("a preset file names its device")?;
     let info = info(id).ok_or_else(|| format!("a preset for {id:?}, which is not a built-in device"))?;
-    if version == Some(2) && id != "instrument" {
-        return Err("preset version 2 is for native Instrument state".into());
+    // Native Instrument state rides in its own `instrument` object, from version 2 on.
+    let native = file.get("instrument").is_some();
+    if native && id != "instrument" {
+        return Err("native Instrument state is for an Instrument preset".into());
     }
     let role = match info.role {
         suhina_device_api::Role::Effect => "effect",
@@ -1156,10 +1170,26 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         return Err(format!("{id:?} is an {role}, and the preset says otherwise"));
     }
     let name = file["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("a preset file has a name")?;
-    let values = file["params"].as_object().ok_or("a preset file has its parameters")?;
+    let mut values = file["params"].as_object().ok_or("a preset file has its parameters")?.clone();
+    // An EQ preset of version 1 holds the types as they were before the cut slopes: they move onto
+    // the types now and the cuts' Slope, as a project's do (docs/spec/eq.md › Projects saved
+    // before the cut slopes).
+    if version < 2 && id == "eq" {
+        let mut params: Vec<suhina_model::DeviceParam> = values
+            .iter()
+            .filter_map(|(id, value)| value.as_f64().map(|v| suhina_model::DeviceParam::new(id.clone(), v)))
+            .collect();
+        suhina_model::eq_legacy_types(&mut params);
+        for param in params {
+            values.insert(param.id, serde_json::Value::from(param.value));
+        }
+    }
     let mut params = Vec::with_capacity(info.params.len());
     for param in info.params.iter() {
+        // The EQ's audition is passing state a preset never holds; one a file carries is dropped.
+        let passing = id == "eq" && suhina_model::EQ_PASSING.contains(&&*param.id);
         let value = match values.get(&*param.id) {
+            _ if passing => param.default,
             None => param.default,
             Some(value) => value.as_f64().ok_or_else(|| format!("{} is not a number", param.id))?,
         };
@@ -1169,13 +1199,13 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         params.push((&*param.id, value));
     }
     let tags = file["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
-    let instrument = if version == Some(2) {
+    let instrument = if native {
+        if version < 2 {
+            return Err("Instrument state requires preset version 2".into());
+        }
         let revision = params.iter().find(|(id, _)| *id == "model_revision").map_or(1.0, |(_, v)| *v);
         Some(InstrumentPreset::read(&file["instrument"], revision)?)
     } else {
-        if file.get("instrument").is_some() {
-            return Err("Instrument state requires preset version 2".into());
-        }
         if id == "instrument" && params.iter().any(|(id, value)| *id == "model_revision" && *value != 1.0) {
             return Err("an Instrument profile revision requires preset version 2 and its profile".into());
         }
@@ -1208,7 +1238,7 @@ pub fn write_instrument_preset(
     instrument.validate(revision)?;
     let bytes = write_preset_file("instrument", name, None, params)?;
     let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    value["version"] = 2.into();
+    value["version"] = PRESET_VERSION.into();
     value["instrument"] = instrument.value();
     let mut encoded = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
     encoded.push(b'\n');
@@ -1255,7 +1285,7 @@ pub fn write_preset_file(
     }
     let mut written = serde_json::Map::new();
     written.insert("format".into(), serde_json::Value::from("suhina-preset"));
-    written.insert("version".into(), serde_json::Value::from(1));
+    written.insert("version".into(), serde_json::Value::from(PRESET_VERSION));
     written.insert("device".into(), serde_json::Value::from(info.id.clone()));
     written.insert(
         "role".into(),

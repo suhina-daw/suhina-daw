@@ -209,6 +209,14 @@ static PROJECT_COMMANDS: &[CommandSpec<Projects>] = &[
             ..Policy::DEFAULT
         },
     },
+    CommandSpec {
+        id: "surface.clearWindow",
+        label: "Remove the Launcher window a control surface reported in every open project, so its outline goes away when its device is unplugged or it no longer shows that part",
+        params: &[param("id", ParamType::Text, "the surface's extension id, such as apc40-mkii")],
+        kind: CommandKind::on(crate::commands::Target::Projects, crate::commands::Effect::Change),
+        run: clear_surface_window,
+        policy: Policy::DEFAULT,
+    },
 ];
 
 /// The commands that run on the open projects rather than on one project.
@@ -1575,6 +1583,18 @@ fn next(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
 
 fn previous(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
     Ok(json!({ "active": projects.cycle(-1)?.0 }))
+}
+
+/// A physical surface's Launcher window belongs to the device, not one tab: clear it in every
+/// open project, so an unplug while another tab is active leaves no outline behind.
+fn clear_surface_window(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let args = crate::commands::Args::new(params);
+    let id = args.text("id")?;
+    let mut cleared = false;
+    for open in &mut projects.tabs.open {
+        cleared |= open.session.clear_control_surface_window(id);
+    }
+    Ok(json!({ "id": id, "cleared": cleared }))
 }
 
 fn close(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {

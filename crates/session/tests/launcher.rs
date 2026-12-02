@@ -351,6 +351,36 @@ fn edits_and_undo_are_heard_while_playing() {
     assert!((back / loud - 1.0).abs() < 0.01, "{loud} -> {back}");
 }
 
+/// A drag of one selected track's fader moves every selected track (`track.setMixerValues` with a
+/// `gesture`): each level is heard changing while the drag goes on, before it ends, and the pans a
+/// drag sets are kept (#1278).
+#[test]
+fn a_multi_track_drag_is_heard_while_it_moves() {
+    let (mut session, mut renderer) = playing();
+    run(&mut session, "clip.launch", json!({ "track": "Drums", "scene": 0 })).unwrap();
+    run(&mut session, "clip.launch", json!({ "track": "Bass", "scene": 1 })).unwrap();
+    let loud = beat_peaks(&mut renderer, 2)[1];
+    assert!(loud > 0.05, "both play: {loud}");
+    let drag =
+        |db: f64| json!({ "tracks": ["Drums", "Bass"], "control": "volume", "values": [db, db], "gesture": "faders" });
+    run(&mut session, "track.setMixerValues", drag(-12.0)).unwrap();
+    let quarter = beat_peaks(&mut renderer, 2)[1];
+    assert!((quarter / loud - 0.25).abs() < 0.01, "heard mid-drag: {loud} -> {quarter}");
+    run(&mut session, "track.setMixerValues", drag(-6.0)).unwrap();
+    let half = beat_peaks(&mut renderer, 2)[1];
+    assert!((half / loud - 0.501).abs() < 0.01, "and as it moves on: {loud} -> {half}");
+
+    let pans = json!({ "tracks": ["Drums", "Bass"], "control": "pan", "values": [-0.5, 0.25], "gesture": "pans" });
+    run(&mut session, "track.setMixerValues", pans).unwrap();
+    beat_peaks(&mut renderer, 1);
+    let pan = |name: &str| {
+        let p = session.project();
+        let track = p.tracks.iter().find(|t| t.name == name).unwrap();
+        p.channel_of_track(track.id).unwrap().pan
+    };
+    assert_eq!((pan("Drums"), pan("Bass")), (-0.5, 0.25), "the pans are kept");
+}
+
 #[test]
 fn a_drag_that_outruns_the_engine_is_kept_and_heard_once_it_catches_up() {
     let (mut session, mut renderer) = playing();

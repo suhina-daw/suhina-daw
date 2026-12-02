@@ -986,19 +986,23 @@ impl App {
         // the panel's box is closed first and its `overflow` does not cut the column (#1336).
         panel_style.close_box();
         self.audio_reset_shown = reset_shown;
-        let side_clicked = match (side, &shown) {
+        let (side_clicked, side_pressed) = match (side, &shown) {
             (Some(side), detail_view::Detail::Clip(_, chain)) => {
                 let devices = detail_view::Detail::Devices(chain.clone());
-                ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
-                    detail_view::show_stack(ui, &devices, &picks, actions, &mut places)
-                })
-                .inner
-                .clicked
+                let side = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
+                        detail_view::show_stack(ui, &devices, &picks, actions, &mut places)
+                    })
+                    .inner;
+                (side.clicked, side.pressed)
             }
-            _ => None,
+            _ => (None, None),
         };
         if let Some(showing) = picked.inner.showing {
             self.detail_showing = showing;
+        }
+        if let Some((track, at)) = picked.inner.pressed.clone().or(side_pressed) {
+            self.press_device(track, at, &picks, ui.input(|i| i.modifiers.command || i.modifiers.shift));
         }
         // A band pressed in an EQ picks the EQ, as a click on its panel does.
         let band_picked = crate::detail::eq_curve::take_picked(ui.ctx());
@@ -1260,21 +1264,33 @@ impl App {
         self.piano_clip(clip).map(|c| c.address)
     }
 
-    /// Whether the detail area shows a track's device chain — not a clip's properties and
-    /// notes: the selected device's Delete key applies only while its panel is on show.
-    pub(super) fn detail_shows_devices(&self) -> bool {
-        let clip = match self.shown {
-            View::Session => self.view.selected_slot.map(|(t, s)| detail_view::ClipRef::Slot(t, s)),
-            View::Arrangement => self.arrangement.selected_clip().map(|(t, i)| detail_view::ClipRef::Arrangement(t, i)),
-        };
-        clip.is_none() || self.detail_showing == detail_view::Showing::Devices
-    }
-
     /// Whether the keyboard is the piano roll's: it was pressed last and shows one clip's notes.
     /// Then an edit key acts on those notes or on nothing, and never on the clip or the view
     /// behind; only a press in another view takes the keyboard from it.
     pub(super) fn piano_has_keyboard(&self) -> bool {
         self.piano_roll.focused && self.detail_open && self.piano_roll_on_show() && self.piano_shows_the_selection()
+    }
+
+    /// The EQ that has the keyboard: the one device picked, its panel (in the chain or expanded)
+    /// pressed last, and it has a band selected (or Delete just took its last one) or its expanded
+    /// panel is open. Then an edit key acts on its bands or on nothing, as the piano roll's do on
+    /// its notes.
+    pub(super) fn eq_with_keys(&self) -> Option<(TrackId, detail_view::DeviceAt)> {
+        if !self.device_focus || self.device_picks().len() > 1 {
+            return None;
+        }
+        let (track, at) = self.selected_device.clone()?;
+        let ctx = self.frame_ctx.as_ref()?;
+        let is_eq = self.session().is_some_and(|s| {
+            s.project().channel_of_track(track).is_some_and(|ch| {
+                suhina_engine::model::device_at(&ch.devices, &at.0)
+                    .is_some_and(|d| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "eq"))
+            })
+        });
+        let expanded = detail_view::expanded(ctx).is_some_and(|open| open == (track, at.clone()));
+        let pressed = crate::detail::eq_curve::pressed_last(ctx, track, &at);
+        (is_eq && pressed && (expanded || crate::detail::eq_curve::has_selected_band(ctx, track, &at)))
+            .then_some((track, at))
     }
 
     /// Whether the keyboard is the audio editor's: it, or its clip's panel, was pressed last and it
