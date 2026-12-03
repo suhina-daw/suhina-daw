@@ -46,6 +46,8 @@ fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset()
         local header = "\x00\x20\x29\x02\x14"
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x20\x61")), "the stationary screen is a name and value")
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x21\x61")), "the pop-up screen is a name and value")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x04\x15\x62")), "the first encoder screen is three lines")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x04\x1C\x62")), "the last encoder screen is three lines")
         assert(#fake.commands == 0, "nothing commands the session while the ports open")
         local reset = fake.quit_reset
         assert(reset[#reset] == "\x9F\x0C\x00", "the quit reset leaves DAW mode last")
@@ -158,6 +160,36 @@ fn the_screen_shows_the_selected_tracks_name_and_level() {
         fake.state("project.selection", { track = suhina.null, track_name = "Main", device = suhina.null })
         assert(fake.sent(sysex(header .. "\x06\x20\x00Main")), "the main name")
         assert(fake.sent(sysex(header .. "\x06\x20\x01Main output")), "the main line")
+        "##,
+    );
+}
+
+#[test]
+fn encoder_screens_show_the_track_parameter_and_value() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local header = "\x00\x20\x29\x02\x14"
+        local function sysex(data) return suhina.midi.sysex(data) end
+        local selection = fake.selection(2, 8, "EQ")
+        selection.device.params[1].name = "Frequency"
+        selection.device.params[1].unit = "Hz"
+        selection.device.params[1].value = 1000
+        fake.state("project.selection", selection)
+        assert(fake.sent(sysex(header .. "\x06\x15\x00Track 2")), "the track name")
+        assert(fake.sent(sysex(header .. "\x06\x15\x01Freq")), "the short parameter name")
+        assert(fake.sent(sysex(header .. "\x06\x15\x02" .. "1.0 kHz")), "the value")
+        fake.cc(6, 30, 1)
+        assert(fake.sent(sysex(header .. "\x06\x15\x00Track 1")), "Mixer's track name")
+        assert(fake.sent(sysex(header .. "\x06\x15\x01Volume")), "Mixer's parameter")
+        assert(fake.sent(sysex(header .. "\x06\x15\x02" .. "0.0 dB")), "Mixer's value")
+        fake.cc(6, 30, 4)
+        assert(fake.sent(sysex(header .. "\x06\x15\x01A-Reverb")), "Sends' return name")
+        assert(fake.sent(sysex(header .. "\x06\x15\x02" .. "-12.0 dB")), "Sends' level")
+        fake.cc(6, 30, 5)
+        assert(fake.sent(sysex(header .. "\x06\x1C\x00Transport")), "Transport's title")
+        assert(fake.sent(sysex(header .. "\x06\x1C\x01Tempo")), "Transport's parameter")
+        assert(fake.sent(sysex(header .. "\x06\x1C\x02" .. "120.0 BPM")), "Transport's value")
         "##,
     );
 }

@@ -89,9 +89,13 @@ local SCREEN_GLOBAL = 0x21
 local SCREEN_CONFIGURE = 0x04
 local SCREEN_TEXT = 0x06
 local SCREEN_NAME_VALUE = 0x01
+local SCREEN_THREE_LINE = 0x02
 local SCREEN_AUTO = 0x60
 local SCREEN_TRIGGER = 0x7F
 local SCREEN_CANCEL = 0x00
+-- The contextual displays of the eight encoders: a CC's own index is its temp display.
+local ENCODER_SCREEN_FIRST = 0x15
+local ENCODER_SCREEN_LAST = 0x1C
 
 -- What the subscriptions last reported.
 local grid, state, strips, selection, record_state, info = nil, nil, nil, nil, nil, nil
@@ -126,8 +130,10 @@ local shift_down = false
 -- What each LED last had, so a refresh writes only what changed: pads by note, buttons by
 -- controller.
 local leds = {}
--- The screen's last name and value, so a refresh writes the text only when it changes.
+-- The screen's last name and value, so a refresh writes the text only when it changes; and the
+-- per-encoder three-line screens by target.
 local screen_cache = nil
+local screen_encoder_cache = {}
 
 -- The subscriptions, by the token each returned.
 local kinds = {}
@@ -203,8 +209,8 @@ local function screen_message(command, target, value, text)
     return suhina.midi.sysex(data)
 end
 
-local function screen_configure(target)
-    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_AUTO | SCREEN_NAME_VALUE, nil))
+local function screen_configure(target, arrangement)
+    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_AUTO | arrangement, nil))
 end
 
 local function screen_set(target, field, text)
@@ -234,6 +240,101 @@ local function screen_text(text, cap)
         end
     end
     return table.concat(out)
+end
+
+-- The names a panel and a screen share, shortened to the row the device gives them.
+local PARAM_ABBREVIATIONS = {
+    frequency = "Freq",
+    resonance = "Reso",
+    threshold = "Thresh",
+    release = "Rel",
+    attack = "Att",
+    amount = "Amt",
+    feedback = "Fdbk",
+    sustain = "Sust",
+    saturation = "Sat",
+    temperature = "Temp",
+    algorithm = "Algo",
+    harmonics = "Harm",
+    character = "Char",
+    balance = "Bal",
+    volume = "Vol",
+    compressor = "Comp",
+    equalizer = "EQ",
+    highpass = "HP",
+    lowpass = "LP",
+}
+
+local function param_name(param)
+    local name = param.name
+    if type(name) ~= "string" or name == "" then
+        name = tostring(param.id)
+    end
+    local short = PARAM_ABBREVIATIONS[name:lower()]
+    if short ~= nil then
+        return short
+    end
+    return screen_text(name, 16)
+end
+
+local function param_value(param)
+    local value = param.value
+    if type(value) ~= "number" then
+        return ""
+    end
+    local unit = param.unit
+    if type(unit) ~= "string" then
+        unit = ""
+    end
+    if unit == "Hz" then
+        if math.abs(value) >= 1000 then
+            return string.format("%.1f kHz", value / 1000)
+        end
+        return string.format("%.0f Hz", value)
+    elseif unit == "dB" then
+        return string.format("%.1f dB", value)
+    elseif unit == "%" then
+        return string.format("%.0f%%", value)
+    elseif unit == "s" then
+        if math.abs(value) < 1 then
+            return string.format("%.0f ms", value * 1000)
+        end
+        return string.format("%.2f s", value)
+    elseif unit ~= "" then
+        return string.format("%.2f %s", value, unit)
+    end
+    return string.format("%.2f", value)
+end
+
+local function db_text(db)
+    if type(db) ~= "number" or db <= -150 then
+        return "-inf dB"
+    end
+    return string.format("%.1f dB", db)
+end
+
+local function pan_text(pan)
+    if type(pan) ~= "number" then
+        return ""
+    end
+    return string.format("%.2f", pan)
+end
+
+-- One encoder's three-line contextual screen: the track's name, the parameter's short name and
+-- its value. The device shows it when the encoder turns (the display's auto trigger).
+local function screen_encoder(index, title, name, value)
+    local target = ENCODER_SCREEN_FIRST + index
+    title = screen_text(title, 16)
+    name = screen_text(name, 16)
+    value = screen_text(value, 16)
+    local key = title .. "\0" .. name .. "\0" .. value
+    if screen_encoder_cache[target] == key then
+        return
+    end
+    screen_encoder_cache[target] = key
+    screen_set(target, 0, title)
+    screen_set(target, 1, name)
+    screen_set(target, 2, value)
 end
 
 -- The window's first track and scene, and the grid's limits.
@@ -1208,6 +1309,61 @@ local function screen_value(strip)
     return flags .. value
 end
 
+-- The eight encoders' contextual screens, by the mode and page they show now: the track's
+-- name, the parameter's short name and its value, which the device brings up as each knob turns.
+local function screen_encoders()
+    if encoder_mode == "plugin" then
+        local dials = device_dials()
+        local title = "Suhina"
+        if not is_nil(selection) and not is_nil(selection.track_name) then
+            title = selection.track_name
+        end
+        for index = 0, TRACKS - 1 do
+            local param = dials and dials[bank * TRACKS + index + 1] or nil
+            if param ~= nil then
+                screen_encoder(index, title, param_name(param), param_value(param))
+            else
+                screen_encoder(index, title, "", "")
+            end
+        end
+    elseif encoder_mode == "mixer" then
+        for index = 0, TRACKS - 1 do
+            local strip = strip_by_id(track_id(index))
+            if strip == nil then
+                screen_encoder(index, "", "", "")
+            elseif mixer_page == 0 then
+                screen_encoder(index, strip.name, "Volume", db_text(strip.volume_db))
+            else
+                screen_encoder(index, strip.name, "Pan", pan_text(strip.pan))
+            end
+        end
+    elseif encoder_mode == "sends" then
+        for index = 0, TRACKS - 1 do
+            local strip = strip_by_id(track_id(index))
+            local send = send_of(index)
+            if strip == nil or send == nil then
+                screen_encoder(index, "", "", "")
+            else
+                local name = (not is_nil(send.name)) and send.name or ""
+                screen_encoder(index, strip.name, name, db_text(send.level_db))
+            end
+        end
+    elseif encoder_mode == "transport" then
+        for index = 0, TRACKS - 1 do
+            if index == 7 then
+                local tempo = state ~= nil and type(state.tempo_bpm) == "number" and state.tempo_bpm or nil
+                screen_encoder(index, "Transport", "Tempo", tempo and string.format("%.1f BPM", tempo) or "")
+            else
+                screen_encoder(index, "Transport", "", "")
+            end
+        end
+    else
+        for index = 0, TRACKS - 1 do
+            screen_encoder(index, "", "", "")
+        end
+    end
+end
+
 -- Writes the selected track to the stationary screen and, on a selection change, brings the
 -- global temporary screen up so the new track is seen at once; a fader move only updates the
 -- stationary line behind the device's own value display.
@@ -1247,6 +1403,7 @@ refresh = function()
     refresh_buttons()
     report_window()
     screen_track(false)
+    screen_encoders()
 end
 
 -- The ports opening and closing.
@@ -1257,6 +1414,7 @@ suhina.on_ports(function(inputs, outputs)
         reported_window = nil
         leds = {}
         screen_cache = nil
+        screen_encoder_cache = {}
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
     end
@@ -1276,12 +1434,16 @@ suhina.on_ports(function(inputs, outputs)
     shift_down = false
     reported_window = nil
     screen_cache = nil
+    screen_encoder_cache = {}
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
     send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
-    screen_configure(SCREEN_STATIONARY)
-    screen_configure(SCREEN_GLOBAL)
+    screen_configure(SCREEN_STATIONARY, SCREEN_NAME_VALUE)
+    screen_configure(SCREEN_GLOBAL, SCREEN_NAME_VALUE)
+    for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
+        screen_configure(target, SCREEN_THREE_LINE)
+    end
     reset_pads()
     refresh()
     screen_track(true)
@@ -1353,5 +1515,8 @@ for controller = 0, 127 do
 end
 quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_STATIONARY, SCREEN_CANCEL, nil)
 quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_GLOBAL, SCREEN_CANCEL, nil)
+for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
+    quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, target, SCREEN_CANCEL, nil)
+end
 quit_reset[#quit_reset + 1] = DAW_MODE_OFF
 suhina.quit_reset(quit_reset)

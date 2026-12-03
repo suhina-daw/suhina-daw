@@ -4,7 +4,8 @@ The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip lau
 pad bank and Scene Launch buttons, the Function button's Stop/Mute/Solo pages for the lower pad
 row, the eight faders and their buttons, the ninth fader and its button, the Track buttons and
 Shift banking, the eight encoders in Plugin, Mixer, Sends and Transport modes, the transport and
-workflow buttons, the selected track on the screen, and feedback on every LED.
+workflow buttons, the selected track and each encoder's name and value on the screen, and
+feedback on every LED.
 
 Suhina ships it: the manifest, the script, this README and `LICENSE-CC0.txt` ride inside the
 executable and unpack into the library's `Scripts/MIDI/launchkey-61-mk4/` folder, and the app
@@ -68,6 +69,9 @@ reset and leaves DAW mode.
   relative tempo control.
 - **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
   on the stationary two-line display; a selection change brings it up as a temporary display.
+  Each encoder's own three-line display shows the track's name, an abbreviated parameter name and
+  the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
+  its eighth encoder.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport; Metronome toggles
   the click; Undo and Shift + Undo run undo and redo. The Play, Stop, Record, Loop, Metronome and
   Undo lights follow the session; Capture MIDI and Quantise are left dark, as Suhina has no
@@ -75,9 +79,9 @@ reset and leaves DAW mode.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 
-Not yet: the screen's other text (an encoder's or fader's own temporary display names its raw
-control), the Transport mode's zoom, loop points and markers, the Custom encoder and pad modes,
-and aftertouch. The fader buttons' Select page uses the selected white and a dim gray because the
-track reading carries no track color; Scene Launch is green while its scene plays and white
+Not yet: the faders' own temporary displays (a fader's raw control name), the Transport mode's
+zoom, loop points and markers, the Custom encoder and pad modes, and aftertouch. The fader
+buttons' Select page uses the selected white and a dim gray because the track reading carries no
+track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on
 the beat; a queued clip flashes at the device's own rate.
