@@ -86,21 +86,97 @@ pub(crate) fn mark(painter: &egui::Painter, bounds: Rect, accent: Color32) {
     painter.circle_filled(at, radius, accent);
 }
 
-/// The menu a right-click on parameter `param`'s control opens: **Map to macro ▸ Macro 1 … 8**,
-/// or for a mapped one **Unmap from** its macro.
+/// Takes out of `actions[from..]` what would set a parameter of the device at `at` on `track`
+/// that a macro maps: such a parameter follows its macro, and `device.setParam` and
+/// `device.setParams` refuse it, so a control that moves it with others (an EQ band's frequency
+/// and gain, say) sends the others alone. Returns whether it took anything out.
+pub(crate) fn hold(ctx: &egui::Context, track: TrackId, at: &DeviceAt, actions: &mut Vec<Action>, from: usize) -> bool {
+    let Some(targets) = of(ctx, track, at) else { return false };
+    hold_mapped(&targets, track, at, actions, from)
+}
+
+fn hold_mapped(targets: &MacroTargets, track: TrackId, at: &DeviceAt, actions: &mut Vec<Action>, from: usize) -> bool {
+    if targets.mapped.is_empty() || from >= actions.len() {
+        return false;
+    }
+    let device = at.value();
+    let mine = |a: &Action| a.params["track"] == json!(track.0) && a.params["device"] == device;
+    let mapped = |id: &Value| id.as_str().is_some_and(|id| targets.mapping(id).is_some());
+    let mut held = false;
+    let mut kept = actions.split_off(from);
+    kept.retain_mut(|action| {
+        if !mine(action) {
+            return true;
+        }
+        match action.id {
+            "device.setParam" if mapped(&action.params["param"]) => {
+                held = true;
+                false
+            }
+            "device.setParams" => {
+                let ids = action.params["ids"].as_array().cloned().unwrap_or_default();
+                let values = action.params["values"].as_array().cloned().unwrap_or_default();
+                let (ids, values): (Vec<Value>, Vec<Value>) =
+                    ids.into_iter().zip(values).filter(|(id, _)| !mapped(id)).unzip();
+                if ids.len() == action.params["ids"].as_array().map_or(0, Vec::len) {
+                    return true;
+                }
+                held = true;
+                action.params["ids"] = Value::Array(ids);
+                action.params["values"] = Value::Array(values);
+                action.params["ids"].as_array().is_some_and(|ids| !ids.is_empty())
+            }
+            _ => true,
+        }
+    });
+    actions.extend(kept);
+    held
+}
+
+/// Whether a macro maps any of `params` of the device at `at` on `track`.
+pub(crate) fn maps_any<'a>(
+    ctx: &egui::Context,
+    track: TrackId,
+    at: &DeviceAt,
+    params: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    of(ctx, track, at).is_some_and(|targets| params.into_iter().any(|id| targets.mapping(id).is_some()))
+}
+
+/// The menu a right-click on a control opens, for each of the parameters it moves, `params`, by
+/// id and name: **Map to macro ▸ Macro 1 … 8**, or for a mapped one **Unmap from** its macro.
+/// A control that moves several (an X/Y pad) names the parameter in each entry, so each of them
+/// can be mapped and unmapped on its own.
 pub(crate) fn menu(
     response: &egui::Response,
     track: TrackId,
     targets: &MacroTargets,
-    param: &str,
+    params: &[(&str, &str)],
     actions: &mut Vec<Action>,
 ) {
-    if !targets.any() {
+    if !targets.any() || params.is_empty() {
         return;
     }
-    response.context_menu(|ui| {
+    response.context_menu(|ui| menu_entries(ui, track, targets, params, actions));
+}
+
+/// The entries of [`menu`], in `ui`.
+pub(crate) fn menu_entries(
+    ui: &mut egui::Ui,
+    track: TrackId,
+    targets: &MacroTargets,
+    params: &[(&str, &str)],
+    actions: &mut Vec<Action>,
+) {
+    let named = params.len() > 1;
+    for (param, name) in params {
         if let Some(mapped) = targets.mapping(param) {
-            if menu::entry(ui, &format!("Unmap from {}", mapped.name), None, true).clicked() {
+            let label = if named {
+                format!("Unmap {name} from {}", mapped.name)
+            } else {
+                format!("Unmap from {}", mapped.name)
+            };
+            if menu::entry(ui, &label, None, true).clicked() {
                 actions.push(Action::new(
                     "macro.unmap",
                     json!({ "track": track.0, "device": mapped.group, "macro": mapped.number, "target": mapped.target, "param": param }),
@@ -108,9 +184,10 @@ pub(crate) fn menu(
                 ui.close();
             }
         } else if let Some((group, target, names)) = &targets.group {
-            menu::submenu(ui, "Map to macro", false, |ui| {
-                for (index, name) in names.iter().enumerate() {
-                    if menu::item(ui, name, false).clicked() {
+            let label = if named { format!("Map {name} to macro") } else { "Map to macro".to_owned() };
+            menu::submenu(ui, &label, false, |ui| {
+                for (index, macro_name) in names.iter().enumerate() {
+                    if menu::item(ui, macro_name, false).clicked() {
                         actions.push(Action::new(
                             "macro.map",
                             json!({ "track": track.0, "device": group, "macro": index + 1, "target": target, "param": param }),
@@ -120,5 +197,57 @@ pub(crate) fn menu(
                 }
             });
         }
-    });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn targets() -> MacroTargets {
+        MacroTargets {
+            group: Some((json!(0), "0/0".into(), vec!["Macro 1".into()])),
+            mapped: vec![Mapped {
+                param: "a1Frequency".into(),
+                group: json!(0),
+                target: "0/0".into(),
+                number: 1,
+                name: "Macro 1".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_control_that_moves_a_mapped_parameter_with_others_sends_the_others() {
+        let at = DeviceAt(vec![0, 0, 0]);
+        let device = at.value();
+        let mut actions = vec![
+            Action::new("device.setParam", json!({ "track": 1, "device": device, "param": "a1Frequency", "value": 1 })),
+            Action::new("device.setParam", json!({ "track": 1, "device": device, "param": "a1Gain", "value": 2 })),
+            Action::new(
+                "device.setParams",
+                json!({ "track": 1, "device": device, "ids": ["a1Frequency", "a1Gain"], "values": [1, 2] }),
+            ),
+            Action::new(
+                "device.setParams",
+                json!({ "track": 1, "device": device, "ids": ["a1Frequency"], "values": [1] }),
+            ),
+            // Another device's parameter of the same id is free.
+            Action::new("device.setParam", json!({ "track": 1, "device": 0, "param": "a1Frequency", "value": 1 })),
+        ];
+        assert!(hold_mapped(&targets(), TrackId(1), &at, &mut actions, 0));
+        let sent: Vec<(&str, String)> = actions.iter().map(|a| (a.id, a.params.to_string())).collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(actions[0].params["param"], "a1Gain");
+        assert_eq!(actions[1].params["ids"], json!(["a1Gain"]));
+        assert_eq!(actions[1].params["values"], json!([2]));
+        assert_eq!(actions[2].params["device"], 0);
+        // What came before `from` is left alone.
+        let mut before = vec![Action::new(
+            "device.setParam",
+            json!({ "track": 1, "device": device, "param": "a1Frequency", "value": 1 }),
+        )];
+        assert!(!hold_mapped(&targets(), TrackId(1), &at, &mut before, 1));
+        assert_eq!(before.len(), 1);
+    }
 }
