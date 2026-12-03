@@ -182,6 +182,23 @@ fn a_parameter_is_mapped_by_one_macro_only() {
 }
 
 #[test]
+fn a_plugin_parameter_written_two_ways_is_one_parameter() {
+    // Plug-in parameter 7 as "7" and "07", from two macros: mapped twice.
+    let mut rack = group(vec![branch(vec![builtin("utility")])]);
+    if let Some(g) = rack.as_group_mut() {
+        for (m, param) in [(0, "7"), (1, "07")] {
+            g.macros[m].mappings.push(MacroMapping {
+                device: MappedDevice::Nth(0),
+                param: param.into(),
+                min: 0.0,
+                max: 1.0,
+            });
+        }
+    }
+    assert_eq!(errors(vec![rack]), vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }]);
+}
+
+#[test]
 fn group_parameters_are_ordinary_parameters() {
     let mut device = group(vec![branch(vec![])]);
     device.params = vec![DeviceParam::new("mix", 0.5), DeviceParam::new("macro.1", 0.4)];

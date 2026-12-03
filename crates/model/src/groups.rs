@@ -388,7 +388,7 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
             }
             let mut target = path.clone();
             target.extend(relative.iter().map(|&i| i as usize));
-            if mapped.iter().any(|(p, param)| *p == target && *param == mapping.param) {
+            if mapped.iter().any(|(p, param)| *p == target && same_param(param, &mapping.param)) {
                 twice = true;
             } else {
                 mapped.push((target, &mapping.param));
@@ -401,6 +401,12 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
             errors.push(at(|c, d| ValidationError::MappedTwice { channel: c, device: d }));
         }
     }
+}
+
+/// Whether two mapped parameter ids name one parameter: the same text, or for a plug-in the same
+/// number written two ways (`"7"`, `"07"`), as the session reads them.
+fn same_param(a: &str, b: &str) -> bool {
+    a == b || matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(x), Ok(y)) if x == y)
 }
 
 #[cfg(test)]
