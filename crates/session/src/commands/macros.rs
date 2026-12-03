@@ -24,7 +24,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[TRACK, GROUP, MACRO, param("name", ParamType::Text, "the new name")],
         kind: CommandKind::EDIT,
         run: crate::macros::rename,
-        policy: Policy::DEFAULT,
+        policy: Policy::UNHEARD,
     },
     CommandSpec {
         id: "macro.map",

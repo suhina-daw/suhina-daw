@@ -253,3 +253,41 @@ fn a_grouped_devices_parameter_is_a_message_not_a_new_graph() {
         session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
     assert_eq!(sent, [(1, gain, -3.0)]);
 }
+
+/// [`project`] with its plug-in inside a device group, parameter 0 mapped by the group's macro 1
+/// and held at 0.25 by it.
+fn mapped_project() -> Project {
+    use suhina_model::{Branch, DeviceGroup, MacroMapping, MappedDevice};
+    let mut project = project();
+    let mut plugin = project.channels[0].devices.remove(0);
+    plugin.params.push(DeviceParam::new("0", 0.25));
+    plugin.params.push(DeviceParam::new("1", 0.25));
+    let mut group = DeviceGroup::with_branches(vec![Branch { devices: vec![plugin], ..Branch::new("A") }]);
+    group.macros[0].mappings.push(MacroMapping { device: MappedDevice::Nth(0), param: "0".into(), min: 0.0, max: 1.0 });
+    project.channels[0].devices.push(Device::group("Rack", group));
+    project
+}
+
+#[test]
+fn an_editor_move_of_a_mapped_parameter_keeps_the_macro_s_value() {
+    let mut project = mapped_project();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let stored = |project: &Project, id: &str| {
+        suhina_model::device_at(&project.channels[0].devices, &[0, 0, 0])
+            .and_then(|d| d.params.iter().rev().find(|p| p.id == id).map(|p| p.value))
+    };
+    // The mapped parameter keeps the macro's value; the free one takes the move.
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.9), (key, 1, 0.9)], None, &[]), (true, false));
+    assert_eq!(stored(&project, "0"), Some(0.25));
+    assert_eq!(stored(&project, "1"), Some(0.9));
+    // The plug-in gets the macro's value back, once: a value it reports again right after is
+    // its own, not sent back every frame.
+    let restores = macro_restores(&project, &[(key, 0, 0.9), (key, 1, 0.9)], &[], &[]);
+    assert_eq!(restores.len(), 1, "only the mapped parameter");
+    assert_eq!((restores[0].0, restores[0].1, restores[0].2), (key, 0, 0.9));
+    assert_eq!(restores[0].3.value, 0.25);
+    assert!(macro_restores(&project, &[(key, 0, 0.9)], &[], &[(key, 0, 0.9)]).is_empty());
+    // The macro's own value echoed back, or rounded within the parameter's step, is not a move.
+    assert!(macro_restores(&project, &[(key, 0, 0.25)], &[], &[]).is_empty());
+    assert!(macro_restores(&project, &[(key, 0, 0.3)], &[(key, 0, Echo::Step(0.1))], &[]).is_empty());
+}

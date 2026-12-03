@@ -2131,16 +2131,22 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let live = LiveDevice::of(&channel.devices, &path);
-    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    // A parameter a macro maps follows the macro alone: the randomizer leaves it as it is.
+    let free = |param: &str| crate::macros::mapped_by(&channel.devices, &path, param).is_none();
+    let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
     let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no randomizer".into()) };
-    let info = suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+    let id = id.clone();
+    let info = suhina_device_registry::info(&id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+    let held: Vec<bool> = info.params.iter().map(|p| !free(&p.id)).collect();
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let values: Vec<f64> = info
         .params
         .iter()
         .map(|p| device.params.iter().find(|stored| stored.id == p.id).map_or(p.default, |stored| stored.value))
         .collect();
-    let changes = suhina_device_registry::randomize(id, &values, seed, amount)
+    let mut changes = suhina_device_registry::randomize(&id, &values, seed, amount)
         .ok_or_else(|| format!("{} has no randomizer", info.name))?;
+    changes.retain(|(param_index, _)| !held.get(*param_index).copied().unwrap_or(false));
     let mut messages = Vec::new();
     let mut off = false;
     let mut all_live = true;
@@ -2221,6 +2227,14 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     for touched in touched_by_hand(&session.project, &edits, at, &stepped) {
         if !session.touched.contains(&touched) && session.touched.len() < MAX_TOUCHED {
             session.touched.push(touched);
+        }
+    }
+    // A move of a parameter a macro maps is not kept: the plug-in gets the macro's value back.
+    let restores = macro_restores(&session.project, &edits, &stepped, &session.macro_restored);
+    session.macro_restored = restores.iter().map(|(key, id, reported, _)| (*key, *id, *reported)).collect();
+    if let Some(player) = session.sync.player.as_mut() {
+        for (_, _, _, edit) in &restores {
+            let _ = player.set_device_param(*edit);
         }
     }
     let (changed, off) = take_in_param_edits(&mut session.project, &edits, at, &stepped);
@@ -2356,6 +2370,10 @@ pub(crate) fn take_in_param_edits(
         let Some(channel) = project.channels.iter_mut().find(|c| c.id == device.channel) else {
             continue;
         };
+        // A parameter a macro maps keeps the macro's value (`macro_restores` sends it back).
+        if crate::macros::mapped_by(&channel.devices, &device.path, &id.to_string()).is_some() {
+            continue;
+        }
         let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &device.path) else { continue };
         let echo = echo_of(stepped, *key, *id);
         let by_hand = playing_lane(device, *id).is_some_and(|lane| !lane_sent(lane, *value, at, echo));
@@ -2375,6 +2393,53 @@ pub(crate) fn take_in_param_edits(
         }
     }
     (changed, off)
+}
+
+/// The edits of `edits` that moved a parameter a device group's macro maps away from the value
+/// the macro gave it (`docs/spec/device-groups.md` › Macros), each with the message that sets the
+/// macro's value in the plug-in again: the plug-in, the parameter, the value it reported and the
+/// message. A value within the parameter's step of the macro's is the plug-in's own rounding of
+/// it, and a switch or a list of choices plays the step it rounds to, so neither is sent back; nor
+/// is a value the plug-in reports again right after the last call sent it back (`restored`), so a
+/// plug-in that keeps a value of its own is not set every frame.
+pub(crate) fn macro_restores(
+    project: &Project,
+    edits: &[(u64, u32, f64)],
+    stepped: &[(u64, u32, Echo)],
+    restored: &[(u64, u32, f64)],
+) -> Vec<(u64, u32, f64, ParamEdit)> {
+    let devices = suhina_engine::plugin_devices(project);
+    let mut restores = Vec::new();
+    for (key, id, value) in edits {
+        if restored.iter().any(|(k, i, v)| k == key && i == id && v == value) {
+            continue;
+        }
+        let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
+        let Some(track) = found.track else { continue };
+        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
+        if crate::macros::mapped_by(&channel.devices, &found.path, &id.to_string()).is_none() {
+            continue;
+        }
+        let Some(device) = device_at(&channel.devices, &found.path) else { continue };
+        let Some(stored) = device.params.iter().rev().find(|p| param_id(&p.id) == Some(*id)).map(|p| p.value) else {
+            continue;
+        };
+        let step = match echo_of(stepped, *key, *id) {
+            Some(Echo::Holds) => continue,
+            Some(Echo::Step(step)) if step.is_finite() && step > 0.0 => step,
+            _ => 0.0,
+        };
+        if (stored - value).abs() <= 1e-6f64.max(stored.abs() * 1e-4).max(step) {
+            continue;
+        }
+        let Ok(param) = usize::try_from(*id) else { continue };
+        let Some(edit) = LiveDevice::of(&channel.devices, &found.path).and_then(|live| live.edit(track, param, stored))
+        else {
+            continue;
+        };
+        restores.push((*key, *id, *value, edit));
+    }
+    restores
 }
 
 /// Most points one automation lane holds.

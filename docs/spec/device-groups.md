@@ -28,8 +28,9 @@ covers:
   program.
 - **Status:** steps 1 to 7 of the *Implementation plan* are built (#147, #1776): the model and
   file, groups in the engine with latency compensation, the commands, plug-ins inside groups, the
-  panel with Ctrl+G, and macros. Group presets (8) and key ranges (9) are still planned. An
-  automation lane on a macro does not move the macro's mapped parameters yet. The questions the
+  panel with Ctrl+G, and macros. Group presets (8) and key ranges (9) are still planned. A
+  macro has no automation lane yet: `device.setAutomation` refuses lanes on a group and on the
+  devices inside one. The questions the
   maintainer decides are in *Open questions*, answered by the defaults this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
@@ -173,6 +174,11 @@ a device inside the group (at any depth) and a range on that parameter's travel:
 - Mapping a parameter sets it for the macro's value at once, so it follows the macro from the
   start; unmapping it leaves it at the value it has. Chosen so the project never holds a mapped
   parameter at a value its macro does not give it.
+- For the same reason a device's randomizer (`device.randomize`) leaves a mapped parameter as it
+  is, and a move of a mapped plug-in parameter in the plug-in's own editor is not kept: the
+  project keeps the macro's value and sends it back to the plug-in. A switch or a list of choices
+  moved in the editor keeps the plug-in's step until the macro moves, since the plug-in rounds
+  the macro's value to a step of its own.
 
 Applying a macro:
 

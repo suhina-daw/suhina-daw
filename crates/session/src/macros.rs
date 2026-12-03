@@ -243,6 +243,9 @@ fn travel_arg(params: &Value, key: &str, default: f64) -> Result<f64, CommandErr
 pub(crate) fn rename(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let number = macro_arg(params)?;
     let name = Args::new(params).text("name")?.to_owned();
+    if name.chars().count() > crate::devices::MAX_DEVICE_NAME {
+        return Err(format!("name must be at most {} characters", crate::devices::MAX_DEVICE_NAME).into());
+    }
     edit_group(session, params, |group| {
         let macro_ = group.macros.get_mut(number - 1).ok_or("the macro is missing")?;
         macro_.name.clone_from(&name);
@@ -444,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mapping_to_a_device_that_is_not_running_does_nothing() {
+    fn a_mapping_to_a_missing_parameter_does_nothing() {
         let mut session = session();
         // The mapping's parameter is gone from the device (a file from a newer version, say):
         // the macro still sets, and the mapping stays.
