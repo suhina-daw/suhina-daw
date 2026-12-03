@@ -1264,7 +1264,9 @@ fn plan_clip(
 
 impl Renderer {
     /// A controller for sending launch commands from another thread. The renderer applies them
-    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue.
+    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue,
+    /// and the MIDI output queue too: the receiver an earlier controller handed out
+    /// ([`Controller::take_midi_out`]) gets nothing more and reports itself abandoned.
     pub fn controller(&mut self) -> Controller {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         self.graph.launcher.control = Some(consumer);

@@ -14,11 +14,12 @@
 //! The renderer then hands each port's messages to the [`MidiOutReceiver`] with the time they
 //! are to be sent, on the live clock ([`crate::live_now`]): when the block's frame is heard,
 //! the output's latency after it was rendered. A track's notes for another track are played
-//! on that track in the next block, at the same frame, as if played on its input (its
-//! channel filter applies): one block later than the source, the only order every graph
-//! allows, since the chains of a block may run at once on render workers. They reach its
-//! instrument on the channel they were sent on ([`NoteEvent::Channel`]), and are held apart
-//! from the track's own notes, per channel and key, so one sender never ends another's note.
+//! on that track in the same block, at the same frame, as if played on its input (its channel
+//! filter applies): the sending chain is one more feeder of the destination's chain, which
+//! starts once the sender is done ([`crate::sends`]), so a render is the same in every block
+//! size. They reach its instrument on the channel they were sent on ([`NoteEvent::Channel`]),
+//! and are held apart from the track's own notes, per sender, channel and key, so one sender
+//! never ends another's note. A muted track sends no new notes; its note-offs still go.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -31,8 +32,6 @@ use suhina_model::{MidiTarget, Project, TrackId};
 pub(crate) const TAP_CAPACITY: usize = 1024;
 /// Messages waiting for the MIDI output thread; past that, the newest are dropped.
 pub const MIDI_OUT_QUEUE: usize = 8192;
-/// Routed notes waiting for the next block, over every track.
-pub(crate) const ROUTED_CAPACITY: usize = 2048;
 
 pub(crate) static TAP_INFO: DeviceInfo = DeviceInfo::new("midi-out-tap", "MIDI output", Role::MidiEffect, &[]);
 pub(crate) static SILENT_INFO: DeviceInfo = DeviceInfo::new("midi-out-silent", "MIDI output", Role::Instrument, &[]);
@@ -92,10 +91,12 @@ pub fn encode(event: NoteEvent, channel: u8) -> Option<([u8; 3], u8)> {
         | NoteEvent::Instance { event: NoteInstanceEvent::On { key, velocity, .. }, .. }
             if key_ok(key) =>
         {
-            match unit(velocity) {
-                // 0.0 counts as a release (`NoteEvent::On`).
-                0 => Some(([0x80 | ch, key, 64], 3)),
-                v => Some(([0x90 | ch, key, v], 3)),
+            // Only 0.0 (or less, or not a number) counts as a release (`NoteEvent::On`): a soft
+            // note stays a note at the lowest velocity MIDI has.
+            if velocity.is_finite() && velocity > 0.0 {
+                Some(([0x90 | ch, key, unit(velocity).max(1)], 3))
+            } else {
+                Some(([0x80 | ch, key, 64], 3))
             }
         }
         NoteEvent::Off { key, velocity }
@@ -165,6 +166,19 @@ impl TapBuffer {
         self.len.store(0, Ordering::Release);
         self.elapsed.store(0, Ordering::Relaxed);
     }
+
+    /// Hands each message of the block so far to `each`, as [`TapBuffer::drain`] does, and
+    /// keeps them: every chain the tap's track plays reads them before the block's end empties
+    /// the buffer.
+    pub(crate) fn each(&self, mut each: impl FnMut(usize, [u8; 3], u8)) {
+        let len = self.len.load(Ordering::Acquire).min(self.slots.len());
+        for slot in self.slots.iter().take(len) {
+            let packed = slot.load(Ordering::Relaxed);
+            let frame = usize::try_from(packed >> 32).unwrap_or(usize::MAX);
+            let len = ((packed >> 24) & 0xFF) as u8;
+            each(frame, [(packed >> 16) as u8, (packed >> 8) as u8, packed as u8], len);
+        }
+    }
 }
 
 /// Where a chain's tap sends: a port by id, or a track.
@@ -180,6 +194,57 @@ pub(crate) struct ChainMidiOut {
     pub(crate) tap: Arc<TapBuffer>,
     pub(crate) to: OutTarget,
     pub(crate) channel: Option<u8>,
+    /// The track is muted: it sends no note-ons, and the note-offs of the notes it holds still go.
+    pub(crate) muted: bool,
+    /// For a port: the keys it holds there, a bit per channel, so a route that changes ends each.
+    pub(crate) held: [u16; 128],
+    /// For a port: the time of the last message it was sent, so what ends its notes goes after it.
+    pub(crate) last_time: u64,
+}
+
+impl ChainMidiOut {
+    /// The output to `to` on `channel`, muted or not, holding nothing yet.
+    pub(crate) fn new(tap: Arc<TapBuffer>, to: OutTarget, channel: Option<u8>, muted: bool) -> Self {
+        Self { tap, to, channel, muted, held: [0; 128], last_time: 0 }
+    }
+
+    /// Whether the message `bytes` goes out: everything but a note-on while the track is muted.
+    pub(crate) fn passes(&self, bytes: [u8; 3]) -> bool {
+        !(self.muted && bytes[0] & 0xF0 == 0x90 && bytes[2] > 0)
+    }
+
+    /// Whether `bytes` is a note-off (or a note-on of velocity 0) for a key the port holds on
+    /// its channel, or no note-off at all.
+    pub(crate) fn holds(&self, bytes: [u8; 3]) -> bool {
+        let off = bytes[0] & 0xF0 == 0x80 || (bytes[0] & 0xF0 == 0x90 && bytes[2] == 0);
+        !off || self.held.get(usize::from(bytes[1] & 0x7F)).is_some_and(|h| h & (1 << (bytes[0] & 0x0F)) != 0)
+    }
+
+    /// Notes a message for a port held or let go of on it, and when it goes.
+    pub(crate) fn sent(&mut self, bytes: [u8; 3], time: u64) {
+        self.last_time = self.last_time.max(time);
+        let bit = 1u16 << (bytes[0] & 0x0F);
+        let Some(held) = self.held.get_mut(usize::from(bytes[1] & 0x7F)) else { return };
+        match bytes[0] & 0xF0 {
+            0x90 if bytes[2] > 0 => *held |= bit,
+            0x90 | 0x80 => *held &= !bit,
+            0xB0 if bytes[1] == 123 => {
+                for key in &mut self.held {
+                    *key &= !bit;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The channels the output can send on: its own, or all 16 with *All channels* (notes
+    /// routed in keep their channels).
+    pub(crate) fn channels(&self) -> std::ops::Range<u8> {
+        match self.channel {
+            Some(channel) => channel..channel + 1,
+            None => 0..16,
+        }
+    }
 }
 
 /// Where `track`'s MIDI output goes in `project`, or `None`: no output, a track that is missing,
@@ -222,6 +287,12 @@ impl MidiTap {
 impl Device for MidiTap {
     fn info(&self) -> &DeviceInfo {
         &TAP_INFO
+    }
+
+    /// It passes every event on as it came, so identified notes keep their identity (and
+    /// per-note expression) on the way to the instrument after it.
+    fn preserves_note_instances(&self) -> bool {
+        true
     }
 
     fn prepare(&mut self, _: f64) -> Result<(), DeviceError> {
@@ -287,22 +358,8 @@ impl Device for SilentInstrument {
         None
     }
 
-    fn process(&mut self, _: &ProcessContext, buffer: &mut [f32]) {
-        buffer.fill(0.0);
-    }
-}
-
-/// A note a track sends another track, waiting for the next block.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Routed {
-    pub(crate) to: TrackId,
-    pub(crate) frame: usize,
-    /// Its place among the block's routed notes: those of one frame keep the order they were
-    /// sent in (a note-off before the same key's next note-on).
-    pub(crate) order: u32,
-    /// The channel it is sent on, 0 to 15, or `None` for every channel.
-    pub(crate) channel: Option<u8>,
-    pub(crate) bytes: [u8; 3],
+    /// Adds nothing: what else reaches the track (an audio input it monitors) goes on.
+    fn process(&mut self, _: &ProcessContext, _: &mut [f32]) {}
 }
 
 /// Whether a track whose input listens to `filter` (0 to 15, `None` for every channel) takes a

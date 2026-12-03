@@ -15,9 +15,8 @@ covers:
 # MIDI output (MIDI To)
 
 A track that plays notes has a MIDI input (what it hears from controllers, ADR 0017) and a MIDI
-output: where its notes also go. It works like the *MIDI To* chooser of other DAWs' track I/O
-sections. Sources: the behaviour of track MIDI routing as public DAW manuals describe it (a track
-sends its notes to an external port and channel, or to another track's input), the MIDI 1.0
+output: where its notes also go, to an external port and channel or to another track's input.
+Sources: the behaviour of track MIDI routing as public manuals describe it, the MIDI 1.0
 specification for the messages, and our own tests. No code was taken from elsewhere.
 
 ## The choice
@@ -36,13 +35,23 @@ specification for the messages, and our own tests. No code was taken from elsewh
   with *All* each note's own. Note-ons, note-offs, controllers, pitch bend and channel
   pressure are all carried on it. So several tracks can each play their own part of one
   multitimbral plug-in, one channel per track. A track that sends on with *All* keeps the
-  channel its notes came in on. MIDI effects on the destination pass the channel on with each
-  note; a built-in instrument plays one part and ignores it.
-- **Senders kept apart:** the destination holds each sent note by channel and key, apart from
-  its own clips' notes. One sender's note-off or all-notes-off never ends another sender's
-  note, nor a note of the destination's own clips, and the destination's own loop wrap or
-  launch never ends a sent note: only its sender, a stop or a change of route does. The
-  destination's own clips and controller input play on channel 1 as before.
+  channel its notes came in on. MIDI effects on the destination keep their notes per channel
+  and key and pass the channel on with each note, so two senders on different channels never
+  share a note in them (Pitch, and the transposition of `.sd` MIDI effects; the key and
+  velocity ranges and sustain of an `.sd` MIDI effect still keep one state per key). A
+  built-in instrument plays one part and ignores the channel.
+- **Senders kept apart:** the destination holds each sent note by sender, channel and key,
+  apart from its own clips' notes. When two senders hold the same key on the same channel, the
+  second note-on plays the key again and the key sounds until the last of them lets go: one
+  sender's note-off or all-notes-off never ends another sender's note, nor a note of the
+  destination's own clips, and a note-off for a key the sender does not hold is dropped. The
+  destination's own loop wrap or launch never ends a sent note: only its sender, a stop or a
+  change of route does. The destination's own clips and controller input play on channel 1 as
+  before.
+- **Mute:** a muted track sends no new notes, to a port or a track; the note-offs of notes it
+  already sent still go, so nothing hangs. Only the track's own mute counts: a solo on another
+  track (the destination, say) leaves what a track sends alone, since the track sounds nothing
+  itself when it has no instrument.
 - **No loops:** a track cannot send to itself, and a track whose own MIDI To leads back to this
   one (A to B to A, or through more tracks) is grayed out in the chooser and refused by
   `track.setMidiOutput`. A project file with such a loop is refused when it is opened.
@@ -64,10 +73,12 @@ specification for the messages, and our own tests. No code was taken from elsewh
 - **Stop:** every held note gets its note-off, then an all-notes-off (controller 123) on the
   channel, so an external synth never hangs on a stop.
 - **A change:** when a track's output changes (another port, track or channel, or none), where
-  it went gets an all-notes-off: a port at once, a track in the next block (on the route's
-  channel, or with *All* on all 16). When a port is
-  closed because no track sends to it any more, or because it went away, each of its 16
-  channels gets an all-notes-off first.
+  it went lets go of what it held: a port gets a note-off for each note the track still holds
+  there, then an all-notes-off on the route's channel (with *All* on all 16), after the
+  messages already sent to it; a track's instrument gets a note-off for each key the sender
+  held on it (unless another sender holds it too). The same happens when the project is
+  switched away from while it plays. When a port is closed because no track sends to it any
+  more, or because it went away, each of its 16 channels gets an all-notes-off first.
 
 ## Timing
 
@@ -77,12 +88,13 @@ specification for the messages, and our own tests. No code was taken from elsewh
   holds each message until its time and writes it then (checked every half millisecond), so
   the notes keep the spacing of their frames whatever the block size, and come out together with
   the audio of the same block. What is left is the port's driver and cable.
-- A track's notes for another track play on that track one block later, at the same frame in
-  the block: the chains of one block may run at once on render workers, so the destination
-  cannot hear the source in the same block. At 32-frame blocks and 48 kHz that is
-  0.67 ms; at 256 frames, 5.3 ms.
-  Messages on the same frame keep the order they were sent in, so a note-off and the same
-  key's next note-on never swap.
+- A track's notes for another track play on that track in the same block, at the same frame:
+  the sending track is one more of the tracks the destination waits for in a block, as a
+  track waits for what plays into it, so the destination's chain starts once the sender's is
+  done. A render is the same in every block size, and the destination sounds as if it played
+  the notes itself. Messages on the same frame keep the order they were sent in, so a note-off
+  and the same key's next note-on never swap; they come after the destination's own events
+  of that frame.
 
 ## Commands
 

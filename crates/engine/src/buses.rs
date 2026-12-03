@@ -148,6 +148,11 @@ pub(crate) fn build(
             .chain(planned.iter().filter(|p| p.source == c.track).map(|p| p.target))
             // A key's source before the chain that reads it.
             .chain(keys.iter().filter(|k| k.2 == c.track && k.0 != c.track).map(|k| k.0))
+            // A track's MIDI output before the track it plays.
+            .chain(c.midi_out.as_ref().and_then(|out| match out.to {
+                crate::midi_out::OutTarget::Track(to) if to != c.track => Some(to),
+                _ => None,
+            }))
             .collect()
     });
     let mut chains = chains;
@@ -336,6 +341,19 @@ pub(crate) fn build(
         if let Some(chain) = chains.get_mut(i) {
             chain.key_reads.push(crate::chain::KeyRead::new(slot, j, tap, gain, delay));
             chain.mark_keyed(slot);
+        }
+    }
+    // Each MIDI output to a track: the chain that plays it takes its notes in the same block,
+    // once the sender is done, through its track input's channel filter (midi-output.md).
+    for j in 0..chains.len() {
+        let Some(crate::midi_out::OutTarget::Track(to)) = chains.get(j).and_then(|c| c.midi_out.as_ref()).map(|o| o.to)
+        else {
+            continue;
+        };
+        let filter = project.track(to).and_then(|t| t.midi_input.channel).and_then(|c| c.checked_sub(1));
+        let Some(i) = chains.iter().position(|c| c.track == to && c.instrument).filter(|&i| i != j) else { continue };
+        if let Some(chain) = chains.get_mut(j) {
+            chain.midi_readers.push((i, filter));
         }
     }
     // When each chain runs in a block, and with how much of the deadline (#1261).

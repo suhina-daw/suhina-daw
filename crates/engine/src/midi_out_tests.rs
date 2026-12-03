@@ -214,25 +214,6 @@ fn a_stop_releases_the_held_notes_and_sends_all_notes_off() {
 }
 
 #[test]
-fn a_track_drives_another_track_one_block_later_at_the_same_frame() {
-    let mut project = project(vec![note(0.0, 1.0, 60), note(0.5, 0.25, 64)], 2);
-    to_track(&mut project, 1, 2, Some(3));
-    to_port(&mut project, 2, "P", Some(5));
-    let got = play(&project, 400);
-    let notes: Vec<_> = got.iter().map(|m| (m.data().to_vec(), frame(m))).collect();
-    let later = BLOCK as u64;
-    assert_eq!(
-        notes,
-        vec![
-            (vec![0x94, 60, 127], later),
-            (vec![0x94, 64, 127], 12_000 + later),
-            (vec![0x84, 64, 64], 18_000 + later),
-            (vec![0x84, 60, 64], 24_000 + later),
-        ]
-    );
-}
-
-#[test]
 fn the_destination_input_channel_filters_routed_notes() {
     let heard = |sent: Option<u8>, listens: Option<u8>| {
         let mut project = project(vec![note(0.0, 0.1, 60)], 2);
@@ -363,14 +344,227 @@ fn two_senders_on_one_key_never_end_each_others_notes() {
     to_track(&mut project, 2, 3, Some(2));
     to_port(&mut project, 3, "P", None);
     let got: Vec<_> = play(&project, 1300).iter().map(|m| (m.data().to_vec(), frame(m))).collect();
-    let later = BLOCK as u64;
     assert_eq!(
         got,
         vec![
-            (vec![0x90, 60, 127], later),
-            (vec![0x91, 60, 127], 24_000 + later),
-            (vec![0x80, 60, 64], 48_000 + later),
-            (vec![0x81, 60, 64], 72_000 + later),
+            (vec![0x90, 60, 127], 0),
+            (vec![0x91, 60, 127], 24_000),
+            (vec![0x80, 60, 64], 48_000),
+            (vec![0x81, 60, 64], 72_000),
         ]
     );
+}
+
+/// Like [`play`], in blocks of `block` frames, for `frames` frames in all.
+fn play_in(project: &Project, block: usize, frames: usize) -> Vec<MidiOutMessage> {
+    let mut renderer = Renderer::stopped(project, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut receiver = renderer.midi_out_receiver();
+    renderer.set_live_clock(T0, 0);
+    renderer.handle(LaunchCommand::Play);
+    let mut buffer = vec![0.0; block * 2];
+    let mut got = Vec::new();
+    let mut done = 0;
+    while done < frames {
+        renderer.process(&mut buffer);
+        done += block;
+        while let Some(message) = receiver.pop() {
+            got.push(message);
+        }
+    }
+    got
+}
+
+#[test]
+fn a_track_drives_another_track_in_the_same_block_whatever_its_size() {
+    let mut project = project(vec![note(0.0, 1.0, 60), note(0.5, 0.25, 64)], 2);
+    to_track(&mut project, 1, 2, Some(3));
+    to_port(&mut project, 2, "P", Some(5));
+    for block in [1, 64, 333, 512, 4_096] {
+        let got = play_in(&project, block, 30_000);
+        let notes: Vec<_> = got.iter().map(|m| (m.data().to_vec(), frame(m))).collect();
+        assert_eq!(
+            notes,
+            vec![
+                (vec![0x94, 60, 127], 0),
+                (vec![0x94, 64, 127], 12_000),
+                (vec![0x84, 64, 64], 18_000),
+                (vec![0x84, 60, 64], 24_000),
+            ],
+            "block {block}"
+        );
+    }
+}
+
+/// A track that sends its notes to an instrument on another track sounds as the instrument
+/// playing them itself, in every block size: no block of delay (docs/spec/sidechain.md).
+#[test]
+fn a_routed_instrument_renders_as_if_it_played_the_clip_itself() {
+    use crate::chain_tests::{device, max_diff, peak};
+    let notes = vec![note(0.0, 1.0, 60), note(0.5, 0.75, 67)];
+    let mut routed = project(notes.clone(), 2);
+    routed.channels[1].devices.push(device("fm-synth", &[]));
+    to_track(&mut routed, 1, 2, None);
+    let mut direct = project(notes, 2);
+    direct.channels[1].devices.push(device("fm-synth", &[]));
+    direct.arrangement.lanes[0].track = Some(TrackId(2));
+    let reference = render_offline(&direct, SR, 512, suhina_device_registry::factory()).unwrap();
+    assert!(peak(&reference) > 0.05);
+    for block in [1, 333, 512, 4_096] {
+        let out = render_offline(&routed, SR, block, suhina_device_registry::factory()).unwrap();
+        assert!(max_diff(&out, &reference) < 1e-6, "block {block}: {}", max_diff(&out, &reference));
+    }
+}
+
+#[test]
+fn a_muted_track_sends_no_new_notes() {
+    let mut project = project(vec![note(0.0, 1.0, 60)], 2);
+    to_port(&mut project, 1, "P", Some(1));
+    project.channels[0].mute = true;
+    assert!(play(&project, 400).is_empty());
+    // To a track as well: nothing reaches it.
+    to_track(&mut project, 1, 2, Some(1));
+    to_port(&mut project, 2, "Q", Some(1));
+    assert!(play(&project, 400).is_empty());
+    // A solo elsewhere leaves a track's MIDI output alone: only its own mute stops it.
+    project.channels[0].mute = false;
+    project.channels[1].solo = true;
+    assert_eq!(play(&project, 400).len(), 2);
+}
+
+#[test]
+fn a_track_muted_while_its_note_is_held_still_ends_it() {
+    let mut project = project(vec![note(0.0, 1.0, 60)], 1);
+    to_port(&mut project, 1, "P", Some(1));
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    let mut receiver = controller.take_midi_out().unwrap();
+    renderer.handle(LaunchCommand::Play);
+    let mut block = [0.0; BLOCK * 2];
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    project.channels[0].mute = true;
+    controller.update(&project).unwrap();
+    for _ in 0..400 {
+        renderer.process(&mut block);
+    }
+    let got: Vec<_> = std::iter::from_fn(|| receiver.pop()).map(|m| m.data().to_vec()).collect();
+    assert_eq!(got.first(), Some(&vec![0x90, 60, 127]), "{got:?}");
+    assert!(got.contains(&vec![0x80, 60, 64]), "{got:?}");
+    assert!(!got.iter().skip(1).any(|m| m[0] & 0xF0 == 0x90), "{got:?}");
+}
+
+#[test]
+fn two_senders_on_one_channel_never_end_each_others_notes() {
+    // Tracks 1 and 2 send to track 3 with *All channels*, the same key, overlapping: the key
+    // ends when the last of them lets go, and no stray note-off follows.
+    let mut project = project(vec![note(0.0, 2.0, 60)], 3);
+    add_clip(&mut project, 2, vec![note(1.0, 2.0, 60)]);
+    to_track(&mut project, 1, 3, None);
+    to_track(&mut project, 2, 3, None);
+    to_port(&mut project, 3, "P", None);
+    let got: Vec<_> = play(&project, 1300).iter().map(|m| (m.data().to_vec(), frame(m))).collect();
+    assert_eq!(
+        got,
+        vec![
+            (vec![0x90, 60, 127], 0),
+            (vec![0x80, 60, 64], 24_000),
+            (vec![0x90, 60, 127], 24_000),
+            (vec![0x80, 60, 64], 72_000),
+        ]
+    );
+}
+
+#[test]
+fn a_changed_route_ends_each_held_note_on_its_channel() {
+    // A port route with *All channels* that played on channel 1 (as a port takes it): the note
+    // gets its own note-off, then every channel gets an all-notes-off, after the notes sent.
+    let mut project = project(vec![note(0.0, 4.0, 60)], 1);
+    to_port(&mut project, 1, "Old", None);
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    let mut receiver = controller.take_midi_out().unwrap();
+    renderer.set_live_clock(T0, 0);
+    renderer.handle(LaunchCommand::Play);
+    let mut block = [0.0; BLOCK * 2];
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    to_port(&mut project, 1, "New", None);
+    controller.update(&project).unwrap();
+    for _ in 0..200 {
+        renderer.process(&mut block);
+    }
+    let old = port_id("Old");
+    let got: Vec<_> = std::iter::from_fn(|| receiver.pop()).filter(|m| m.port == old).collect();
+    let bytes: Vec<_> = got.iter().map(|m| m.data().to_vec()).collect();
+    assert_eq!(bytes.get(..2), Some(&[vec![0x90, 60, 127], vec![0x80, 60, 64]][..]), "{bytes:?}");
+    for channel in 0..16u8 {
+        assert!(bytes.contains(&vec![0xB0 | channel, 123, 0]), "{bytes:?}");
+    }
+    assert!(got.windows(2).all(|w| w[0].time <= w[1].time), "{got:?}");
+}
+
+#[test]
+fn a_route_change_while_a_routed_note_is_held_releases_it_by_key() {
+    // Track 1 holds a note on track 2; the route goes away during an edit that swaps the graph:
+    // track 2's instrument gets that key's note-off, not only an all-notes-off.
+    let mut project = project(vec![note(0.0, 4.0, 60)], 2);
+    to_track(&mut project, 1, 2, Some(3));
+    to_port(&mut project, 2, "P", None);
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    let mut receiver = controller.take_midi_out().unwrap();
+    renderer.handle(LaunchCommand::Play);
+    let mut block = [0.0; BLOCK * 2];
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    project.tracks[0].midi_output = MidiOutput::default();
+    controller.update(&project).unwrap();
+    for _ in 0..200 {
+        renderer.process(&mut block);
+    }
+    let got: Vec<_> = std::iter::from_fn(|| receiver.pop()).map(|m| m.data().to_vec()).collect();
+    assert_eq!(got.first(), Some(&vec![0x92, 60, 127]), "{got:?}");
+    assert!(got.contains(&vec![0x82, 60, 64]), "{got:?}");
+}
+
+#[test]
+fn a_small_velocity_stays_a_note_on() {
+    assert_eq!(encode(NoteEvent::On { key: 60, velocity: 0.001 }, 0), Some(([0x90, 60, 1], 3)));
+    assert_eq!(encode(NoteEvent::On { key: 60, velocity: 0.0 }, 0), Some(([0x80, 60, 64], 3)));
+    assert_eq!(encode(NoteEvent::On { key: 60, velocity: f32::NAN }, 0), Some(([0x80, 60, 64], 3)));
+}
+
+#[test]
+fn the_silent_instrument_leaves_what_else_reached_the_track() {
+    use suhina_device_api::Device;
+    let mut buffer = [0.25f32; 8];
+    let context = suhina_device_api::ProcessContext { tempo: 120.0, beat: 0.0, playing: true };
+    crate::midi_out::SilentInstrument.process(&context, &mut buffer);
+    assert_eq!(buffer, [0.25; 8]);
+}
+
+#[test]
+fn the_tap_keeps_identified_notes_whole() {
+    use suhina_device_api::Device;
+    let tap = crate::midi_out::MidiTap::new(std::sync::Arc::new(crate::midi_out::TapBuffer::new()), None);
+    assert!(tap.preserves_note_instances());
+}
+
+#[test]
+fn a_suspended_project_ends_the_notes_its_ports_hold() {
+    let mut project = project(vec![note(0.0, 4.0, 60)], 1);
+    to_port(&mut project, 1, "P", Some(2));
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut receiver = renderer.midi_out_receiver();
+    renderer.handle(LaunchCommand::Play);
+    let mut block = [0.0; BLOCK * 2];
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    renderer.suspend_project();
+    let got: Vec<_> = std::iter::from_fn(|| receiver.pop()).map(|m| m.data().to_vec()).collect();
+    assert_eq!(got, vec![vec![0x91, 60, 127], vec![0x81, 60, 64], vec![0xB1, 123, 0]]);
 }
