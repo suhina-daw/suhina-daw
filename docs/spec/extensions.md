@@ -23,8 +23,8 @@ behaves.
   MIDI router (a running program's claimed ports and its send-backs), and the programs'
   commands, reads and subscriptions are built (`crates/session/src/extensions.rs`,
   `crates/session/src/extensions/`, the claim pass in `crates/session/src/midi.rs`); the
-  Settings › Extensions panel is not. First user: stem separation, and a controller script for
-  the Akai APC40 MkII.
+  Settings › Extensions panel is not. First users: stem separation, and controller scripts for
+  the Akai APC40 MkII and the Launchkey 61 MK4.
 
 ## Terms
 
@@ -154,8 +154,8 @@ Commands, the same from the UI, the CLI and MCP ([ADR 0002](../decisions/0002-co
   rather than through commands.
 - Commands of an extension's own outside the namespace its manifest declares.
 - Extensions that Suhina ships itself: what ships stays built from this tree and GPL-compatible.
-  A surface program's script is the first kind that rides this way: the Akai APC40 MkII's is
-  unpacked into the library's `Scripts/MIDI/` folder and installed into the extensions store at
-  start, so the port scan runs it for the device without the user adding anything
-  ([shipped scripts](shipped-scripts.md)). The runner a surface script names is a shipped
-  program, not an extension (see *Running one*).
+  A surface program's script is the first kind that rides this way: the Akai APC40 MkII's and
+  the Launchkey 61 MK4's are unpacked into the library's `Scripts/MIDI/` folder and installed
+  into the extensions store at start, so the port scan runs each for the device without the
+  user adding anything ([shipped scripts](shipped-scripts.md)). The runner a surface script
+  names is a shipped program, not an extension (see *Running one*).

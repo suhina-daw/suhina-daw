@@ -1,0 +1,321 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The shipped Launchkey 61 MK4 script against a stand-in Suhina (`support_launchkey`): DAW
+//! mode on its ports, the 2x8 clip pads and their pages, the faders and their buttons, the
+//! track bank, the encoder modes, the transport and workflow buttons, and the reset on quit.
+//! The script under test is the shipped file itself.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // a test harness
+
+mod support_launchkey;
+
+use support_launchkey::Fake;
+
+const SCRIPT: &str = include_str!("../../../packs/launchkey-61-mk4/script.lua");
+
+/// The script with its DAW ports open on a project of `tracks` tracks and `scenes` scenes,
+/// track 1 selected with a device of `dials` dials, and the transport stopped at 120 BPM.
+fn started(tracks: u32, scenes: u32, dials: u32) -> Fake {
+    let fake = Fake::new(SCRIPT);
+    fake.run(&format!(
+        r##"
+        fake.ports("Launchkey MK4 61 DAW In", "Launchkey MK4 61 DAW Out")
+        fake.state("project.launcher", fake.launcher({tracks}, {scenes}))
+        fake.state("project.tracks", fake.tracks({tracks}))
+        fake.state("project.selection", fake.selection(1, {dials}, "Utility"))
+        fake.state("launcher.state", fake.playback(false, 120, false))
+        fake.state("record.state", fake.recording(false))
+        fake.state("project.info", fake.info(false, true, false))
+        fake.reads["launcher.state"] = fake.playback(false, 120, false)
+        fake.clear()
+        "##
+    ));
+    fake
+}
+
+#[test]
+fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset() {
+    let fake = Fake::new(SCRIPT);
+    fake.run(
+        r##"
+        fake.ports("Launchkey MK4 61 DAW In", "Launchkey MK4 61 DAW Out")
+        assert(fake.sends[1].bytes == "\x9F\x0C\x7F", "DAW mode goes first")
+        assert(fake.sent("\xB6\x1D\x02"), "the pads take the DAW layout")
+        assert(fake.sent("\xB6\x1E\x02"), "the encoders take Plugin")
+        assert(fake.sent("\xB6\x1F\x01"), "the faders take Volume")
+        assert(#fake.commands == 0, "nothing commands the session while the ports open")
+        local reset = fake.quit_reset
+        assert(reset[#reset] == "\x9F\x0C\x00", "the quit reset leaves DAW mode last")
+        assert(#reset <= 4096, "the reset stays under the message cap")
+        assert(#reset * 3 <= 65536, "the reset stays under the byte cap")
+        local pad_off, brightness_off = false, false
+        for _, message in ipairs(reset) do
+            if message == "\x90\x60\x00" then pad_off = true end
+            if message == "\xB3\x60\x00" then brightness_off = true end
+        end
+        assert(pad_off and brightness_off, "the reset clears the pads and the button brightness")
+        "##,
+    );
+}
+
+#[test]
+fn a_pad_launches_its_clip_lights_while_it_plays_and_stops_on_a_second_press() {
+    let fake = started(4, 4, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 4)
+        fake.clip(grid, 1, 0, "#00ff00")
+        fake.state("project.launcher", grid)
+        fake.clear()
+        fake.note(0, 96, 127)
+        local launch = fake.last("clip.launch")
+        assert(launch.params.track == 1 and launch.params.scene == 0, "the upper-left pad launches the upper-left slot")
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 0 } }))
+        assert(fake.sent_note(2, 96) == 21, "a playing pad pulses green")
+        fake.clear()
+        fake.note(0, 96, 127)
+        assert(fake.last("track.stop").params.track == 1, "a second press stops the track")
+        "##,
+    );
+}
+
+#[test]
+fn another_pad_mode_clears_the_pads_and_takes_no_presses() {
+    let fake = started(4, 4, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 4)
+        fake.clip(grid, 1, 0, "#00ff00")
+        fake.state("project.launcher", grid)
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 0 } }))
+        assert(fake.sent_note(2, 96) == 21, "the DAW pad is pulsing")
+        fake.clear()
+        fake.cc(6, 29, 15) -- the device's DAW Drum layout
+        assert(fake.sent_note(2, 96) == 0, "the launcher pad is cleared on its pulsing channel")
+        fake.note(0, 96, 127)
+        assert(#fake.commands == 0, "another layout's pads are the device's")
+        "##,
+    );
+}
+
+#[test]
+fn a_replug_clears_a_pulsing_pad_before_the_window_draws_it_again() {
+    let fake = started(4, 4, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 4)
+        fake.clip(grid, 1, 0, "#00ff00")
+        fake.state("project.launcher", grid)
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 0 } }))
+        assert(fake.sent_note(2, 96) == 21)
+        fake.clear()
+        fake.ports("Launchkey MK4 61 DAW In", "Launchkey MK4 61 DAW Out")
+        assert(fake.sent("\x92\x60\x00"), "the old pulsing light goes")
+        "##,
+    );
+}
+
+#[test]
+fn the_pad_bank_moves_the_window_and_scene_launch_takes_its_upper_scene() {
+    let fake = started(4, 6, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 6)
+        fake.clip(grid, 1, 2, "#ff0000")
+        fake.state("project.launcher", grid)
+        fake.clear()
+        fake.cc(15, 107, 127)
+        local window = fake.last("surface.setWindow")
+        assert(window.params.track == 0 and window.params.scene == 2, "Pad Bank moves two scenes")
+        fake.note(0, 96, 127)
+        assert(fake.last("clip.launch").params.scene == 2, "the pad's slot moved with the window")
+        fake.clear()
+        fake.cc(15, 104, 127)
+        assert(fake.last("scene.launch").params.scene.id == 102, "Scene Launch takes the upper scene")
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 2 } }))
+        fake.clear()
+        fake.cc(15, 104, 127)
+        assert(fake.last("scene.stop").params.scene.id == 102, "a lit scene stops")
+        fake.cc(6, 63, 127)
+        fake.cc(15, 104, 127)
+        fake.cc(6, 63, 0)
+        assert(fake.last("launcher.stopAll"), "Shift + Scene Launch stops every clip")
+        "##,
+    );
+}
+
+#[test]
+fn the_lower_row_pages_stop_mute_and_solo_and_function_takes_the_page_color() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(15, 105, 127)
+        fake.clear()
+        fake.note(0, 112, 127)
+        assert(fake.last("track.stop").params.track == 1, "the Stop page stops the track")
+        fake.cc(15, 105, 127)
+        fake.note(0, 112, 127)
+        local mute = fake.last("track.setMute")
+        assert(mute.params.tracks[1] == 1 and mute.params.mute == true, "the Mute page mutes")
+        fake.cc(15, 105, 127)
+        fake.note(0, 112, 127)
+        assert(fake.last("track.setSolo").params.solo == true, "the Solo page solos")
+        assert(fake.sent_cc(0, 105) == 29, "Function is blue on the Solo page")
+        "##,
+    );
+}
+
+#[test]
+fn the_faders_set_the_track_bank_and_the_main_output() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(15, 5, 127)
+        local volume = fake.last("track.setVolume")
+        assert(volume.params.tracks[1] == 1 and volume.params.db == 6, "the first fader is track 1's +6 dB")
+        assert(volume.gesture == "launchkey-61-mk4 volume 1", "a fader move is one gesture")
+        fake.cc(15, 13, 0)
+        assert(fake.last("mixer.setMainVolume").params.db == "-inf", "the ninth fader is the main output")
+        "##,
+    );
+}
+
+#[test]
+fn the_fader_buttons_arm_then_select_and_light_their_track() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(15, 37, 127)
+        local arm = fake.last("track.setArm")
+        assert(arm.params.track == 1 and arm.params.armed == true, "the first button arms track 1")
+        local strips = fake.tracks(4)
+        strips[1].armed = true
+        fake.state("project.tracks", strips)
+        assert(fake.sent_cc(0, 37) == 5, "an armed button is red")
+        fake.cc(15, 45, 127)
+        fake.cc(15, 37, 127)
+        assert(fake.last("track.select").params.track == 1, "in Select mode the button selects")
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        assert(fake.sent_cc(0, 37) == 3, "the selected button is white")
+        assert(fake.sent_cc(0, 45) == 3, "the ninth button shows Select mode")
+        "##,
+    );
+}
+
+#[test]
+fn the_plugin_encoders_turn_the_selected_devices_dials_in_banks_of_eight() {
+    let fake = started(4, 2, 20);
+    fake.run(
+        r##"
+        fake.cc(15, 21, 127)
+        local first = fake.last("device.setParam")
+        assert(first.params.param == "p1" and first.params.track == 1 and first.params.normalized == 1)
+        fake.cc(15, 52, 127)
+        fake.cc(15, 21, 65)
+        assert(fake.last("device.setParam").params.param == "p9", "the next bank starts at the ninth dial")
+        fake.cc(6, 63, 127)
+        fake.cc(15, 52, 127)
+        fake.cc(6, 63, 0)
+        assert(fake.last("device.selectNext"), "Shift + Bank steps to the next device")
+        "##,
+    );
+}
+
+#[test]
+fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(6, 30, 1)
+        fake.cc(15, 21, 127)
+        assert(fake.last("track.setVolume").params.db == 6, "Mixer's first page sets volume")
+        fake.cc(15, 52, 127)
+        fake.cc(15, 21, 0)
+        assert(fake.last("track.setPan").params.pan == -1, "Mixer's second page pans")
+        fake.cc(6, 30, 4)
+        fake.cc(15, 21, 127)
+        local send = fake.last("track.setSend")
+        assert(send.params.track == 1 and send.params["return"] == 50 and send.params.level == 0, "Sends starts at the first return")
+        fake.cc(15, 52, 127)
+        fake.cc(15, 21, 65)
+        assert(fake.last("track.setSend").params["return"] == 51, "Bank moves to the second return")
+        "##
+    );
+}
+
+#[test]
+fn the_transport_encoders_scrub_and_turn_the_tempo_across_clicks() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(6, 30, 5) -- Transport mode, relative encoders on CC 85-92
+        fake.cc(15, 92, 65)
+        assert(fake.last("transport.setTempo").params.bpm == 121, "one click is one BPM on")
+        fake.cc(15, 92, 65)
+        assert(fake.last("transport.setTempo").params.bpm == 122, "the second click reads the first answer")
+        fake.cc(15, 92, 63)
+        assert(fake.last("transport.setTempo").params.bpm == 121, "a click below the pivot steps back")
+        fake.reads["launcher.state"].beat = 4
+        fake.cc(15, 85, 65)
+        assert(fake.last("transport.jump").params.beats == 5, "encoder 1 scrubs a beat")
+        "##,
+    );
+}
+
+#[test]
+fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.cc(15, 115, 127)
+        assert(fake.last("transport.play"), "Play starts")
+        fake.cc(15, 116, 127)
+        assert(fake.last("transport.stop"), "Stop stops")
+        fake.cc(15, 117, 127)
+        assert(fake.last("transport.record").params.on == true, "Record starts a take")
+        fake.cc(15, 118, 127)
+        assert(fake.last("transport.setLoopEnabled").params.enabled == true, "Loop turns looping on")
+        fake.cc(15, 76, 127)
+        assert(fake.last("transport.setMetronome").params.on == true, "Metronome turns the click on")
+        fake.cc(15, 77, 127)
+        assert(fake.last("edit.undo"), "Undo runs undo")
+        fake.cc(6, 63, 127)
+        fake.cc(15, 77, 127)
+        fake.cc(6, 63, 0)
+        assert(fake.last("edit.redo"), "Shift + Undo runs redo")
+        "##,
+    );
+}
+
+#[test]
+fn the_track_buttons_step_the_selection_and_shift_banks_by_eight() {
+    let fake = started(20, 4, 8);
+    fake.run(
+        r##"
+        fake.cc(15, 102, 127)
+        assert(fake.last("track.selectNext"), "Track > selects the next track")
+        fake.cc(15, 103, 127)
+        assert(fake.last("track.selectPrevious"), "Track < selects the previous track")
+        fake.clear()
+        fake.cc(6, 63, 127)
+        fake.cc(15, 102, 127)
+        fake.cc(6, 63, 0)
+        local window = fake.last("surface.setWindow")
+        assert(window.params.track == 8, "Shift + Track > moves the bank eight tracks on")
+        "##,
+    );
+}
+
+#[test]
+fn a_pad_bank_press_reports_the_window_and_an_unplug_clears_it() {
+    let fake = started(4, 6, 8);
+    fake.run(
+        r##"
+        fake.clear()
+        fake.cc(15, 107, 127)
+        assert(fake.last("surface.setWindow").params.scene == 2)
+        fake.unplugged()
+        assert(fake.last("surface.clearWindow").params.id == "launchkey-61-mk4", "unplugging clears the outline")
+        "##,
+    );
+}

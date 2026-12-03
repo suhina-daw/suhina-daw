@@ -499,6 +499,50 @@ fn quitting_turns_the_claimed_controllers_lights_off() {
     assert!(reset.iter().any(|m| m.as_slice() == [0xB0, 0, 0]), "the first controller is zeroed: {reset:?}");
 }
 
+/// The shipped Launchkey 61 MK4 script through the real supervisor: it enters DAW mode and
+/// sets the device's modes when the claimed ports open, and its transport buttons dispatch
+/// the commands the window and the CLI run. The rest of the surface is covered by the
+/// stand-in in `launchkey_61_mk4.rs`.
+#[test]
+fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
+    let mut fixture = Fixture::claiming("launchkey-61-mk4", include_str!("../../../packs/launchkey-61-mk4/script.lua"));
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let daw_mode = [0x9F, 0x0C, 0x7F];
+    fixture
+        .pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == daw_mode), "the DAW mode message");
+    fixture.pump_until(|f| written_contains(f, [0xB6, 0x1E, 0x02]), "the Plugin encoder mode");
+    // The first state-driven light: the fader buttons only leave off once `project.tracks`
+    // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
+    // through a look before a button is pressed.
+    fixture.pump_until(|f| written_contains(f, [0xB0, 0x25, 0x07]), "the first fader button's dim red");
+    // Play and Stop are the buttons' own Control Changes on the DAW port (BFh).
+    fixture.midi.play("APC in", 1, &[0xBF, 0x73, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.play"));
+    fixture.projects.poll_plugins();
+    fixture.midi.play("APC in", 1, &[0xBF, 0x74, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.stop"));
+    fixture.projects.poll_plugins();
+}
+
+/// Quitting the Launchkey's program writes its own reset before the claimed output closes:
+/// every LED off and DAW mode left, so the surface is dark and standalone when Suhina is gone.
+#[test]
+fn quitting_the_launchkey_program_leaves_daw_mode_and_turns_the_surface_off() {
+    let mut fixture = Fixture::claiming("launchkey-61-mk4", include_str!("../../../packs/launchkey-61-mk4/script.lua"));
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let daw_mode = [0x9F, 0x0C, 0x7F];
+    fixture
+        .pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == daw_mode), "the DAW mode message");
+    let before = fixture.midi.written_for("APC out").len();
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
+    let written = fixture.midi.written_for("APC out");
+    let reset = &written[before..];
+    assert!(reset.iter().any(|m| m.as_slice() == [0x9F, 0x0C, 0x00]), "DAW mode is left: {reset:?}");
+    assert!(reset.iter().any(|m| m.as_slice() == [0x90, 0x60, 0x00]), "the first pad's light is off: {reset:?}");
+}
+
 /// A program that registers no reset gets the device-safe one: notes off and the channel-mode
 /// silences, never bank select or volume, which the host must not change on a device it does
 /// not know.

@@ -1,0 +1,34 @@
+{
+  "id": "launchkey-61-mk4",
+  "name": "Launchkey 61 MK4",
+  "version": "0.1.0",
+  "provides": [
+    {
+      "id": "surface",
+      "label": "Launchkey 61 MK4"
+    }
+  ],
+  "license": "CC0-1.0",
+  "license_source": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "license_checked": "2026-12-02",
+  "source": "https://github.com/suhina-daw/suhina-daw",
+  "protocol": 2,
+  "programs": [
+    {
+      "path": "script.lua",
+      "sha256": "96a995f641865c3820ca23e2b19b14cfa02e4b10fce499a0addcf20f50781a7f"
+    }
+  ],
+  "ports": [
+    "*Launchkey MK4*DAW*",
+    "MIDIIN2 (Launchkey MK4 61*",
+    "MIDIOUT2 (Launchkey MK4 61*",
+    "MIDIIN2 (LKMK4*",
+    "MIDIOUT2 (LKMK4*"
+  ],
+  "runner": "lua",
+  "permissions": [
+    "project.read",
+    "project.write"
+  ]
+}
