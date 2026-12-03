@@ -516,12 +516,17 @@ fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
     // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
     // through a look before a button is pressed.
     fixture.pump_until(|f| written_contains(f, [0xB0, 0x25, 0x07]), "the first fader button's dim red");
-    // Play and Stop are the buttons' own Control Changes on the DAW port (BFh).
-    fixture.midi.play("APC in", 1, &[0xBF, 0x73, 0x7F]);
+    // Play and Stop are the buttons' own Control Changes on channel 1 (B0h).
+    fixture.midi.play("APC in", 1, &[0xB0, 0x73, 0x7F]);
     fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.play"));
     fixture.projects.poll_plugins();
-    fixture.midi.play("APC in", 1, &[0xBF, 0x74, 0x7F]);
+    fixture.midi.play("APC in", 1, &[0xB0, 0x74, 0x7F]);
     fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.stop"));
+    fixture.projects.poll_plugins();
+    // Pad Bank down (6Bh) moves the two-row Launcher window one scene down, through the same
+    // command the window and the CLI use.
+    fixture.midi.play("APC in", 1, &[0xB0, 0x6B, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, params, .. } if id == "surface.setWindow" && params["scene"] == json!(1)));
     fixture.projects.poll_plugins();
 }
 

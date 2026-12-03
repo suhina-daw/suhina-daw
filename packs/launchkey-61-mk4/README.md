@@ -18,7 +18,8 @@ Suhina's own, written from public documentation alone — the repository's clean
 - **Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0**: the DAW mode
   handshake (Enable DAW Mode `9Fh 0Ch 7Fh`, Disable DAW Mode `9Fh 0Ch 00h`), the Control Change
   map of the buttons, encoders and faders, the pad notes and their color channels, the color
-  palette, the mode reports on Channel 7, and the fader buttons' Control Changes on Channel 16.
+  palette, the mode reports on Channel 7, and the buttons' and fader buttons' Control Changes
+  on Channel 1.
 - **Novation's public *Launchkey 61 User Guide***: the physical layout, the default DAW control
   modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
   their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
@@ -26,8 +27,9 @@ Suhina's own, written from public documentation alone — the repository's clean
   button's lower-row pages, and the encoder modes.
 
 The pads' notes in DAW layout are 96–103 on the upper row and 112–119 on the lower, on MIDI
-channel 1; the encoders are CC 21–28 and the faders CC 5–13 on MIDI channel 16; the fader
-buttons are CC 37–45 on MIDI channel 16. The script claims only the controller's DAW interface:
+channel 1; the encoders are CC 21–28 and the faders CC 5–13 on MIDI channel 16; the buttons,
+the fader buttons among them, are CC on MIDI channel 1. The script claims only the controller's
+DAW interface:
 the `*Launchkey MK4*DAW*` names on macOS and Linux, and the second `MIDIIN2`/`MIDIOUT2`
 interface (including the `LKMK4` name) on Windows, so the keyboard, pads in performance modes
 and the regular MIDI port stay with Suhina's armed tracks.
@@ -47,7 +49,7 @@ reset and leaves DAW mode.
 - **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
   lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
   shows a color near the clip's; a queued clip flashes green, a playing one pulses green, and a slot
-  whose take records pulses red. The Pad Bank buttons move the window two scenes at a time, and
+  whose take records pulses red. The Pad Bank buttons move the window one scene at a time, and
   Scene Launch launches (or stops) the upper scene; Shift + Scene Launch stops every clip.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the

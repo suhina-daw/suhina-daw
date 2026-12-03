@@ -133,6 +133,7 @@ pub const BASE_COLORS: &[(&str, &str)] = &[
     ("--browser-icon-sample", "#4FC3F7"),
     ("--browser-icon-instrument", "#B38BFF"),
     ("--browser-icon-effect", "#FF9A3C"),
+    ("--surface-outline-second", "#FF9A3C"),
     ("--sample-kick", "#D06E5E"),
     ("--sample-snare", "#73AAC0"),
     ("--sample-clap", "#5EC0B0"),

@@ -121,23 +121,23 @@ fn the_pad_bank_moves_the_window_and_scene_launch_takes_its_upper_scene() {
     fake.run(
         r##"
         local grid = fake.launcher(4, 6)
-        fake.clip(grid, 1, 2, "#ff0000")
+        fake.clip(grid, 1, 1, "#ff0000")
         fake.state("project.launcher", grid)
         fake.clear()
-        fake.cc(15, 107, 127)
+        fake.cc(0, 107, 127)
         local window = fake.last("surface.setWindow")
-        assert(window.params.track == 0 and window.params.scene == 2, "Pad Bank moves two scenes")
+        assert(window.params.track == 0 and window.params.scene == 1, "Pad Bank moves one scene")
         fake.note(0, 96, 127)
-        assert(fake.last("clip.launch").params.scene == 2, "the pad's slot moved with the window")
+        assert(fake.last("clip.launch").params.scene == 1, "the pad's slot moved with the window")
         fake.clear()
-        fake.cc(15, 104, 127)
-        assert(fake.last("scene.launch").params.scene.id == 102, "Scene Launch takes the upper scene")
-        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 2 } }))
+        fake.cc(0, 104, 127)
+        assert(fake.last("scene.launch").params.scene.id == 101, "Scene Launch takes the upper scene")
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 1 } }))
         fake.clear()
-        fake.cc(15, 104, 127)
-        assert(fake.last("scene.stop").params.scene.id == 102, "a lit scene stops")
+        fake.cc(0, 104, 127)
+        assert(fake.last("scene.stop").params.scene.id == 101, "a lit scene stops")
         fake.cc(6, 63, 127)
-        fake.cc(15, 104, 127)
+        fake.cc(0, 104, 127)
         fake.cc(6, 63, 0)
         assert(fake.last("launcher.stopAll"), "Shift + Scene Launch stops every clip")
         "##,
@@ -149,18 +149,18 @@ fn the_lower_row_pages_stop_mute_and_solo_and_function_takes_the_page_color() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
-        fake.cc(15, 105, 127)
+        fake.cc(0, 105, 127)
         fake.clear()
         fake.note(0, 112, 127)
         assert(fake.last("track.stop").params.track == 1, "the Stop page stops the track")
-        fake.cc(15, 105, 127)
+        fake.cc(0, 105, 127)
         fake.note(0, 112, 127)
         local mute = fake.last("track.setMute")
         assert(mute.params.tracks[1] == 1 and mute.params.mute == true, "the Mute page mutes")
-        fake.cc(15, 105, 127)
+        fake.cc(0, 105, 127)
         fake.note(0, 112, 127)
         assert(fake.last("track.setSolo").params.solo == true, "the Solo page solos")
-        assert(fake.sent_cc(0, 105) == 29, "Function is blue on the Solo page")
+        assert(fake.sent_cc(0, 105) == 41, "Function is blue on the Solo page")
         "##,
     );
 }
@@ -185,15 +185,15 @@ fn the_fader_buttons_arm_then_select_and_light_their_track() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
-        fake.cc(15, 37, 127)
+        fake.cc(0, 37, 127)
         local arm = fake.last("track.setArm")
         assert(arm.params.track == 1 and arm.params.armed == true, "the first button arms track 1")
         local strips = fake.tracks(4)
         strips[1].armed = true
         fake.state("project.tracks", strips)
         assert(fake.sent_cc(0, 37) == 5, "an armed button is red")
-        fake.cc(15, 45, 127)
-        fake.cc(15, 37, 127)
+        fake.cc(0, 45, 127)
+        fake.cc(0, 37, 127)
         assert(fake.last("track.select").params.track == 1, "in Select mode the button selects")
         fake.state("project.selection", fake.selection(1, 8, "Utility"))
         assert(fake.sent_cc(0, 37) == 3, "the selected button is white")
@@ -210,11 +210,11 @@ fn the_plugin_encoders_turn_the_selected_devices_dials_in_banks_of_eight() {
         fake.cc(15, 21, 127)
         local first = fake.last("device.setParam")
         assert(first.params.param == "p1" and first.params.track == 1 and first.params.normalized == 1)
-        fake.cc(15, 52, 127)
+        fake.cc(0, 52, 127)
         fake.cc(15, 21, 65)
         assert(fake.last("device.setParam").params.param == "p9", "the next bank starts at the ninth dial")
         fake.cc(6, 63, 127)
-        fake.cc(15, 52, 127)
+        fake.cc(0, 52, 127)
         fake.cc(6, 63, 0)
         assert(fake.last("device.selectNext"), "Shift + Bank steps to the next device")
         "##,
@@ -229,14 +229,14 @@ fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
         fake.cc(6, 30, 1)
         fake.cc(15, 21, 127)
         assert(fake.last("track.setVolume").params.db == 6, "Mixer's first page sets volume")
-        fake.cc(15, 52, 127)
+        fake.cc(0, 52, 127)
         fake.cc(15, 21, 0)
         assert(fake.last("track.setPan").params.pan == -1, "Mixer's second page pans")
         fake.cc(6, 30, 4)
         fake.cc(15, 21, 127)
         local send = fake.last("track.setSend")
         assert(send.params.track == 1 and send.params["return"] == 50 and send.params.level == 0, "Sends starts at the first return")
-        fake.cc(15, 52, 127)
+        fake.cc(0, 52, 127)
         fake.cc(15, 21, 65)
         assert(fake.last("track.setSend").params["return"] == 51, "Bank moves to the second return")
         "##
@@ -267,20 +267,20 @@ fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome(
     let fake = started(4, 2, 8);
     fake.run(
         r##"
-        fake.cc(15, 115, 127)
+        fake.cc(0, 115, 127)
         assert(fake.last("transport.play"), "Play starts")
-        fake.cc(15, 116, 127)
+        fake.cc(0, 116, 127)
         assert(fake.last("transport.stop"), "Stop stops")
-        fake.cc(15, 117, 127)
+        fake.cc(0, 117, 127)
         assert(fake.last("transport.record").params.on == true, "Record starts a take")
-        fake.cc(15, 118, 127)
+        fake.cc(0, 118, 127)
         assert(fake.last("transport.setLoopEnabled").params.enabled == true, "Loop turns looping on")
-        fake.cc(15, 76, 127)
+        fake.cc(0, 76, 127)
         assert(fake.last("transport.setMetronome").params.on == true, "Metronome turns the click on")
-        fake.cc(15, 77, 127)
+        fake.cc(0, 77, 127)
         assert(fake.last("edit.undo"), "Undo runs undo")
         fake.cc(6, 63, 127)
-        fake.cc(15, 77, 127)
+        fake.cc(0, 77, 127)
         fake.cc(6, 63, 0)
         assert(fake.last("edit.redo"), "Shift + Undo runs redo")
         "##,
@@ -289,16 +289,22 @@ fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome(
 
 #[test]
 fn the_track_buttons_step_the_selection_and_shift_banks_by_eight() {
-    let fake = started(20, 4, 8);
+    let fake = started(40, 4, 8);
     fake.run(
         r##"
-        fake.cc(15, 102, 127)
+        fake.cc(0, 102, 127)
         assert(fake.last("track.selectNext"), "Track > selects the next track")
-        fake.cc(15, 103, 127)
+        fake.cc(0, 103, 127)
         assert(fake.last("track.selectPrevious"), "Track < selects the previous track")
         fake.clear()
+        fake.cc(0, 108, 127)
+        assert(fake.last("surface.setWindow").params.track == 8, "the shifted Track > banks eight on")
+        fake.clear()
+        fake.cc(0, 109, 127)
+        assert(fake.last("surface.setWindow").params.track == 0, "the shifted Track < banks eight back")
+        fake.clear()
         fake.cc(6, 63, 127)
-        fake.cc(15, 102, 127)
+        fake.cc(0, 102, 127)
         fake.cc(6, 63, 0)
         local window = fake.last("surface.setWindow")
         assert(window.params.track == 8, "Shift + Track > moves the bank eight tracks on")
@@ -312,8 +318,8 @@ fn a_pad_bank_press_reports_the_window_and_an_unplug_clears_it() {
     fake.run(
         r##"
         fake.clear()
-        fake.cc(15, 107, 127)
-        assert(fake.last("surface.setWindow").params.scene == 2)
+        fake.cc(0, 107, 127)
+        assert(fake.last("surface.setWindow").params.scene == 1)
         fake.unplugged()
         assert(fake.last("surface.clearWindow").params.id == "launchkey-61-mk4", "unplugging clears the outline")
         "##,

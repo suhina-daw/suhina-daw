@@ -373,6 +373,18 @@ fn surface_track_runs(
     runs
 }
 
+/// The outline color of a control surface's Launcher window by its place: the first (the
+/// APC40 MkII) in the recording red, the second in the surface orange, more in the selection
+/// color in turn.
+fn surface_outline_color(index: usize) -> egui::Color32 {
+    match index % 3 {
+        0 => crate::kit::element::error_ink(),
+        1 => crate::kit::element::surface_outline_second_ink(),
+        _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
+            .unwrap_or_else(crate::kit::element::accent_ink),
+    }
+}
+
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
 /// `actions`. `progress` is how far each column's playing clip is (0 … 1), by column index.
 pub fn show(
@@ -580,8 +592,8 @@ pub fn show(
         empty_space(ui, &painter, below_headers, actions);
     }
     // Each control surface's window: the slots it shows, outlined in a theme color. The first
-    // (the APC40 MkII) is the theme's recording red, as a controller's ring is; more surfaces
-    // take the accent and the selection color in turn.
+    // (the APC40 MkII) is the theme's recording red, as a controller's ring is; the second is
+    // the surface orange, and more take the selection color in turn.
     let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
     for (index, surface) in grid.control_surfaces.iter().enumerate() {
         let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
@@ -592,12 +604,7 @@ pub fn show(
         }
         let top = bands.top + surface.scene as f32 * slot_pitch();
         let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
-        let color = match index % 3 {
-            0 => crate::kit::element::error_ink(),
-            1 => crate::kit::element::accent_ink(),
-            _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
-                .unwrap_or_else(crate::kit::element::accent_ink),
-        };
+        let color = surface_outline_color(index);
         for x in runs {
             let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
             slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);

@@ -21,10 +21,11 @@ local PAD_TOP = 96
 local PAD_BOTTOM = 112
 local PAD_STATIC, PAD_FLASH, PAD_PULSE = 0, 1, 2
 
--- MIDI channels, zero-based: the controller's buttons, encoders and faders report on channel 16
--- (status BFh); the Shift button and the mode reports on channel 7 (status B6h); the button
--- LEDs are colored on channel 1 (status B0h).
-local CHANNEL_DAW = 15
+-- MIDI channels, zero-based: the controller's buttons report on channel 1 (status B0h, the same
+-- channel their LEDs take); the encoders and faders on channel 16 (status BFh); the Shift button
+-- and the mode reports on channel 7 (status B6h).
+local CHANNEL_BUTTONS = 0
+local CHANNEL_ANALOG = 15
 local CHANNEL_FEATURE = 6
 local CHANNEL_LED = 0
 
@@ -49,6 +50,8 @@ local FADER_MODE_CC = 31
 local PLAY, STOP, RECORD, LOOP = 115, 116, 117, 118
 local CAPTURE, QUANTISE, METRONOME, UNDO = 74, 75, 76, 77
 local TRACK_PREVIOUS, TRACK_NEXT = 103, 102
+-- While Shift is held, the Launchkey sends these instead of 103/102.
+local TRACK_PREVIOUS_SHIFTED, TRACK_NEXT_SHIFTED = 109, 108
 local ENCODER_UP, ENCODER_DOWN = 51, 52
 local PAD_UP, PAD_DOWN = 106, 107
 local SCENE_LAUNCH, FUNCTION = 104, 105
@@ -66,14 +69,14 @@ local DAW_MODE_OFF = string.char(0x9F, 0x0C, 0x00)
 
 -- The color palette's indices (the protocol document's color table): off, the greys, white,
 -- reds, orange, yellows, green and blue, in the bright and dim variants the surface uses.
-local OFF, DIM, WHITE = 0, 2, 3
+local OFF, WHITE_DIM, DIM, WHITE = 0, 1, 2, 3
 local RED, DIM_RED = 5, 7
 local ORANGE = 9
 local YELLOW, DIM_YELLOW = 13, 15
 local GREEN = 21
-local CYAN = 25
-local BLUE, DIM_BLUE = 29, 31
-local PURPLE = 33
+local CYAN = 37
+local BLUE, DIM_BLUE = 41, 43
+local PURPLE = 49
 
 -- The lower pad row's pages, cycled by Function: clip launching, stop, mute and solo.
 local PAGE_CLIP, PAGE_STOP, PAGE_MUTE, PAGE_SOLO = "clip", "stop", "mute", "solo"
@@ -776,11 +779,15 @@ local function fader_button(controller)
     end
 end
 
+local function bank_tracks(direction)
+    track_offset = track_offset + direction * TRACKS
+    clamp_window()
+    refresh()
+end
+
 local function scroll_tracks(direction)
     if shift_down then
-        track_offset = track_offset + direction * TRACKS
-        clamp_window()
-        refresh()
+        bank_tracks(direction)
     elseif direction < 0 then
         suhina.command("track.selectPrevious")
     else
@@ -814,7 +821,7 @@ local function encoder_bank(direction)
 end
 
 local function pad_bank(direction)
-    scene_offset = scene_offset + direction * SCENES
+    scene_offset = scene_offset + direction
     clamp_window()
     refresh()
 end
@@ -883,6 +890,10 @@ local function button(controller)
         scroll_tracks(-1)
     elseif controller == TRACK_NEXT then
         scroll_tracks(1)
+    elseif controller == TRACK_PREVIOUS_SHIFTED then
+        bank_tracks(-1)
+    elseif controller == TRACK_NEXT_SHIFTED then
+        bank_tracks(1)
     elseif controller == ENCODER_UP then
         encoder_bank(-1)
     elseif controller == ENCODER_DOWN then
@@ -958,24 +969,29 @@ local function cc_received(channel, controller, value)
         end
         return
     end
-    if channel ~= CHANNEL_DAW then
+    if channel == CHANNEL_BUTTONS then
+        -- The buttons, the fader buttons among them, carry the Shift button's own state too.
+        if controller == SHIFT_CC then
+            shift_down = value > 0
+            refresh()
+        elseif controller >= FADER_BUTTON_FIRST and controller <= FADER_BUTTON_MAIN then
+            if value > 0 then
+                fader_button(controller)
+            end
+        elseif value > 0 then
+            button(controller)
+        end
         return
     end
-    if controller == SHIFT_CC then
-        shift_down = value > 0
-        refresh()
-    elseif controller >= FADER_FIRST and controller <= FADER_MAIN then
+    if channel ~= CHANNEL_ANALOG then
+        return
+    end
+    if controller >= FADER_FIRST and controller <= FADER_MAIN then
         fader(controller, value)
     elseif controller >= ENCODER_FIRST and controller <= ENCODER_LAST then
         encoder_absolute(controller, value)
     elseif controller >= TRANSPORT_FIRST and controller <= TRANSPORT_LAST then
         encoder_relative(controller, value)
-    elseif controller >= FADER_BUTTON_FIRST and controller <= FADER_BUTTON_MAIN then
-        if value > 0 then
-            fader_button(controller)
-        end
-    elseif value > 0 then
-        button(controller)
     end
 end
 
@@ -992,30 +1008,31 @@ local function encoder_bank_lights()
 end
 
 local function refresh_buttons()
-    -- Transport and workflow.
-    button_led(PLAY, (state ~= nil and state.running == true) and GREEN or OFF)
-    button_led(STOP, (state ~= nil and state.running ~= true) and WHITE or OFF)
-    button_led(RECORD, (record_state ~= nil and record_state.arrangement == true) and RED or OFF)
-    button_led(LOOP, (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true) and YELLOW or OFF)
-    button_led(METRONOME, (state ~= nil and state.metronome == true) and WHITE or OFF)
+    -- Transport and workflow: the active state is bright, the other dim, so the pair reads
+    -- even on the buttons' single-color LEDs.
+    button_led(PLAY, (state ~= nil and state.running == true) and WHITE or WHITE_DIM)
+    button_led(STOP, (state ~= nil and state.running ~= true) and WHITE or WHITE_DIM)
+    button_led(RECORD, (record_state ~= nil and record_state.arrangement == true) and RED or DIM_RED)
+    button_led(LOOP, (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true) and YELLOW or WHITE_DIM)
+    button_led(METRONOME, (state ~= nil and state.metronome == true) and WHITE or WHITE_DIM)
     local undo = (not is_nil(info) and not is_nil(info.can_undo) and info.can_undo == true)
         or (shift_down and not is_nil(info) and not is_nil(info.can_redo) and info.can_redo == true)
-    button_led(UNDO, undo and WHITE or OFF)
+    button_led(UNDO, undo and WHITE or WHITE_DIM)
     button_led(CAPTURE, OFF)
     button_led(QUANTISE, OFF)
 
     -- The track bank: previous and next light while another track is there.
     local index = selection_index()
     local last = is_nil(grid) and 0 or math.max(0, #grid.tracks - 1)
-    button_led(TRACK_PREVIOUS, (index ~= nil and index > 0) and WHITE or OFF)
-    button_led(TRACK_NEXT, (index ~= nil and index < last) and WHITE or OFF)
+    button_led(TRACK_PREVIOUS, (index ~= nil and index > 0) and WHITE or WHITE_DIM)
+    button_led(TRACK_NEXT, (index ~= nil and index < last) and WHITE or WHITE_DIM)
 
     -- Pad and encoder banks.
-    button_led(PAD_UP, (scene_offset > 0) and WHITE or OFF)
-    button_led(PAD_DOWN, (not is_nil(grid) and scene_offset + SCENES < #grid.scenes) and WHITE or OFF)
+    button_led(PAD_UP, (scene_offset > 0) and WHITE or WHITE_DIM)
+    button_led(PAD_DOWN, (not is_nil(grid) and scene_offset + SCENES < #grid.scenes) and WHITE or WHITE_DIM)
     local up, down = encoder_bank_lights()
-    button_led(ENCODER_UP, up)
-    button_led(ENCODER_DOWN, down)
+    button_led(ENCODER_UP, up == OFF and WHITE_DIM or up)
+    button_led(ENCODER_DOWN, down == OFF and WHITE_DIM or down)
 
     -- The scene's own button and the lower row's page.
     if scene_playing(0) then

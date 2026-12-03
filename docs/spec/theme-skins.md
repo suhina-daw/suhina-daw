@@ -493,8 +493,9 @@ page's (ADR 0031, amendment of 2026-11-15).
   `progress-fill`); the drop targets' lines (`drop-target[kind="insert"]`,
   `drop-target[kind="area"]`) and the slot after a chain's last device (`drop-target[kind="append"]`,
   a + on a control's fill); the browser's icons by kind (`--browser-icon-midi`,
-  `--browser-icon-sample`, `--browser-icon-instrument`, `--browser-icon-effect`); the sample
-  map's kinds; the grey of a muted Arrangement clip and track header (#1393),
+  `--browser-icon-sample`, `--browser-icon-instrument`, `--browser-icon-effect`); the second
+  control surface's Launcher outline (`--surface-outline-second`); the sample map's kinds; the
+  grey of a muted Arrangement clip and track header (#1393),
   `arrangement clip[muted] { background-color: var(--clip-mutedBackground); }` (`#A9A6A0`, and
   `--clip-mutedSelectedBackground`, `#BDBAB4`, with `[selected]`) and `arrangement
   track-header[muted]` (`--track-headerMutedBackground`, `#A9A6A0`, and
