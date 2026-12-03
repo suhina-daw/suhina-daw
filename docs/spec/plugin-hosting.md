@@ -603,7 +603,7 @@ same protocol over the same shared memory, whose words are fixed-width (`u32` at
 - **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
   their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
   which binds no document. States read and write the same in both hosts
-  (`ara_state.rs`). An editor embedded in Suhina's window gets the window's handle, which
+  (`suhina_plugins::protocol::wrap_ara_state`). An editor embedded in Suhina's window gets the window's handle, which
   Windows keeps to 32 significant bits, so embedding works across the two.
 
 ## Editors
