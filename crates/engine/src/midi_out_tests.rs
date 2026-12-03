@@ -568,3 +568,26 @@ fn a_suspended_project_ends_the_notes_its_ports_hold() {
     let got: Vec<_> = std::iter::from_fn(|| receiver.pop()).map(|m| m.data().to_vec()).collect();
     assert_eq!(got, vec![vec![0x91, 60, 127], vec![0x81, 60, 64], vec![0xB1, 123, 0]]);
 }
+
+#[test]
+fn a_midi_effect_on_the_destination_keeps_two_senders_channels_apart() {
+    // Pitch at 0 on track 3; track 1 holds C3 on channel 2 from beat 0 to 2, track 2 plays C3
+    // on channel 3 from beat 1 to 3: each note keeps its channel and ends on it.
+    use crate::chain_tests::device;
+    let mut project = project(vec![note(0.0, 2.0, 60)], 3);
+    add_clip(&mut project, 2, vec![note(1.0, 2.0, 60)]);
+    to_track(&mut project, 1, 3, Some(2));
+    to_track(&mut project, 2, 3, Some(3));
+    project.channels[2].devices.push(device("pitch", &[]));
+    to_port(&mut project, 3, "P", None);
+    let got: Vec<_> = play(&project, 1300).iter().map(|m| (m.data().to_vec(), frame(m))).collect();
+    assert_eq!(
+        got,
+        vec![
+            (vec![0x91, 60, 127], 0),
+            (vec![0x92, 60, 127], 24_000),
+            (vec![0x81, 60, 64], 48_000),
+            (vec![0x82, 60, 64], 72_000),
+        ]
+    );
+}

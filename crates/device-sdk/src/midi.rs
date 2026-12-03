@@ -34,7 +34,8 @@ pub struct PreparedMidiEffect {
     stages: Vec<Stage>,
     parameters: Vec<Parameter>,
     values: Vec<f64>,
-    keys: [Key; 128],
+    /// Per MIDI channel and input key.
+    keys: Box<[[Key; 128]; 16]>,
 }
 
 impl PreparedMidiEffect {
@@ -88,7 +89,7 @@ impl PreparedMidiEffect {
                 _ => {}
             }
         }
-        Ok(Self { ops, stages, parameters, values, keys: [Key::Unseen; 128] })
+        Ok(Self { ops, stages, parameters, values, keys: Box::new([[Key::Unseen; 128]; 16]) })
     }
 
     /// The value parameter `index` is set to.
@@ -98,7 +99,7 @@ impl PreparedMidiEffect {
 
     /// Forgets the notes it holds, as if just made. Never allocates.
     pub fn reset(&mut self) {
-        self.keys = [Key::Unseen; 128];
+        *self.keys = [[Key::Unseen; 128]; 16];
         for stage in &mut self.stages {
             match stage {
                 Stage::Transpose(child) => child.reset(),
@@ -122,7 +123,10 @@ impl PreparedMidiEffect {
     /// Transforms events in order. Returns the number written; if the output is too small,
     /// processing stops without writing beyond it. A key pressed again first ends the note it
     /// sounds; with room for only one event the release goes out and the press is dropped, so no
-    /// note is left hanging. Caller should size for twice the input event cap.
+    /// note is left hanging. Notes are kept per MIDI channel: an event with a
+    /// [`NoteEvent::Channel`] right before it goes out with one right before it again, and a
+    /// release ends only the note of its own channel. Caller should size for twice the input
+    /// event cap (four times with channels).
     pub fn process(&mut self, input: &[(usize, NoteEvent)], output: &mut [(usize, NoteEvent)]) -> usize {
         if !self.stages.is_empty() {
             return self.process_stages(input, output);
@@ -131,41 +135,61 @@ impl PreparedMidiEffect {
             return 0;
         }
         let mut written = 0;
-        for &(frame, event) in input {
-            let Some(slot) = output.get_mut(written) else { break };
+        for (index, &(frame, event)) in input.iter().enumerate() {
+            if matches!(event, NoteEvent::Channel(_)) {
+                continue;
+            }
+            let channel = channel_at(input, index);
+            let cost = 1 + usize::from(channel != 0);
+            let len = output.len();
+            let fits = |written: usize| len.saturating_sub(written) >= cost;
             let event = match event {
                 NoteEvent::On { key, velocity: 0.0 } => NoteEvent::Off { key, velocity: 0.0 },
                 event => event,
             };
             match event {
                 NoteEvent::Off { key, velocity } => {
-                    if let Some(mapped) = self.release(key) {
-                        *slot = (frame, NoteEvent::Off { key: mapped, velocity });
-                        written += 1;
+                    if !fits(written) {
+                        break;
+                    }
+                    if let Some(mapped) = self.release(channel, key) {
+                        written = put(output, written, frame, channel, NoteEvent::Off { key: mapped, velocity });
                     }
                 }
                 NoteEvent::On { key, velocity } => {
-                    if let Some(Key::Held(mapped)) = self.keys.get(usize::from(key)).copied() {
-                        *slot = (frame, NoteEvent::Off { key: mapped, velocity: 0.0 });
-                        written += 1;
-                        self.set_key(key, Key::Idle);
+                    if !fits(written) {
+                        break;
                     }
-                    let Some(slot) = output.get_mut(written) else { break };
+                    if let Some(Key::Held(mapped)) = self.key(channel, key) {
+                        written = put(output, written, frame, channel, NoteEvent::Off { key: mapped, velocity: 0.0 });
+                        self.set_key(channel, key, Key::Idle);
+                    }
+                    if !fits(written) {
+                        break;
+                    }
                     let mapped = self.transpose(key);
-                    self.set_key(key, mapped.map_or(Key::Idle, Key::Held));
+                    self.set_key(channel, key, mapped.map_or(Key::Idle, Key::Held));
                     if let Some(mapped) = mapped {
-                        *slot = (frame, NoteEvent::On { key: mapped, velocity });
-                        written += 1;
+                        written = put(output, written, frame, channel, NoteEvent::On { key: mapped, velocity });
                     }
                 }
                 NoteEvent::AllNotesOff => {
-                    self.keys.fill(Key::Idle);
-                    *slot = (frame, event);
-                    written += 1;
+                    if !fits(written) {
+                        break;
+                    }
+                    // On a channel, that channel's notes; without one, every note.
+                    if channel == 0 {
+                        *self.keys = [[Key::Idle; 128]; 16];
+                    } else if let Some(keys) = self.keys.get_mut(usize::from(channel)) {
+                        keys.fill(Key::Idle);
+                    }
+                    written = put(output, written, frame, channel, event);
                 }
                 event => {
-                    *slot = (frame, event);
-                    written += 1;
+                    if !fits(written) {
+                        break;
+                    }
+                    written = put(output, written, frame, channel, event);
                 }
             }
         }
@@ -177,7 +201,12 @@ impl PreparedMidiEffect {
             return 0;
         }
         let mut written = 0;
-        for &(frame, event) in input {
+        for (index, &(frame, event)) in input.iter().enumerate() {
+            // A channel goes out again before each event its event becomes.
+            if matches!(event, NoteEvent::Channel(_)) {
+                continue;
+            }
+            let channel = channel_at(input, index);
             let mut batch = [(frame, NoteEvent::AllNotesOff); 256];
             batch[0] = (frame, event);
             let mut count = 1;
@@ -200,10 +229,12 @@ impl PreparedMidiEffect {
                 };
                 batch = next;
             }
-            let available = output.len().saturating_sub(written);
+            let cost = 1 + usize::from(channel != 0);
+            let available = output.len().saturating_sub(written) / cost;
             let n = count.min(available);
-            output[written..written + n].copy_from_slice(&batch[..n]);
-            written += n;
+            for &(at, event) in &batch[..n] {
+                written = put(output, written, at, channel, event);
+            }
             if count > available {
                 if let Some(last) = output.get_mut(written.saturating_sub(1)) {
                     *last = (frame, NoteEvent::AllNotesOff);
@@ -223,11 +254,11 @@ impl PreparedMidiEffect {
         written
     }
 
-    /// The downstream key a release of `key` ends, if any, and forgets it.
-    fn release(&mut self, key: u8) -> Option<u8> {
-        match self.keys.get(usize::from(key)).copied()? {
+    /// The downstream key a release of `key` on `channel` ends, if any, and forgets it.
+    fn release(&mut self, channel: u8, key: u8) -> Option<u8> {
+        match self.key(channel, key)? {
             Key::Held(mapped) => {
-                self.set_key(key, Key::Idle);
+                self.set_key(channel, key, Key::Idle);
                 Some(mapped)
             }
             Key::Idle => None,
@@ -235,8 +266,12 @@ impl PreparedMidiEffect {
         }
     }
 
-    fn set_key(&mut self, key: u8, state: Key) {
-        if let Some(current) = self.keys.get_mut(usize::from(key)) {
+    fn key(&self, channel: u8, key: u8) -> Option<Key> {
+        self.keys.get(usize::from(channel))?.get(usize::from(key)).copied()
+    }
+
+    fn set_key(&mut self, channel: u8, key: u8, state: Key) {
+        if let Some(current) = self.keys.get_mut(usize::from(channel)).and_then(|keys| keys.get_mut(usize::from(key))) {
             *current = state;
         }
     }
@@ -255,4 +290,29 @@ impl PreparedMidiEffect {
         }
         u8::try_from(key).ok()
     }
+}
+
+/// The MIDI channel of the event at `index` of `input`: the one a [`NoteEvent::Channel`] right
+/// before it at the same frame gives, else 0.
+fn channel_at(input: &[(usize, NoteEvent)], index: usize) -> u8 {
+    match index.checked_sub(1).and_then(|before| input.get(before)).zip(input.get(index)) {
+        Some(((at, NoteEvent::Channel(channel)), (frame, _))) if at == frame => (*channel).min(15),
+        _ => 0,
+    }
+}
+
+/// Writes `event` at `frame` into `output` from `written`, with a [`NoteEvent::Channel`] before
+/// it on a channel other than 0, both or neither; returns the new count.
+fn put(output: &mut [(usize, NoteEvent)], written: usize, frame: usize, channel: u8, event: NoteEvent) -> usize {
+    let cost = 1 + usize::from(channel != 0);
+    let Some(room) = output.get_mut(written..written + cost) else { return written };
+    match room {
+        [slot] => *slot = (frame, event),
+        [first, second] => {
+            *first = (frame, NoteEvent::Channel(channel));
+            *second = (frame, event);
+        }
+        _ => return written,
+    }
+    written + cost
 }
