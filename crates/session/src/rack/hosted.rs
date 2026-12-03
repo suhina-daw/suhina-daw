@@ -239,8 +239,10 @@ pub(super) fn releases(event: &Event) -> bool {
 }
 
 /// The block's events with the MIDI channel (0 to 15) of each: the one a
-/// [`DeviceEvent::Channel`] right before it at the same frame gives, else 0. The `Channel`
-/// events themselves are left out. Never allocates.
+/// [`DeviceEvent::Channel`] right before it at the same frame gives, else 0. A `Channel`
+/// applies to the one next event only, and only at its own frame: a second event of that frame
+/// needs a `Channel` of its own, or it is on channel 0. The `Channel` events themselves are left
+/// out. Never allocates.
 pub(super) fn with_channels(events: &[(usize, DeviceEvent)]) -> impl Iterator<Item = (usize, DeviceEvent, u8)> + '_ {
     let mut channel: Option<(usize, u8)> = None;
     events.iter().filter_map(move |&(frame, event)| {
@@ -251,6 +253,15 @@ pub(super) fn with_channels(events: &[(usize, DeviceEvent)]) -> impl Iterator<It
         let own = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
         Some((frame, event, own))
     })
+}
+
+/// The release of the notes a held stop dropped: an all-notes-off (and the pedal up) on every
+/// channel, since a dropped note may have been on any of them (notes other tracks send keep
+/// theirs). Within `out`'s capacity, channel 0 first. Never allocates.
+pub(super) fn all_notes_off_everywhere(out: &mut Vec<Event>) {
+    for channel in 0..16 {
+        push_event(out, 0, DeviceEvent::AllNotesOff, channel);
+    }
 }
 
 /// `event` at `frame` on MIDI `channel` (0 to 15) as the plug-in host takes it, into `out`
@@ -338,7 +349,7 @@ impl Hosted {
                 push_event(&mut self.notes, 0, event, channel);
             }
             if self.stop_notes_overflow {
-                push_event(&mut self.notes, 0, DeviceEvent::AllNotesOff, 0);
+                all_notes_off_everywhere(&mut self.notes);
                 self.stop_notes_overflow = false;
             }
         }
@@ -636,5 +647,24 @@ impl PluginProcessor for Hosted {
             };
             self.automated.push(Event::param(frame, param.id, value));
         }
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_stop_releases_every_channel() {
+        let mut out = Vec::with_capacity(MAX_EVENTS);
+        all_notes_off_everywhere(&mut out);
+        let channels: Vec<u8> = out
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Controller { channel, number: ALL_NOTES_OFF, .. } => Some(channel),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(channels, (0..16).collect::<Vec<u8>>());
     }
 }

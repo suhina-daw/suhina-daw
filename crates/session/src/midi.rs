@@ -426,7 +426,14 @@ impl MidiInputs {
                 return Err(self.fail("", e));
             }
         };
-        let outputs = system.outputs().unwrap_or_default();
+        // Output ports that could not be listed this look are taken as they were at the last
+        // one: only a listing that worked opens or closes the tracks' outputs.
+        let outputs = system.outputs().unwrap_or_else(|_| {
+            self.last_outputs
+                .iter()
+                .map(|name| (name.clone(), self.out_ids.get(name).cloned().unwrap_or_default()))
+                .collect()
+        });
         Ok(Scanned { inputs: ports, outputs })
     }
 
@@ -632,9 +639,9 @@ impl MidiInputs {
         }
     }
 
-    /// The output ports there are now, each with whether a track sends to it and it is open
-    /// for that (`docs/spec/midi-output.md`).
-    fn describe_outputs(&self) -> Value {
+    /// The output ports there are now, each with whether a track sends to it and whether it is
+    /// open for that: opening it worked (`docs/spec/midi-output.md`).
+    pub(crate) fn describe_outputs(&self) -> Value {
         let ports = self.system.as_ref().and_then(|s| s.outputs().ok()).unwrap_or_default();
         let wanted = self.track_out.wanted();
         Value::Array(
@@ -642,7 +649,7 @@ impl MidiInputs {
                 .iter()
                 .map(|(name, id)| {
                     let sent = wanted.contains(name);
-                    json!({ "name": name, "id": id, "sent": sent, "open": sent && self.last_outputs.contains(name) })
+                    json!({ "name": name, "id": id, "sent": sent, "open": sent && self.track_out.is_open(name) })
                 })
                 .collect(),
         )

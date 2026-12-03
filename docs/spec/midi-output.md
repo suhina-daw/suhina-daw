@@ -92,7 +92,9 @@ specification for the messages, and our own tests. No code was taken from elsewh
 - The engine places every message on the frame of the block where its note falls, as for an
   instrument. A port's message is stamped with the time that frame is heard: when the block was
   rendered, on the live clock, plus the output's measured latency. A thread of the session's
-  holds each message until its time and writes it then (checked every half millisecond), so
+  holds each message until its time and writes it then (it looks every half millisecond while
+  a track sends to a port; it starts with the first such port and sleeps without waking while
+  none is wanted), so
   the notes keep the spacing of their frames whatever the block size, and come out together with
   the audio of the same block. What is left is the port's driver and cable.
 - A track's notes for another track play on that track in the same block, at the same frame:
@@ -110,7 +112,7 @@ specification for the messages, and our own tests. No code was taken from elsewh
   one whose name starts with `track:` or has spaces at its ends. `channel` 1 to 16 or 0 for
   every channel. A part left out stays.
 - `midi.inputs` also lists the output ports there are (`outputs`: `name`, `id`, `sent` when a
-  track sends to it, `open`).
+  track sends to it, `open` when opening it for that worked).
 - `project.tracks` shows each track's `midi_output`: `{ "to": "none" | port | { "track": id },
   "channel" }`.
 

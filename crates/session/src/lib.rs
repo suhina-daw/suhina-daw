@@ -984,6 +984,9 @@ impl Session {
         self.sync.player.as_mut().and_then(Player::take_live_input)
     }
 
+    /// The reading end of the playing engine's MIDI output queue, the first time it is asked
+    /// for: `None` once it has been taken, or with no player. Each new player makes a new
+    /// queue, to be taken again.
     pub(crate) fn take_midi_out(&mut self) -> Option<suhina_engine::MidiOutReceiver> {
         self.sync.player.as_mut().and_then(Player::take_midi_out)
     }

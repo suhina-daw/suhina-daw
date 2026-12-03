@@ -7,38 +7,60 @@
 //! live clock ([`suhina_engine::live_now`]); the thread holds it until then, so notes keep the
 //! spacing of the frames they were played on whatever the block size, and come out with the
 //! sound of the block rather than as early as the engine renders ahead.
+//!
+//! The thread starts with the first port a track sends to, and sleeps without waking while no
+//! port is wanted. It takes the shared lock only to move messages and look up ports: ports are
+//! opened, written and closed with the lock released, so a slow driver never holds up `sync`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use suhina_engine::{MidiOutMessage, MidiOutReceiver, live_now, port_id};
 
 use crate::midi::{MidiOut, MidiSystem};
 
-/// How long the thread sleeps at most between looks at the queue: a message is late by at
-/// most this when its time has come between two looks.
+/// How long the thread sleeps at most between looks at the queue while a port is wanted: a
+/// message is late by at most this when its time has come between two looks. The engine's
+/// queue cannot wake it (the audio thread never signals), so it looks this often then.
 const TICK: Duration = Duration::from_micros(500);
-/// Messages waiting for their time; past that, the earliest go at once.
+/// Messages waiting for their time; past that, the newest are dropped (never one sent early).
 const WAITING: usize = 8192;
 
-/// What the writing thread shares with the session: the engine's queue, and the open ports
-/// by [`port_id`] of their name.
+/// What the writing thread shares with the session: the engine's queue, the open ports by
+/// [`port_id`] of their name, and whether any port is wanted.
 #[derive(Default)]
 struct Shared {
     receiver: Option<MidiOutReceiver>,
-    ports: BTreeMap<u64, Port>,
+    ports: BTreeMap<u64, Arc<Port>>,
+    /// A track sends to a port: the thread looks at the queue every [`TICK`]; else it sleeps
+    /// until told.
+    active: bool,
 }
 
+/// An open port. Its own lock lets the thread write it while `sync` closes another one.
 struct Port {
     name: String,
-    out: Box<dyn MidiOut>,
+    out: Mutex<Box<dyn MidiOut>>,
+}
+
+impl Port {
+    fn send(&self, bytes: &[u8]) -> Result<(), String> {
+        self.out.lock().unwrap_or_else(PoisonError::into_inner).send(bytes)
+    }
+}
+
+/// The lock and the signal that wakes the thread when ports are wanted again or it is to stop.
+#[derive(Default)]
+struct Gate {
+    shared: Mutex<Shared>,
+    wake: Condvar,
 }
 
 /// The tracks' MIDI output ports and the thread that writes to them.
 pub(crate) struct TrackOutputs {
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<Gate>,
     stop: Arc<AtomicBool>,
     started: bool,
     /// The ports the project's tracks send to, as last synced.
@@ -50,7 +72,7 @@ pub(crate) struct TrackOutputs {
 impl Default for TrackOutputs {
     fn default() -> Self {
         Self {
-            shared: Arc::new(Mutex::new(Shared::default())),
+            shared: Arc::new(Gate::default()),
             stop: Arc::new(AtomicBool::new(false)),
             started: false,
             wanted: Vec::new(),
@@ -62,6 +84,8 @@ impl Default for TrackOutputs {
 impl Drop for TrackOutputs {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _guard = lock(&self.shared.shared);
+        self.shared.wake.notify_all();
     }
 }
 
@@ -71,23 +95,28 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 /// The all-notes-off a port gets on each of its channels when it is closed: a device that was
 /// sent notes keeps none sounding.
-fn all_notes_off(out: &dyn MidiOut) {
+fn all_notes_off(port: &Port) {
     for channel in 0..16u8 {
-        let _ = out.send(&[0xB0 | channel, 123, 0]);
+        let _ = port.send(&[0xB0 | channel, 123, 0]);
     }
 }
 
 impl TrackOutputs {
-    /// Takes the engine's queue of a new player: what it sends from now on is written out.
+    /// Takes the engine's queue of a new player: what it sends from now on is written out once
+    /// a track sends to a port (the thread starts with the first one).
     pub(crate) fn connect(&mut self, receiver: MidiOutReceiver) {
-        lock(&self.shared).receiver = Some(receiver);
-        self.start();
+        lock(&self.shared.shared).receiver = Some(receiver);
     }
 
     /// Whether `name` is open for a track.
-    #[cfg(test)]
     pub(crate) fn is_open(&self, name: &str) -> bool {
-        lock(&self.shared).ports.values().any(|p| p.name == name)
+        lock(&self.shared.shared).ports.values().any(|p| p.name == name)
+    }
+
+    /// Whether the writing thread has been started.
+    #[cfg(test)]
+    pub(crate) fn is_started(&self) -> bool {
+        self.started
     }
 
     /// Opens the ports in `wanted` that `available` lists and are not open, and closes the ones
@@ -103,38 +132,55 @@ impl TrackOutputs {
     ) -> Vec<String> {
         self.wanted = wanted.to_vec();
         let mut notices = Vec::new();
-        let mut shared = lock(&self.shared);
-        let gone: Vec<u64> = shared
-            .ports
-            .iter()
-            .filter(|(_, p)| !wanted.contains(&p.name) || !available.contains(&p.name) || renumbered.contains(&p.name))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in gone {
-            if let Some(port) = shared.ports.remove(&id) {
-                all_notes_off(port.out.as_ref());
+        // What closes and what is to open are decided under the lock; the ports are closed and
+        // opened with it released.
+        let (gone, missing) = {
+            let mut shared = lock(&self.shared.shared);
+            let gone: Vec<u64> = shared
+                .ports
+                .iter()
+                .filter(|(_, p)| {
+                    !wanted.contains(&p.name) || !available.contains(&p.name) || renumbered.contains(&p.name)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            let gone: Vec<Arc<Port>> = gone.iter().filter_map(|id| shared.ports.remove(id)).collect();
+            let missing: Vec<String> = wanted
+                .iter()
+                .filter(|n| available.contains(n) && !shared.ports.contains_key(&port_id(n)))
+                .cloned()
+                .collect();
+            (gone, missing)
+        };
+        for port in gone {
+            all_notes_off(&port);
+        }
+        let mut opened = Vec::new();
+        if let Some(system) = system {
+            for name in missing {
+                match system.open_output(&name) {
+                    Ok(out) => {
+                        self.failed.retain(|f| *f != name);
+                        opened.push(Arc::new(Port { name, out: Mutex::new(out) }));
+                    }
+                    Err(e) if !self.failed.contains(&name) => {
+                        notices.push(format!("MIDI output {name} could not be opened: {e}"));
+                        self.failed.push(name);
+                    }
+                    Err(_) => {}
+                }
             }
         }
-        let Some(system) = system else { return notices };
-        for name in wanted.iter().filter(|n| available.contains(n)) {
-            let id = port_id(name);
-            if shared.ports.contains_key(&id) {
-                continue;
+        let active = !self.wanted.is_empty();
+        {
+            let mut shared = lock(&self.shared.shared);
+            for port in opened {
+                shared.ports.insert(port_id(&port.name), port);
             }
-            match system.open_output(name) {
-                Ok(out) => {
-                    self.failed.retain(|f| f != name);
-                    shared.ports.insert(id, Port { name: name.clone(), out });
-                }
-                Err(e) if !self.failed.contains(name) => {
-                    self.failed.push(name.clone());
-                    notices.push(format!("MIDI output {name} could not be opened: {e}"));
-                }
-                Err(_) => {}
-            }
+            shared.active = active;
+            self.shared.wake.notify_all();
         }
-        drop(shared);
-        if !self.wanted.is_empty() {
+        if active {
             self.start();
         }
         notices
@@ -159,34 +205,53 @@ impl TrackOutputs {
 }
 
 /// The writing thread: takes what the engine sent, holds each message until its time, and
-/// writes it to its port. Ends when the session's [`TrackOutputs`] is dropped.
-fn write_loop(shared: &Mutex<Shared>, stop: &AtomicBool) {
+/// writes it to its port, with the lock released. While no port is wanted and nothing waits, it
+/// sleeps until [`TrackOutputs::sync`] wants one again. Ends when the session's
+/// [`TrackOutputs`] is dropped.
+fn write_loop(gate: &Gate, stop: &AtomicBool) {
     let mut waiting: Vec<MidiOutMessage> = Vec::with_capacity(WAITING);
+    let mut sending: Vec<(Arc<Port>, MidiOutMessage)> = Vec::with_capacity(WAITING);
+    let mut guard = lock(&gate.shared);
     while !stop.load(Ordering::Relaxed) {
-        let mut guard = lock(shared);
-        let Shared { receiver, ports } = &mut *guard;
-        if let Some(receiver) = receiver.as_mut() {
+        if !guard.active && waiting.is_empty() {
+            // Nothing to send to: dropped messages of a queue no port reads cannot pile up.
+            if let Some(receiver) = guard.receiver.as_mut() {
+                while receiver.pop().is_some() {}
+            }
+            guard = gate.wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        if let Some(receiver) = guard.receiver.as_mut() {
             while let Some(message) = receiver.pop() {
-                if waiting.len() >= WAITING {
-                    // A port that cannot keep up: the earliest goes at once.
-                    let first = waiting.remove(0);
-                    if let Some(port) = ports.get(&first.port) {
-                        let _ = port.out.send(first.data());
-                    }
-                }
-                waiting.push(message);
+                take(&mut waiting, message);
             }
         }
         let now = live_now();
         due(&mut waiting, now, |message| {
-            if let Some(port) = guard.ports.get(&message.port)
-                && let Err(e) = port.out.send(message.data())
-            {
-                suhina_plugins::trace!("track midi out {}: {e}", port.name);
+            if let Some(port) = guard.ports.get(&message.port) {
+                sending.push((Arc::clone(port), *message));
             }
         });
+        // The earliest message still waiting says how long to sleep, at most a tick.
+        let next = waiting.first().map_or(TICK, |m| Duration::from_micros(m.time.saturating_sub(now)).min(TICK));
         drop(guard);
-        std::thread::sleep(TICK);
+        for (port, message) in sending.drain(..) {
+            if let Err(e) = port.send(message.data()) {
+                suhina_plugins::trace!("track midi out {}: {e}", port.name);
+            }
+        }
+        guard = lock(&gate.shared);
+        if guard.active || !waiting.is_empty() {
+            guard = gate.wake.wait_timeout(guard, next).map_or_else(|e| e.into_inner().0, |(g, _)| g);
+        }
+    }
+}
+
+/// Adds `message` to `waiting`, or drops it when [`WAITING`] messages wait already: a message
+/// is never sent before its time.
+pub(crate) fn take(waiting: &mut Vec<MidiOutMessage>, message: MidiOutMessage) {
+    if waiting.len() < WAITING {
+        waiting.push(message);
     }
 }
 
@@ -252,6 +317,17 @@ mod tests {
         let system: Arc<dyn MidiSystem> = Arc::new(fake);
         let mut outputs = TrackOutputs::default();
         let available = vec!["Synth".to_string(), "Other".to_string()];
+        // A session where no track sends to a port starts no thread.
+        let mut renderer = suhina_engine::Renderer::stopped(
+            &suhina_model::Project::default(),
+            &suhina_engine::AudioPool::new(),
+            48_000,
+            crate::devices(),
+        )
+        .unwrap();
+        outputs.connect(renderer.midi_out_receiver());
+        outputs.sync(Some(&system), &[], &available, &[]);
+        assert!(!outputs.is_started());
         // A port that is not there is not opened, and one plugged in later is.
         outputs.sync(Some(&system), &["Gone".into()], &available, &[]);
         assert!(!outputs.is_open("Gone"));
@@ -269,6 +345,16 @@ mod tests {
         assert!(!outputs.is_open("Synth"));
         outputs.sync(Some(&system), &["Synth".into()], &available, &["Synth".into()]);
         assert!(outputs.is_open("Synth"));
+    }
+
+    #[test]
+    fn a_full_backlog_drops_the_newest_and_sends_nothing_early() {
+        let mut waiting: Vec<MidiOutMessage> = (0..WAITING as u64).map(|t| message(1_000 + t, 1)).collect();
+        take(&mut waiting, message(5, 2));
+        assert_eq!(waiting.len(), WAITING);
+        let mut sent = Vec::new();
+        due(&mut waiting, 999, |m| sent.push(m.time));
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]
