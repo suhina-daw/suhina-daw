@@ -141,10 +141,32 @@ local function pad_led(note, mode, color)
     if previous ~= nil and previous.mode ~= mode then
         send(suhina.midi.note_on(previous.mode, note, 0))
     end
-    if previous == nil or previous.mode ~= mode or previous.color ~= color then
+    local was_rgb = previous ~= nil and previous.rgb ~= nil
+    if previous == nil or previous.mode ~= mode or previous.color ~= color or was_rgb then
         send(suhina.midi.note_on(mode, note, color))
         leds[key] = { mode = mode, color = color }
     end
+end
+
+-- A pad's exact RGB color through the protocol's custom-color SysEx. The device's palette is
+-- 128 fixed LEDs; a DAW track's color is not one of them, so an available clip's pad takes the
+-- exact color, and the pulse/flash states keep the palette's green, yellow or red over it.
+local function pad_rgb(note, r, g, b)
+    local key = "p" .. note
+    local previous = leds[key]
+    local r7 = math.floor(r * 127 / 255 + 0.5)
+    local g7 = math.floor(g * 127 / 255 + 0.5)
+    local b7 = math.floor(b * 127 / 255 + 0.5)
+    local rgb = r7 .. ":" .. g7 .. ":" .. b7
+    if previous ~= nil and previous.rgb == rgb then
+        return
+    end
+    -- A pulsing or flashing color would keep animating over the new static color.
+    if previous ~= nil and previous.mode ~= PAD_STATIC then
+        send(suhina.midi.note_on(previous.mode, note, 0))
+    end
+    send(suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, note, r7, g7, b7)))
+    leds[key] = { mode = PAD_STATIC, color = 0, rgb = rgb }
 end
 
 -- A button's LED: a color from the palette, at its Control Change on channel 1.
@@ -305,17 +327,25 @@ local function slot_recording(track, scene)
     return false
 end
 
--- A #rrggbb color snapped to one of the palette's families. A clip's own color, or its
--- track's, keeps the pad near the color the window shows; the exact 128-entry table is not
--- needed for a pad, and a color this does not recognize falls back to the dim white.
-local function nearest_color(text)
+-- A #rrggbb color as its three 0-255 numbers, or nil for anything else.
+local function color_rgb(text)
     if type(text) ~= "string" or #text ~= 7 or text:sub(1, 1) ~= "#" then
-        return DIM
+        return nil
     end
     local r = tonumber(text:sub(2, 3), 16)
     local g = tonumber(text:sub(4, 5), 16)
     local b = tonumber(text:sub(6, 7), 16)
     if r == nil or g == nil or b == nil then
+        return nil
+    end
+    return r, g, b
+end
+
+-- A #rrggbb color snapped to one of the palette's families, for a pad whose custom color the
+-- device cannot take (a color it does not read, or a disabled slot).
+local function nearest_color(text)
+    local r, g, b = color_rgb(text)
+    if r == nil then
         return DIM
     end
     local brightest = math.max(r, g, b)
@@ -374,7 +404,12 @@ local function clip_pad(track, scene, note)
     elseif slot.enabled == false then
         pad_led(note, PAD_STATIC, DIM)
     else
-        pad_led(note, PAD_STATIC, nearest_color(slot.color))
+        local r, g, b = color_rgb(slot.color)
+        if r ~= nil then
+            pad_rgb(note, r, g, b)
+        else
+            pad_led(note, PAD_STATIC, nearest_color(slot.color))
+        end
     end
 end
 

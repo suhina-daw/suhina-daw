@@ -116,6 +116,28 @@ fn a_replug_clears_a_pulsing_pad_before_the_window_draws_it_again() {
 }
 
 #[test]
+fn clip_pads_take_the_tracks_exact_rgb_colors() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.clip(grid, 2, 0, "#F2D541")
+        fake.clip(grid, 3, 0, "#4FC3F7")
+        fake.clip(grid, 4, 0, "#B38BFF")
+        fake.state("project.launcher", grid)
+        local function rgb_pad(note, r, g, b)
+            return suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, note, r, g, b))
+        end
+        assert(fake.sent(rgb_pad(0x60, 127, 77, 30)), "the drum pad takes its orange")
+        assert(fake.sent(rgb_pad(0x61, 121, 106, 32)), "the bass pad takes its yellow")
+        assert(fake.sent(rgb_pad(0x62, 39, 97, 123)), "the keys pad takes its blue")
+        assert(fake.sent(rgb_pad(0x63, 89, 69, 127)), "the lead pad takes its purple")
+        "##,
+    );
+}
+
+#[test]
 fn the_pad_bank_moves_the_window_and_scene_launch_takes_its_upper_scene() {
     let fake = started(4, 6, 8);
     fake.run(

@@ -18,8 +18,8 @@ Suhina's own, written from public documentation alone — the repository's clean
 - **Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0**: the DAW mode
   handshake (Enable DAW Mode `9Fh 0Ch 7Fh`, Disable DAW Mode `9Fh 0Ch 00h`), the Control Change
   map of the buttons, encoders and faders, the pad notes and their color channels, the color
-  palette, the mode reports on Channel 7, and the buttons' and fader buttons' Control Changes
-  on Channel 1.
+  palette and the custom-color SysEx, the mode reports on Channel 7, and the buttons' and fader
+  buttons' Control Changes on Channel 1.
 - **Novation's public *Launchkey 61 User Guide***: the physical layout, the default DAW control
   modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
   their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
@@ -48,8 +48,8 @@ reset and leaves DAW mode.
 
 - **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
   lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
-  shows a color near the clip's; a queued clip flashes green, a playing one pulses green, and a slot
-  whose take records pulses red. The Pad Bank buttons move the window one scene at a time, and
+  shows the clip's exact color through the pads' custom-color SysEx; a queued clip flashes green,
+  a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move the window one scene at a time, and
   Scene Launch launches (or stops) the upper scene; Shift + Scene Launch stops every clip.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
