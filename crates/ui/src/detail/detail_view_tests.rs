@@ -2699,6 +2699,33 @@ fn the_chain_scroll_bar_is_clicked_and_dragged() {
     assert!(clicked < dragged - 20.0, "a click moves the chain back: {dragged} to {clicked}");
 }
 
+/// A bar narrower than a thumb's least width has nowhere for the thumb to travel: a press keeps
+/// the chain where it is, rather than jumping it to an end.
+#[test]
+fn a_chain_scroll_bar_with_no_travel_keeps_the_chain_where_it_is() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..2).map(|i| Device::new(format!("Narrow {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(20.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    harness.hover_at(bar.center());
+    harness.step();
+    harness.drag_at(bar.center());
+    harness.drop_at(bar.center());
+    harness.run();
+    assert_eq!(offset(&harness), 0.0, "a thumb that fills the bar leaves the scroll alone");
+}
+
 /// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
 /// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
 /// or one wider than the area, brings its left edge to the start.

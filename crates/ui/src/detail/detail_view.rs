@@ -354,9 +354,10 @@ fn chain_row(
         // moves the chain under the pointer.
         let response = ui.interact(bar, scroll_id.with("bar"), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "Device chain scroll bar"));
-        let thumb_width = (area.width() / total * bar.width()).max(24.0);
+        let thumb_width = (area.width() / total * bar.width()).max(24.0).min(bar.width());
         let thumb_at = |offset: f32| {
-            let left = bar.left() + offset / most * (bar.width() - thumb_width);
+            let travel = bar.width() - thumb_width;
+            let left = bar.left() + if travel > 0.0 { offset / most * travel } else { 0.0 };
             Rect::from_min_size(Pos2::new(left, bar.top() + 1.0), Vec2::new(thumb_width, bar.height() - 2.0))
         };
         let thumb = thumb_at(offset);
@@ -369,8 +370,11 @@ fn chain_row(
             let grab = ui
                 .data(|d| d.get_temp::<f32>(grab_id))
                 .unwrap_or_else(|| if thumb.contains(pointer) { pointer.x - thumb.left() } else { thumb_width / 2.0 });
-            let travel = (bar.width() - thumb_width).max(1.0);
-            offset = (((pointer.x - grab - bar.left()) / travel).clamp(0.0, 1.0) * most).clamp(0.0, most);
+            let travel = bar.width() - thumb_width;
+            // A thumb as wide as the bar has nowhere to go; the chain keeps its scroll.
+            if travel > 0.0 {
+                offset = (((pointer.x - grab - bar.left()) / travel).clamp(0.0, 1.0) * most).clamp(0.0, most);
+            }
             if response.is_pointer_button_down_on() {
                 ui.data_mut(|d| d.insert_temp(grab_id, grab));
             } else {
