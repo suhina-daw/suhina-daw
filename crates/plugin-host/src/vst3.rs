@@ -140,7 +140,9 @@ fn binary(path: &Path) -> Result<PathBuf, String> {
     let stem = path.file_stem().ok_or("not a VST3 bundle")?;
     let contents = path.join("Contents");
     let inner = if cfg!(windows) {
-        contents.join("x86_64-win").join(name)
+        // The 32-bit host (the bridge) loads a bundle's 32-bit code.
+        let folder = if cfg!(target_arch = "x86") { "x86-win" } else { "x86_64-win" };
+        contents.join(folder).join(name)
     } else if cfg!(target_os = "linux") {
         contents.join("x86_64-linux").join(stem).with_extension("so")
     } else {
@@ -489,8 +491,17 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
     if let Some(list) = module.compatibility() {
         suhina_plugins::scan::apply_compatibility_text(&mut plugins, &list);
     }
-    suhina_plugins::scan::pair_ara(&mut plugins, &module.ara_classes());
+    pair_ara(&mut plugins, &module.ara_classes());
     Ok(plugins)
+}
+
+/// Marks the classes the module's ARA factories pair with ([`suhina_plugins::scan::pair_ara`]),
+/// when this host binds ARA documents ([`crate::ara::AVAILABLE`]); the 32-bit host marks none,
+/// so the engine loads such a plug-in without a document, as an ordinary VST3 plug-in.
+fn pair_ara(plugins: &mut [PluginInfo], ara_classes: &[String]) {
+    if crate::ara::AVAILABLE {
+        suhina_plugins::scan::pair_ara(plugins, ara_classes);
+    }
 }
 
 // ---- What the host gives the plug-in -------------------------------------------------------
@@ -759,6 +770,11 @@ impl Vst3Plugin {
         }
         .map(|(cid, info)| (*cid, info.name.clone()))
         .ok_or_else(|| format!("no audio plug-in in {spec:?}"))?;
+        // Whether the module's class list lets this class edit clips at all: a shell module whose
+        // components all answer `IPlugInEntryPoint` but that declares no ARA factory for them
+        // holds no ARA plug-in (#1673).
+        let audio_names: Vec<String> = classes.iter().map(|(_, info)| info.name.clone()).collect();
+        let may_edit_clips = suhina_plugins::scan::may_edit_clips(&name, &audio_names, &module.ara_classes());
 
         let component = module.create::<IComponent>(&cid).ok_or("could not make the plug-in's component")?;
         let host = ComWrapper::new(HostApplication);
@@ -832,7 +848,7 @@ impl Vst3Plugin {
         if let Some(document) = &ara {
             plugin.ara = Some(Box::new(crate::ara::Document::bind(&plugin.component, document)?));
         }
-        plugin.supports_ara = plugin.ara.is_some() || crate::ara::supported(&plugin.component);
+        plugin.supports_ara = plugin.ara.is_some() || (may_edit_clips && crate::ara::supported(&plugin.component));
 
         let processor = plugin.component.cast::<IAudioProcessor>().ok_or("the plug-in does not process audio")?;
         let max_frames = served.max_frames();
@@ -1195,7 +1211,8 @@ impl Vst3Plugin {
     }
 
     /// Whether it supports ARA: it is bound to a document, or its component answers
-    /// `IPlugInEntryPoint` (found when it loaded).
+    /// `IPlugInEntryPoint` and its module declares an ARA factory that can pair with it
+    /// ([`suhina_plugins::scan::may_edit_clips`]; found when it loaded).
     pub(crate) fn edits_clips(&self) -> bool {
         self.ara.is_some() || self.supports_ara
     }

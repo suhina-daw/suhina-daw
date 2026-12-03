@@ -46,9 +46,10 @@ fn arrangement_sized(project: Project, size: (f32, f32)) -> Harness<'static, App
 fn session_sized(session: Session, size: (f32, f32)) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(session, &[]);
+    // These tests place points on a bar grid: set once the project is open, as a project shown for
+    // the first time starts on Settings' default grid.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
@@ -1043,9 +1044,9 @@ fn render_the_lanes() {
     }
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(Session::new(project), &[]);
+    // These tests place points on a bar grid, set once the project is open.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
@@ -1141,7 +1142,8 @@ fn alt_drags_a_point_off_the_grid() {
 fn a_lane_dragged_taller_past_the_bottom_scrolls_the_view_with_it() {
     let mut harness = arrangement(demo_project());
     // More tracks than the view holds, the last with its lanes open, scrolled to the end: its
-    // lane's bottom edge is the bottom of the view.
+    // lane's bottom edge is above the bottom of the view by the room the lanes scroll on past
+    // the last track.
     for params in
         [serde_json::json!({ "kind": "midi", "count": 12 }), serde_json::json!({ "kind": "midi", "name": "Last" })]
     {
@@ -1173,13 +1175,14 @@ fn a_lane_dragged_taller_past_the_bottom_scrolls_the_view_with_it() {
     harness.run();
     harness.drag_at(at);
     harness.run();
-    for _ in 0..10 {
+    // Through that room first, then past the bottom of the view.
+    for _ in 0..16 {
         at.y += 20.0;
         harness.hover_at(at);
         harness.run();
     }
     let followed = harness.state().arrangement().scroll.y;
-    assert!(followed > scrolled + 100.0, "the view followed the edge: {scrolled} -> {followed}");
+    assert!(followed > scrolled + 50.0, "the view followed the edge: {scrolled} -> {followed}");
     // The edge stayed under the pointer: dragged back up, the lane gets shorter again.
     for _ in 0..5 {
         at.y -= 20.0;
@@ -1753,7 +1756,7 @@ fn circles_filled(harness: &Harness<'static, App>, color: egui::Color32) -> usiz
 }
 
 /// A rule for every automation point does not hide which are picked: the picked one keeps its
-/// native colour unless a `[selected]` rule gives it one (#1428 review).
+/// native color unless a `[selected]` rule gives it one (#1428 review).
 #[test]
 fn a_rule_for_every_point_keeps_the_picked_one_apart() {
     let mut harness = with_lanes();
@@ -1775,7 +1778,7 @@ fn a_rule_for_every_point_keeps_the_picked_one_apart() {
     assert_eq!(points(&mut harness, "automation-point { color: #135751; }", every), 2, "the picked one stays apart");
     let picked = egui::Color32::from_rgb(0x13, 0x57, 0x52);
     let css = "automation-point { color: #135751; } automation-point[selected] { color: #135752; }";
-    assert_eq!(points(&mut harness, css, picked), 1, "a `[selected]` rule recolours it");
+    assert_eq!(points(&mut harness, css, picked), 1, "a `[selected]` rule recolors it");
 }
 
 /// The demo project with a volume lane of two points on Drums and on Bass, `bass_on` saying
@@ -1799,10 +1802,10 @@ fn with_two_envelopes(bass_on: bool) -> Harness<'static, App> {
     harness
 }
 
-/// Sets Settings › Arrangement › Automation › Automation colour, with its line and point colours.
-fn automation_colour(
+/// Sets Settings › Arrangement › Automation › Automation color, with its line and point colors.
+fn automation_color(
     harness: &mut Harness<'static, App>,
-    mode: suhina_ui::settings::view_settings::AutomationColour,
+    mode: suhina_ui::settings::view_settings::AutomationColor,
     line: Option<egui::Color32>,
     point: Option<egui::Color32>,
 ) {
@@ -1827,34 +1830,34 @@ fn paths_stroked(harness: &Harness<'static, App>, color: egui::Color32) -> usize
     found
 }
 
-/// With Automation colour Fixed, the envelopes of tracks of different colours are drawn in the
-/// same line colour and the same point colour, the ones chosen in Settings at once; Track colour
+/// With Automation color Fixed, the envelopes of tracks of different colors are drawn in the
+/// same line color and the same point color, the ones chosen in Settings at once; Track color
 /// draws neither (#1518).
 #[test]
-fn fixed_automation_colours_draw_every_envelope_alike() {
-    use suhina_ui::settings::view_settings::AutomationColour;
+fn fixed_automation_colors_draw_every_envelope_alike() {
+    use suhina_ui::settings::view_settings::AutomationColor;
     let mut harness = with_two_envelopes(true);
     let (line, point) = (egui::Color32::from_rgb(0xF0, 0x11, 0x22), egui::Color32::from_rgb(0x11, 0xF0, 0x33));
-    assert_eq!((paths_stroked(&harness, line), circles_filled(&harness, point)), (0, 0), "Track colour");
-    automation_colour(&mut harness, AutomationColour::Fixed, Some(line), Some(point));
+    assert_eq!((paths_stroked(&harness, line), circles_filled(&harness, point)), (0, 0), "Track color");
+    automation_color(&mut harness, AutomationColor::Fixed, Some(line), Some(point));
     assert!(paths_stroked(&harness, line) >= 2, "both tracks' lines");
     assert_eq!(circles_filled(&harness, point), 4, "both tracks' points");
-    // Without colours of its own, Fixed takes the theme's: its accent by default.
-    automation_colour(&mut harness, AutomationColour::Fixed, None, None);
+    // Without colors of its own, Fixed takes the theme's: its accent by default.
+    automation_color(&mut harness, AutomationColor::Fixed, None, None);
     let accent = suhina_ui::kit::native_css::root_color("--accent").expect("the accent");
-    assert!(paths_stroked(&harness, accent) >= 2, "the theme's line colour");
-    assert!(circles_filled(&harness, accent) >= 4, "the theme's point colour");
+    assert!(paths_stroked(&harness, accent) >= 2, "the theme's line color");
+    assert!(circles_filled(&harness, accent) >= 4, "the theme's point color");
 }
 
-/// With Automation colour Fixed, a lane that is off keeps its `[muted]` look, points included, and
+/// With Automation color Fixed, a lane that is off keeps its `[muted]` look, points included, and
 /// a picked point keeps `[selected]`'s (#1518).
 #[test]
-fn fixed_automation_colours_keep_a_lane_off_and_a_picked_point_apart() {
-    use suhina_ui::settings::view_settings::AutomationColour;
+fn fixed_automation_colors_keep_a_lane_off_and_a_picked_point_apart() {
+    use suhina_ui::settings::view_settings::AutomationColor;
     let mut harness = with_two_envelopes(false);
     let (line, point) = (egui::Color32::from_rgb(0xF0, 0x11, 0x22), egui::Color32::from_rgb(0x11, 0xF0, 0x33));
-    automation_colour(&mut harness, AutomationColour::Fixed, Some(line), Some(point));
-    assert_eq!(circles_filled(&harness, point), 2, "only the lane that plays takes the fixed colours");
+    automation_color(&mut harness, AutomationColor::Fixed, Some(line), Some(point));
+    assert_eq!(circles_filled(&harness, point), 2, "only the lane that plays takes the fixed colors");
     let one = harness.get_by_label("Volume point 1 on Drums").rect().center();
     click_at(&mut harness, one);
     // Away from the lanes, so no dot marks where a click would add a point.

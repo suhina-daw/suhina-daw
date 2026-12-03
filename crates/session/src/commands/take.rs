@@ -25,7 +25,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "color",
                 ParamType::Text,
-                "the colour the part takes on the track, \"#rrggbb\" (the take lane's), so the track shows which take each part came from",
+                "the color the part takes on the track, \"#rrggbb\" (the take lane's), so the track shows which take each part came from",
             ),
         ],
         kind: CommandKind::EDIT,
@@ -34,7 +34,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "take.setColor",
-        label: "Set a take lane's colour and the colour of its parts on the track (Recolor lane), or one piece of the take's and its parts' (Recolor); null gives them the lane's or the palette's again",
+        label: "Set a take lane's color and the color of its parts on the track (Recolor lane), or one piece of the take's and its parts' (Recolor); null gives them the lane's or the palette's again",
         params: &[
             TRACK,
             param("take", ParamType::Integer, "the take's number on the track, from 1"),
@@ -269,8 +269,8 @@ fn comp_take(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 }
 
 /// Lays the part of take `index` (in `arrangement.takes`) from `from` to `to` on `track`'s lane,
-/// over what it covers, as new clips in `color`, or the take's own colour when it has one; a part
-/// with neither shows its take's colour in the window. An audio part gets fades of `fade` beats,
+/// over what it covers, as new clips in `color`, or the take's own color when it has one; a part
+/// with neither shows its take's color in the window. An audio part gets fades of `fade` beats,
 /// so its edges never click and it crossfades that long with a part of another take it meets
 /// (#1078). Returns the clips' ids.
 fn comp_part(
@@ -326,10 +326,10 @@ fn comp_part(
     Ok(clips)
 }
 
-/// `take.setColor {track, take, color, piece?}`: the take lane's colour and its parts' on the
-/// track (Recolor lane, #989), its pieces' own colours given up; with `piece` (from 0, a split
-/// take has several), that piece's colour and its parts' alone (Recolor). `null` gives them the
-/// lane's or the palette's colour again.
+/// `take.setColor {track, take, color, piece?}`: the take lane's color and its parts' on the
+/// track (Recolor lane, #989), its pieces' own colors given up; with `piece` (from 0, a split
+/// take has several), that piece's color and its parts' alone (Recolor). `null` gives them the
+/// lane's or the palette's color again.
 fn set_take_color(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p = &mut session.project;
     let track = track_id(p, params)?;
@@ -725,13 +725,26 @@ fn move_pieces(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         clip.start += by;
         going.push((to, clip));
     }
+    let mut landed = Vec::with_capacity(going.len());
     for (to, clip) in going {
         let Some(take) = p.arrangement.takes.get_mut(to) else { continue };
         make_room(&mut take.clips, clip.start, clip.start + clip.length);
+        landed.push((to, clip.start));
         take.clips.push(clip);
         take.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
-    Ok(json!({ "track": track.0, "pieces": moved.len(), "by": by, "lanes_by": lanes_by }))
+    // Where each piece is now, by its take's number and its place in it, so the window keeps them
+    // picked there.
+    let mut now: Vec<(usize, usize)> = landed
+        .iter()
+        .filter_map(|&(to, start)| {
+            let piece = p.arrangement.takes.get(to)?.clips.iter().position(|c| c.start == start)?;
+            Some((p.take_number(to)?, piece))
+        })
+        .collect();
+    now.sort_unstable();
+    let landed: Vec<Value> = now.iter().map(|(take, piece)| json!({ "take": take, "piece": piece })).collect();
+    Ok(json!({ "track": track.0, "pieces": moved.len(), "by": by, "lanes_by": lanes_by, "moved": landed }))
 }
 
 /// `take.trimPiece {track, take, piece, start?, end?}`: the piece's edges moved, the recording

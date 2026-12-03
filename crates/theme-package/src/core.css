@@ -36,7 +36,7 @@
 @property --slot-empty { syntax: "<color>"; initial-value: #484642; }
 @property --track-mutedBackground { syntax: "<color>"; initial-value: #21201D; }
 @property --pan-background { syntax: "<color>"; initial-value: #1F1E1C; }
-@property --pan-centre { syntax: "<color>"; initial-value: #817F7A; }
+@property --pan-center { syntax: "<color>"; initial-value: #817F7A; }
 @property --clip-mutedBackground { syntax: "<color>"; initial-value: #A9A6A0; }
 @property --clip-mutedSelectedBackground { syntax: "<color>"; initial-value: #BDBAB4; }
 @property --track-headerMutedBackground { syntax: "<color>"; initial-value: #A9A6A0; }
@@ -62,3 +62,8 @@
 @property --sample-vocal { syntax: "<color>"; initial-value: #E8D0A0; }
 @property --sample-effect { syntax: "<color>"; initial-value: #9CC49C; }
 @property --sample-other { syntax: "<color>"; initial-value: #8A8680; }
+@property --eq-band { syntax: "<color>"; initial-value: #5FAFFA; }
+@property --eq-left { syntax: "<color>"; initial-value: #6FA8FF; }
+@property --eq-right { syntax: "<color>"; initial-value: #FF7A9A; }
+@property --eq-mid { syntax: "<color>"; initial-value: #F2C94C; }
+@property --eq-side { syntax: "<color>"; initial-value: #B58CFF; }

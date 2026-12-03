@@ -3,10 +3,11 @@ description: The built-in FM Synth - operators, waveforms and drawn harmonics, D
 read_when: FM synth, fm-synth, operators, algorithms, FM waveforms, harmonics, time envelope, envelope loop, FM filter, spread, modulation matrix, FM panel, randomize, device.randomize, instrument randomizer
 type: spec
 status: current
-last_verified: 2026-11-20
+last_verified: 2026-11-29
 covers:
   - devices/fm-synth/**
   - crates/dsp/src/fm/**
+  - scripts/fm_synth_panel.py
 ---
 
 # FM Synth
@@ -99,6 +100,16 @@ The 32 of the DX7 format, then 11 for four operators. A voice file reaches only 
 
 Layout from `scripts/fm_synth_panel.py`, written to `devices/fm-synth/panel.json`.
 
+- **Its dials are the native dial widget.** The generator writes every parameter dial as the
+  device SDK's `Dial` (the one the DJ EQ and the other panels use) with its label, decimals and
+  number format, rather than drawing the dial in the layout. The theme draws it, as it draws every
+  other dial. The panel's page and operator still choose which dials show; a controller maps the
+  dials of the page the panel shows, left to right and top to bottom, and then the
+  always-visible LFO rate and amount, filter frequency and resonance, Spread, Volume and Random
+  amount dials, then the other pages' dials. The LFO's Rate dial shows the hertz its range gives
+  the stored 0 to 1, through the dial's computed readout. Its knobs send the dial's normalized
+  position, not a linear value, so a logarithmic time does not jump
+  ([the selection](selection.md#a-controllers-dials), #1718).
 - **Device row (1078 by 168):** the operators as a table with its columns named once (number, ratio or Hz
   with what coarse and fine come to, coarse, fine, level, on), one display with the pages Env, Wave,
   Filter, LFO, Pitch, Algo, Mod and Voice and the eight dials that follow it, then the LFO's and the
@@ -106,7 +117,7 @@ Layout from `scripts/fm_synth_panel.py`, written to `devices/fm-synth/panel.json
   and **More…**, and meters. The display has a line of what the page chooses above its picture, so a menu
   never covers it. The Mod page is the first route of every source, edited in place, in the room of the
   display and the dials.
-- **Each operator has a colour:** on its row, in the algorithm's picture, and where something is sent to it.
+- **Each operator has a color:** on its row, in the algorithm's picture, and where something is sent to it.
 - **Adding operators.** A new device starts with operator 1. An operator not in the sound shows only its
   number and its light, the first such row has **+ Add operator**, and in the algorithm's picture it is
   faint. An old project and a voice file keep their operators on.
@@ -132,7 +143,7 @@ Layout from `scripts/fm_synth_panel.py`, written to `devices/fm-synth/panel.json
 - **The filter's picture** is its response, for each type and through Morph, with a line at the cutoff
   and frequency and resonance on one dot, or, with **Envelope** above it, its envelope, and the dials
   follow. On a low-pass or a high-pass the dot lies on the curve.
-- **The LFO's picture** is its wave on a grid, quietly, and in colour as much of it as reaches the sound after its
+- **The LFO's picture** is its wave on a grid, quietly, and in color as much of it as reaches the sound after its
   amount and its envelope. More cycles fit as its rate rises (two seconds' worth on the low range), and
   while it is on they run, at its rate up to three cycles a second. **Rate in** chooses Hz, Audio (hertz
   up to audio rate) or Sync (a note length). The classic LFO's rate reads in hertz too.
@@ -142,7 +153,7 @@ Layout from `scripts/fm_synth_panel.py`, written to `devices/fm-synth/panel.json
   that modulates is outlined. A card on the Algo page takes the click anywhere on it.
 
 **A theme changes styles only:** palette, `--device-display`, `--device-series-1` … `5` (the
-operators' colours) and fonts. Layout is fixed.
+operators' colors) and fonts. Layout is fixed.
 
 The header's Close closes the larger view, and Undo is the app's own (Ctrl+Z).
 
@@ -150,6 +161,19 @@ The header's Close closes the larger view, and Undo is the app's own (Ctrl+Z).
 
 Importing the instrument from a Live Set waits for sets authored to observe it
 ([device-import.md](device-import.md)); until then it stays a placeholder.
+
+## Per-note expression
+
+Live per-note expression follows [MPE](mpe.md): separate runtime occurrences retain their
+own pitch, pressure and timbre, including equal-key notes and released tails. Neutral
+pressure preserves existing patch level; pressure adds up to 6 dB and feeds the pressure
+modulation source. Timbre moves an enabled per-voice filter by ±2 octaves; it has no effect
+when that filter is off. When every voice is busy, a new native occurrence takes a voice as an
+ordinary note does: a silent one, else the released voice that started first, else the voice
+that started first. The taken occurrence still reports its completion once its last computed
+quantum has played. Admission is rejected only when reserved retirement storage is full.
+Ordinary note allocation is unchanged.
+The existing fixed 64-frame synthesis/control quantum remains, independent of host block size.
 
 ## Randomizer
 

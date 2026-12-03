@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use suhina_model::*;
-use suhina_session::{CommandKind, Session, commands};
+use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, commands};
 
 use crate::support::run;
 use suhina_test_support::ProjectBuilder;
@@ -1057,7 +1057,7 @@ fn a_return_track_stays_out_of_groups() {
 }
 
 #[test]
-fn tracks_rename_colour_and_delete() {
+fn tracks_rename_color_and_delete() {
     let mut session = Session::new(project());
     run(&mut session, "track.rename", json!({ "track": "Lead", "name": "Keys" })).unwrap();
     run(&mut session, "track.setColor", json!({ "track": "Keys", "color": "#D08F6E" })).unwrap();
@@ -1917,7 +1917,10 @@ fn command_ids_and_parameters_follow_one_convention() {
     for command in all.as_array().unwrap() {
         let id = command["id"].as_str().unwrap();
         let namespace = id.split('.').next().unwrap();
-        if namespace.ends_with('s') {
+        // `extensions` is plural on purpose, as its spec names the commands
+        // (`docs/spec/extensions.md` › Adding, listing, removing): the namespace is the kind of
+        // object, and an extension store holds many.
+        if namespace.ends_with('s') && namespace != "extensions" {
             wrong.push(format!("{id}: the namespace is plural"));
         }
         for name in command["params"]["properties"].as_object().unwrap().keys() {
@@ -1977,4 +1980,84 @@ fn several_tracks_delete_as_one_undo_step() {
         assert!(run(&mut session, "track.delete", wrong.clone()).is_err(), "{wrong}");
         assert_eq!(session.project(), &built, "{wrong} changes nothing");
     }
+}
+
+/// The View buttons are commands: they queue the window's own action, which the window runs at
+/// its next frame.
+#[test]
+fn view_commands_queue_the_windows_actions() {
+    let mut session = Session::new(project());
+    let queued = run(&mut session, "view.detail", json!({})).unwrap();
+    assert_eq!(queued["queued"], true, "{queued}");
+    run(&mut session, "view.devices", json!({})).unwrap();
+    assert_eq!(
+        session.take_view_actions(),
+        vec![("view.detail".to_string(), json!({})), ("view.devices".to_string(), json!({}))]
+    );
+    assert!(session.take_view_actions().is_empty(), "the window took them once");
+    // The queue is bounded, and a ninth action is refused rather than silently lost while the
+    // caller is told it was queued.
+    for _ in 0..8 {
+        run(&mut session, "view.detail", json!({})).unwrap();
+    }
+    let full = run(&mut session, "view.detail", json!({})).unwrap_err();
+    assert!(full.to_string().contains("waiting"), "{full}");
+    assert_eq!(session.take_view_actions().len(), 8);
+}
+
+/// A control surface reports the Launcher window it shows, and the window reads it back.
+#[test]
+fn a_control_surface_reports_its_launcher_window() {
+    let mut session = Session::new(project());
+    let reported = run(
+        &mut session,
+        "surface.setWindow",
+        json!({ "id": "apc40-mkii", "name": "APC40 MkII", "track": 2, "scene": 1, "tracks": 8, "scenes": 5 }),
+    )
+    .unwrap();
+    assert_eq!(reported["scene"], 1, "{reported}");
+    let windows = session.control_surface_windows();
+    assert_eq!(windows.len(), 1);
+    assert_eq!((windows[0].track, windows[0].scene, windows[0].tracks, windows[0].scenes), (2, 1, 8, 5));
+    // The same surface moves its window; it does not add a second one.
+    run(&mut session, "surface.setWindow", json!({ "id": "apc40-mkii", "track": 3, "scene": 0 })).unwrap();
+    let windows = session.control_surface_windows();
+    assert_eq!(windows.len(), 1);
+    assert_eq!((windows[0].track, windows[0].name.as_str()), (3, "apc40-mkii"));
+    // A seventeenth distinct surface is refused instead of appearing to report a window that
+    // the session silently dropped.
+    for id in 2..=16 {
+        run(&mut session, "surface.setWindow", json!({ "id": format!("surface-{id}"), "track": 0, "scene": 0 }))
+            .unwrap();
+    }
+    let full = run(&mut session, "surface.setWindow", json!({ "id": "surface-17", "track": 0, "scene": 0 }));
+    assert!(full.is_err(), "{full:?}");
+    assert_eq!(session.control_surface_windows().len(), 16);
+}
+
+/// A surface's window is cleared in every open project: the physical controller is one, and
+/// an unplug while another tab is active must not leave an outline behind in the first.
+#[test]
+fn a_control_surface_clears_its_window_in_every_open_project() {
+    let window =
+        |id: &str| ControlSurfaceWindow { id: id.into(), name: id.into(), track: 0, scene: 0, tracks: 8, scenes: 5 };
+    let mut projects = Projects::new();
+    let mut first = Session::new(project());
+    first.set_control_surface_window(window("apc40-mkii")).unwrap();
+    first.set_control_surface_window(window("another-surface")).unwrap();
+    let first_id = projects.add(first, None).unwrap();
+    let mut second = Session::new(project());
+    second.set_control_surface_window(window("apc40-mkii")).unwrap();
+    let second_id = projects.add(second, None).unwrap();
+
+    let cleared = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    for id in [first_id, second_id] {
+        let windows = projects.get(id).expect("the project is open").control_surface_windows();
+        assert!(!windows.iter().any(|window| window.id == "apc40-mkii"), "{windows:?}");
+    }
+    let first = projects.get(first_id).expect("the project is open");
+    assert!(first.control_surface_windows().iter().any(|window| window.id == "another-surface"));
+    let again = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
+    assert_eq!(again["cleared"], false, "clearing an absent window is harmless: {again}");
 }

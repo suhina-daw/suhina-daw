@@ -51,6 +51,7 @@ impl App {
                             enabled: p["enabled"].as_bool().unwrap_or(false),
                             open: p["open"].as_bool().unwrap_or(false),
                             error: p["error"].as_str().map(String::from),
+                            mpe: suhina_session::MpeConfig::from_json(&p["mpe"]).unwrap_or_default(),
                         })
                         .collect()
                 })
@@ -204,24 +205,25 @@ impl App {
         }
         if self.page.window {
             let ctx = ui.ctx().clone();
+            let frame = self.own_window_frame();
+            self.page.frame = frame;
             let builder = egui::ViewportBuilder::default()
                 .with_title("Settings - Suhina")
                 .with_decorations(true)
                 .with_resizable(true)
                 .with_inner_size(SETTINGS_SIZE)
                 .with_min_inner_size([600.0, 320.0]);
+            let builder = crate::kit::own_window::builder(builder, frame);
             suhina_plugins::trace::timed("settings native viewport", || {
                 ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("settings-window"), builder, |ui, _| {
-                    let whole = ui.available_rect_before_wrap();
-                    // The main window's status bar may be out of sight: this window has its own.
-                    let top = (whole.bottom() - theme::STATUS_BAR).max(whole.top());
-                    let panel = Rect::from_min_max(whole.min, Pos2::new(whole.right(), top));
-                    let bar = Rect::from_min_max(Pos2::new(whole.left(), top), whole.max);
+                    // The window's base, `window`'s background as under the main window: what the
+                    // plug-in manager leaves clear shows it. The window has no status bar: what
+                    // Settings reports shows in the main window's, as when it is docked.
+                    let base = crate::kit::own_window::base(ui, frame);
+                    // Settings' page runs under the system's title bar and keeps clear of it
+                    // itself; the plug-in manager starts under it.
+                    let panel = if self.plugins.manager.open { base.under_title_bar() } else { base.whole };
                     suhina_plugins::trace::timed("settings native contents", || self.settings_contents(ui, panel));
-                    let status_bar = crate::kit::element::STATUS_BAR.enter();
-                    let _status = ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-                        self.status_bar(ui, &status_bar, None)
-                    });
                     let requested = ui.input(|input| input.viewport().close_requested());
                     if (requested
                         || ui.input(|input| {
@@ -420,6 +422,18 @@ impl App {
         if let Some((port, enabled)) = outcome.midi_input.clone() {
             self.set_midi_input(&port, enabled);
         }
+        if let Some((port, config)) = &outcome.midi_mpe {
+            let mut params = config.to_json();
+            params["port"] = json!(port);
+            match self.projects.execute("midi.setMpe", &params) {
+                Ok(_) => {
+                    self.settings.midi_mpe = self.projects.midi_mpe();
+                    self.settings_changed = true;
+                }
+                Err(error) => self.status = Status::Error(error.message().to_owned()),
+            }
+            self.list_midi_inputs();
+        }
         if outcome.changed && self.settings.track_input() != self.projects.track_input() {
             self.choose_track_input();
         }
@@ -437,8 +451,8 @@ impl App {
             self.arrangement.returns_hidden = self.settings.view.returns_hidden;
             self.arrangement.waveform_zoom = self.settings.view.waveform_zoom as f32 / 100.0;
             self.arrangement.waveform_appearance = self.settings.view.waveform;
-            self.arrangement.audio_colour_strength = self.settings.view.audio_colour_strength;
-            self.arrangement.header_colour_strength = self.settings.view.header_colour_strength;
+            self.arrangement.audio_color_strength = self.settings.view.audio_color_strength;
+            self.arrangement.header_color_strength = self.settings.view.header_color_strength;
             self.settings_changed = true;
         }
         if outcome.close {

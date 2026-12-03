@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-11-20
+last_verified: 2026-12-02
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -51,6 +51,55 @@ graph, off the audio thread. A render with chains is 2 s longer, for releases an
 The main channel runs a chain of its own too, last, over the mix that reaches the main
 output, when it holds devices or its volume, pan or mute follows a lane.
 
+## Folding a device
+
+A double-click on a device's header folds it to a thin strip in its chain (#1082), and a
+double-click on the strip opens its panel again, as wide as it was. It works the same for every
+device: built-in effects, instruments and MIDI effects, device groups and hosted plug-ins
+(`device.setCollapsed {track, device, collapsed}`, one undo step). The strip keeps the on switch
+(the power symbol) at its top and the device's name written up the strip under it, in the middle of the room under the switch; in the
+stacked layout, where the strip runs across, the switch is at its left and the name after it.
+A folded device is picked, carried to another place or track and removed as its panel is: a
+click picks it, a drag carries it, a right-click opens its menu, Delete removes it.
+
+Folding is how the chain looks, nothing it plays: the device runs on as it was, its state and
+parameters unchanged, and the command does not rebuild what plays (it is unheard, as a rename
+is). An embedded plug-in editor hides while its device is folded and shows again when it opens;
+an editor in a window of its own stays as it is. The folded devices are saved with the project,
+by id, in its `collapsed_devices` ([project file](suhina-format.md)), so a device keeps its fold
+when it moves within its track or to another one. A double-click elsewhere in a panel does what
+it did (a control's reset, the panel's own), and only one on the header's bare part folds it: the
+switch and the header's buttons keep their clicks.
+
+When a device is picked (the copy Ctrl+D makes, one added, one clicked) and the chain is wider
+than the area, the chain scrolls once so the device's whole panel shows, or its left edge when
+it is wider than the area.
+
+Delete or Ctrl+X on the picked devices picks the one beside them: the first device after them,
+or, when they were the last, the one before them (never the channel's clip host, which the chain
+does not show), so Delete again takes that one and the chain scrolls to it. The pick moves in
+the frame the removed panels go, once the removal has run, as a copy's pick waits for the copy:
+moved when the key was pressed, it lit the device beside them for a frame while the removed
+panels and the chain's scroll still stood. With none left, nothing is picked. An undo of a single
+device's removal picks that device again.
+
+The edit keys (Delete, Ctrl+C, Ctrl+X, Ctrl+V), the mute key 0 and the rename key Ctrl+R act on
+the picked devices while a device's panel was pressed last (Ctrl+R on the one picked last: its
+name is typed on where it reads, as it reads, with the cursor after it, nothing selected and no
+back of its own, the panel leaving its own name out meanwhile, as Rename in its menu does,
+`device.rename`; on a folded strip, whose name is written up the strip, the field opens across
+from the strip's header with a back in the header's color; Enter or a click elsewhere keeps it,
+Escape or an emptied name leaves it as it was): one in the chain, or the device's expanded panel
+anywhere on it (its display, a band, its header). A press on a menu or popup, one a panel
+opened among them, keeps them there; a press on a view (the Arrangement, the Launcher, the chain's
+empty part, a clip) gives them back to what it pressed, though the device stays picked. So with
+a clip shown and a device picked, a click on the clip and 0 turn the clip off, not the device,
+and a click in an EQ's expanded panel and Delete delete its selected band, not the clip. An EQ
+pressed last in its display or band column, with a band selected or its expanded panel open,
+keeps every edit key for its bands ([eq.md](eq.md) › The edit keys): Ctrl+X then cuts a band,
+never the EQ. Picked again by its header in the chain, the keys are the device's: Ctrl+X cuts the
+EQ, the expanded panel open or not.
+
 ## Instruments and their notes
 
 `DeviceInfo::role` says whether a device is an `Effect` or an `Instrument`; an instrument writes its output over the buffer. `Device::event` hands it a
@@ -74,6 +123,14 @@ An instrument that works in fixed internal blocks (the FM synth renders 64 frame
 applies an event at its next internal block boundary on a grid counted from `reset`, which
 keeps the output independent of the host's block sizes at the cost of up to one internal
 block of timing.
+
+Identified live notes use `NoteEvent::Instance` and the opt-in `NoteInstanceDevice` endpoint
+([ADR 0039](../decisions/0039-per-note-expression.md), [MPE](mpe.md)). The chain preserves exact
+event frames through the same split-span path. It selects native expression only when each
+preceding MIDI effect preserves identity and the instrument advertises the endpoint; otherwise
+the whole occurrence uses ordinary-note compatibility. Per-chain recipient tracking is bounded,
+and changing monitoring or its input filter chokes only occurrences that track received.
+Device completion is drained after spans; it frees admission storage without recycling IDs.
 
 An importer can explicitly identify an unavailable instrument by setting a Foreign device's
 `instrument` field (#1416; the `suhina/missing-instrument` extension before version 15). This
@@ -220,7 +277,11 @@ nothing changes: the main volume scales every source as before.
 Devices are edited through commands: `device.list`, `track.devices`, `device.add` (an
 instrument always first, one per track, and only on a track that plays notes),
 `device.remove`, `device.setEnabled` and `device.setParam` (values stored limited to the
-parameter's range). `device.add {preset, voice?}` adds a device with a preset's values:
+parameter's range). `device.setParams {ids, values}` sets several parameters of one device as
+`device.setParam` sets each, in one call and one undo step (at most 512, an unknown id refuses
+the whole call): every edit command copies and checks the whole project, about 13 ms in a large
+one, so a drag that moves many values each frame sends them as one call. A playing engine takes
+them as messages, or, when any of them needs a new graph, one graph holds them all. `device.add {preset, voice?}` adds a device with a preset's values:
 `device-registry::preset` reads DX7 voice data for the FM synth and gives every parameter's
 value, which the project stores like any other (stock presets for the other devices:
 [ADR 0014](../decisions/0014-stock-presets.md), their loader is not built yet).

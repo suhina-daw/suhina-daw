@@ -41,7 +41,7 @@ mod clip_edges;
 mod clip_edits;
 mod clip_shape;
 mod clipboards;
-pub mod colours;
+pub mod colors;
 mod commands;
 mod demo;
 mod device_files;
@@ -50,6 +50,7 @@ mod devices;
 mod editing;
 mod execute;
 mod export;
+pub mod extensions;
 mod files;
 mod follow;
 mod history;
@@ -61,6 +62,7 @@ mod mapping;
 mod meters;
 mod metronome_sounds;
 mod midi;
+mod mpe_config;
 mod named;
 mod note_tools;
 mod notes;
@@ -77,7 +79,9 @@ mod record_writer;
 mod recording;
 mod relink;
 mod scales;
+mod selection;
 mod sends;
+pub mod shipped_scripts;
 mod soundmap;
 mod swing;
 mod take_carry;
@@ -97,13 +101,13 @@ pub use ara::ClipNotes;
 pub use audio::{AudioSystem, InputChoice, LiveOutput, OutputChoice, OutputInfo, audio_commands};
 pub use automation_range::{SHAPES as AUTOMATION_SHAPES, shape_points as automation_shape};
 pub use blank::{blank_project, blank_project_with};
-pub use clip_audio::clip_tempo_candidates;
+pub use clip_audio::{clip_tempo_candidates, transient_seconds};
 pub use commands::{
     After, Agents, CommandKind, CommandSpec, Effect, Param, ParamType, PathKind, Policy, Recent, Run, Target, commands,
     parse_quantization,
 };
 pub use demo::{demo_project, grouped_project};
-pub use devices::reads_a_key;
+pub use devices::{VALUE_EDITS, reads_a_key};
 pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
@@ -112,7 +116,8 @@ pub use library::{
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
-pub use midi::{LiveInput, MidiSystem, midi_commands};
+pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
+pub use mpe_config::{MpeConfig, MpeMode};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
@@ -131,6 +136,7 @@ pub use relink::{MAX_RELINK, search as find_candidates};
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
+pub use track_kind::takes_any_kind;
 pub use zipped::{ZippedProject, default_extract_folder, extract_zipped_project, zipped_project};
 
 /// What makes the devices a project names: the device registry, handed to every renderer the
@@ -242,6 +248,19 @@ impl From<suhina_model::IdsExhausted> for CommandError {
     }
 }
 
+/// The part of the Launcher a control surface shows: its first track and scene and the size of
+/// its window, in tracks and scenes. A surface program reports it (`surface.setWindow`), and the
+/// window draws its outline over the slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlSurfaceWindow {
+    pub id: String,
+    pub name: String,
+    pub track: usize,
+    pub scene: usize,
+    pub tracks: usize,
+    pub scenes: usize,
+}
+
 /// An edit that is only a device parameter's new value, which a playing engine can take
 /// without a new graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -262,11 +281,11 @@ pub struct Session {
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
     /// Arrangement › Take lanes, #1078): the crossfade where it meets a part of another take.
     take_crossfade_ms: f64,
-    /// Every new track gets [`colours::MIDI`] rather than the default for its kind
-    /// ([`Session::set_one_new_track_colour`]).
-    one_new_track_colour: bool,
-    /// A new clip takes its track's colour rather than the MIDI or audio default.
-    new_clips_take_track_colour: bool,
+    /// Every new track gets [`colors::MIDI`] rather than the default for its kind
+    /// ([`Session::set_one_new_track_color`]).
+    one_new_track_color: bool,
+    /// A new clip takes its track's color rather than the MIDI or audio default.
+    new_clips_take_track_color: bool,
     /// The audio engine and its output. Declared before the plug-ins, so a closed project's
     /// output goes quiet at once when the session is let go: the fields drop in this order, and
     /// with the plug-ins first each went silent in turn while the output played on.
@@ -284,6 +303,17 @@ pub struct Session {
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
+    /// The selection (`docs/spec/selection.md`, #1679): the selected track and the selected
+    /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
+    /// undo step.
+    pub(crate) selection: selection::Selection,
+    /// Window actions a command asked for (`view.detail`, `view.devices`), for the window to
+    /// run at its next frame: a surface program's buttons reach the detail area this way. Not
+    /// saved, not an undo step.
+    pub(crate) view_actions: Vec<(String, serde_json::Value)>,
+    /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
+    /// their outlines. Not saved, not an undo step.
+    pub(crate) control_surfaces: Vec<ControlSurfaceWindow>,
     /// The audio input a new audio track takes, and an armed one that hears none: the
     /// default track input of Settings › Audio while an input device is chosen, else none
     /// ([`Session::set_default_input`], ADR 0017).
@@ -313,6 +343,8 @@ pub struct FileAccess {
 
 /// Files kept decoded ahead of the commands that use them.
 const MAX_DECODED: usize = 16;
+/// Most control surfaces whose Launcher windows one project keeps.
+const MAX_CONTROL_SURFACES: usize = 16;
 /// A device panel's note for a file the project names outside where its audio may be read from.
 const DEVICE_FILE_OUTSIDE: &str =
     "the file is outside the project's folder and what Suhina trusts: choose it again to load it";
@@ -323,17 +355,17 @@ impl Session {
     pub fn new(mut project: Project) -> Self {
         // A project that has used every id there is still opens; only adding objects then fails.
         let _ = project.assign_ids();
-        // A track saved without a colour of its own (before tracks stored one) is given the
-        // colour it shows, once. Not an edit: nothing to undo.
-        project.fill_track_colours();
+        // A track saved without a color of its own (before tracks stored one) is given the
+        // color it shows, once. Not an edit: nothing to undo.
+        project.fill_track_colors();
         Self {
             project,
             source: None,
             history: history::History::default(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
-            one_new_track_colour: false,
-            new_clips_take_track_colour: true,
+            one_new_track_color: false,
+            new_clips_take_track_color: true,
             plugins: rack::Rack::default(),
             audio: project_audio::ProjectAudio::default(),
             device_files: device_files::DeviceFiles::default(),
@@ -342,6 +374,9 @@ impl Session {
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
             take_solo: None,
+            selection: selection::Selection::default(),
+            view_actions: Vec::new(),
+            control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
             library_base: None,
@@ -374,6 +409,44 @@ impl Session {
     /// The library's root, when it was set ([`Session::set_library_base`]).
     pub fn library_base(&self) -> Option<&Path> {
         self.library_base.as_deref()
+    }
+
+    /// Takes the window actions a command asked for, for the window to run this frame.
+    pub fn take_view_actions(&mut self) -> Vec<(String, serde_json::Value)> {
+        std::mem::take(&mut self.view_actions)
+    }
+
+    /// Sets or moves the Launcher window a control surface shows, by its id. At most
+    /// [`MAX_CONTROL_SURFACES`] windows are kept; one past that is refused rather than silently
+    /// left without an outline.
+    pub fn set_control_surface_window(&mut self, window: ControlSurfaceWindow) -> Result<(), CommandError> {
+        if let Some(known) = self.control_surfaces.iter_mut().find(|known| known.id == window.id) {
+            *known = window;
+        } else if self.control_surfaces.len() >= MAX_CONTROL_SURFACES {
+            return Err(format!("at most {MAX_CONTROL_SURFACES} control surfaces can report a window").into());
+        } else {
+            self.control_surfaces.push(window);
+        }
+        Ok(())
+    }
+
+    /// The Launcher windows control surfaces show.
+    pub fn control_surface_windows(&self) -> &[ControlSurfaceWindow] {
+        &self.control_surfaces
+    }
+
+    /// Removes the Launcher window a control surface reported, by its id, when its device
+    /// leaves or it no longer shows that part. Returns whether a window was there.
+    pub fn clear_control_surface_window(&mut self, id: &str) -> bool {
+        let before = self.control_surfaces.len();
+        self.control_surfaces.retain(|window| window.id != id);
+        before != self.control_surfaces.len()
+    }
+
+    /// Drops the windows of surfaces whose programs are no longer running, so an outline
+    /// disappears with its controller and while a stopped script has not reported again.
+    pub fn retain_control_surface_windows(&mut self, running: &[String]) {
+        self.control_surfaces.retain(|window| running.iter().any(|id| id == &window.id));
     }
 
     /// Sets the audio input new audio tracks take from now on ([`Projects`] keeps it in line
@@ -877,6 +950,22 @@ impl Session {
         self.live.armed.contains(&track) && self.project.tracks.iter().any(|t| t.id == track)
     }
 
+    /// The selected track (`docs/spec/selection.md`, #1679): what the window, controllers,
+    /// mappings and agents point at. `None` when nothing is selected or the track is gone. A
+    /// presentation folder is a track without a channel, and Main is a channel without a track.
+    pub fn selected_track(&self) -> Option<suhina_model::TrackId> {
+        self.selection
+            .track()
+            .filter(|track| self.project.track(*track).is_some() || self.project.channel_of_track(*track).is_some())
+    }
+
+    /// The selected device's path on the selected track, when one is: an index on the track's
+    /// chain, or a path through device groups (`"2/1/0"`). `None` when nothing is selected or
+    /// the device is gone.
+    pub fn selected_device_path(&self) -> Option<Vec<usize>> {
+        self.selection.device_path(&self.project)
+    }
+
     /// Arms `track` or disarms it; `exclusive` also disarms every other track. The playing
     /// engine hears it from its next block.
     pub(crate) fn set_armed(&mut self, track: suhina_model::TrackId, armed: bool, exclusive: bool) {
@@ -1243,7 +1332,7 @@ impl Session {
         if let Some(value) = lane.and_then(|l| l.value_at(beat.max(0.0), stepped, &suhina_model::automation::Plain)) {
             return Some(value);
         }
-        device.params.iter().find(|p| suhina_engine::param_id(&p.id) == Some(id)).map(|p| p.value)
+        device.params.iter().rev().find(|p| suhina_engine::param_id(&p.id) == Some(id)).map(|p| p.value)
     }
 
     /// The plug-in parameters the user moved in a plug-in's own editor since the last call
@@ -1337,6 +1426,12 @@ impl Session {
     /// the session and the importer's warnings. Any other file is refused by its extension.
     /// The NAM devices' files are read here, so the session is ready for the planned audio
     /// before a player is attached.
+    ///
+    /// The session has no library root ([`Session::set_library_base`]), so a device file the
+    /// project names relative to the library does not load. Callers that play or render the
+    /// project open it through `Projects` with the root set, as the window, `suhina-cli render`
+    /// and `suhina-cli mcp` do; the remaining caller, `suhina-cli plugins check`, only lists the
+    /// plug-ins a project uses and runs no device files (#1368).
     pub fn open(path: &Path) -> Result<(Self, Vec<String>), CommandError> {
         Self::open_with_base(path, None)
     }
@@ -1360,8 +1455,10 @@ impl Session {
             let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
-            let import = suhina_flp::import_file_with_samples(path, trusted, resolve)
+            let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
+            // FL Studio has no scenes: the Launcher gets a new project's empty ones.
+            crate::blank::give_empty_scenes(&mut import.project);
             (import.project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose
@@ -1565,48 +1662,48 @@ impl Session {
         (self.history.undo.len(), self.history.made)
     }
 
-    /// Whether every new track gets [`colours::MIDI`] (`true`, Settings › *One colour*) or the
+    /// Whether every new track gets [`colors::MIDI`] (`true`, Settings › *One color*) or the
     /// MIDI or audio default for its kind (`false`, the default).
-    pub fn set_one_new_track_colour(&mut self, on: bool) {
-        self.one_new_track_colour = on;
+    pub fn set_one_new_track_color(&mut self, on: bool) {
+        self.one_new_track_color = on;
     }
 
-    /// Whether a new clip takes its track's colour (`true`) or the MIDI or audio default.
-    pub fn set_new_clips_take_track_colour(&mut self, on: bool) {
-        self.new_clips_take_track_colour = on;
+    /// Whether a new clip takes its track's color (`true`) or the MIDI or audio default.
+    pub fn set_new_clips_take_track_color(&mut self, on: bool) {
+        self.new_clips_take_track_color = on;
     }
 
-    /// After an edit that adds, removes or moves tracks: every track keeps the colour it showed
-    /// (#690, #709). A track without a colour of its own showed its place's [`colours::LEGACY`]
-    /// colour, so it is given that colour now, before the places shift. A new track gets the MIDI
-    /// or audio default for its kind, or [`colours::MIDI`] with *One colour*. Part of the same
+    /// After an edit that adds, removes or moves tracks: every track keeps the color it showed
+    /// (#690, #709). A track without a color of its own showed its place's [`colors::LEGACY`]
+    /// color, so it is given that color now, before the places shift. A new track gets the MIDI
+    /// or audio default for its kind, or [`colors::MIDI`] with *One color*. Part of the same
     /// undo step.
-    fn keep_track_colours(&mut self, before: &Project) {
+    fn keep_track_colors(&mut self, before: &Project) {
         let order = |p: &Project| p.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
         let was = order(before);
         if was == order(&self.project) {
             return;
         }
-        // A track an edit left without a colour (an older project set in place) keeps the one it
+        // A track an edit left without a color (an older project set in place) keeps the one it
         // showed.
         for (place, track) in before.tracks.iter().enumerate().filter(|(_, t)| t.color.is_none()) {
             if let Some(now) = self.project.tracks.iter_mut().find(|t| t.id == track.id && t.color.is_none()) {
-                now.color = Some(colours::track_colour(None, place));
+                now.color = Some(colors::track_color(None, place));
             }
         }
-        let one = self.one_new_track_colour;
+        let one = self.one_new_track_color;
         for track in self.project.tracks.iter_mut() {
             if track.color.is_none() && !was.contains(&track.id) {
                 let audio = !one && track.content.audio && !track.content.notes;
-                track.color = Some(if audio { colours::AUDIO } else { colours::MIDI });
+                track.color = Some(if audio { colors::AUDIO } else { colors::MIDI });
             }
         }
     }
 
     /// New content takes the creation default once. Existing clips, shared-content copies
-    /// and explicit colours never follow later changes to that default.
-    fn colour_new_clips(&mut self, before: &Project) {
-        let (midi, audio) = (colours::MIDI, colours::AUDIO);
+    /// and explicit colors never follow later changes to that default.
+    fn color_new_clips(&mut self, before: &Project) {
+        let (midi, audio) = (colors::MIDI, colors::AUDIO);
         if self.project.contents.len() == before.contents.len() {
             return;
         }
@@ -1637,14 +1734,14 @@ impl Session {
                 )
             })
             .collect();
-        let take_track = self.new_clips_take_track_colour;
-        // The colour each track shows, a track saved without one included.
-        let track_colours: std::collections::HashMap<_, _> = self
+        let take_track = self.new_clips_take_track_color;
+        // The color each track shows, a track saved without one included.
+        let track_colors: std::collections::HashMap<_, _> = self
             .project
             .tracks
             .iter()
             .enumerate()
-            .map(|(place, track)| (track.id, colours::track_colour(track.color, place)))
+            .map(|(place, track)| (track.id, colors::track_color(track.color, place)))
             .collect();
         let lanes = self.project.arrangement.lanes.iter_mut().flat_map(|lane| {
             let track = lane.track;
@@ -1656,7 +1753,7 @@ impl Session {
         });
         for (track, clip) in lanes.chain(slots) {
             if clip.color.is_none() && !old_clips.contains(&clip.id) {
-                let own = track.and_then(|track| track_colours.get(&track)).copied().filter(|_| take_track);
+                let own = track.and_then(|track| track_colors.get(&track)).copied().filter(|_| take_track);
                 clip.color = own.or_else(|| new_contents.get(&clip.content).copied());
             }
         }
@@ -1803,6 +1900,27 @@ impl Session {
         self.load_device_file_at(kind, path, self.device_file_rate())
     }
 
+    /// Loads the file a preset names, as `device.add {preset}` does. A preset names its file as
+    /// it was saved, and one saved from a file kept in an old default folder (`NAM models/…`,
+    /// its name taken in the library, ADR 0036 › 4) names that old place. Once that copy is
+    /// gone, the old-folder mapping a project's state goes through would load the library's
+    /// other file of that name with no note, so a preset's file is read only where it names
+    /// and the add says it is missing instead (#1369).
+    pub(crate) fn load_preset_device_file(
+        &self,
+        kind: &str,
+        path: &str,
+    ) -> Result<suhina_device_registry::DeviceAsset, String> {
+        if self.legacy_device_file(kind, path).is_some()
+            && !self.resolve_device_file(path).is_some_and(|file| file.is_file())
+        {
+            return Err(format!(
+                "{path} is gone: the preset names a file in an old default folder, so choose the file again"
+            ));
+        }
+        self.load_device_file(kind, path)
+    }
+
     fn load_device_file_at(
         &self,
         kind: &str,
@@ -1846,16 +1964,8 @@ impl Session {
         // open elsewhere on the pack's different file with no missing-file note. An absolute
         // path is the file's own, and a missing one is a missing file, not a sound of the
         // same name.
-        let shipped = if std::path::Path::new(path).is_absolute() {
-            None
-        } else {
-            Self::pack_standin(kind, path).and_then(|name| {
-                suhina_device_registry::pack_files(kind)
-                    .into_iter()
-                    .find(|(packed, _)| packed.eq_ignore_ascii_case(&name))
-            })
-        };
-        if let Some((packed_name, _)) = shipped {
+        let shipped = if std::path::Path::new(path).is_absolute() { None } else { Self::pack_file(kind, path) };
+        if let Some(packed_name) = shipped {
             return suhina_device_registry::load_builtin_file(kind, packed_name, rate);
         }
         // There but not a plain file (a folder, or a named pipe that would block the session).
@@ -1869,8 +1979,8 @@ impl Session {
     /// pack's place: the state's last components must be `<library folder>/Suhina/<name>`
     /// ([ADR 0036] › 7, the review) — a file of the same name in the user's own folder proves
     /// nothing about the pack, and it would open elsewhere on the pack's different file with
-    /// no missing-file note. The one rule the load's stand-in and the state's store share, so
-    /// the two cannot drift apart; whether the pack carries the name is the caller's check.
+    /// no missing-file note. Whether the pack carries the name is [`Session::pack_file`]'s
+    /// check.
     pub(crate) fn pack_standin(kind: &str, path: &str) -> Option<String> {
         let library = suhina_device_registry::library_folder(kind)?;
         let mut components = std::path::Path::new(path)
@@ -1882,6 +1992,17 @@ impl Session {
         let folder = components.pop()?;
         (pack.eq_ignore_ascii_case(suhina_device_registry::SHIPPED_PACK) && folder.eq_ignore_ascii_case(library))
             .then_some(name)
+    }
+
+    /// The shipped pack's file a relative state stands for: its place names the pack's
+    /// ([`Session::pack_standin`]) and the pack carries that name. The one rule the load's
+    /// stand-in and the state's store share, so the two cannot drift apart (#1369).
+    pub(crate) fn pack_file(kind: &str, path: &str) -> Option<&'static str> {
+        let name = Self::pack_standin(kind, path)?;
+        suhina_device_registry::pack_files(kind)
+            .into_iter()
+            .map(|(packed, _)| packed)
+            .find(|packed| packed.eq_ignore_ascii_case(&name))
     }
 
     /// The file a state's old-form text points at since the library's move: the old defaults

@@ -27,7 +27,7 @@ const SIZE: (f32, f32) = (1280.0, 800.0);
 const CLIP: &str = "Clip Beat B on Drums at bar 17";
 const CLIP_START: f64 = 64.0;
 
-/// The demo project in the Arrangement view with the clip selected, so the piano roll shows it;
+/// The demo project in the Arrangement view with the clip opened (a double-click), so the piano roll shows it;
 /// `settings` as Settings has them.
 fn piano_app(renderer: &mut suhina_engine::Renderer, settings: Settings) -> Harness<'static, App> {
     let mut session = Session::new(demo_project());
@@ -48,8 +48,7 @@ fn piano_app(renderer: &mut suhina_engine::Renderer, settings: Settings) -> Harn
     harness.run();
     harness.get_by_label("Arrangement view").click();
     harness.run();
-    harness.get_by_label(CLIP).click();
-    harness.run();
+    crate::window::open_clip(&mut harness, CLIP);
     harness
 }
 
@@ -931,7 +930,7 @@ fn the_toolbar_cuts_copies_pastes_and_duplicates_the_selection() {
     // The buttons show the key they run.
     assert!(h.query_by_label(&format!("Copy ({})", shown("Ctrl+C"))).is_some(), "Copy names its key");
     assert!(h.query_by_label(&format!("Cut ({})", shown("Ctrl+X"))).is_some(), "Cut names its key");
-    // Nothing selected: the clipboard buttons are greyed out, so a click does nothing.
+    // Nothing selected: the clipboard buttons are grayed out, so a click does nothing.
     clipboard(&mut h, "Copy");
     assert_eq!(notes(&h).len(), start, "nothing to copy");
     // A click in the piano roll selects a note; the buttons then run the same commands as the

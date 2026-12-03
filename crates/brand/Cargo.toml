@@ -1,0 +1,14 @@
+[package]
+name = "suhina-brand"
+description = "Suhina's logo, drawn into pixels at any size for the app's windows and the plug-in host's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Fills the logo's paths, anti-aliased.
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }  # BSD-3-Clause
+
+[lints]
+workspace = true

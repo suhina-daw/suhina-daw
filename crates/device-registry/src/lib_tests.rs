@@ -139,7 +139,8 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
         file(r#""params": { "volume": "loud" }"#),
         file(r#""nothing": 1"#),
         good.replace("suhina-preset", "other"),
-        good.replace(r#""version": 1"#, r#""version": 2"#),
+        good.replace(r#""version": 1"#, r#""version": 3"#),
+        good.replace(r#""version": 1"#, r#""version": 0"#),
         good.replace(r#""fm-synth""#, r#""nothing""#),
         good.replace(r#""instrument""#, r#""effect""#),
         good.replace(r#""Mine""#, r#""  ""#),
@@ -150,6 +151,42 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
     let mut large = good.into_bytes();
     large.resize(MAX_PRESET_BYTES + 1, b' ');
     assert!(preset(&large, 1).is_err());
+}
+
+/// An EQ preset of version 1 holds the types as they were before the cut slopes: a 48 dB high
+/// cut reads as a High Cut with a 48 dB/octave Slope, a bell as the bell now. One of version 2 is
+/// read as it is (docs/spec/eq.md › Projects saved before the cut slopes).
+#[test]
+fn an_eq_preset_of_version_1_takes_the_cut_slopes() {
+    let file = |version: u32| {
+        format!(
+            r#"{{ "format": "suhina-preset", "version": {version}, "device": "eq", "role": "effect", "name": "Old",
+                "params": {{ "a1Type": 7, "a2Type": 3 }} }}"#
+        )
+    };
+    let value = |read: &Preset, id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    let old = preset(file(1).as_bytes(), 1).unwrap();
+    assert_eq!(value(&old, "a1Type"), Some(5.0), "a high cut");
+    assert_eq!(value(&old, "a1Slope"), Some(6.0), "of 48 dB/octave");
+    assert_eq!(value(&old, "a2Type"), Some(2.0), "a bell");
+    let new = preset(file(2).as_bytes(), 1).unwrap();
+    assert_eq!(value(&new, "a1Type"), Some(7.0), "version 2 is the types as they are: a flat tilt");
+    assert_eq!(value(&new, "a2Type"), Some(3.0), "a notch");
+    let written = write_preset_file("eq", "New", None, &[("a1Type", 0.0)]).unwrap();
+    assert!(String::from_utf8_lossy(&written).contains(&format!(r#""version": {PRESET_VERSION}"#)));
+}
+
+/// An EQ preset that holds the audition is read with none: no band is heard alone once it loads.
+#[test]
+fn an_eq_presets_audition_is_dropped() {
+    let file = r#"{ "format": "suhina-preset", "version": 2, "device": "eq", "role": "effect", "name": "Held",
+        "params": { "audition": 3, "auditionLevel": 6, "auditionKind": 1, "a3Gain": 2 } }"#;
+    let read = preset(file.as_bytes(), 1).unwrap();
+    let value = |id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    assert_eq!(value("audition"), Some(0.0));
+    assert_eq!(value("auditionLevel"), Some(0.0));
+    assert_eq!(value("auditionKind"), Some(0.0));
+    assert_eq!(value("a3Gain"), Some(2.0), "the stored values stay");
 }
 
 #[test]
@@ -306,7 +343,11 @@ fn every_layout_loads_and_names_only_its_devices_parameters() {
     // back to the generated list unnoticed.
     for info in DEVICES {
         if let Some(layout) = layout(&info.id) {
-            let panel = layout.and_then(|l| l.panel(info)).unwrap_or_else(|e| panic!("{}: {e}", info.id));
+            let panel = layout
+                .as_ref()
+                .map_err(|e| e.to_string())
+                .and_then(|layout| layout.panel(info).map_err(|e| e.to_string()))
+                .unwrap_or_else(|e| panic!("{}: {e}", info.id));
             assert_eq!(panel_ids(&panel), info.params.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
         }
     }
@@ -316,15 +357,49 @@ fn every_layout_loads_and_names_only_its_devices_parameters() {
     assert!(layout("sampler").is_some(), "the sampler has its own layout");
 }
 
+/// A layout is parsed once for its dials, however often a reading asks: the FM Synth's panel is
+/// 4.4 MB, and `project.selection` is re-read on every look. The cache is local to the test, so
+/// another test cannot warm the counter first.
 #[test]
-fn the_compressors_knobs_fill_the_compact_panel_without_scrolling() {
-    use suhina_device_sdk::ParameterControl::{Knob, LogKnob};
-    let panel = panel("compressor").unwrap();
-    for p in &panel.parameters {
-        assert!(matches!(p.control, Knob | LogKnob), "{} is not a knob", p.id);
-        let ([x, y], [w, h]) = (p.ui.position.unwrap(), p.ui.size.unwrap());
-        assert!(x + w <= builtin::COMPACT_WIDTH && y + h <= builtin::COMPACT_HEIGHT, "{} is outside", p.id);
-    }
+fn a_devices_layout_is_parsed_once_for_its_dials() {
+    let cache = LayoutCache::new();
+    let first = dials_in(&cache, "fm-synth", &[]);
+    let second = dials_in(&cache, "fm-synth", &[]);
+    assert_eq!(first, second, "the same dials on every read");
+    assert_eq!(cache.parses(), 1, "the layout was parsed more than once");
+    assert_eq!(cache.computes(), 1, "the dial plan was worked out more than once");
+}
+
+/// A panel that mixes native dials with number fields and envelopes gives a controller both:
+/// the Sampler's envelope times follow its cutoff and resonance instead of being out of reach
+/// (#1719 review).
+#[test]
+fn a_partly_native_panel_keeps_its_unplaced_continuous_parameters() {
+    let sampler = dials("sampler");
+    let at =
+        |id: &str| sampler.iter().position(|dial| dial == id).unwrap_or_else(|| panic!("the dial {id}: {sampler:?}"));
+    assert!(at("cutoff") < at("attack"), "the native dials come first: {sampler:?}");
+    assert!(sampler.iter().any(|id| id == "filter_attack"), "{sampler:?}");
+    assert!(!sampler.iter().any(|id| id == "mode"), "a choice is not a dial: {sampler:?}");
+}
+
+/// A dial whose visibility reads the page or the selected operator is the page's own, even when
+/// it is shown on both pages the old fixed probes happened to test (#1719 review).
+#[test]
+fn a_dial_that_reads_the_panel_state_is_the_pages_own() {
+    assert!(reads_panel_state(&UiValue::parameter("panel.page", false)));
+    assert!(reads_panel_state(&UiValue::parameter("panel.op", false)));
+    assert!(!reads_panel_state(&UiValue::parameter("op1.envMode", false)));
+    assert!(reads_panel_state(&(UiValue::parameter("panel.page", false) + 1f32.into())));
+    assert!(reads_panel_state(&(UiValue::from(2.) * UiValue::parameter("panel.op", false))));
+}
+
+#[test]
+fn the_compressors_canvas_holds_every_parameter_around_its_display() {
+    let canvas = panel("compressor").unwrap().ui.clone().unwrap();
+    assert_eq!(canvas.size[1], builtin::COMPACT_HEIGHT);
+    assert_eq!(canvas.hidden_parameters.len(), suhina_device_compressor::INFO.params.len());
+    assert!(canvas.controls.iter().any(|c| matches!(c.widget, Some(suhina_device_sdk::ui::Widget::CompressorDisplay))));
 }
 
 #[test]
@@ -559,7 +634,7 @@ fn the_amp_modelers_artwork_is_embedded_from_its_files() {
     // Each knob once, the same face on either head.
     assert_eq!(canvas.controls.iter().filter(face).count(), 6, "every knob draws the device's face");
     // Its toggles are the canvas's buttons, so a theme's button artwork and rules reach them
-    // (#1500): drawn in their own colours they took none of it.
+    // (#1500): drawn in their own colors they took none of it.
     for (id, label) in [("eq", "EQ"), ("hq", "HQ"), ("mono", "Mono")] {
         let toggle = canvas.controls.iter().find(|c| c.id == id).expect("the toggle");
         assert!(
@@ -573,4 +648,101 @@ fn the_amp_modelers_artwork_is_embedded_from_its_files() {
     let style = canvas.style.as_deref().expect("the amp has a style sheet");
     assert!(style.contains("button { image: none;"), "{style}");
     assert!(layout_errors().is_empty(), "{:?}", layout_errors());
+}
+
+/// A controller's knobs follow the compact panel's dials left to right and top to bottom, not
+/// the parameter order; a generated panel follows the parameter order.
+#[test]
+fn the_panel_dials_follow_their_control_positions() {
+    assert_eq!(
+        dials("dj-eq"),
+        ["low", "mid", "high", "lowFrequency", "highFrequency"],
+        "the DJ EQ's three big dials then the two frequency dials"
+    );
+    assert_eq!(
+        dials("utility"),
+        ["gain", "balance", "width", "midSide", "bassMonoFrequency"],
+        "the generated list's continuous parameters, in order"
+    );
+    // A compact panel with no native dial yet keeps its continuous parameters, in order.
+    let band = dials("multiband");
+    assert!(band.contains(&"lowCrossover".to_string()), "{band:?}");
+    assert!(!band.iter().any(|id| id == "peak"), "a toggle is not a dial: {band:?}");
+}
+
+/// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
+/// model gives the eight envelope dials first, then the always-visible dials; the Rates model
+/// gives its four rates and four levels first. The operator table's fields are not dials.
+#[test]
+fn the_fm_synths_envelope_dials_follow_the_chosen_model() {
+    let time = dials_with("fm-synth", &[("op1.envMode".to_string(), 1.0)]);
+    assert_eq!(
+        &time[..8],
+        [
+            "op1.env.attack",
+            "op1.env.decay",
+            "op1.env.sustain",
+            "op1.env.release",
+            "op1.env.initial",
+            "op1.env.peak",
+            "op1.env.timeByVel",
+            "op1.env.timeByKey",
+        ],
+        "{time:?}"
+    );
+    assert_eq!(
+        &time[8..15],
+        ["lfo2Rate", "lfo2Amount", "filterFreq", "filterRes", "spread", "volume", "random.amount"],
+        "the always-visible dials follow the page's: {time:?}"
+    );
+    assert!(!time.iter().any(|id| id == "panel.op"), "the page's operator is not a dial: {time:?}");
+    assert!(time.iter().any(|id| id == "op1.coarse"), "a number field the panel leaves unplaced follows: {time:?}");
+    assert!(time.len() > 15, "Bank pages on through the rest: {time:?}");
+    assert!(time.iter().any(|id| id == "op1.rate1"), "the page's other model follows: {time:?}");
+
+    let rates = dials_with("fm-synth", &[("op1.envMode".to_string(), 0.0)]);
+    assert_eq!(
+        &rates[..8],
+        ["op1.rate1", "op1.rate2", "op1.rate3", "op1.rate4", "op1.level1", "op1.level2", "op1.level3", "op1.level4"],
+        "{rates:?}"
+    );
+}
+
+/// Every dial on the FM Synth's panel is the SDK's native widget, with no hand-drawn dial: the
+/// envelope's first eight dials draw from the theme and carry no drawing of their own (#1718).
+#[test]
+fn the_fm_synths_dials_are_native_widgets() {
+    let panel = panel("fm-synth").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    for id in [
+        "op1.env.attack_time",
+        "op1.env.decay_time",
+        "op1.env.sustain_time",
+        "op1.env.release_time",
+        "op1.env.initial_time",
+        "op1.env.peak_time",
+        "op1.env.timeByVel_time",
+        "op1.env.timeByKey_time",
+        "lfo2Rate_main_low",
+        "lfo2Rate_main_high",
+        "lfo2Amount_main",
+        "filterFreq_main",
+        "filterRes_main",
+        "spread",
+        "volume",
+        "random.amount",
+    ] {
+        let control = canvas.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("the dial {id}"));
+        assert!(matches!(control.widget, Some(Widget::Dial { .. })), "{id}: {:?}", control.widget);
+        assert!(control.drawing.is_empty(), "{id} draws no dial by hand");
+    }
+}
+
+/// The Random page's own Amount dial is also one that stays on every page: the controller's list
+/// carries it once, in the page's place, not twice (#1718).
+#[test]
+fn the_fm_synths_random_amount_is_a_dial_once() {
+    let page = dials_with("fm-synth", &[("panel.page".to_string(), 8.0)]);
+    assert_eq!(&page[..2], ["random.amount", "random.seed"], "{page:?}");
+    assert_eq!(page.iter().filter(|id| *id == "random.amount").count(), 1, "{page:?}");
 }

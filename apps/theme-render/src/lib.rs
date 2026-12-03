@@ -11,7 +11,7 @@
 //! the backdrop, blurred where the system blurs behind the window.
 //!
 //! [`budget`] counts the style engine's work in a scene, for the tests that hold it, and
-//! [`painted`] lists what a scene paints, for the test that holds every built-in theme's look, and
+//! [`painted`] lists what a scene paints, for the test that holds the built-in themes' looks, and
 //! [`cut`] the texts it cuts off, for the test that holds those (#1548).
 
 pub mod budget;
@@ -144,8 +144,16 @@ fn harness(
     if let Some(renderer) = renderer {
         builder = builder.renderer(renderer);
     }
-    let mut harness = builder.build_ui_state(
-        |ui, app: &mut App| {
+    let initial = subject.clone();
+    let mut initialized = false;
+    let harness = builder.build_ui_state(
+        move |ui, app: &mut App| {
+            if !initialized {
+                initialized = true;
+                let ctx = ui.ctx().clone();
+                App::set_animations(&ctx, false);
+                choose_app(app, &ctx, &initial);
+            }
             app.ui(ui);
             finish_frame(ui.ctx());
         },
@@ -153,23 +161,24 @@ fn harness(
     );
     let ctx = harness.ctx.clone();
     theme::install(&ctx);
-    App::set_animations(&ctx, false);
-    choose(&mut harness, subject);
     harness
 }
 
-/// Makes `subject` the window's theme, as picking it in Settings does.
-pub fn choose(harness: &mut Harness<'static, App>, subject: &Subject) {
-    let ctx = harness.ctx.clone();
-    let app = harness.state_mut();
+fn choose_app(app: &mut App, ctx: &egui::Context, subject: &Subject) {
     if let Some(theme) = &subject.theme {
-        app.set_themes(&ctx, vec![ThemeEntry { id: subject.id.clone(), theme: theme.clone() }], None);
+        app.set_themes(ctx, vec![ThemeEntry { id: subject.id.clone(), theme: theme.clone() }], None);
     }
     let mut settings = app.settings().clone();
     settings.theme.clone_from(&subject.id);
     // Setting the settings turns motion on as they say, so they say it off: no frame between.
     settings.animations = false;
-    app.set_settings(&ctx, settings);
+    app.set_settings(ctx, settings);
+}
+
+/// Makes `subject` the window's theme, as picking it in Settings does.
+pub fn choose(harness: &mut Harness<'static, App>, subject: &Subject) {
+    let ctx = harness.ctx.clone();
+    choose_app(harness.state_mut(), &ctx, subject);
 }
 
 /// A window without a GPU, for driving scenes and counting.
@@ -252,7 +261,7 @@ pub fn rendered(app: App, subject: &Subject, width: f32, scale: f32, gpu: &Gpu) 
 pub struct Shot {
     pub pixels: image::RgbaImage,
     pub see_through: bool,
-    /// The colour an opaque window clears to before drawing, premultiplied.
+    /// The color an opaque window clears to before drawing, premultiplied.
     pub clear: [u8; 4],
 }
 

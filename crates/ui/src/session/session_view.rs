@@ -11,7 +11,7 @@ use egui::{Align2, Color32, Id, Pos2, Rect, Response, Sense, StrokeKind, Ui, Vec
 use serde_json::json;
 use suhina_engine::model::{MappingTarget, TrackId};
 
-use crate::interaction::colour_picker;
+use crate::interaction::color_picker;
 use crate::interaction::drop::{DropProbe, DropTarget};
 use crate::interaction::empty_space::empty_space;
 use crate::interaction::grid::{Column, ColumnKind, SlotState, TrackGrid};
@@ -70,6 +70,25 @@ pub struct SessionViewState {
     /// or a click on an empty slot selected it. The detail area shows its clip; Ctrl+C and Ctrl+V
     /// act on it.
     pub selected_slot: Option<(TrackId, usize)>,
+    /// Several clip slots selected at once (#1317): Ctrl adds a slot or takes it out, Shift takes
+    /// the rectangle from the slot clicked before, and a drag from an empty slot draws one. Empty
+    /// slots inside are part of it, so a block keeps its shape. Empty when one slot (or none) is
+    /// selected; `selected_slot` is then the selection, and among several the one the detail
+    /// area shows.
+    pub selected_slots: Vec<(TrackId, usize)>,
+    /// Where a Shift-click's rectangle starts: the slot clicked before it without Shift.
+    slot_anchor: Option<(TrackId, usize)>,
+    /// A rectangle being drawn over the slots from an empty one: where it began and where the
+    /// pointer is now.
+    slot_rect: Option<((TrackId, usize), (TrackId, usize))>,
+    /// The tracks with clip slots as the view shows them, left to right: a rectangle's columns,
+    /// its shadows' places and the `columns` its commands count across. A group's own column and
+    /// a track folded away in a group are left out.
+    slot_order: Vec<TrackId>,
+    /// The slot of the clip being carried (dragged), which the window sets each frame: while it
+    /// is over a slot, it (and the block of several selected slots it belongs to) is drawn as
+    /// shadows where it would land.
+    pub carried: Option<(TrackId, usize)>,
     /// A track's header (or a return's column) was the last thing clicked: Delete removes the
     /// track then (#690). A click on a slot takes it away.
     pub track_focus: bool,
@@ -168,8 +187,103 @@ impl SessionViewState {
     pub fn select_slot(&mut self, track: TrackId, scene: usize) {
         self.track_focus = false;
         self.selected_slot = Some((track, scene));
+        self.selected_slots.clear();
+        self.slot_anchor = Some((track, scene));
         self.selected = Some(track);
         self.selected_tracks = vec![track];
+    }
+
+    /// The slots selected: several (Ctrl, Shift, a rectangle), else the one selected slot.
+    pub fn picked_slots(&self) -> Vec<(TrackId, usize)> {
+        if self.selected_slots.len() > 1 {
+            self.selected_slots.clone()
+        } else {
+            self.selected_slot.into_iter().collect()
+        }
+    }
+
+    /// Whether the slot `key` is among the selected ones.
+    pub fn slot_picked(&self, key: (TrackId, usize)) -> bool {
+        self.selected_slot == Some(key) || self.selected_slots.contains(&key)
+    }
+
+    /// Whether `key` is one of several slots selected: a press on it keeps them all, so a drag
+    /// from it carries them.
+    fn in_several(&self, key: (TrackId, usize)) -> bool {
+        self.selected_slots.len() > 1 && self.selected_slots.contains(&key)
+    }
+
+    /// A click on the slot `key`: Ctrl (Cmd) adds it to the slots selected or takes it out,
+    /// Shift selects the rectangle from the slot clicked before it to this one, and a plain click
+    /// selects it alone.
+    fn click_slot(&mut self, key: (TrackId, usize), modifiers: egui::Modifiers) {
+        if modifiers.shift {
+            let from = self.slot_anchor.or(self.selected_slot).unwrap_or(key);
+            self.select_rectangle(from, key);
+        } else if modifiers.command {
+            let mut picked = self.picked_slots();
+            match picked.iter().position(|k| *k == key) {
+                Some(at) => {
+                    picked.remove(at);
+                }
+                None => picked.push(key),
+            }
+            self.track_focus = false;
+            self.slot_anchor = Some(key);
+            self.selected_slot = picked.last().copied();
+            if let Some((track, _)) = self.selected_slot {
+                self.selected = Some(track);
+                self.selected_tracks = vec![track];
+            }
+            self.selected_slots = if picked.len() > 1 { picked } else { Vec::new() };
+        } else {
+            self.select_slot(key.0, key.1);
+        }
+    }
+
+    /// Selects every slot of the rectangle between `from` and `to`, across the tracks as the
+    /// view shows them and down the scenes; `to` is the one the detail area shows.
+    fn select_rectangle(&mut self, from: (TrackId, usize), to: (TrackId, usize)) {
+        let place = |track: TrackId| self.slot_order.iter().position(|t| *t == track);
+        let (Some(a), Some(b)) = (place(from.0), place(to.0)) else {
+            self.select_slot(to.0, to.1);
+            return;
+        };
+        let (left, right) = (a.min(b), a.max(b));
+        let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
+        let block: Vec<(TrackId, usize)> = self.slot_order[left..=right]
+            .iter()
+            .flat_map(|track| (top..=bottom).map(move |scene| (*track, scene)))
+            .collect();
+        self.track_focus = false;
+        self.selected_slot = Some(to);
+        self.selected = Some(to.0);
+        self.selected_tracks = vec![to.0];
+        self.selected_slots = if block.len() > 1 { block } else { Vec::new() };
+    }
+
+    /// The tracks a block of slots is counted across, as the view shows them: the `columns` the
+    /// block commands take.
+    pub fn slot_columns(&self) -> &[TrackId] {
+        &self.slot_order
+    }
+
+    /// Adds [`Self::slot_columns`] to a block command's `params` as its `columns`, once the view
+    /// has been drawn and has them; before, the command counts every track with slots.
+    pub(crate) fn add_slot_columns(&self, params: &mut serde_json::Value) {
+        if !self.slot_order.is_empty()
+            && let Some(map) = params.as_object_mut()
+        {
+            let columns: Vec<u32> = self.slot_order.iter().map(|t| t.0).collect();
+            map.insert("columns".into(), serde_json::json!(columns));
+        }
+    }
+
+    /// Clears the slots selected, as Escape does.
+    pub fn clear_slots(&mut self) {
+        self.selected_slots.clear();
+        self.selected_slot = None;
+        self.slot_rect = None;
     }
 
     /// The tracks a header click selected, for the edit keys and Delete: the selection, or the
@@ -213,6 +327,8 @@ pub fn step_slot(grid: &TrackGrid, from: (TrackId, usize), step: Step) -> Option
 pub(crate) enum Control {
     Volume,
     Pan,
+    /// The mixer's A–B crossfader.
+    Crossfader,
     /// The send to this return track.
     Send(TrackId),
 }
@@ -230,9 +346,32 @@ fn rgb(color: suhina_engine::model::Rgb) -> Color32 {
     Color32::from_rgb(color.0, color.1, color.2)
 }
 
-/// How much of the track's colour an empty slot shows: the whole column reads as the track's,
-/// the whole column in its track's colour.
+/// How much of the track's color an empty slot shows: the whole column reads as the track's,
+/// the whole column in its track's color.
 const EMPTY_TINT: f32 = 0.12;
+
+/// The x ranges the visible Launcher columns of a control surface's window cover. A window
+/// counts Launcher columns; the spans are visible UI columns, which also hold presentation
+/// folders and omit folded children, so the launcher index on each column is what is matched.
+/// Matches that are not visible one after another are separate ranges, so an outline never
+/// reaches across a folder or a reordered track the surface does not control.
+fn surface_track_runs(
+    surface: &suhina_session::ControlSurfaceWindow,
+    spans: impl IntoIterator<Item = (Option<usize>, egui::Rangef)>,
+) -> Vec<egui::Rangef> {
+    let end = surface.track.saturating_add(surface.tracks);
+    let mut runs = Vec::new();
+    let mut run: Option<egui::Rangef> = None;
+    for (launcher, span) in spans {
+        if launcher.is_some_and(|index| (surface.track..end).contains(&index)) {
+            run = Some(run.map_or(span, |range: egui::Rangef| egui::Rangef::new(range.min, span.max)));
+        } else if let Some(range) = run.take() {
+            runs.push(range);
+        }
+    }
+    runs.extend(run);
+    runs
+}
 
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
 /// `actions`. `progress` is how far each column's playing clip is (0 … 1), by column index.
@@ -384,6 +523,20 @@ pub fn show(
     let mut return_x = returns_x;
     let mut track_number = 0;
     state.reserve_input = grid.columns.iter().any(|c| c.plays_audio);
+    // The slots' columns left to right, for a rectangle of slots; a rectangle ends with its press,
+    // and Escape lets go of several slots (#1317).
+    state.slot_order = grid
+        .columns
+        .iter()
+        .filter(|c| c.kind == ColumnKind::Track && !hidden.contains(&c.track))
+        .map(|c| c.track)
+        .collect();
+    if state.slot_rect.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+        state.slot_rect = None;
+    }
+    if state.selected_slots.len() > 1 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.clear_slots();
+    }
     for (index, column) in grid.columns.iter().enumerate() {
         let width = column_width(column);
         let (x, clip) = if column.kind == ColumnKind::Return {
@@ -426,6 +579,34 @@ pub fn show(
         let below_headers = Rect::from_min_max(Pos2::new(empty.left(), header.bottom() + 1.0), empty.max);
         empty_space(ui, &painter, below_headers, actions);
     }
+    // Each control surface's window: the slots it shows, outlined in a theme color. The first
+    // (the APC40 MkII) is the theme's recording red, as a controller's ring is; more surfaces
+    // take the accent and the selection color in turn.
+    let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
+    for (index, surface) in grid.control_surfaces.iter().enumerate() {
+        let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
+        let runs = surface_track_runs(surface, visible);
+        let scene_end = (surface.scene + surface.scenes).min(grid.scenes.len());
+        if runs.is_empty() || scene_end <= surface.scene {
+            continue;
+        }
+        let top = bands.top + surface.scene as f32 * slot_pitch();
+        let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
+        let color = match index % 3 {
+            0 => crate::kit::element::error_ink(),
+            1 => crate::kit::element::accent_ink(),
+            _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
+                .unwrap_or_else(crate::kit::element::accent_ink),
+        };
+        for x in runs {
+            let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
+            slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);
+        }
+    }
+    // The carried clip's slot and the block it belongs to, read before the probe takes the state.
+    let carried = state
+        .carried
+        .map(|from| (from, if state.in_several(from) { state.selected_slots.clone() } else { vec![from] }));
     if let Some(probe) = state.drop.as_mut() {
         let row_of = |y: f32| ((y - bands.top) / slot_pitch()).floor().max(0.0) as usize;
         if probe.devices && !probe.files && !probe.clip {
@@ -480,8 +661,52 @@ pub fn show(
                 StrokeKind::Inside,
             );
         }
+        // A carried clip, and the block of selected slots it belongs to, drawn as shadows in the
+        // slots they would land in: each clip in its color, faded, with its name (#1317).
+        if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
+            (probe.target, carried)
+        {
+            // Counted across the slots' columns as the commands count them (`slot_order`), each
+            // drawn in its column's span.
+            let place = |track: TrackId| state.slot_order.iter().position(|t| *t == track);
+            let span_of = |track: TrackId| spans.iter().find(|(c, _)| c.track == track).map(|(_, span)| *span);
+            let shadows = painter.with_clip_rect(tracks_clip.intersect(body));
+            for (track, scene) in block {
+                let Some(column) = grid.columns.iter().find(|c| c.track == track) else { continue };
+                let Some(slot) =
+                    column.slots.get(scene).filter(|s| !matches!(s.state, SlotState::Empty | SlotState::EmptyStop))
+                else {
+                    continue;
+                };
+                let (Some(at), Some(from_place), Some(to_place)) = (place(track), place(from.0), place(to_track))
+                else {
+                    continue;
+                };
+                let landing = (at + to_place).checked_sub(from_place);
+                let row = (scene + to_scene).checked_sub(from.1);
+                let span = landing.and_then(|i| state.slot_order.get(i).copied()).and_then(span_of);
+                let (Some(span), Some(row)) = (span, row) else { continue };
+                if row >= grid.scenes.len() {
+                    continue;
+                }
+                let top = bands.top + row as f32 * slot_pitch();
+                let cell = Rect::from_x_y_ranges(span, egui::Rangef::new(top, top + slot_height())).shrink(1.0);
+                let color = rgb(slot.color.unwrap_or(column.color));
+                shadows.rect_filled(cell, 2.0, color.gamma_multiply(0.45));
+                shadows.rect_stroke(cell, 2.0, egui::Stroke::new(1.0, color.gamma_multiply(0.8)), StrokeKind::Inside);
+                let name = Rect::from_min_max(Pos2::new(cell.left() + LAUNCH_WIDTH, cell.top()), cell.max);
+                widgets::text_in(
+                    &shadows,
+                    name,
+                    Align2::LEFT_CENTER,
+                    &slot.name,
+                    theme::ui_font(theme::TEXT),
+                    theme::text_on(color).gamma_multiply(0.8),
+                );
+            }
+        }
     }
-    // Container centres mean inside; edges mean before/after, even when folded.
+    // Container centers mean inside; edges mean before/after, even when folded.
     let target_of = |x: f32| {
         spans.iter().find(|(_, span)| span.contains(x)).map(|(c, span)| {
             let fraction = (x - span.min) / span.span().max(1.0);
@@ -607,6 +832,16 @@ pub fn show(
             actions,
         );
     }
+    if let Some(rect) = parts.crossfader {
+        crate::session::mixer_strip::main_crossfader(
+            ui,
+            &painter.with_clip_rect(main_mixer),
+            rect,
+            grid.main_crossfader,
+            state,
+            actions,
+        );
+    }
     // The main meter stands where a track's does: beside the fader, or at the top of the strip
     // while the mixer is too low for a fader.
     if let Some(at) = parts.meter {
@@ -651,7 +886,7 @@ fn main_metronome(
         "metronome",
     );
     let (fill, glyph) = toggle.at(lit);
-    painter.rect_filled(rect, 0.0, fill);
+    widgets::toggle_surface(painter, rect, &el, &response, fill, toggle.image(lit), 0.0);
     crate::session::record_controls::metronome_glyph(painter, rect, glyph);
     // The level's slider is a popup of its own, not a part of the button.
     drop(el);
@@ -720,7 +955,7 @@ fn mixer_edge(
     }
 }
 
-/// The colours of the Launcher's lines, `separator[kind]`, read once a frame: between the bands
+/// The colors of the Launcher's lines, `separator[kind]`, read once a frame: between the bands
 /// (`band`), between the columns (`column`) and under each slot (`slot`).
 #[derive(Clone, Copy)]
 struct Lines {
@@ -829,7 +1064,7 @@ fn draw_column(
     let full = egui::Rangef::new(bands.header.top(), bands.mixer.bottom());
     painter.with_clip_rect(clip).vline(span.max + 0.5, full, theme::hairline(bands.lines.column));
     // A selected track's whole column, header, slots and strip, is tinted with what
-    // `track-column[selected]` changes in its background (a light tint of the selection colour by
+    // `track-column[selected]` changes in its background (a light tint of the selection color by
     // default) and outlined (#916). A background a theme gives every column stays under the slots
     // ([`selected_column_tint`]).
     if column_selected(state, column.track) {
@@ -837,18 +1072,18 @@ fn draw_column(
         if let Some(tint) = selected_column_tint(column) {
             painter.with_clip_rect(clip).rect_filled(outline, 0.0, tint);
         }
-        let colour = colour_picker::fill(column.color, false);
-        painter.with_clip_rect(clip).rect_stroke(outline, 0.0, egui::Stroke::new(1.5, colour), StrokeKind::Inside);
+        let color = color_picker::fill(column.color, false);
+        painter.with_clip_rect(clip).rect_stroke(outline, 0.0, egui::Stroke::new(1.5, color), StrokeKind::Inside);
     }
 }
 
-/// How wide a selected header's band and a selected clip's edge in their own colour are, in
+/// How wide a selected header's band and a selected clip's edge in their own color are, in
 /// points.
 const SELECTED_BAND: f32 = 3.0;
 
 /// What a selected column is tinted with over its header, slots and strip: the background of
 /// `track-column[selected]` where it differs from the column's own (the base sheet's light tint of
-/// the selection colour, or a theme's rule for the state). `None` where the state changes nothing,
+/// the selection color, or a theme's rule for the state). `None` where the state changes nothing,
 /// so a background a theme gives every column (`track-column { background-color }`) is never drawn
 /// over the column, only under its slots, selected or not.
 fn selected_column_tint(column: &Column) -> Option<Color32> {
@@ -897,7 +1132,7 @@ fn select_header(state: &mut SessionViewState, order: &[TrackId], track: TrackId
 
 /// The track's right-click menu on `response`: its header, its strip, a return's column.
 fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &mut Vec<Action>) {
-    // Open until a click outside: its items close it themselves, and a colour dragged in its
+    // Open until a click outside: its items close it themselves, and a color dragged in its
     // picker does not (#712).
     egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let into: Vec<(TrackId, String)> = nesting::move_targets(&bands.places, column.track)
@@ -907,7 +1142,7 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
         let menu = TrackMenu {
             track: column.track,
             name: &column.name,
-            colour: column.color,
+            color: column.color,
             is_group: column.kind == ColumnKind::Group,
             is_return: column.kind == ColumnKind::Return,
             selection: &[],
@@ -933,11 +1168,14 @@ fn column_header(
 ) {
     let track_id = format!("track-{}", column.track.0);
     let selected = column_selected(state, column.track);
+    // While the color tool edits the track, its header is styled as neither selected nor muted,
+    // so a sheet's selected or muted background never hides the color being chosen.
+    let preview = crate::kit::selection::previews_track(ui.ctx(), column.track);
     let own = crate::kit::element::TRACK_HEADER
         .id(&track_id)
         .color(rgb(column.color))
-        .attr(Selected, selected)
-        .attr(Muted, column.mute)
+        .attr(Selected, selected && !preview)
+        .attr(Muted, column.mute && !preview)
         .enter();
     if rect.width() <= 0.0 {
         return;
@@ -970,13 +1208,12 @@ fn column_header(
             state.open_devices = Some(column.track);
         }
     }
-    // The header is the track's colour, its name in the text colour that reads on it; a selected
-    // track's header is the selection colour every selected header and clip shares (Settings ›
-    // Appearance › Selection colour; its own colour with Clip's own colour), with its own colour
+    // The header is the track's color, its name in the text color that reads on it; a selected
+    // track's header is the selection color every selected header and clip shares (Settings ›
+    // Appearance › Selection color; its own color with Clip's own color), with its own color
     // in a band along its top; its column is outlined as a whole (below), not its header again.
-    let preview = crate::kit::selection::previews_track(ui.ctx(), column.track);
     let selection_fill = (selected && !column.mute && !preview).then(|| crate::kit::selection::fill(&own)).flatten();
-    let fill = selection_fill.unwrap_or_else(|| colour_picker::fill(column.color, column.mute && !preview));
+    let fill = selection_fill.unwrap_or_else(|| color_picker::fill(column.color, column.mute && !preview));
     if preview
         || !crate::kit::skin::paint_in_view(
             painter,
@@ -991,11 +1228,9 @@ fn column_header(
     }
     if selection_fill.is_some() {
         let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), SELECTED_BAND.min(rect.height())));
-        painter.rect_filled(band, 0.0, colour_picker::fill(column.color, false));
+        painter.rect_filled(band, 0.0, color_picker::fill(column.color, false));
     }
-    if !preview {
-        crate::kit::liquid::paint(painter, rect, &own, fill, crate::kit::liquid::Surface::Track);
-    }
+    crate::kit::liquid::paint(painter, rect, &own, fill, crate::kit::liquid::Surface::Track);
     // The sheet's own background for the header (`track-header[selected]`) over the native one;
     // the name's ink reads on whichever is shown.
     let shown = if preview { fill } else { own.background_or(fill) };
@@ -1015,7 +1250,7 @@ fn column_header(
     }
     let name_style = crate::kit::element::TRACK_NAME.id(&track_id).response(&response).enter();
     name_style.paint_background(painter, rect, 0.0);
-    // Ink that reads on the fill, unless the sheet gives the name a colour.
+    // Ink that reads on the fill, unless the sheet gives the name a color.
     let color = name_style.color_or(theme::text_on(shown));
     // Nested tracks step in a little; a group's name follows its fold arrow.
     let mut text = rect.shrink2(Vec2::new(PAD, 0.0));
@@ -1041,13 +1276,14 @@ fn column_header(
         );
         text.min.x = (type_rect.right() + 3.0).min(text.right());
     }
-    widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
+    if !crate::app::renaming(ui.ctx(), name_key) {
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    }
     // The name's place, for a rename in place (Ctrl+R, #696).
     let pass = ui.ctx().cumulative_pass_nr();
-    ui.ctx().data_mut(|d| {
-        let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
-        d.insert_temp(Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0))), spot);
-    });
+    let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
+    crate::app::note_name_spot(ui.ctx(), name_key, spot, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1117,7 +1353,7 @@ fn column_body(
     let scenes = bands.scenes;
     let mapping = state.launch_keys.mode.on && column.kind != ColumnKind::Return;
     let label = |target: MappingTarget| bands.mapped.iter().find(|(t, _)| *t == target).map(|(_, l)| l.as_str());
-    // The clip's colours for the states a rule for every clip hides, read before the slots and
+    // The clip's colors for the states a rule for every clip hides, read before the slots and
     // their clips are entered.
     let native = SlotNative::read();
     for (scene, slot) in column.slots.iter().enumerate() {
@@ -1131,11 +1367,11 @@ fn column_body(
         let number = scene + 1;
         let slot_style = crate::kit::element::SLOT
             .id(&format!("slot-{}-{number}", column.track.0))
-            .attr(Selected, state.selected_slot == Some((column.track, scene)))
+            .attr(Selected, state.slot_picked((column.track, scene)))
             .enter();
         let has_clip = !matches!(slot.state, SlotState::Empty | SlotState::EmptyStop);
-        // The clip's `[color]`: its own colour, or its track's.
-        let clip_colour = rgb(slot.color.unwrap_or(column.color));
+        // The clip's `[color]`: its own color, or its track's.
+        let clip_color = rgb(slot.color.unwrap_or(column.color));
         let target = MappingTarget::Slot { track: column.track, scene };
         if mapping {
             // The mapping mode: a click picks the slot, empty or not, and launches nothing.
@@ -1148,8 +1384,8 @@ fn column_body(
             if response.clicked() {
                 state.launch_keys.pick(target);
             }
-            let plain = plain_clip(has_clip, clip_colour, slot, false, false);
-            let clip_style = has_clip.then(|| slot_clip(clip_colour, slot, false).enter());
+            let plain = plain_clip(has_clip, clip_color, slot, false, false);
+            let clip_style = has_clip.then(|| slot_clip(clip_color, slot, false).enter());
             let el = clip_style.as_ref().unwrap_or(&slot_style);
             let looks = (el, plain.as_ref());
             slot_cell(painter, rect, looks, native, column, slot, (0.0, None), 1.0, progress, false);
@@ -1164,6 +1400,14 @@ fn column_body(
             continue;
         }
         let key = (column.track, scene);
+        // A rectangle being drawn reaches the slot under the pointer.
+        if let Some((from, to)) = state.slot_rect
+            && to != key
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| rect.contains(at))
+        {
+            state.slot_rect = Some((from, key));
+            state.select_rectangle(from, key);
+        }
         // A clip on a track: its mark launches it, its name selects it. A group's slot launches
         // the tracks inside it from anywhere.
         let selectable = has_clip && column.kind == ColumnKind::Track;
@@ -1211,9 +1455,12 @@ fn column_body(
         // A press held on the clip's name selects the slot at once, as the click will: a drag
         // from it starts as a drag, and a view switch under the held press (Tab) carries the
         // clip before the pointer has moved enough for the drag to be decided.
+        // A press with Ctrl or Shift, or on one of several slots selected, waits for its click
+        // (or its drag, which carries them all).
         if let Some(select) = &select
             && select.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_down())
+            && ui.input(|i| i.pointer.primary_down() && !i.modifiers.command && !i.modifiers.shift)
+            && !state.in_several(key)
         {
             state.select_slot(column.track, scene);
         }
@@ -1221,12 +1468,12 @@ fn column_body(
         // The clip's element is entered once its responses exist, with their hover, so
         // `clip:hover` matches it (#1241).
         let hovered = [&launch, &select].into_iter().flatten().any(egui::Response::hovered);
-        let selected = state.selected_slot == Some(key);
-        let plain = plain_clip(has_clip, clip_colour, slot, selectable && selected, hovered);
+        let selected = state.slot_picked(key);
+        let plain = plain_clip(has_clip, clip_color, slot, selectable && selected, hovered);
         let clip_style = has_clip
-            .then(|| slot_clip(clip_colour, slot, selectable && selected).pointer(hovered, false, false).enter());
+            .then(|| slot_clip(clip_color, slot, selectable && selected).pointer(hovered, false, false).enter());
         let hover_fill = clip_style.as_ref().and_then(|clip| {
-            let rest = || slot_clip(clip_colour, slot, selectable && selected).style();
+            let rest = || slot_clip(clip_color, slot, selectable && selected).style();
             hover_fill(ui, clip, rest, id.with(("hover-fill", scene)), hovered, hover)
         });
         let pulse = if slot.state == SlotState::Queued { motion::pulse(ui.ctx()) } else { 1.0 };
@@ -1258,7 +1505,7 @@ fn column_body(
             state.select_slot(column.track, scene);
         }
         if select.as_ref().is_some_and(Response::clicked) {
-            state.select_slot(column.track, scene);
+            state.click_slot(key, ui.input(|i| i.modifiers));
             // An empty slot shows its track's devices (#950).
             if !has_clip {
                 state.devices_clicked = true;
@@ -1299,20 +1546,32 @@ fn column_body(
                 // An empty slot is selected by a click, any slot by a right-click: Ctrl+C and
                 // Ctrl+V act on it. A slot selects its track with it, as a clip's does, so the
                 // detail area and auto-arm (#834) follow it.
-                if (!has_clip && response.clicked()) || response.secondary_clicked() {
+                if !has_clip && response.clicked() {
+                    state.click_slot(key, ui.input(|i| i.modifiers));
+                }
+                // A right-click on one of several slots keeps them, for its menu to act on.
+                if response.secondary_clicked() && !state.in_several(key) {
                     state.select_slot(column.track, scene);
                 }
                 if has_clip && response.drag_started_by(egui::PointerButton::Primary) {
-                    state.select_slot(column.track, scene);
+                    if !state.in_several(key) {
+                        state.select_slot(column.track, scene);
+                    }
                     state.slot_drag = Some(key);
+                }
+                // A drag from an empty slot draws a rectangle over the slots (#1317).
+                if !has_clip && response.drag_started_by(egui::PointerButton::Primary) {
+                    state.select_slot(column.track, scene);
+                    state.slot_rect = Some((key, key));
                 }
                 // The slot's menu, and a clip's launch settings under it.
                 // The menu stays open on a click inside: the rename's field and button live here.
                 egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
                     |ui| {
-                        menus::slot_menu(ui, column.track, scene, &slot.name, has_clip, can_paste, actions);
+                        let clip = slot.clip.filter(|_| has_clip).map(|id| (id, slot.color));
+                        menus::slot_menu(ui, column.track, scene, &slot.name, clip, can_paste, actions);
                         if let Some(launch) = slot.launch {
-                            ui.separator();
+                            crate::kit::menu::separator(ui);
                             crate::session::slot_launch::launch_menu(ui, column.track, scene, launch, actions);
                         }
                     },
@@ -1331,8 +1590,8 @@ fn column_body(
                 crate::app::NameSpot {
                     rect,
                     pass,
-                    fill: colour_picker::fill(slot.color.unwrap_or(column.color), false),
-                    text: theme::text_on(colour_picker::fill(slot.color.unwrap_or(column.color), false)),
+                    fill: color_picker::fill(slot.color.unwrap_or(column.color), false),
+                    text: theme::text_on(color_picker::fill(slot.color.unwrap_or(column.color), false)),
                     size: theme::TEXT,
                 },
             );
@@ -1366,9 +1625,16 @@ fn column_body(
                 actions,
             );
         }
+        // An empty slot selected: alone, outlined; among several, tinted with the selection
+        // color, so a block of them reads as one area rather than a stack of outlines.
         if selected && !selectable {
             let outline = slot_style.border();
-            painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            if state.in_several(key) {
+                let tint = crate::kit::selection::fill(&slot_style).unwrap_or(outline);
+                painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.35));
+            } else {
+                painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            }
         }
         painter.hline(span, rect.bottom() + 0.5, theme::hairline(bands.lines.slot));
     }
@@ -1438,7 +1704,7 @@ struct HoverFill {
 /// The background a theme gives a hovered clip (`clip:hover { background-color }`), kept while
 /// the clip's hover fades out after the pointer leaves; `None` leaves the lighter mix. Only a
 /// background that differs from the clip's own counts: a `clip { background-color }` alone is
-/// not a hover's, and the clip's own fill is its colour.
+/// not a hover's, and the clip's own fill is its color.
 fn hover_fill(
     ui: &Ui,
     clip: &crate::kit::element::Entered,
@@ -1473,12 +1739,12 @@ fn hover_fill(
 /// A slot's clip as the sheet sees it: `clip` with its `[color]`, `[playing]`, `[queued]`,
 /// `[selected]` and, while it is deactivated, `[muted]`.
 fn slot_clip(
-    colour: Color32,
+    color: Color32,
     slot: &crate::interaction::grid::Slot,
     selected: bool,
 ) -> crate::kit::element::Builder<'static> {
     crate::kit::element::CLIP
-        .color(colour)
+        .color(color)
         .attr(Playing, slot.state == SlotState::Playing)
         .attr(Queued, slot.state == SlotState::Queued)
         .attr(Selected, selected)
@@ -1487,11 +1753,11 @@ fn slot_clip(
 
 /// A slot's clip without the states a rule is compared for (`clip[queued]`, `[muted]`,
 /// `[selected]`), for what such a rule changes: looked up only when the clip has one of them,
-/// beside the clip itself, and with what the drawn clip has besides them (its colour, `[playing]`,
+/// beside the clip itself, and with what the drawn clip has besides them (its color, `[playing]`,
 /// the pointer over it) so that a `clip:hover` rule is not taken for a state's.
 fn plain_clip(
     has_clip: bool,
-    colour: Color32,
+    color: Color32,
     slot: &crate::interaction::grid::Slot,
     selected: bool,
     hovered: bool,
@@ -1499,18 +1765,18 @@ fn plain_clip(
     let stated = !slot.enabled || slot.state == SlotState::Queued || selected;
     (has_clip && stated).then(|| {
         crate::kit::element::CLIP
-            .color(colour)
+            .color(color)
             .attr(Playing, slot.state == SlotState::Playing)
             .pointer(hovered, false, false)
             .probe()
     })
 }
 
-/// The colour a slot's clip takes while it is deactivated, read before the slot and the clip are
+/// The color a slot's clip takes while it is deactivated, read before the slot and the clip are
 /// entered: the `background-color` of `clip[muted]`.
 #[derive(Clone, Copy)]
 struct SlotNative {
-    /// A deactivated clip's grey, and what a muted track's clips are mixed toward.
+    /// A deactivated clip's gray, and what a muted track's clips are mixed toward.
     muted: Color32,
 }
 
@@ -1536,15 +1802,15 @@ fn slot_cell(
     selected: bool,
 ) {
     let track_color = rgb(column.color);
-    // A clip slot is filled with the clip's colour (its track's unless it has its own).
+    // A clip slot is filled with the clip's color (its track's unless it has its own).
     let clip_color = slot.color.map_or(track_color, rgb);
-    // A selected clip that plays is filled with the selection colour every selected clip and
-    // header shares (Settings › Appearance › Selection colour); `None` keeps its own colour.
+    // A selected clip that plays is filled with the selection color every selected clip and
+    // header shares (Settings › Appearance › Selection color); `None` keeps its own color.
     let holds_clip = matches!(slot.state, SlotState::Stopped | SlotState::Queued | SlotState::Playing);
     let selection_fill =
         (selected && holds_clip && slot.enabled && !column.mute).then(|| crate::kit::selection::fill(el)).flatten();
     let textured = crate::kit::style_class::track_artwork(el);
-    // An empty slot is tinted with its track's colour, unless the sheet gives it a background
+    // An empty slot is tinted with its track's color, unless the sheet gives it a background
     // (`slot { background-color }`).
     let empty = el.background_or(motion::mix(
         crate::kit::style_class::surface_or(el.background()),
@@ -1558,11 +1824,11 @@ fn slot_cell(
         Pos2::new(rect.right() - PAD, rect.bottom()),
     );
     let font = theme::ui_font(theme::TEXT);
-    // A state's colours: the sheet's for the state (`clip[muted]`, `[queued]`, `[selected]`)
+    // A state's colors: the sheet's for the state (`clip[muted]`, `[queued]`, `[selected]`)
     // where they differ from the plain clip's, else the native ones.
     let state = el.look();
     let plain = plain.cloned().unwrap_or_default();
-    // What a muted track's clips are mixed toward: the grey of a deactivated clip.
+    // What a muted track's clips are mixed toward: the gray of a deactivated clip.
     let muted = native.muted;
     // A clip under the pointer: `base` toward the theme's hovered background, or lighter.
     let lit = |base: Color32, light: f32| match hover_fill {
@@ -1590,8 +1856,8 @@ fn slot_cell(
             painter.rect_filled(mark_rect(EMPTY_MARK), 0.0, mark);
         }
         SlotState::Stopped | SlotState::Queued => {
-            // The clip in its colour, lighter under the pointer; a deactivated clip is grey
-            // (`clip[muted]`); a selected one the selection colour.
+            // The clip in its color, lighter under the pointer; a deactivated clip is gray
+            // (`clip[muted]`); a selected one the selection color.
             let base = if let Some(fill) = selection_fill {
                 fill
             } else if !slot.enabled {
@@ -1605,13 +1871,13 @@ fn slot_cell(
             let fill = if column.mute { motion::mix(muted, fill, 0.45) } else { fill };
             painter.rect_filled(rect, 0.0, fill);
             crate::kit::liquid::paint(painter, rect, el, fill, crate::kit::liquid::Surface::Clip);
-            // The clip's own `color`, not the text colour a view's rule gives everything in it.
+            // The clip's own `color`, not the text color a view's rule gives everything in it.
             let ink = el.own_color_or(if slot.enabled { theme::text_on(fill) } else { el.color() });
             let (mark, text) = (ink, ink);
             if slot.state == SlotState::Queued {
                 painter.rect_filled(mark_rect(CLIP_MARK), 0.0, mark.gamma_multiply(0.5));
                 // The outline breathes while the clip waits for its launch (`clip[queued]`'s
-                // border colour).
+                // border color).
                 let accent = state.border().gamma_multiply(0.45 + 0.55 * pulse);
                 painter.rect_stroke(mark_rect(CLIP_MARK), 0.0, theme::hairline(accent), StrokeKind::Outside);
                 painter.rect_stroke(rect, 0.0, theme::hairline(accent), StrokeKind::Inside);
@@ -1631,8 +1897,8 @@ fn slot_cell(
             widgets::text_in(painter, name_rect, Align2::LEFT_CENTER, &slot.name, font, text);
         }
         SlotState::Playing => {
-            // A playing clip keeps its colour, brighter, so the column still reads as its track;
-            // a selected one is the selection colour.
+            // A playing clip keeps its color, brighter, so the column still reads as its track;
+            // a selected one is the selection color.
             let fill = selection_fill.map_or_else(|| lit(clip_color, 0.10), |fill| lit(fill, 0.0));
             let fill = if column.mute { motion::mix(muted, fill, 0.45) } else { fill };
             painter.rect_filled(rect, 0.0, fill);
@@ -1652,7 +1918,7 @@ fn slot_cell(
             painter.rect_filled(line, 0.0, ink);
         }
     }
-    // A clip in the selection colour keeps its own colour down its leading edge, as an arrangement
+    // A clip in the selection color keeps its own color down its leading edge, as an arrangement
     // clip does.
     if selection_fill.is_some() {
         let edge = Rect::from_min_size(rect.min, Vec2::new(SELECTED_BAND, rect.height()));
@@ -1789,6 +2055,31 @@ fn scene_column(
         painter.rect_stroke(square, 0.0, theme::hairline(ink), StrokeKind::Inside);
         let text = Rect::from_min_max(Pos2::new(square.right() + PAD, rect.top()), rect.max);
         widgets::text_in(painter, text, Align2::LEFT_CENTER, "Stop all", theme::ui_font(theme::TEXT), ink);
+    }
+    // Under Stop all, a scene added after the last one: the way to a first scene too, when a
+    // project has none (an imported one) and no scene's menu to insert one from.
+    let add = Rect::from_x_y_ranges(
+        span,
+        egui::Rangef::new(stop_top + slot_pitch(), stop_top + slot_pitch() + slot_height()),
+    );
+    if add.intersects(clip) {
+        let response = widgets::button_area(ui, add.intersect(clip), Id::unique("add-scene"), "Add a scene");
+        if response.clicked() {
+            actions.push(Action::new("scene.insert", json!({})));
+        }
+        // `scene[kind="add"]`, under Stop all.
+        let el = crate::kit::element::SCENE.attribute("kind", "add").response(&response).enter();
+        painter.rect_filled(
+            add,
+            0.0,
+            el.background_or(motion::mix(
+                crate::kit::style_class::surface_or(el.look_hovered(false).background()),
+                el.look_hovered(true).background(),
+                widgets::hover(ui, &response),
+            )),
+        );
+        let text = Rect::from_min_max(Pos2::new(add.left() + PAD, add.top()), add.max);
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, "+ Scene", theme::ui_font(theme::TEXT), el.color());
     }
 }
 

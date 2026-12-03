@@ -227,7 +227,7 @@ fn panels_follow_a_dragged_line_at_the_playhead() {
         let Detail::Devices(chain) = detail else { return None };
         chain.devices.last().and_then(|d| d.values.iter().find(|(p, _)| p == "balance")).map(|v| v.1)
     };
-    // The first point dragged from full right down to the centre: at beat 2 the line is half way
+    // The first point dragged from full right down to the center: at beat 2 the line is half way
     // from it to the second point, -0.5, where it played 0 before.
     let points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, -1.0)];
     let key = LaneKey { device: Some(index), param: "balance".into() };
@@ -1529,6 +1529,28 @@ fn the_gain_fader_drags_and_resets() {
     assert_eq!(reset, Some(json!(0.0)));
 }
 
+/// The clip's Gain, clicked, takes the keys as the tempo does: a number typed over it and Enter
+/// set it, no text field opens, and a double-click puts it back at 0 dB.
+#[test]
+fn the_gain_field_is_typed_over_and_a_double_click_zeroes_it() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), -4.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let field = harness.get_by_label("Gain: -4.0 dB").rect().center();
+    click(&mut harness, field);
+    assert!(harness.query_by_label("Gain value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let gains = |actions: &[Action]| -> Vec<f64> {
+        actions.iter().filter(|a| a.id == "clip.setGain").filter_map(|a| a.params["db"].as_f64()).collect()
+    };
+    assert_eq!(gains(harness.state()), [-10.0]);
+    double_click(&mut harness, field);
+    assert_eq!(gains(harness.state()).last().copied(), Some(0.0), "a double-click zeroes it");
+}
+
 /// The Pitch group's knob moves whole semitones and keeps the cents; the Cents field typed after
 /// a double-click keeps the semitones.
 #[test]
@@ -1553,19 +1575,181 @@ fn the_pitch_knob_and_the_cents_field_set_the_transpose() {
     // egui's threshold), the 25 cents kept.
     let last = actions.last().and_then(|a| a.params["transpose"].as_f64()).unwrap_or(0.0);
     assert!(last > 2.25 && ((last - 0.25) - (last - 0.25).round()).abs() < 1e-9, "{last}");
+    // A double-click puts the cents at 0; a number typed over the field and Enter sets them.
     let cents = harness.get_by_label("Cents: +25").rect().center();
     double_click(&mut harness, cents);
-    harness.get_by_label("Cents value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Cents value").type_text("-10");
+    let reset = harness.state().last().map(|a| a.params["transpose"].clone());
+    assert_eq!(reset, Some(json!(2.0)), "the cents at 0, the semitones kept");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let typed = harness.state().last().map(|a| a.params["transpose"].clone());
     assert_eq!(typed, Some(json!(1.9)), "2 semitones less 10 cents");
 }
 
-/// The tempo is typed into a text field opened by a double-click, halved and doubled, each a
-/// `clip.setTempo` set by hand; Escape leaves a typed tempo unset.
+/// The Pitch knob, clicked, steps a semitone with an arrow key and an octave with Shift, the
+/// cents kept; so does the Semitones field, opened by its click. Each key starts from +2: the
+/// harness sends the actions but does not apply them to the panel.
+#[test]
+fn shift_and_an_arrow_move_the_pitch_by_an_octave() {
+    use egui_kittest::kittest::Queryable;
+    for label in ["Pitch: +2 st", "Semitones: +2"] {
+        for (modifiers, key, wanted) in
+            [(egui::Modifiers::NONE, egui::Key::ArrowUp, 3.25), (egui::Modifiers::SHIFT, egui::Key::ArrowDown, -9.75)]
+        {
+            let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.25);
+            let mut harness = panel_harness(detail);
+            harness.get_by_label(label).click();
+            harness.run();
+            harness.state_mut().clear();
+            harness.key_press_modifiers(modifiers, key);
+            harness.run();
+            let transpose = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+            assert_eq!(transpose, Some(wanted), "{label}: {modifiers:?} {key:?} from +2");
+        }
+    }
+}
+
+/// A number typed into the Pitch knob shows on the Semitones field under it, not over the knob,
+/// which stays in sight; Enter sets it.
+#[test]
+fn a_number_typed_into_the_pitch_knob_shows_on_the_semitones_field() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.0);
+    let mut harness = panel_harness(detail);
+    let knob = harness.get_by_label("Pitch: +2 st").rect();
+    let semitones = harness.get_by_label("Semitones: +2").rect();
+    harness.get_by_label("Pitch: +2 st").click();
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("17".into()));
+    harness.run();
+    let shown: Vec<Pos2> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "17" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(semitones.contains(shown[0]), "{shown:?} on the Semitones field {semitones:?}");
+    assert!(!knob.contains(shown[0]), "{shown:?} not on the knob {knob:?}");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let transpose = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+    assert_eq!(transpose, Some(17.0));
+}
+
+/// The Semitones field, clicked, takes the keys as the control bar's tempo does: the arrows step
+/// it from the value as applied (the harness never applies a step, so each Up from +2 sends +3),
+/// and a number typed over it and Enter set it.
+#[test]
+fn the_open_semitones_field_steps_from_the_applied_value() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.25);
+    let mut harness = panel_harness(detail);
+    harness.get_by_label("Semitones: +2").click();
+    harness.run();
+    harness.state_mut().clear();
+    for _ in 0..2 {
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+    }
+    let sent: Vec<f64> = harness.state().iter().filter_map(|a| a.params["transpose"].as_f64()).collect();
+    assert_eq!(sent, [3.25, 3.25], "each step from the applied +2");
+
+    harness.state_mut().clear();
+    assert!(harness.query_by_label("Semitones value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("7".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let sent = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+    assert_eq!(sent, Some(7.25), "7 typed, the cents kept");
+}
+
+/// With each step applied to the clip as the window applies it, repeated Shift+Up in the open
+/// Semitones field adds exactly an octave each time on a fractional transpose: -0.5 (-1 st and
+/// +50 ct), then 11.5, then 23.5, the cents kept.
+#[test]
+fn shift_up_in_the_open_semitones_field_adds_an_octave_each_time_on_a_fractional_transpose() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, -0.5);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1000.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                // The last transpose sent is the clip's, as the project would have it.
+                let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                    info.transpose = transpose;
+                }
+                show_row(ui, detail, &[], actions, &mut Vec::new());
+            },
+            (detail, Vec::new()),
+        );
+    // -0.5 shows as -1 semitone and +50 cents.
+    harness.get_by_label("Semitones: -1").click();
+    harness.run();
+    for wanted in [11.5, 23.5] {
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        harness.run();
+        let sent = harness.state().1.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+        assert_eq!(sent, Some(wanted));
+    }
+}
+
+/// The Cents field dragged past +50 goes on into the next semitones, and dragged down past -50
+/// into the ones under, smoothly: each value sent applied as the window applies it, every frame
+/// moves on from the last, never stuck at a semitone's edge and never jumping a semitone a frame.
+#[test]
+fn the_cents_field_drags_smoothly_across_semitones() {
+    use egui_kittest::kittest::Queryable;
+    for (way, beyond) in [(-1.0_f32, 1.0), (1.0, -1.0)] {
+        let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1000.0, 260.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(60)
+            .build_ui_state(
+                |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                    let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                    if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                        info.transpose = transpose;
+                    }
+                    show_row(ui, detail, &[], actions, &mut Vec::new());
+                },
+                (detail, Vec::new()),
+            );
+        harness.run();
+        let at = harness.get_by_label("Cents: 0").rect().center();
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        for step in 1..=40 {
+            harness.hover_at(at + egui::vec2(0.0, way * step as f32 * 8.0));
+            harness.step();
+        }
+        harness.drop_at(at + egui::vec2(0.0, way * 320.0));
+        harness.step();
+        harness.run();
+        let sent: Vec<f64> = harness.state().1.iter().filter_map(|a| a.params["transpose"].as_f64()).collect();
+        let last = sent.last().copied().unwrap_or(0.0);
+        assert!(last * beyond > 1.0, "{way}: past a whole semitone: {sent:?}");
+        let steps: Vec<f64> = sent.windows(2).map(|w| (w[1] - w[0]) * beyond).collect();
+        assert!(steps.iter().all(|d| *d >= -1e-9 && *d < 0.5), "{way}: smooth, one way: {sent:?}");
+    }
+}
+
+/// The tempo is typed over the field once clicked (no text field opens), halved and doubled, each
+/// a `clip.setTempo` set by hand; Escape leaves a typed tempo unset.
 #[test]
 fn the_tempo_is_typed_halved_and_doubled() {
     use egui_kittest::kittest::Queryable;
@@ -1581,12 +1765,12 @@ fn the_tempo_is_typed_halved_and_doubled() {
     harness.run();
     harness.get_by_label("Double the tempo").click();
     harness.run();
-    // One click opens the text field.
+    // One click takes the keys; the number is typed over the field.
     let field = harness.get_by_label("Tempo: 96.000").rect().center();
     click(&mut harness, field);
-    harness.get_by_label("Tempo value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Tempo value").type_text("124.5");
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("124.5".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let sets: Vec<(f64, String)> = harness
@@ -1599,16 +1783,16 @@ fn the_tempo_is_typed_halved_and_doubled() {
     assert!(harness.state().iter().all(|a| a.params["clip"] == json!(beat_b.0)));
     let before = harness.state().len();
     click(&mut harness, field);
-    harness.get_by_label("Tempo value").click();
-    harness.get_by_label("Tempo value").type_text("80");
+    harness.input_mut().events.push(egui::Event::Text("80".into()));
+    harness.run();
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert_eq!(harness.state().len(), before);
 }
 
-/// The tempo field opened with one click still steps with the arrows, a whole BPM each.
+/// The tempo field, clicked, steps with the arrows, a whole BPM each, with no text field open.
 #[test]
-fn the_tempo_field_opened_with_a_click_steps_with_the_arrows() {
+fn the_tempo_field_clicked_steps_with_the_arrows() {
     use egui_kittest::kittest::Queryable;
     let panel = AudioPanel {
         tempo: Some(96.0),
@@ -1619,7 +1803,7 @@ fn the_tempo_field_opened_with_a_click_steps_with_the_arrows() {
     let mut harness = panel_harness(detail);
     let field = harness.get_by_label("Tempo: 96.000").rect().center();
     click(&mut harness, field);
-    assert!(harness.query_by_label("Tempo value").is_some(), "one click opens the text field");
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
     harness.key_press(egui::Key::ArrowUp);
     harness.run();
     let sets: Vec<f64> =
@@ -1658,7 +1842,7 @@ fn a_slots_clip_has_no_set_buttons() {
     assert!(harness.query_by_label("Start marker: 1.2.1").is_some());
 }
 
-/// The fields keep a gap between them: the column is no longer one grey box over its rows
+/// The fields keep a gap between them: the column is no longer one gray box over its rows
 /// (#1190). Start and End sit side by side, Warp over Mode.
 #[test]
 fn the_panels_fields_do_not_touch() {
@@ -1711,6 +1895,20 @@ fn the_scale_is_switched_and_picked_from_lists_under_its_fields() {
 fn a_transpose_splits_into_semitones_and_cents_and_the_fader_maps_both_ways() {
     assert_eq!(super::clip_panel::split_transpose(2.25), (2.0, 25.0));
     assert_eq!(super::clip_panel::split_transpose(-0.4), (-0.0, -40.0));
+    // Half way reads as the lower semitone and +50, and a whole number as no cents, never "-0".
+    use super::clip_panel::split_transpose as split;
+    assert_eq!(split(0.5), (0.0, 50.0));
+    assert_eq!(split(11.5), (11.0, 50.0));
+    assert_eq!(split(0.51), (1.0, -49.0));
+    assert_eq!(split(-0.5), (-1.0, 50.0));
+    assert!(split(0.0).0.is_sign_positive() && split(-0.3).0.is_sign_positive(), "0, not -0");
+    // What the fields compose splits back into the same fields, for every cent of a semitone.
+    for st in [-3.0, 0.0, 7.0] {
+        for ct in -49..=50 {
+            let ct = f64::from(ct);
+            assert_eq!(split(st + ct / 100.0), (st, ct), "{st} st {ct} ct");
+        }
+    }
     for db in [-70.0, -40.0, -24.0, -6.0, 0.0, 12.0, 24.0] {
         let back = super::clip_panel::fader_db(super::clip_panel::fader_position(db));
         assert!((back - db).abs() < 1e-9, "{db} {back}");
@@ -1765,16 +1963,16 @@ fn a_marker_is_dragged_by_the_place_under_the_pointer() {
     assert!(offsets.last().is_some_and(|o| (o - o.round()).abs() < 1e-9 && *o > 1.0), "whole beats: {offsets:?}");
 }
 
-/// A slot's clip shows its colour, but no palette: `clip.setColor` names arrangement clips.
+/// A slot's clip opens the palette, as an arrangement clip's does: `clip.setColor` takes either.
 #[test]
-fn a_slots_clip_has_no_colour_palette() {
+fn a_slots_clip_has_the_color_palette() {
     use egui_kittest::kittest::Queryable;
     let (Detail::Clip(mut info, chain), _) = audio_detail(AudioPanel::default(), 0.0, 0.0) else {
         panic!("expected the clip")
     };
     info.at = Some(ClipRef::Slot(TrackId(1), 0));
     let harness = panel_harness(Detail::Clip(info, chain));
-    assert!(harness.query_by_label("Clip colour").is_none());
+    assert!(harness.query_by_label("Clip color").is_some(), "a slot's clip opens the palette too");
 }
 
 /// Semitones at the top and cents added stay in the transpose's range.
@@ -1785,18 +1983,17 @@ fn the_transpose_stays_within_48_semitones() {
     let mut harness = panel_harness(detail);
     let cents = harness.get_by_label("Cents: 0").rect().center();
     double_click(&mut harness, cents);
-    harness.get_by_label("Cents value").click();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    harness.get_by_label("Cents value").type_text("25");
+    harness.input_mut().events.push(egui::Event::Text("25".into()));
+    harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
     let sent = harness.state().last().map(|a| a.params["transpose"].clone());
     assert!(sent.is_none() || sent == Some(json!(48.0)), "{sent:?}");
 }
 
-/// With the playhead outside the clip the Set buttons stay, greyed: a click sets nothing.
+/// With the playhead outside the clip the Set buttons stay, grayed: a click sets nothing.
 #[test]
-fn set_buttons_stay_greyed_while_the_playhead_is_outside_the_clip() {
+fn set_buttons_stay_grayed_while_the_playhead_is_outside_the_clip() {
     use egui_kittest::kittest::Queryable;
     let (detail, _) = audio_detail(AudioPanel { set_buttons: true, ..AudioPanel::default() }, 0.0, 0.0);
     let mut harness = panel_harness(detail);
@@ -2090,19 +2287,19 @@ fn switch_fills(css: &str, on: bool) -> Vec<egui::Color32> {
         .collect()
 }
 
+/// A clip panel's switch is a toggle as every view's is: `button[kind="toggle"]`, lit by its
+/// `[checked]` rule.
 #[test]
-fn a_clip_panel_switch_takes_the_theme_s_button_and_stays_lit_while_on() {
+fn a_clip_panel_switch_is_a_toggle_lit_by_its_checked_rule() {
     let red = egui::Color32::from_rgb(0xFF, 0, 0);
     let green = egui::Color32::from_rgb(0, 0xFF, 0);
-    // A rule for every button paints a switch that is off.
-    let every = "button { background-color: #FF0000; }";
-    assert!(switch_fills(every, false).contains(&red), "off takes the button's background");
-    // One that is on keeps its lit fill, so it still shows it is on.
-    assert!(!switch_fills(every, true).contains(&red), "on keeps its lit fill");
-    // Unless the sheet gives `[checked]` a background of its own.
-    let checked = "button { background-color: #FF0000; } button[checked] { background-color: #00FF00; }";
-    let fills = switch_fills(checked, true);
-    assert!(fills.contains(&green) && !fills.contains(&red), "{fills:?}");
+    // Drawn as CSS shapes (`image: none`), so a fill is a rectangle's color.
+    let sheet = "button { image: none; } button[kind=\"toggle\"] { background-color: #FF0000; } \
+                 button[kind=\"toggle\"][checked] { background-color: #00FF00; }";
+    let off = switch_fills(sheet, false);
+    assert!(off.contains(&red) && !off.contains(&green), "off: {off:?}");
+    let on = switch_fills(sheet, true);
+    assert!(on.contains(&green) && !on.contains(&red), "on: {on:?}");
 }
 
 /// A check box shows its whole name where it fits and its short one where it does not, so a
@@ -2214,11 +2411,11 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
             shapes = output.shapes;
         }
         crate::kit::skin::configure(&crate::kit::skin::Skin::default());
-        let fills = |colour: egui::Color32| -> Vec<Rect> {
+        let fills = |color: egui::Color32| -> Vec<Rect> {
             shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.fill == colour => Some(r.rect),
+                    egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
                     _ => None,
                 })
                 .collect()
@@ -2338,7 +2535,7 @@ fn sidechain_to_searches_the_keyed_devices() {
             let menu = TrackMenu {
                 track: TrackId(1),
                 name: "Kick",
-                colour: suhina_engine::model::Rgb(200, 100, 50),
+                color: suhina_engine::model::Rgb(200, 100, 50),
                 is_group: false,
                 is_return: false,
                 selection: &[],
@@ -2349,12 +2546,15 @@ fn sidechain_to_searches_the_keyed_devices() {
                 tracks_copied: false,
                 key_readers: &readers,
             };
-            track_menu(ui, &menu, actions);
+            // Inside a right-click menu, as the views open it.
+            ui.button("Kick").context_menu(|ui| track_menu(ui, &menu, actions));
         },
         Vec::new(),
     );
     harness.run();
-    harness.get_by_label("Sidechain to").click();
+    harness.get_by_label("Kick").click_secondary();
+    harness.run();
+    harness.get_by_label("Sidechain to").hover();
     harness.run();
     harness.run();
     assert!(harness.query_by_label("Pad 3 › Compressor").is_some(), "every device is listed");
@@ -2367,4 +2567,198 @@ fn sidechain_to_searches_the_keyed_devices() {
     let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setKey").cloned().collect();
     assert_eq!(set.len(), 1, "{:?}", harness.state());
     assert_eq!((&set[0].params["track"], &set[0].params["source"]), (&json!(17), &json!(1)));
+}
+
+/// A device's knob in semitones (the Pitch MIDI effect's Pitch and Range), clicked, steps a
+/// semitone with an arrow key and an octave with Shift; a knob in other units keeps its step.
+#[test]
+fn a_semitone_knob_steps_an_octave_with_shift() {
+    let knob_of = |unit: &str| GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: suhina_device_sdk::ParameterControl::Knob,
+        unit: unit.into(),
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        min: -128.0,
+        max: 128.0,
+        value: 0.0,
+        ui: suhina_device_sdk::ParameterUi::default(),
+    };
+    for (unit, wanted) in [("st", [1.0, 13.0]), ("", [2.56, 5.12])] {
+        let parameter = knob_of(unit);
+        let mut harness =
+            egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(80.0, 80.0)).build_ui_state(
+                move |ui, value: &mut f64| {
+                    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(40.0));
+                    let _ = parameters::knob(ui, &parameter, rect, None, None, value);
+                },
+                0.0,
+            );
+        harness.run();
+        let center = Pos2::new(30.0, 30.0);
+        harness.hover_at(center);
+        harness.drag_at(center);
+        harness.drop_at(center);
+        harness.run();
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert!((*harness.state() - wanted[0]).abs() < 1e-9, "{unit:?}: an arrow: {}", harness.state());
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        harness.run();
+        assert!((*harness.state() - wanted[1]).abs() < 1e-9, "{unit:?}: Shift and an arrow: {}", harness.state());
+    }
+}
+
+/// A device's on/off parameter draws its tick box in the middle of its cell, as the device's
+/// panel places it.
+#[test]
+fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
+    use super::parameters::parameter_widget;
+    use suhina_device_sdk::{ParameterControl, ParameterUi};
+    let parameter = GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: ParameterControl::Toggle,
+        unit: String::new(),
+        id: "on".into(),
+        name: "On".into(),
+        min: 0.0,
+        max: 1.0,
+        value: 1.0,
+        ui: ParameterUi::default(),
+    };
+    let cell = egui::Rect::from_min_size(Pos2::new(40.0, 20.0), egui::Vec2::new(120.0, 30.0));
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut value = 1.0;
+    let mut hit = None;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        hit = Some(parameter_widget(ui, &parameter, cell, None, None, &mut value).rect);
+    });
+    output.textures_delta.clear();
+    // The mark: the 11-point square drawn for it.
+    let mark = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.width() - 11.0).abs() < 0.01 => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!((mark.center().x - cell.center().x).abs() < 0.5, "{mark:?} in {cell:?}");
+    assert!((mark.center().y - cell.center().y).abs() < 0.5, "{mark:?} in {cell:?}");
+    assert!(hit.unwrap().contains(mark.center()));
+}
+
+/// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
+/// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
+/// or one wider than the area, brings its left edge to the start.
+#[test]
+fn a_picked_device_is_scrolled_into_view() {
+    // The area is 600 wide, scrolled 100 in.
+    assert_eq!(reveal(100.0, 200.0, 200.0, 600.0), 100.0, "shown whole");
+    assert_eq!(reveal(100.0, 900.0, 300.0, 600.0), 600.0, "past the right edge");
+    assert_eq!(reveal(100.0, 40.0, 200.0, 600.0), 40.0, "before the left edge");
+    assert_eq!(reveal(100.0, 900.0, 800.0, 600.0), 900.0, "wider than the area");
+}
+
+/// A device's on switch is a power symbol in its ink: a ring open at the top and a stroke from
+/// the top down into its middle, both inside the switch.
+#[test]
+fn the_on_switch_is_a_power_symbol() {
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(Pos2::new(10.0, 10.0), egui::Vec2::splat(11.0));
+    let ink = egui::Color32::from_rgb(40, 200, 90);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| paint_power(ui.painter(), rect, ink));
+    output.textures_delta.clear();
+    let shapes: Vec<&egui::Shape> = output.shapes.iter().map(|s| &s.shape).collect();
+    let ring = shapes.iter().find_map(|s| match s {
+        egui::Shape::Path(path) => Some(path),
+        _ => None,
+    });
+    let ring = ring.expect("the ring");
+    assert!(!ring.closed, "open at the top");
+    assert!(ring.points.iter().all(|p| rect.expand(0.5).contains(*p)), "inside the switch");
+    assert!(
+        ring.points.iter().all(|p| p.y > rect.top() + 1.0 || (p.x - rect.center().x).abs() > 2.0),
+        "no ring at the top"
+    );
+    let stroke = shapes.iter().find_map(|s| match s {
+        egui::Shape::LineSegment { points, stroke } => Some((points, stroke)),
+        _ => None,
+    });
+    let (points, stroke) = stroke.expect("the stroke down");
+    assert_eq!(stroke.color, ink);
+    assert_eq!(points[0].x, points[1].x, "upright");
+    assert_eq!(points[1], rect.center(), "down into the middle");
+}
+
+/// A device folded to a strip (#1082): a thin strip in the row with its switch and name, no
+/// panel; a double-click on it opens the panel again, and a double-click on an open panel's
+/// header folds it, one elsewhere in the panel does not.
+#[test]
+fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices = vec![
+        Device::new("Utility", DeviceKind::Builtin("utility".into())),
+        Device::new("Second", DeviceKind::Builtin("utility".into())),
+    ];
+    project.assign_ids().unwrap();
+    let first = project.channels[0].devices[0].id;
+    project.collapsed_devices = vec![first];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let detail = Detail::Devices(chain);
+    // Frames close enough together for two clicks to be a double-click.
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    let strip = harness.get_by_label("Device Utility").rect();
+    assert!(strip.width() < 40.0, "a strip, not a panel: {strip:?}");
+    assert!(harness.query_by_label("Bypass Utility").is_some(), "its switch stays");
+    assert_eq!(harness.query_all_by_label("Gain").count(), 1, "its controls are folded away, the open one's shown");
+    let panel = harness.get_by_label("Device Second").rect();
+    assert!(panel.left() > strip.right(), "the next device beside the strip");
+    // A double-click on the strip opens it.
+    double_click(&mut harness, strip.center() + egui::vec2(0.0, 40.0));
+    let open = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(false) && a.params["device"] == json!(0)
+    });
+    assert!(open, "{:?}", harness.state());
+    // A double-click on an open panel's body does not fold it; one on its header does.
+    harness.state_mut().clear();
+    double_click(&mut harness, panel.center() + egui::vec2(0.0, 40.0));
+    assert!(!harness.state().iter().any(|a| a.id == "device.setCollapsed"), "the body leaves it open");
+    let name = harness.get_by_label("Bypass Second").rect();
+    double_click(&mut harness, egui::pos2(panel.center().x, name.center().y));
+    let folded = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(true) && a.params["device"] == json!(1)
+    });
+    assert!(folded, "{:?}", harness.state());
+}
+
+/// A folded strip's name sits in the middle of the room under its switch, across and along the
+/// strip; a name as long as the room starts at its bottom and ends at its top.
+#[test]
+fn a_folded_strips_name_is_centered_under_its_switch() {
+    let room = Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(20.0, 230.0));
+    // 40 points long, 12 high: from 150 up to 110, the middle of 30..230.
+    let at = strip_name_origin(room, Vec2::new(40.0, 12.0));
+    assert_eq!(at, Pos2::new(4.0, 150.0));
+    // As long as the room: never above its top.
+    let at = strip_name_origin(room, Vec2::new(200.0, 12.0));
+    assert_eq!(at.y, 230.0);
+    let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
+    assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
 }

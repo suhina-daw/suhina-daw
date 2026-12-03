@@ -3,7 +3,7 @@ description: The timing contract for plug-in delay compensation, device automati
 read_when: PDC, delay compensation, delayed automation, device input time, render ahead timing, automation after latency
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-02
 covers:
   - crates/engine/src/plugin.rs
   - crates/engine/src/plugin_params.rs
@@ -88,6 +88,44 @@ All history reads and event planning are bounded and allocate nothing in the aud
 callback. Preparation occurs before worker dispatch. Offline rendering uses the same
 history and planning path as playback.
 
+## Native audio-effect context
+
+A native audio effect, including an SDK graph effect, receives tempo, beat and playing
+state at its device input time even when it has no automation lanes. Its own latency is
+excluded. The same cumulative delay used for its automation includes upstream devices,
+nested branch paths and the incoming sum of a bus, return or Main.
+
+A delayed block can cross an earlier tempo change, loop, seek or stop/resume boundary.
+Processing splits at those historical boundaries as well as at parameter and event
+boundaries. Each sub-block receives the context of its first input sample. Context is also
+set before a parameter or note event at that sample. Before retained playback starts, the
+initial context is extrapolated backwards (the beat can be negative); stopped spans hold
+their recorded position. This does not advance automation before arrangement zero.
+
+Context spans are prepared from transport history before worker dispatch, in fixed-capacity
+storage reserved with the graph. Graph replacement uses the new path delays while retaining
+compatible running devices. The serial, parallel and offline paths share this preparation
+and processing. Manual controls keep their next-block response.
+
+This applies to audio effects. Native instruments and MIDI effects keep their existing
+source-time contexts until note/event alignment is implemented together with their timing;
+moving a context alone would move it away from the notes that drive the instrument.
+
+## Graph swaps
+
+An edit builds a new graph and compensates it for the delays of the devices it built; the running
+devices that stay (the same device, with the new values) keep their tails and state. A built-in
+device can decide its delay when it is built: an EQ delays by its transform's frame while a band
+in use is Spectral, and decides that when it is built, so automation never changes its delay in
+the middle of a graph. A running built-in device that, with the new values, would delay by
+another amount than the copy the graph was built with gives its place to that copy, at the top
+of a chain and inside a device group: the graph never compensates a delay the sound does not
+have, nor misses one it has. The device starts again then (its tail is cut), as it does when the
+delay changes for any other reason. It gives its place too when the copy was built otherwise with
+the same delay: an EQ in the Low Latency way delays by none with its transform or without it, so
+a band made Spectral, or another resolution, is told apart by what the device was built with (its
+build key), not by its delay. A plug-in follows a new delay itself.
+
 ## History and compensation limits
 
 The supported compensation horizon is two seconds at the renderer's sample rate. Every
@@ -117,7 +155,7 @@ plug-in that changes its physical latency before a replacement graph is ready.
 
 ## Later work
 
-The first slice does not establish the complete PDC guarantee. Native device process
+These slices do not establish the complete PDC guarantee. Native instrument and MIDI-effect
 contexts, MIDI/note timing, tempo-map envelope conversion, mixer automation across transport
 discontinuities, dynamic-latency transitions, late-block fallback, recording placement and
 live/render-ahead handoffs still need their own implementation and acceptance evidence.

@@ -19,11 +19,13 @@ mod clip_edits;
 mod clip_shape;
 mod commands;
 mod comping;
+mod crossfader;
 mod cue;
 mod device_groups;
 mod devices;
 mod editing;
 mod export;
+mod extensions;
 mod files;
 mod flp_import;
 mod follow;
@@ -53,6 +55,7 @@ mod sampler;
 mod save;
 mod scales;
 mod scenes;
+mod selection;
 mod sends;
 mod soundmap;
 mod stems;
@@ -60,11 +63,12 @@ mod support;
 mod swing;
 mod temp_dir;
 mod tempo;
-mod track_colours;
+mod track_colors;
 mod track_copy;
 mod track_input;
 mod track_names;
 mod trusted_audio;
+mod warp_markers;
 
 #[test]
 fn every_test_file_is_a_module() {

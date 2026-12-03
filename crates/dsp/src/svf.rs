@@ -72,6 +72,19 @@ impl SvfCoefficients {
         Self::new(sample_rate, frequency, 1.0, q, [1.0, -k, -1.0])
     }
 
+    /// 6 dB/octave low-pass with its corner at `frequency`: a first-order filter, made as a section
+    /// whose two poles coincide (Q ½, `(p + 1)²`) with one of them cancelled by its mix,
+    /// `(p + 1) / (p + 1)²`. A cut of an odd order is these and 12 dB sections in a row.
+    pub fn lowpass_first_order(sample_rate: f64, frequency: f64) -> Self {
+        Self::new(sample_rate, frequency, 1.0, 0.5, [0.0, 1.0, 1.0])
+    }
+
+    /// 6 dB/octave high-pass with its corner at `frequency`, `p / (p + 1)`, made as
+    /// [`Self::lowpass_first_order`] is: `(p² + p) / (p + 1)²`.
+    pub fn highpass_first_order(sample_rate: f64, frequency: f64) -> Self {
+        Self::new(sample_rate, frequency, 1.0, 0.5, [1.0, -1.0, -1.0])
+    }
+
     /// Notch at `frequency`, its width set by `q`.
     pub fn notch(sample_rate: f64, frequency: f64, q: f64) -> Self {
         let k = 1.0 / usable_q(q);
@@ -238,6 +251,34 @@ mod tests {
             (SvfCoefficients::highpass(SR, 500.0, 6.0), 500.0),
             (SvfCoefficients::notch(SR, 1_000.0, std::f64::consts::FRAC_1_SQRT_2), 700.0),
         ] {
+            let (expected, got) = (db(c.magnitude(SR, hz)), db(measured(c, hz)));
+            assert!((expected - got).abs() < 0.01, "{c:?} at {hz} Hz: {got} against {expected}");
+        }
+    }
+
+    /// The first-order sections are first-order filters: 3 dB down at their corner, 6 dB an
+    /// octave beyond it, and the filter does what their magnitude says.
+    #[test]
+    fn the_first_order_sections_fall_6_db_an_octave() {
+        let low = SvfCoefficients::lowpass_first_order(SR, 1_000.0);
+        let high = SvfCoefficients::highpass_first_order(SR, 1_000.0);
+        for c in [low, high] {
+            assert!((db(c.magnitude(SR, 1_000.0)) + 3.0103).abs() < 0.01, "{c:?}");
+        }
+        // Far from the corner (and from Nyquist, where the bilinear transform steepens it) each
+        // octave is 6 dB.
+        let low_100 = SvfCoefficients::lowpass_first_order(SR, 100.0);
+        let step = db(low_100.magnitude(SR, 800.0)) - db(low_100.magnitude(SR, 1_600.0));
+        assert!((step - 6.0).abs() < 0.1, "the low-pass: {step} dB an octave");
+        let step = db(high.magnitude(SR, 125.0)) - db(high.magnitude(SR, 62.5));
+        assert!((step - 6.0).abs() < 0.1, "the high-pass: {step} dB an octave");
+        // The analog one-pole, through the same prewarp: |1 / (1 + j w)| with w = tan(πf/fs) / g.
+        for hz in [100.0, 1_000.0, 5_000.0] {
+            let w = (std::f64::consts::PI * hz / SR).tan() / (std::f64::consts::PI * 1_000.0 / SR).tan();
+            assert!((low.magnitude(SR, hz) - 1.0 / (1.0 + w * w).sqrt()).abs() < 1e-12);
+            assert!((high.magnitude(SR, hz) - w / (1.0 + w * w).sqrt()).abs() < 1e-12);
+        }
+        for (c, hz) in [(low, 3_000.0), (high, 300.0)] {
             let (expected, got) = (db(c.magnitude(SR, hz)), db(measured(c, hz)));
             assert!((expected - got).abs() < 0.01, "{c:?} at {hz} Hz: {got} against {expected}");
         }

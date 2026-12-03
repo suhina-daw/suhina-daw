@@ -668,6 +668,233 @@ fn delete_after_a_header_click_removes_the_track_not_a_clip() {
     assert!(clips(&harness) < slots, "the track's clips went with it, no other clip did");
 }
 
+/// One click on an Arrangement header makes its track the one worked on: a clip selected on
+/// another track, which the detail area would go on showing, is let go of, as a double-click does;
+/// a clip on the clicked track stays selected (#1339).
+#[test]
+fn a_header_click_lets_go_of_a_clip_on_another_track() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.session().unwrap().project().clone();
+    let keys = project.tracks.iter().find(|t| t.name == "Keys").map(|t| t.id).expect("the demo has Keys");
+    let clip_on = |wanted: &dyn Fn(TrackId) -> bool| {
+        project.arrangement.lanes.iter().filter_map(|l| Some((l.track?, l.clips.first()?.id))).find(|(t, _)| wanted(*t))
+    };
+    let other = clip_on(&|t| t != keys).expect("a clip on another track");
+    app.shown = View::Arrangement;
+    app.arrangement.select_clip(other.0, other.1);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Keys").click();
+    harness.run();
+    assert_eq!(harness.state().arrangement.selected_clip(), None, "the other track's clip is let go of");
+    assert_eq!(harness.state().arrangement.selected_tracks, vec![keys]);
+    assert_eq!(harness.state().paste_track(), Some(keys), "the clicked track is the one worked on");
+
+    // A clip on the clicked track stays selected.
+    if let Some(own) = clip_on(&|t| t == keys) {
+        harness.state_mut().arrangement.select_clip(own.0, own.1);
+        harness.run();
+        harness.get_by_label("Track Keys").click();
+        harness.run();
+        assert_eq!(harness.state().arrangement.selected_clip(), Some(own));
+    }
+}
+
+/// The quick-add palette adds to the track worked on: a clip picked on another track after a
+/// header click (the clip the piano roll shows) is that track, a header clicked after it its own
+/// (#1356).
+#[test]
+fn the_quick_add_palette_targets_the_track_of_the_clip_worked_on() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.session().unwrap().project().clone();
+    let keys = project.tracks.iter().find(|t| t.name == "Keys").map(|t| t.id).expect("the demo has Keys");
+    let other = project
+        .arrangement
+        .lanes
+        .iter()
+        .filter_map(|l| Some((l.track?, l.clips.first()?.id)))
+        .find(|(t, _)| *t != keys)
+        .expect("a clip on another track");
+    app.shown = View::Arrangement;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Keys").click();
+    harness.run();
+    harness.state_mut().arrangement.select_clip(other.0, other.1);
+    harness.run();
+    assert_eq!(harness.state().arrangement.selected_tracks, vec![keys], "the header stays selected");
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(
+        harness.state().quick_add_target().and_then(|(track, _)| track),
+        Some(other.0),
+        "the clip's track, not the selected header's"
+    );
+
+    // A lane clicked last, after that clip: the lane's track.
+    harness.state_mut().quick_add = None;
+    harness.run();
+    let lane = harness.get_by_label("Lane Keys").rect();
+    let clips: Vec<Rect> = harness.query_all_by_label_contains(" on Keys at bar ").map(|n| n.rect()).collect();
+    let empty = (0..200)
+        .map(|i| egui::pos2(lane.right() - 12.0 - i as f32 * 8.0, lane.center().y))
+        .find(|p| lane.contains(*p) && !clips.iter().any(|c| c.expand(2.0).contains(*p)))
+        .expect("a spot of Keys' lane no clip covers");
+    harness.hover_at(empty);
+    harness.run();
+    harness.drag_at(empty);
+    harness.step();
+    harness.drop_at(empty);
+    harness.step();
+    harness.run();
+    assert_eq!(harness.state().arrangement.selected_clip(), None, "the lane took the click");
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(keys), "the lane's track");
+
+    harness.state_mut().quick_add = None;
+    harness.run();
+    harness.get_by_label("Track Keys").click();
+    harness.run();
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(keys), "a header clicked last");
+
+    // In the Launcher view, the slot clicked last.
+    harness.state_mut().quick_add = None;
+    harness.state_mut().shown = View::Session;
+    harness.state_mut().view.selected = Some(keys);
+    harness.state_mut().view.selected_slot = Some((other.0, 0));
+    harness.state_mut().view.track_focus = false;
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(other.0), "the slot's track");
+}
+
+/// Main takes the quick-add palette's effects as a track does: with Main's header selected the
+/// palette targets Main, offers effects and no instrument, and names it "Main".
+#[test]
+fn the_quick_add_palette_adds_effects_to_main() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    assert!(app.session().unwrap().project().main_channel().is_some(), "the demo has Main");
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![TrackId::MAIN];
+    app.arrangement.track_focus = true;
+    app.do_action("view.quickAdd", &mut Vec::new());
+    assert_eq!(app.quick_add_target().and_then(|(track, _)| track), Some(TrackId::MAIN));
+    assert_eq!(app.quick_add_notes(Some(TrackId::MAIN)), Some(false), "Main plays no notes");
+    assert!(quick_add::offered("effect", Some(false)) && !quick_add::offered("instrument", Some(false)));
+    assert_eq!(app.track_name(TrackId::MAIN), "Main");
+}
+
+/// Ctrl+A with a track header clicked last selects every track but the returns, in both views,
+/// and leaves the clips and the scroll alone; with a clip or lane clicked last it still selects
+/// every clip.
+#[test]
+fn ctrl_a_on_a_track_header_selects_every_track() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.session().unwrap().project().clone();
+    let tracks: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .filter(|t| project.channel_of_track(*t).is_none_or(|c| c.role != suhina_engine::model::ChannelRole::Effect))
+        .collect();
+    assert!(tracks.len() > 1, "the demo has several tracks");
+    let first = tracks[0];
+    let last = *tracks.last().unwrap();
+
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![last];
+    app.arrangement.track_focus = true;
+    app.arrangement.reveal = None;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert_eq!(app.arrangement.selected_tracks, tracks, "every track, the returns left out");
+    assert_eq!(app.view.selected_tracks, tracks, "the Launcher view's selection too");
+    assert!(app.arrangement.selected_clips().is_empty(), "no clip picked");
+    assert_eq!(app.arrangement.reveal, None, "the view does not scroll");
+
+    // In the Launcher view, a header clicked last does the same.
+    app.shown = View::Session;
+    app.view.selected = Some(first);
+    app.view.selected_tracks = vec![first];
+    app.view.track_focus = true;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert_eq!(app.view.selected_tracks, tracks);
+
+    // A lane or clip clicked last: the clips, as before.
+    app.shown = View::Arrangement;
+    app.arrangement.track_focus = false;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert!(!app.arrangement.selected_clips().is_empty(), "every clip");
+}
+
+/// With Settings › Plug-ins › Open editor when added on, a plug-in a command adds is
+/// remembered with its project until it runs; built-in devices and the setting off remember
+/// nothing, and one that never reports running is let go at its deadline, however many frames
+/// come before it.
+#[test]
+fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
+    use plugin_host::{EDITOR_WAIT, PendingEditor};
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.projects.active();
+    let added = json!({ "device": 2 });
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
+    assert!(app.pending_editors.is_empty(), "off by default");
+
+    app.settings.plugin_editor_on_add = true;
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
+    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device));
+    assert_eq!(first, Some((project, TrackId(1), 2)));
+    let new_track = json!({ "track": 9, "device": { "device": 0 } });
+    app.note_added_plugin("track.add", &json!({ "device": "fm-synth" }), &new_track);
+    assert_eq!(app.pending_editors.len(), 1, "a built-in device opens no editor");
+    app.note_added_plugin("track.add", &json!({ "device": "VST3:Nova" }), &new_track);
+    let last = app.pending_editors.last().map(|e| (e.track, e.device));
+    assert_eq!(last, Some((TrackId(9), 0)), "a plug-in on a new track");
+
+    // Nothing runs in the demo. The deadline is in time: any number of polls before it keeps an
+    // entry, a poll at it lets it go.
+    let now = std::time::Instant::now();
+    let entry = |until| PendingEditor { project, track: TrackId(1), device: 2, until };
+    app.pending_editors = vec![entry(now + EDITOR_WAIT), entry(now)];
+    for _ in 0..1000 {
+        app.open_pending_editors_at(now);
+    }
+    assert_eq!(app.pending_editors, vec![entry(now + EDITOR_WAIT)], "only the one at its deadline went");
+    app.open_pending_editors_at(now + EDITOR_WAIT);
+    assert!(app.pending_editors.is_empty(), "let go at its deadline");
+}
+
+/// A pending editor opens only for a running plug-in in the project shown and before its
+/// deadline; one that starts at the first poll after the deadline opens nothing.
+#[test]
+fn a_pending_editor_opens_only_before_its_deadline_in_its_project() {
+    use plugin_host::{PendingStep, pending_step};
+    use suhina_session::PluginStatus::{Failed, Loading, Running};
+    let running = Some((Running, false));
+    assert_eq!(pending_step(running.clone(), true, true), PendingStep::Open);
+    assert_eq!(pending_step(running.clone(), true, false), PendingStep::LetGo, "running, but past its deadline");
+    assert_eq!(pending_step(running, false, true), PendingStep::Wait, "its project not shown");
+    assert_eq!(pending_step(Some((Loading, false)), true, true), PendingStep::Wait);
+    assert_eq!(pending_step(None, true, true), PendingStep::Wait, "not reported yet");
+    assert_eq!(pending_step(None, true, false), PendingStep::LetGo);
+    assert_eq!(pending_step(Some((Running, true)), true, true), PendingStep::LetGo, "its editor opened already");
+    assert_eq!(pending_step(Some((Failed("no".into()), false)), true, true), PendingStep::LetGo);
+}
+
 /// The ARA edits prompt and the missing files panel are drawn over the window: plug-in
 /// editors hide, and the keys that edit the project wait until they close.
 #[test]
@@ -826,7 +1053,7 @@ fn a_second_export_is_refused_while_one_runs_and_a_reopened_dialog_shows_it() {
     assert!(app.export.is_some(), "the first export's result is still coming");
 
     // Wait for the real worker's result without a clock, then return that result through
-    // a ready channel so the normal polling path still owns all completion behaviour.
+    // a ready channel so the normal polling path still owns all completion behavior.
     let result = app.export.as_ref().unwrap().recv().unwrap();
     let (done, receive) = std::sync::mpsc::channel();
     done.send(result).unwrap();
@@ -920,7 +1147,7 @@ fn a_panel_the_theme_lays_over_the_view_is_drawn_above_it() {
 }
 
 #[test]
-fn a_bar_draws_its_separator_in_its_own_border_colour() {
+fn a_bar_draws_its_separator_in_its_own_border_color() {
     let ctx = egui::Context::default();
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
@@ -992,7 +1219,7 @@ fn application_bar() -> f32 {
 
 #[test]
 fn a_bar_s_line_is_its_bottom_border_and_without_one_the_bar_is_a_line_shorter() {
-    // The line under the menu bar is its border, in its border colour, inside its box.
+    // The line under the menu bar is its border, in its border color, inside its box.
     let lined = wide_green_rects("menu-bar { border-color: #00FF00; }");
     let line = lined.iter().find(|rect| rect.height() <= 1.0).expect("the line under the bar");
     assert_eq!(line.bottom(), application_bar() + theme::MENU_BAR, "at the bar's bottom edge: {lined:?}");
@@ -1108,7 +1335,7 @@ fn an_arrangement_header_and_name_draw_the_sheet_s_backgrounds() {
 }
 
 #[test]
-fn a_clip_takes_its_radius_opacity_and_name_colour_from_the_sheet() {
+fn a_clip_takes_its_radius_opacity_and_name_color_from_the_sheet() {
     let ctx = egui::Context::default();
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
@@ -1151,8 +1378,10 @@ fn a_clip_takes_its_radius_opacity_and_name_colour_from_the_sheet() {
     assert!(round && faded && red_name, "round {round}, faded {faded}, red name {red_name}");
 }
 
+/// A track's name is typed on where it reads: the field has nothing behind it, and the header
+/// leaves its own name out meanwhile, so only the field's text is drawn there.
 #[test]
-fn a_rename_in_place_covers_the_name_drawn_under_it() {
+fn a_rename_in_place_types_on_the_name_with_nothing_behind_it() {
     use egui_kittest::kittest::Queryable;
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
@@ -1165,15 +1394,27 @@ fn a_rename_in_place_covers_the_name_drawn_under_it() {
         .with_size((1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    harness.state_mut().rename = Some((json!({ "rename_track": track }), "Renamed".into(), false));
+    let name = harness.state().session().unwrap().project().tracks[0].name.clone();
+    harness.state_mut().rename = Some((json!({ "rename_track": track }), name.clone(), false));
+    harness.run();
     harness.run();
     let field = harness.get_by_label("Track name").rect();
-    // The back is the name's own colour (#916), opaque, so nothing drawn under it shows through.
-    assert!(
-        harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field))),
-        "an opaque back under the field"
-    );
+    let behind = harness.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field)
+                && rect.rect.width() < field.width() + 8.0)
+    });
+    assert!(!behind, "no back of its own under the field");
+    let drawn_in_field = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == name && field.expand(2.0).contains(text.pos + text.galley.size() / 2.0))
+        })
+        .count();
+    assert_eq!(drawn_in_field, 1, "the name drawn once there, by the field");
 }
 
 #[test]
@@ -1211,9 +1452,9 @@ fn a_theme_s_grid_moves_the_controls_and_keeps_the_project() {
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
 }
 
-/// A rename in the launcher view's header reads as the name itself: the name's size, centred in
-/// the header as the name is, and no selection colour of the theme's, which reads as a box of
-/// its own on a coloured header (#916).
+/// A rename in the launcher view's header reads as the name itself: the name's size, centered in
+/// the header as the name is, and no selection color of the theme's, which reads as a box of
+/// its own on a colored header (#916).
 #[test]
 fn a_rename_in_a_session_header_reads_as_the_name() {
     use egui_kittest::kittest::Queryable;
@@ -1244,14 +1485,23 @@ fn a_rename_in_a_session_header_reads_as_the_name() {
     let size = text.galley.job.sections.first().map(|s| s.format.font_id.size);
     assert_eq!(size, Some(theme::TEXT), "the name's own size");
     let middle = text.pos.y + text.galley.size().y / 2.0;
-    assert!((middle - field.center().y).abs() <= 1.5, "centred: text at {middle}, field {field:?}");
+    assert!((middle - field.center().y).abs() <= 1.5, "centered: text at {middle}, field {field:?}");
 }
 
 /// Every copy in Suhina puts a line on the system clipboard, automation, devices and tracks too,
 /// so Ctrl+V reaches the keymap after it even when the clipboard held no text (#916).
 #[test]
 fn copies_put_a_line_on_the_system_clipboard() {
-    for command in ["automation.copy", "device.copy", "track.copy", "track.cut", "clip.copy", "note.cut"] {
+    for command in [
+        "automation.copy",
+        "device.copy",
+        "track.copy",
+        "track.cut",
+        "clip.copy",
+        "note.cut",
+        "range.copy",
+        "range.cut",
+    ] {
         assert!(clipboard_line(command).is_some_and(|line| line.starts_with("Suhina: ")), "{command}");
     }
     assert_eq!(clipboard_line("automation.paste"), None);
@@ -1819,4 +2069,279 @@ fn a_checked_close_and_a_click_on_its_tab_close_it_once() {
     harness.step();
     assert!(harness.state().projects.get(closing).is_none(), "closed");
     assert!(!matches!(harness.state().status, Status::Error(_)), "{:?}", harness.state().status);
+}
+
+/// Two warped audio clips, A in track 1's first slot and B in its second, each playing a file of
+/// its own (two seconds over four beats, a marker at each end), in an app; and A's and B's ids.
+#[allow(clippy::unwrap_used)]
+fn app_with_two_audio_slots() -> (App, ClipId, ClipId) {
+    use suhina_engine::model::{AudioRegion, Clip, ContentId, WarpMarker};
+    let region = |file: &str| AudioRegion {
+        file: file.into(),
+        absolute_file: None,
+        sample_rate: Some(8000),
+        channels: Some(1),
+        duration_seconds: Some(2.0),
+        stream: None,
+    };
+    let clip = |content: u32| {
+        let mut clip = Clip::new(ContentId(content), 0.0, 4.0);
+        clip.audio.warped = true;
+        clip.audio.warp_markers =
+            vec![WarpMarker { time: 0.0, audio_time: 0.0 }, WarpMarker { time: 4.0, audio_time: 2.0 }];
+        clip
+    };
+    let project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Loops")
+        .audio(1, "A", 4.0, region("a.wav"))
+        .audio(2, "B", 4.0, region("b.wav"))
+        .slot(1, 0, clip(1))
+        .slot(1, 1, clip(2))
+        .build();
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let (a, b) = (slot_clip(&app, 0).unwrap(), slot_clip(&app, 1).unwrap());
+    (app, a, b)
+}
+
+/// The id of the clip in track 1's slot of `scene`.
+fn slot_clip(app: &App, scene: usize) -> Option<ClipId> {
+    let column = app.session()?.project().launcher.columns.first()?;
+    column.slots.get(scene)?.clip.as_ref().map(|clip| clip.id)
+}
+
+/// How many warp markers the launcher clip `id` has.
+fn slot_markers(app: &App, id: ClipId) -> usize {
+    let Some(session) = app.session() else { return 0 };
+    let mut clips =
+        session.project().launcher.columns.iter().flat_map(|c| c.slots.iter()).filter_map(|s| s.clip.as_ref());
+    clips.find(|clip| clip.id == id).map_or(0, |clip| clip.audio.warp_markers.len())
+}
+
+/// A Launcher command that waits for the background analysis names its clip by id, not by the
+/// slot it was in: another clip moved into that slot meanwhile is not the one it edits.
+#[test]
+fn a_launcher_edit_waiting_for_transients_edits_its_clip_after_another_takes_the_slot() {
+    let (mut app, a, b) = app_with_two_audio_slots();
+    let mut params = json!({ "track": 1, "scene": 0 });
+    app.bind_to_clip(&mut params);
+    assert_eq!(params, json!({ "clip": a.0 }), "named by the clip, not the slot");
+    // Params that name a clip already, and a slot with no clip, stay as they are.
+    let mut named = json!({ "track": 1, "clip": b.0 });
+    app.bind_to_clip(&mut named);
+    assert_eq!(named, json!({ "track": 1, "clip": b.0 }));
+    let mut empty = json!({ "track": 1, "scene": 7 });
+    app.bind_to_clip(&mut empty);
+    assert_eq!(empty, json!({ "track": 1, "scene": 7 }));
+    // B moves into A's slot (the two swap) before the held command goes: it edits A.
+    app.run(&Action::new("clip.moveSlot", json!({ "track": 1, "scene": 1, "toScene": 0 })));
+    assert_eq!(slot_clip(&app, 0), Some(b), "B is in the slot A was in");
+    let mut held = params.clone();
+    held["transients"] = json!([0.5, 1.0]);
+    app.run(&Action::new("clip.addWarpMarkersAtTransients", held));
+    assert_eq!(slot_markers(&app, a), 4, "A, in the other slot now, took the markers");
+    assert_eq!(slot_markers(&app, b), 2, "B did not");
+}
+
+/// A confirmed reset of a clip's warp drops the transient placements still waiting for that clip,
+/// which would put markers back after the reset; those for another clip still go.
+#[test]
+fn a_confirmed_warp_reset_drops_the_placements_waiting_for_that_clip() {
+    let (mut app, a, b) = app_with_two_audio_slots();
+    let project = app.projects.active();
+    let place = |id: ClipId| Action::new("clip.addWarpMarkersAtTransients", json!({ "clip": id.0 }));
+    app.transients_waiting = vec![(project, place(a)), (project, place(b))];
+    // The reset names A by its slot, as the editor sends it.
+    let reset = Action::new("clip.resetWarp", json!({ "track": 1, "scene": 0 }));
+    let sent = app.with_transients(&egui::Context::default(), vec![reset.clone()]);
+    // B's goes as it is (the window holds no samples of its file); A's is gone.
+    assert_eq!(sent, [place(b), reset]);
+    assert!(app.transients_waiting.is_empty());
+}
+
+/// A command that waited for the background analysis and becomes ready while a dialog holds the
+/// actions (About) waits on until the dialog closes, rather than being dropped with what was done
+/// behind the dialog.
+#[test]
+fn a_waiting_transient_edit_waits_for_a_dialog_to_close() {
+    let (mut app, a, _) = app_with_two_audio_slots();
+    let project = app.projects.active();
+    // With its note starts already: ready as soon as it may go.
+    let waiting = Action::new("clip.addWarpMarkersAtTransients", json!({ "clip": a.0, "transients": [0.5, 1.0] }));
+    app.transients_waiting = vec![(project, waiting)];
+    app.about_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run_steps(2);
+    assert_eq!(harness.state().transients_waiting.len(), 1, "it waits behind About");
+    assert_eq!(slot_markers(harness.state(), a), 2);
+    harness.state_mut().about_open = false;
+    harness.run_steps(2);
+    assert!(harness.state().transients_waiting.is_empty());
+    assert_eq!(slot_markers(harness.state(), a), 4, "and goes once About is closed");
+}
+
+/// With several slots selected in the Launcher view, Delete, Ctrl+C and Ctrl+D act on all of
+/// them, as one command each (#1317).
+#[test]
+fn the_edit_keys_act_on_several_selected_slots() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    app.shown = View::Session;
+    let tracks: Vec<TrackId> = app.session().unwrap().project().launcher.columns.iter().map(|c| c.track).collect();
+    let (a, b) = (tracks[0], tracks[1]);
+    app.view.select_slot(a, 0);
+    app.view.selected_slots = vec![(a, 0), (a, 1), (b, 0), (b, 1)];
+    let slots = json!([
+        { "track": a.0, "scene": 0 }, { "track": a.0, "scene": 1 }, { "track": b.0, "scene": 0 }, { "track": b.0, "scene": 1 }
+    ]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.copy", &mut actions);
+    assert_eq!(actions, [Action::new("clip.copy", json!({ "slots": slots }))]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.duplicate", &mut actions);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, "clip.moveSlot");
+    assert_eq!(
+        (&actions[0].params["toScene"], &actions[0].params["copy"]),
+        (&json!(2), &json!(true)),
+        "right below the block"
+    );
+
+    let mut actions = Vec::new();
+    app.do_action("selection.delete", &mut actions);
+    assert_eq!(actions, [Action::new("clip.delete", json!({ "slots": slots }))]);
+    assert!(app.view.picked_slots().is_empty(), "the slots let go once their clips are deleted");
+}
+
+/// The status line names a track by its name, not its id (an imported track's id is a large
+/// number), and says how many slots a copy took.
+#[test]
+fn the_status_line_names_tracks_and_counts_copied_slots() {
+    let name =
+        |id: &serde_json::Value| if id == &json!(131109) { "drumclone".to_string() } else { format!("track {id}") };
+    let launched = actions::describe(&Action::new("clip.launch", json!({ "track": 131109, "scene": 2 })), &name);
+    assert_eq!(launched.as_deref(), Some("Launched scene 3 on drumclone"));
+    let pasted = actions::describe(&Action::new("clip.paste", json!({ "track": 131109, "scene": 0 })), &name);
+    assert_eq!(pasted.as_deref(), Some("Pasted into scene 1 on drumclone"));
+    let slots = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }, { "track": 1, "scene": 2 }]);
+    let copied = actions::describe(&Action::new("clip.copy", json!({ "slots": slots })), &name);
+    assert_eq!(copied.as_deref(), Some("Copied 3 slots"));
+    let deleted = actions::describe(&Action::new("clip.delete", json!({ "slots": slots })), &name);
+    assert_eq!(deleted.as_deref(), Some("Deleted the clips of 3 slots"));
+    let one = actions::describe(&Action::new("clip.copy", json!({ "track": 1, "scene": 0 })), &name);
+    assert_eq!(one.as_deref(), Some("Copied the clip"));
+}
+
+/// A shortcut pressed in a plug-in's editor window comes into the frame as the key it is, with
+/// its modifiers (Ctrl as the command key), so the key map runs it; a name the key map does not
+/// know is passed over.
+#[test]
+fn a_shortcut_from_an_editor_window_is_pressed_in_the_window() {
+    use suhina_plugins::protocol::ShortcutPress;
+    let press =
+        |key: &str, ctrl: bool, shift: bool| ShortcutPress { key: key.into(), ctrl, shift, alt: false, repeat: false };
+    let mut pending = Some(vec![press("S", true, false), press("Z", true, true), press("NoSuchKey", true, false)]);
+    let mut harness = egui_kittest::Harness::builder().build_ui_state(
+        move |ui, seen: &mut Vec<&'static str>| {
+            if let Some(presses) = pending.take() {
+                editor_shortcuts(ui.ctx(), presses);
+            }
+            let ctrl_s = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+            let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            if ui.input_mut(|i| i.consume_shortcut(&redo)) {
+                seen.push("Ctrl+Shift+Z");
+            }
+            if ui.input_mut(|i| i.consume_shortcut(&ctrl_s)) {
+                seen.push("Ctrl+S");
+            }
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert_eq!(harness.state(), &["Ctrl+Shift+Z", "Ctrl+S"]);
+}
+
+/// The plug-ins' own windows take the theme's colors (their title bar's background as the
+/// application bar's, its words, its line, the button's accent) and the setting, and the button on one of their panels sets the
+/// setting, which goes back to every window.
+#[test]
+fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let rgb = |name: &str| {
+        let [r, g, b, _] = crate::kit::theme::studio(name).to_srgba_unmultiplied();
+        [r, g, b]
+    };
+    let look = harness.state().window_look_sent.expect("the hosts were given a look");
+    assert_eq!(look.accent, rgb("accent"));
+    assert_eq!(look.panel, rgb("window-background"), "as the application bar");
+    assert_eq!(look.border, rgb("border"));
+    assert_eq!(look.text, rgb("text-primary"));
+    assert!(look.shortcuts, "on by default");
+    // The panel's button, as a host reports it.
+    harness.state_mut().follow_plugin_windows(Some(false));
+    harness.run();
+    assert!(!harness.state().settings.plugin_window_shortcuts, "the setting follows the button");
+    assert_eq!(harness.state().window_look_sent.map(|l| l.shortcuts), Some(false), "and goes back to the windows");
+}
+
+/// The plug-ins' own windows pass on the shortcuts that act on the project or the window as a
+/// whole (save, undo, record, the view's Tab), and keep with the plug-in those that act on what is
+/// selected behind it: Ctrl+R renames, F2 colors, Ctrl+C copies. A key moved in the key map
+/// follows.
+#[test]
+fn plug_in_windows_pass_on_only_the_window_wide_shortcuts() {
+    use suhina_plugins::protocol::KeyChord;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let chord = |key: &str, ctrl: bool, shift: bool| KeyChord { key: key.into(), ctrl, shift, alt: false };
+    let keys = harness.state().editor_keys_sent.clone().expect("the hosts were given the keys");
+    for passed in
+        [chord("S", true, false), chord("Z", true, false), chord("F9", false, false), chord("Tab", false, false)]
+    {
+        assert!(keys.contains(&passed), "{passed:?} goes to the app");
+    }
+    for kept in [chord("R", true, false), chord("F2", false, false), chord("C", true, false), chord("D", true, false)] {
+        assert!(!keys.contains(&kept), "{kept:?} stays with the plug-in");
+    }
+    let mut keymap = harness.state().keymap.clone();
+    keymap.set("file.save", vec![crate::settings::keymap::Shortcut::parse("Ctrl+Shift+W").expect("a key")]);
+    harness.state_mut().set_keymap(keymap);
+    harness.run();
+    let keys = harness.state().editor_keys_sent.clone().expect("given again");
+    assert!(keys.contains(&chord("W", true, true)), "the moved key goes");
+    assert!(!keys.contains(&chord("S", true, false)), "the old one stays with the plug-in");
+}
+
+/// Where the pick goes once devices leave a chain: to the first shown device after them, or the
+/// last shown one before when they were the last, by where it is after the removal; never the
+/// clip host, which its chain does not show; nowhere when none is left.
+#[test]
+fn the_pick_goes_beside_the_removed_devices() {
+    use super::plugin_host::beside_removed;
+    let four = [false; 4];
+    assert_eq!(beside_removed(&four, &[3]), Some(2), "the last: the one before");
+    assert_eq!(beside_removed(&four, &[1]), Some(1), "one inside: the next, now in its place");
+    assert_eq!(beside_removed(&four, &[1, 2]), Some(1), "a run: the one after it");
+    assert_eq!(beside_removed(&four, &[2, 3]), Some(1), "the last ones: the one before them");
+    assert_eq!(beside_removed(&four, &[0, 1, 2, 3]), None, "none left");
+    // The clip host first in the chain, never picked.
+    let hosted = [true, false, false];
+    assert_eq!(beside_removed(&hosted, &[2]), Some(1));
+    assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
 }

@@ -3,7 +3,7 @@ description: How versions are numbered, how release builds, the nightly and test
 read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-11-19
+last_verified: 2026-12-01
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
@@ -438,22 +438,31 @@ partition saves; the doc tests, which nextest does not run, run in the first par
 picked from the workspace build with `-E "package(suhina-engine)"`, not built with `-p`: cargo
 resolves the dependencies' features for the one package then, and compiled a share of them again.
 
-**The theme drawings.** Each built-in theme or variant has its own test under
+**The theme drawings.** Each theme drawn (seven: one for each way a theme is made) has its own test under
 `painted::themes` in `apps/theme-render/tests/painted.rs`, so nextest spreads them across the
 partitions. Each test draws every scene except the build-dependent About dialog, on a fresh
 thread per scene, and checks both the painted digest and cut texts from those same drawings.
-There is no extra worker pool inside the tests; nextest controls their concurrency. A registry
-check fails if a theme or variant has no test or is listed twice. The recordings are one file per
-theme or variant in `apps/theme-render/tests/painted/` and `apps/theme-render/tests/cut/`, so
+There is no extra worker pool inside the tests; nextest controls their concurrency. A check fails
+if a theme drawn is not a built-in one, is listed twice, or the recordings hold a theme not drawn.
+The recordings are one file per theme drawn in `apps/theme-render/tests/painted/` and `apps/theme-render/tests/cut/`, so
 `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` can update them in parallel
-without tests writing the same file.
+without tests writing the same file. A drawing that differs from them is flagged, not failed: the
+tests write it to `SUHINA_PAINTED_REPORT`, and on Linux the job's last step puts the list in the
+job summary with a warning. On a pull request that step also checks out the base commit, draws the
+flagged themes again (`SUHINA_PAINTED_ONLY`, `SUHINA_PAINTED_DUMP`) and shows a `diff -u` of each
+flagged scene's paint listing, cut short in the summary and whole in the `theme-look-diffs-<n>`
+artifact. The recordings are written on the default branch after every merge by
+`docs-generated.yml` (job `looks`), and a pull request that edits them fails the docs job.
 
 nextest's settings are in [`.config/nextest.toml`](../.config/nextest.toml): every failing test
 is reported rather than the run stopping at the first (locally, `cargo test --workspace
---no-fail-fast` does the same), a test that runs a minute or more is named while it runs, and one
+--no-fail-fast` does the same), a test that runs a minute or more is named while it runs and
+listed with its time after the run's summary, and one
 that runs ten minutes is stopped and fails: it has hung, and would otherwise hold its runner until
 the job's six-hour limit, as `crates/engine`'s `an_offline_pools_workers_never_join_real_time_priority`
-did once on Linux (it takes milliseconds).
+did once on Linux (it takes milliseconds). After that list the test step prints the `LEAK` lines
+of tests that left a process or handle open after they finished, which nextest has no level to
+list at the end without every skipped test too (`ci.yml`, the *Tests* step).
 nextest spreads tests, not the work inside one: a test that loops over many independent cases
 holds one core for all of them, and sets how short a partition can get. A test binary whose tests
 take turns through a lock inside the binary (a `static Mutex`) needs a test group of one thread
@@ -465,12 +474,13 @@ locally `cargo test --workspace` runs the same tests, and so does `cargo nextest
 once nextest is installed (`cargo install cargo-nextest --locked`).
 
 **The theme layouts.** Each layout-changing built-in theme and the see-through test theme has
-its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`. Each test drives every
-scene, on its own test thread; nextest can distribute the four themes over the three partitions
-instead of assigning their combined test to one runner. The built-in theme list and those tests
-come from the same table. The colour-only guard still rejects an unlisted theme with layout
-properties or artwork, and the other bundled themes still drive the launcher. This changes
-scheduling, not the scenes, assertions or drawing recordings.
+its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`, so nextest can
+distribute them across partitions. `see_through` drives every scene, while each built-in layout
+theme (whose remaining scenes `painted::themes` already drives under `Platform::Linux`) drives
+`about-dialog` and the scenes whose controls or shortcuts differ by host platform. The built-in
+theme list and those tests come from the same table, checked against `painted::TESTED_THEMES`. The
+color-only guard still rejects an unlisted theme with layout properties or artwork, and the other
+bundled themes still drive the launcher.
 
 **The pack's tests.** The shipped pack's tests (`crates/device-registry/tests/pack.rs`) render NAM
 models, and NAM ran at two to four times real time in a test build until `nam-rs` was built at
@@ -673,18 +683,20 @@ policy; without that it never runs. A workflow that needs no write token and no 
 
 | Package | Built on | Contents |
 |---|---|---|
-| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`; needs `libasound2` |
-| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`; no Visual C++ redistributable needed |
-| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli` and `suhina-plugin-host` in `Contents/MacOS`) and a `suhina-cli` link into it; macOS 11 or later |
+| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`, `suhina-lua-runner`; needs `libasound2` |
+| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`, `suhina-lua-runner.exe` and `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins); no Visual C++ redistributable needed |
+| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli`, `suhina-plugin-host` and `suhina-lua-runner` in `Contents/MacOS`) and a `suhina-cli` link into it; macOS 11 or later |
 
 The nightly's packages are named `suhina-nightly-<platform>` instead. `suhina` is the desktop app,
 `suhina-cli` the command-line tool. `suhina-plugin-host` is the process plug-ins run in
-([ADR 0006](decisions/0006-plug-in-hosting.md)); both look for it in their own folder (past a
-link), so the three stay side by side.
+([ADR 0006](decisions/0006-plug-in-hosting.md)); `suhina-lua-runner` is the process a surface
+program's Lua script runs in ([surface programs](spec/surface-programs.md)). `suhina` and
+`suhina-cli` look for the plug-in host in their own folder (past a link), and `suhina` looks for
+the runner there too, so the four stay side by side.
 
 On macOS the desktop app is an app bundle, `Suhina.app`, which Finder opens with a double-click
 and which can be dragged to Applications. [`scripts/macos_app.sh`](../scripts/macos_app.sh), run by
-both `release.yml` and `test-build.yml`, moves the three binaries into `Suhina.app/Contents/MacOS`,
+both `release.yml` and `test-build.yml`, moves the four binaries into `Suhina.app/Contents/MacOS`,
 writes its `Info.plist` (the bundle id `io.github.suhina-daw.suhina`, the version without its
 suffix, macOS 11, the copyright and licence line, and the text macOS shows when Suhina first asks
 for the microphone, for the tracks' audio inputs) and `Credits.html`, which puts the whole version

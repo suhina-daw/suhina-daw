@@ -6,7 +6,7 @@
 //! A device describes itself with a static [`DeviceInfo`]: a stable id, a name and its
 //! parameters ([`ParamInfo`]). The host prepares it off the audio thread, then calls
 //! [`Device::process`] block by block on the audio thread. Parameter values are plain numbers in
-//! the parameter's own unit (decibels, hertz, a fraction for percentages), never normalised, so
+//! the parameter's own unit (decibels, hertz, a fraction for percentages), never normalized, so
 //! a stored value keeps its meaning if a range changes; [`ParamInfo`] converts to and from the
 //! 0..1 range a knob or an automation lane uses.
 //!
@@ -24,7 +24,7 @@ pub mod sample_edits;
 
 pub use note_expression::{
     NoteExpressionKind, NoteExpressionState, NoteIdAllocator, NoteInstanceDevice, NoteInstanceDispatchError,
-    NoteInstanceEvent, NoteInstanceId, dispatch_note_instance,
+    NoteInstanceEvent, NoteInstanceId, NoteLifetimes, dispatch_note_instance,
 };
 
 use std::borrow::Cow;
@@ -76,7 +76,7 @@ pub enum Unit {
     Seconds,
     /// A fraction shown as a percentage: 1.0 is 100 %.
     Percent,
-    /// -1.0 is fully left, 0.0 centre, 1.0 fully right.
+    /// -1.0 is fully left, 0.0 center, 1.0 fully right.
     Balance,
     /// A bandwidth in octaves.
     Octaves,
@@ -556,6 +556,9 @@ pub const DEFAULT_TEMPO: f64 = 120.0;
 /// range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteEvent {
+    /// One runtime occurrence, using the shared native expression contract. MIDI effects
+    /// preserve the full identity and instruments dispatch through `note_instances`.
+    Instance { id: NoteInstanceId, event: NoteInstanceEvent },
     /// A key goes down. `key` is a MIDI key (60 is middle C); `velocity` runs from 0.0 to 1.0,
     /// and 0.0 counts as a release.
     On { key: u8, velocity: f32 },
@@ -734,8 +737,13 @@ impl<const N: usize> ParamBank<N> {
     }
 }
 
-/// Most live values a device hands its panel ([`Device::readouts`]).
-pub const MAX_READOUTS: usize = 35;
+/// Most live values a device hands its panel ([`Device::readouts`]): room for the EQ's 24 bands'
+/// gain changes and its Spectral band's live cut at 100 frequencies (ADR 0032 › Amendment).
+pub const MAX_READOUTS: usize = 128;
+
+/// The most values a device's live response ([`Device::live_response`]) holds: room for an EQ's
+/// moving cuts at 256 frequencies on each of its five placements.
+pub const MAX_LIVE_RESPONSE: usize = 1280;
 
 /// A device that plays a sample: the host hands it decoded audio, manual slices and source
 /// corrections off the audio thread, and reads where its voices are. Only a sample instrument
@@ -798,13 +806,44 @@ pub trait SampleSource {
 /// [`param`](Self::param) and [`process`](Self::process) run on the audio thread: they never
 /// allocate, free, lock, block, log or do I/O, and never panic, whatever values they get.
 pub trait Device: Send {
+    /// Whether this MIDI effect preserves identified occurrences for every transformation.
+    /// False selects ordinary-note compatibility for its entire input chain.
+    fn preserves_note_instances(&self) -> bool {
+        false
+    }
     fn info(&self) -> &DeviceInfo;
+
+    /// The values parameter `index` may take while the project plays besides the one it is set
+    /// to: those its automation lane reaches. Told once per lane when the device is built, before
+    /// [`Device::reset`], off the audio thread. A device that builds something only for some
+    /// values builds it for these too, so a lane that reaches them is heard: an EQ builds its
+    /// spectral transform, and reports its delay, for a lane that makes a band Spectral. Ignored
+    /// by default.
+    fn reachable(&mut self, index: usize, values: &[f64]) {
+        let _ = (index, values);
+    }
+
+    /// The device is built: its values and its lanes' reach ([`Device::reachable`]) are set.
+    /// Told once, before [`Device::reset`], off the audio thread: a device that builds something
+    /// only for some values builds it here, allocating what it needs (an EQ's spectral transform,
+    /// at its resolution and way). Ignored by default.
+    fn built(&mut self) {}
 
     /// Live values for the device's panel (a band's level, its gain change), read after each
     /// block: up to [`MAX_READOUTS`], in an order the device's panel knows. `None` for a device
     /// that shows none. Runs on the audio thread: no allocation.
     fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
         None
+    }
+
+    /// The device's live response across frequency for its panel (an EQ's moving cuts), read
+    /// after each block while a panel watches the device: up to [`MAX_LIVE_RESPONSE`] values
+    /// written into `out` (as long as that), in an order the device's panel knows. False, and
+    /// `out` left as it is, for a device that has none now. Runs on the audio thread: no
+    /// allocation.
+    fn live_response(&self, out: &mut [f32]) -> bool {
+        let _ = out;
+        false
     }
 
     /// The device as a sample player, when it is one; `None` by default.
@@ -900,6 +939,13 @@ pub trait Device: Send {
     fn latency(&self) -> u32 {
         0
     }
+
+    /// What the device decided when it was built that a parameter set on it later cannot change
+    /// (a transform it made, its size), as a number: a graph swap keeps a running device only
+    /// while its build key is the new copy's, and otherwise takes the new copy. Never allocates.
+    fn build_key(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -947,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn normalises_linear_and_logarithmic_ranges() {
+    fn normalizes_linear_and_logarithmic_ranges() {
         assert_eq!(GAIN.to_normalized(0.0), 0.5);
         assert_eq!(GAIN.from_normalized(1.0), 12.0);
         // 20 Hz to 20 kHz is three decades, so the middle of the knob is 632 Hz.

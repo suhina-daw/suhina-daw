@@ -325,10 +325,10 @@ fn a_legacy_skin_s_styles_join_its_sheet_under_today_s_names() {
     assert!(warnings.iter().any(|w| w.contains("nowhere")), "{warnings:?}");
 }
 
-/// Default artwork takes the colour its caller gives as its element's (`currentColor`), with no
-/// palette colour of its own: a knob body drawn in red is red.
+/// Default artwork takes the color its caller gives as its element's (`currentColor`), with no
+/// palette color of its own: a knob body drawn in red is red.
 #[test]
-fn default_artwork_takes_its_colour_from_current_color() {
+fn default_artwork_takes_its_color_from_current_color() {
     configure(&Skin::default());
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -346,9 +346,9 @@ fn default_artwork_takes_its_colour_from_current_color() {
         .find(|image| image.size == [22, 22])
         .expect("the knob's body is rastered");
     output.textures_delta.clear();
-    let centre = image.pixels[image.width() * (image.height() / 2) + image.width() / 2];
-    let [r, g, b, _] = centre.to_srgba_unmultiplied();
-    assert!(r > 200 && g < 60 && b < 60, "{centre:?}");
+    let center = image.pixels[image.width() * (image.height() / 2) + image.width() / 2];
+    let [r, g, b, _] = center.to_srgba_unmultiplied();
+    assert!(r > 200 && g < 60 && b < 60, "{center:?}");
 }
 
 /// The default artwork a theme lacks, which Add default artwork copies; a role it has keeps its own.
@@ -385,4 +385,57 @@ fn a_legacy_skin_s_device_grid_lays_its_parameters_out_as_before() {
     let grid = super::super::style_class::theme_param_grid();
     configure(&Skin::default());
     assert_eq!(grid, (3, Some(48.0)));
+}
+
+#[test]
+fn shared_raster_cache_reuses_artwork_shares_sources_and_bounds_bytes() {
+    let cache = RasterCache::default();
+    let svg: Arc<str> = Arc::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect width="12" height="12" fill="currentColor"/></svg>"##,
+    );
+    let mut hasher = std::hash::DefaultHasher::new();
+    svg.as_ref().hash(&mut hasher);
+    let hash = hasher.finish();
+    let red_a = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(220, 30, 30), [12, 12], false).unwrap();
+    let red_b = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(220, 30, 30), [12, 12], false).unwrap();
+    let blue = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(30, 60, 220), [16, 16], false).unwrap();
+    assert!(Arc::ptr_eq(&red_a, &red_b), "identical artwork rasters share one ColorImage");
+    assert!(!Arc::ptr_eq(&red_a, &blue), "different inks and sizes stay distinct");
+    assert_ne!(red_a.pixels[0], blue.pixels[0]);
+    let state = cache.0.lock().unwrap();
+    assert_eq!(state.sources.len(), 1, "the source text is retained once across sizes and inks");
+    let stored_source = state.sources.values().next().unwrap();
+    assert!(Arc::ptr_eq(&svg, stored_source), "the prepared Arc<str> is reused without copying");
+    assert_eq!(
+        state.bytes,
+        svg.len() + (12 * 12 + 16 * 16) * std::mem::size_of::<Color32>(),
+        "byte accounting counts the shared source once plus each raster's pixels"
+    );
+}
+
+#[test]
+fn many_distinct_control_sizes_keep_every_texture_alive_through_the_frame() {
+    let mut skin = Skin::default();
+    skin.assets.insert(
+        "fader.rail".into(),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 40"><rect width="6" height="40" fill="#336699"/></svg>"##
+            .into(),
+    );
+    configure(&skin);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for height in 10..110 {
+            let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, height as f32));
+            assert!(paint(ui.painter(), rect, "fader.rail", State::Normal, Color32::WHITE, 0.0));
+        }
+    });
+    output.textures_delta.clear();
+    configure(&Skin::default());
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    for clipped in &output.shapes {
+        if let egui::Shape::Mesh(mesh) = &clipped.shape {
+            assert!(manager.meta(mesh.texture_id).is_some(), "no earlier control texture was evicted mid-frame");
+        }
+    }
 }

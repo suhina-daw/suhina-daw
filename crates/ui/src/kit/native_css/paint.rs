@@ -9,7 +9,8 @@ use super::geometry::{Geometry, Mapping};
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
 
 const SAMPLES: usize = 1024;
-const MAX_TEXTURES: usize = 64;
+const MAX_TEXTURES: usize = 128;
+const MAX_SHARED_RAMPS: usize = 128;
 const SPATIAL_SAMPLES: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -66,8 +67,63 @@ struct Ramp {
     start: f32,
     length: f32,
 }
+#[derive(Clone)]
+struct SharedRamp {
+    image: Arc<egui::ColorImage>,
+    start: f32,
+    length: f32,
+}
+type RampKey = (u64, u32, u32);
+type SharedRamps = HashMap<RampKey, SharedRamp>;
+
 #[derive(Default)]
-struct Textures(HashMap<(u64, u32, u32), Ramp>);
+struct Textures(HashMap<RampKey, Ramp>);
+
+fn shared_ramp(key: RampKey, gradient: &Gradient, mapping: &Mapping, rect: Rect) -> Option<SharedRamp> {
+    static RAMPS: std::sync::OnceLock<Mutex<SharedRamps>> = std::sync::OnceLock::new();
+    let cache = RAMPS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(ramp) = guard.get(&key)
+    {
+        return Some(ramp.clone());
+    }
+    let linear = matches!(mapping, Mapping::Linear { .. });
+    let basis = mapping.basis();
+    let points = gradient.positions(basis);
+    let start = if gradient.repeating { points.first().copied().unwrap_or(0.0) } else { 0.0 };
+    let length = if gradient.repeating { points.last().copied().unwrap_or(1.0) - start } else { 1.0 };
+    if !length.is_finite() || length <= f32::EPSILON {
+        return None;
+    }
+    let samples: Vec<_> = (0..SAMPLES)
+        .map(|index| gradient.sample(&points, start + length * index as f32 / (SAMPLES - 1) as f32))
+        .collect();
+    let image = if linear {
+        egui::ColorImage::new([SAMPLES, 1], samples)
+    } else {
+        // Sample a cached 1D color ramp rather than evaluating expensive CSS
+        // color-space conversions separately for every spatial texel.
+        let mut pixels = Vec::with_capacity(SPATIAL_SAMPLES * SPATIAL_SAMPLES);
+        for y in 0..SPATIAL_SAMPLES {
+            for x in 0..SPATIAL_SAMPLES {
+                let point = Vec2::new(x as f32, y as f32) / (SPATIAL_SAMPLES - 1) as f32 * rect.size();
+                let value = (mapping.position(point) - start) / length;
+                let value = if gradient.repeating { value.rem_euclid(1.0) } else { value.clamp(0.0, 1.0) };
+                let index = (value * (SAMPLES - 1) as f32).round() as usize;
+                pixels.push(samples.get(index).copied().unwrap_or(Color32::TRANSPARENT));
+            }
+        }
+        egui::ColorImage::new([SPATIAL_SAMPLES, SPATIAL_SAMPLES], pixels)
+    };
+    let ramp = SharedRamp { image: Arc::new(image), start, length };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_SHARED_RAMPS && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, ramp.clone());
+    }
+    Some(ramp)
+}
 
 fn draw(painter: &Painter, rect: Rect, gradient: &Gradient, radius: f32, opacity: f32) -> bool {
     let _work_trace = crate::kit::frame_trace::WorkSpan::new("CSS gradient paint");
@@ -90,31 +146,8 @@ fn draw(painter: &Painter, rect: Rect, gradient: &Gradient, radius: f32, opacity
     let ramp = if let Some(ramp) = cache.0.get(&key) {
         ramp.clone()
     } else {
-        let points = gradient.positions(basis);
-        let start = if gradient.repeating { points.first().copied().unwrap_or(0.0) } else { 0.0 };
-        let length = if gradient.repeating { points.last().copied().unwrap_or(1.0) - start } else { 1.0 };
-        if !length.is_finite() || length <= f32::EPSILON {
+        let Some(shared) = shared_ramp(key, gradient, &mapping, rect) else {
             return false;
-        }
-        let samples: Vec<_> = (0..SAMPLES)
-            .map(|index| gradient.sample(&points, start + length * index as f32 / (SAMPLES - 1) as f32))
-            .collect();
-        let image = if linear {
-            egui::ColorImage::new([SAMPLES, 1], samples)
-        } else {
-            // Sample a cached 1D colour ramp rather than evaluating expensive CSS
-            // colour-space conversions separately for every spatial texel.
-            let mut pixels = Vec::with_capacity(SPATIAL_SAMPLES * SPATIAL_SAMPLES);
-            for y in 0..SPATIAL_SAMPLES {
-                for x in 0..SPATIAL_SAMPLES {
-                    let point = Vec2::new(x as f32, y as f32) / (SPATIAL_SAMPLES - 1) as f32 * rect.size();
-                    let value = (mapping.position(point) - start) / length;
-                    let value = if gradient.repeating { value.rem_euclid(1.0) } else { value.clamp(0.0, 1.0) };
-                    let index = (value * (SAMPLES - 1) as f32).round() as usize;
-                    pixels.push(samples.get(index).copied().unwrap_or(Color32::TRANSPARENT));
-                }
-            }
-            egui::ColorImage::new([SPATIAL_SAMPLES, SPATIAL_SAMPLES], pixels)
         };
         let options = egui::TextureOptions {
             wrap_mode: if linear && gradient.repeating {
@@ -125,9 +158,9 @@ fn draw(painter: &Painter, rect: Rect, gradient: &Gradient, radius: f32, opacity
             ..egui::TextureOptions::LINEAR
         };
         let ramp = Ramp {
-            texture: painter.ctx().load_texture(format!("css-gradient-{}", gradient.key), image, options),
-            start,
-            length,
+            texture: painter.ctx().load_texture(format!("css-gradient-{}", gradient.key), shared.image, options),
+            start: shared.start,
+            length: shared.length,
         };
         if cache.0.len() >= MAX_TEXTURES {
             cache.0.clear();
@@ -171,7 +204,7 @@ fn draw(painter: &Painter, rect: Rect, gradient: &Gradient, radius: f32, opacity
 
 /// An element's box in `rect`, as far as it is painted before its contents (CSS's order): its
 /// outer shadows, clipped by `outer` (the box of the nearest element around it that hides its
-/// overflow) where one is known, its background colour, its gradients, its inset shadows and its
+/// overflow) where one is known, its background color, its gradients, its inset shadows and its
 /// border. `style` is its element's (`kit::element`); the caller's `radius` and `fill` stand where
 /// the sheet sets none. A transparent background paints nothing, rather than a see-through hole in
 /// the window. The surface blends with what is under it, whatever its alpha. Returns the radius
@@ -270,7 +303,7 @@ pub(crate) fn border(painter: &Painter, rect: Rect, radius: f32, style: &super::
         return;
     }
     // Top and bottom take the corners; the sides fill between them. Wider than the box, the
-    // sides meet without overlapping, so a translucent colour is not drawn twice.
+    // sides meet without overlapping, so a translucent color is not drawn twice.
     let (x, y) = (rect.x_range(), rect.y_range());
     let top = top.min(rect.height());
     let bottom = bottom.min(rect.height() - top);

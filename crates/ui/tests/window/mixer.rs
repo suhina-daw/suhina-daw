@@ -186,7 +186,7 @@ fn a_pan_drag_is_heard_while_dragging_and_is_one_undo_step() {
     let dropped = pan(&harness);
     assert!((dropped - heard[2].0).abs() < 1e-9, "{dropped} {heard:?}");
 
-    // The whole drag is one step: one undo goes back to the centre, and there is nothing older.
+    // The whole drag is one step: one undo goes back to the center, and there is nothing older.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run_steps(2);
     assert_eq!(pan(&harness), 0.0);
@@ -194,7 +194,7 @@ fn a_pan_drag_is_heard_while_dragging_and_is_one_undo_step() {
     let (left, right) = sides(&mut renderer);
     assert!((left / right - 1.0).abs() < 0.01, "{left} {right}");
 
-    // Redo brings the drag's end back; a double-click then centres the knob as a step of its own.
+    // Redo brings the drag's end back; a double-click then centers the knob as a step of its own.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     harness.run_steps(2);
     assert_eq!(pan(&harness), dropped);
@@ -331,7 +331,10 @@ fn arming_is_exclusive_unless_ctrl_is_held_and_changes_no_project() {
 fn a_tracks_menu_chooses_the_midi_port_and_channel_it_hears() {
     use suhina_engine::model::{MidiInput, MidiPort};
     let mut app = demo_app();
-    app.projects_mut().set_midi_system(std::sync::Arc::new(StandMidi(vec!["Keys In".into(), "Pads In".into()])));
+    app.projects_mut().set_midi_system(std::sync::Arc::new(StandMidi(vec![
+        ("Keys In".into(), "Keys In#1".into()),
+        ("Pads In".into(), "Pads In#1".into()),
+    ])));
     let mut harness = window(app);
     let input = |h: &Harness<'static, App>| {
         h.state()
@@ -451,7 +454,8 @@ fn dragging_one_fader_of_a_selection_moves_every_track_in_proportion() {
     harness.hover_at(at - egui::vec2(20.0, 0.0));
     harness.step();
     harness.step();
-    // While it is dragged each field shows its own value moved, not the one being dragged.
+    // While it is dragged each field shows its own value moved, not the one being dragged: the
+    // other track's is set every frame (#1278).
     for (track, was) in ["Drums", "Bass"].iter().zip(&before) {
         let shown = harness.get_by_label(&format!("{track} volume")).value();
         let wanted = format!("{:.1}", 20.0 * was.log10() - 5.0);
@@ -460,11 +464,66 @@ fn dragging_one_fader_of_a_selection_moves_every_track_in_proportion() {
     harness.drop_at(at - egui::vec2(20.0, 0.0));
     harness.run();
     let after = volumes(&harness);
-    let quieter = gain_of(-5.0);
     assert!(before.iter().all(|v| *v > 0.0), "{before:?}");
+    // Each lands 5 dB below where it was, set to a tenth of a dB as the Launcher view's strips
+    // set a selection (`track.setMixerValues`).
     for (track, (was, now)) in ["Drums", "Bass"].iter().zip(before.iter().zip(&after)) {
-        assert!((now / was - quieter).abs() < 1e-3, "{track}: {was} -> {now}");
+        let moved = 20.0 * now.log10() - 20.0 * was.log10();
+        assert!((moved + 5.0).abs() <= 0.05 + 1e-9, "{track}: {was} -> {now} ({moved:.3} dB)");
     }
+}
+
+/// A pan drag on one track of three selected in the Arrangement moves every one of them while the
+/// button is held, each by as much as the one dragged and within -1 to 1, and they stay where
+/// they were left, also from hard left past the center (#1278).
+#[test]
+fn dragging_one_pan_of_a_selection_moves_every_track_as_it_moves() {
+    let mut harness = arrangement_app();
+    let tracks = ["Drums", "Bass", "Keys"];
+    let pan_of = |h: &Harness<'static, App>, name: &str| -> f64 {
+        let Some(project) = h.state().session().map(Session::project) else { return f64::NAN };
+        let channel = project.tracks.iter().find(|t| t.name == name).and_then(|t| t.channel);
+        channel.and_then(|c| project.channel(c)).map_or(f64::NAN, |c| c.pan)
+    };
+    let id = |h: &Harness<'static, App>, name: &str| -> u32 {
+        h.state().session().and_then(|s| s.project().tracks.iter().find(|t| t.name == name)).map_or(0, |t| t.id.0)
+    };
+    for (name, pan) in tracks.iter().zip([-1.0, -0.8, -0.6]) {
+        let track = id(&harness, name);
+        harness.state_mut().run(&Action::new("track.setPan", json!({ "tracks": [track], "pan": pan })));
+    }
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    for name in ["Bass", "Keys"] {
+        harness.get_by_label(&format!("Track {name}")).click_modifiers(Modifiers::COMMAND);
+        harness.run();
+    }
+
+    // Up raises a pan, on a bar and on a knob alike: 150 points is 1.5 to the right.
+    let at = harness.get_by_label("Drums pan").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.step();
+    for step in 1..=3 {
+        harness.hover_at(at - egui::vec2(0.0, 50.0 * step as f32));
+        harness.step();
+    }
+    harness.step();
+    let held: Vec<f64> = tracks.iter().map(|name| pan_of(&harness, name)).collect();
+    assert!((held[0] - 0.5).abs() < 0.011, "the dragged track follows the drag while held: {held:?}");
+    assert!((held[1] - 0.7).abs() < 0.011 && (held[2] - 0.9).abs() < 0.011, "the others move with it: {held:?}");
+    harness.drop_at(at - egui::vec2(0.0, 150.0));
+    harness.run();
+    let after: Vec<f64> = tracks.iter().map(|name| pan_of(&harness, name)).collect();
+    for (was, now) in held.iter().zip(&after) {
+        assert!((was - now).abs() < 0.011, "they stay where they were left: {held:?} -> {after:?}");
+    }
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    let undone: Vec<f64> = tracks.iter().map(|name| pan_of(&harness, name)).collect();
+    assert_eq!(undone, [-1.0, -0.8, -0.6], "the drag is one undo step");
 }
 
 /// A track's volume and its send to A Reverb in dB, the bottom of the range for none.
@@ -799,15 +858,15 @@ fn a_group_s_menu_recolors_the_tracks_inside_it() {
         h.state().session().and_then(|s| s.project().tracks.iter().find(|t| t.name == name).cloned())
     };
     let group = track(&harness, "Drums").and_then(|t| t.parent).unwrap();
-    let (name, colour) =
+    let (name, color) =
         harness.state().session().and_then(|s| s.project().track(group).map(|t| (t.name.clone(), t.color))).unwrap();
-    assert_ne!(track(&harness, "Drums").and_then(|t| t.color), colour);
+    assert_ne!(track(&harness, "Drums").and_then(|t| t.color), color);
     harness.get_by_label(&format!("Track {name}")).click_secondary();
     harness.run();
     harness.get_by_label("Recolor group").click();
     harness.run();
     for inside in ["Drums", "Bass"] {
-        assert_eq!(track(&harness, inside).and_then(|t| t.color), colour, "{inside}");
+        assert_eq!(track(&harness, inside).and_then(|t| t.color), color, "{inside}");
     }
 }
 
@@ -846,4 +905,63 @@ fn a_drag_ends_on_mouse_up_and_the_next_drag_is_a_step_of_its_own() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run_steps(2);
     assert_eq!(pan(&harness), 0.0);
+}
+
+/// Main's A–B crossfader: a drag changes the project's value, the value is heard (the command
+/// runs), and one drag is one undo step; a double-click centers it.
+#[test]
+fn the_main_crossfader_drags_and_undoes_as_one_step() {
+    // Frames close enough together for the double-click at the end.
+    let mut harness = window_with_step(demo_app(), 1.0 / 60.0);
+    let value = |h: &Harness<'static, App>| h.state().session().map_or(f64::NAN, |s| s.project().crossfader.0);
+    assert_eq!(value(&harness), 0.5);
+    let at = harness.get_by_label("Main crossfader").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.step();
+    for i in 1..=10 {
+        harness.hover_at(at + egui::vec2(i as f32 * 3.0, 0.0));
+        harness.step();
+    }
+    harness.drop_at(at + egui::vec2(30.0, 0.0));
+    harness.run();
+    let moved = value(&harness);
+    assert!(moved > 0.5, "dragging right moves toward B: {moved}");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(value(&harness), 0.5, "one drag is one undo step");
+    // A double-click centers the crossfader, even after a value from elsewhere.
+    harness.state_mut().run(&Action::new("mixer.setCrossfader", json!({ "value": 0.8 })));
+    harness.run();
+    assert!((value(&harness) - 0.8).abs() < 1e-9);
+    double_click_at(&mut harness, at);
+    assert_eq!(value(&harness), 0.5, "a double-click centers the crossfader");
+}
+
+/// Each track strip has one A/B/off button: a click cycles the track's assign, and one undo
+/// takes it back.
+#[test]
+fn a_tracks_crossfade_button_cycles_a_b_off() {
+    let mut harness = window(demo_app());
+    let assign = |h: &Harness<'static, App>| {
+        h.state()
+            .session()
+            .and_then(|s| s.project().track(suhina_engine::model::TrackId(1)).map(|t| t.crossfade_assign))
+    };
+    use suhina_engine::model::CrossfadeAssign;
+    assert!(harness.query_by_label("Drums crossfade: Off").is_some());
+    harness.get_by_label("Drums crossfade: Off").click();
+    harness.run();
+    assert_eq!(assign(&harness), Some(CrossfadeAssign::A));
+    assert!(harness.query_by_label("Drums crossfade: A").is_some());
+    harness.get_by_label("Drums crossfade: A").click();
+    harness.run();
+    assert_eq!(assign(&harness), Some(CrossfadeAssign::B));
+    harness.get_by_label("Drums crossfade: B").click();
+    harness.run();
+    assert_eq!(assign(&harness), Some(CrossfadeAssign::Off));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(assign(&harness), Some(CrossfadeAssign::B), "one click, one step");
 }

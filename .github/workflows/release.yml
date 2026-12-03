@@ -35,6 +35,8 @@ env:
   APP: suhina
   # The process plug-ins run in (ADR 0006); suhina-cli and suhina look for it next to themselves.
   HOST: suhina-plugin-host
+  # The process a surface program's Lua script runs in; suhina looks for it next to itself.
+  RUNNER: suhina-lua-runner
   # How long a night's own release, `nightly-YYYYMMDD`, is kept (docs/releasing.md › Nightly).
   NIGHTLY_KEEP_DAYS: 30
 
@@ -165,19 +167,31 @@ jobs:
             features=(--features suhina/asio,suhina-cli/asio)
           fi
           for target in ${TARGETS//,/ }; do
-            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host --target "$target" "${features[@]}"
+            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target" "${features[@]}"
           done
+      # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins
+      # (docs/spec/plugin-hosting.md › 32-bit plug-ins on Windows), with the C runtime linked
+      # statically like the rest.
+      - name: Build the 32-bit plug-in host
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo build --release --locked -p suhina-plugin-host --target i686-pc-windows-msvc
       - name: Collect the package
         shell: bash
         run: |
           mkdir -p "dist/$PACKAGE"
           case "$RUNNER_OS" in
             Windows)
-              for bin in "$BIN" "$APP" "$HOST"; do
+              for bin in "$BIN" "$APP" "$HOST" "$RUNNER"; do
                 cp "target/x86_64-pc-windows-msvc/release/$bin.exe" "dist/$PACKAGE/"
-              done ;;
+              done
+              cp "target/i686-pc-windows-msvc/release/$HOST.exe" "dist/$PACKAGE/$HOST-32.exe" ;;
             macOS)
-              for bin in "$BIN" "$APP" "$HOST"; do
+              for bin in "$BIN" "$APP" "$HOST" "$RUNNER"; do
                 lipo -create -output "dist/$PACKAGE/$bin" \
                   "target/aarch64-apple-darwin/release/$bin" \
                   "target/x86_64-apple-darwin/release/$bin"
@@ -187,7 +201,7 @@ jobs:
               # it is a link into it (docs/releasing.md › Packages).
               scripts/macos_app.sh "dist/$PACKAGE" "$VERSION" ;;
             *)
-              for bin in "$BIN" "$APP" "$HOST"; do
+              for bin in "$BIN" "$APP" "$HOST" "$RUNNER"; do
                 cp "target/x86_64-unknown-linux-gnu/release/$bin" "dist/$PACKAGE/"
               done ;;
           esac
@@ -202,14 +216,18 @@ jobs:
           exe="dist/$PACKAGE/$BIN"
           app="dist/$PACKAGE/$APP"
           host="dist/$PACKAGE/$HOST"
-          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; app="$app.exe"; host="$host.exe"; fi
+          runner="dist/$PACKAGE/$RUNNER"
+          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; app="$app.exe"; host="$host.exe"; runner="$runner.exe"; fi
           if [ "$RUNNER_OS" = "macOS" ]; then
             app="dist/$PACKAGE/Suhina.app/Contents/MacOS/$APP"
             host="dist/$PACKAGE/Suhina.app/Contents/MacOS/$HOST"
+            runner="dist/$PACKAGE/Suhina.app/Contents/MacOS/$RUNNER"
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
             "$exe" audio devices > audio-devices.json
             jq -e '.hosts | any(.name == "ASIO")' audio-devices.json
+            # The 32-bit host loads its built-in VST2 test plug-in.
+            "dist/$PACKAGE/$HOST-32.exe" --scan test:vst2 | grep -q '^SUHINA-SCAN {"plugins"'
           fi
           output=$("$exe" --version)
           echo "$output"
@@ -221,8 +239,13 @@ jobs:
           # the host, on a tenth of a second of silence.
           "$exe" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
           test -s smoke.wav
-          # The desktop app needs a window, so only its libraries are checked.
-          for binary in "$exe" "$app" "$host"; do
+          # The desktop app needs a window, so only its libraries are checked; the runner must be
+          # there too, or a surface program (and the controller it drives) never starts.
+          for binary in "$exe" "$app" "$host" "$runner"; do
+            if [ ! -f "$binary" ]; then
+              echo "::error::$binary is missing from the package"
+              exit 1
+            fi
             case "$RUNNER_OS" in
               Linux)
                 # Only system libraries: libasound is the one a user may have to install.
@@ -474,7 +497,7 @@ jobs:
     steps:
       - name: Token of the docs bot app
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.DOCS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DOCS_BOT_PRIVATE_KEY }}

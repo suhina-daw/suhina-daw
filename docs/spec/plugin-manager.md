@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile
 type: spec
 status: current
-last_verified: 2026-11-17
+last_verified: 2026-11-29
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -20,7 +20,7 @@ Settings › Plug-ins holds the folders scans look in and the scan itself; every
 found is in the **plug-in manager**, opened with **Manage plug-ins** on that page. The manager
 takes the Settings dialog's place, larger than it where the window has room, until **Close**
 (or Escape) shows Settings again. What it changes goes through the `plugin.*` commands, so an
-agent and `suhina-cli plugins` do the same. Every colour, font and surface in it comes from the
+agent and `suhina-cli plugins` do the same. Every color, font and surface in it comes from the
 current theme: switching the theme changes the manager with the rest of the app.
 
 ## Layout
@@ -78,7 +78,7 @@ one table (a file that loads and holds no plug-ins is not in it):
 | **Name** | The plug-in's name; for a file's row, the file's name. |
 | **Vendor**, **Type**, **Version** | From the scan; the type is *Instrument* or *Effect*. |
 | **Format** | VST3, CLAP or VST2 (VST2 where the host's `vst2` feature is on); for a file, from its extension. |
-| **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colours). |
+| **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colors). |
 | **File** | The plug-in's file; for a file that gave none, why. It takes the width the other columns leave. |
 | (action) | **Scan again** for a file that failed or is built for another processor; the column is there only while such a row is shown. |
 
@@ -170,6 +170,10 @@ What a scan gives for a file is one of four (ADR 0006 › 9):
   It is never loaded and is settled: not read again until the file changes. Listed as *Wrong
   architecture* with the processors it is built for, apart from the failures
   (`plugin.list` › `incompatible`).
+  A 32-bit Windows plug-in is not one of them when the 32-bit host is installed beside
+  Suhina: it is scanned and loaded through that host, and one settled here before is read
+  again; once that host is gone, a file read through it is read again and settled here
+  ([plug-in hosting › 32-bit plug-ins on Windows](plugin-hosting.md#32-bit-plug-ins-on-windows)).
 - **No plug-ins**: the file loads and holds no audio plug-ins (a vendor's shell bundle with no
   classes). Settled and not in the table; `plugin.list` with `ignored: true` lists it.
 

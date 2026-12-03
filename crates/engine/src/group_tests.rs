@@ -117,7 +117,7 @@ fn a_branch_pans_with_the_channel_law() {
     assert!(peak(&l) < 1e-6 && peak(&r) > 0.1);
     let whole = reference();
     let whole_right: Vec<f32> = whole.as_chunks::<2>().0.iter().map(|[_, r]| *r).collect();
-    // Hard right is √2 louder on the right than centred, as a channel's pan.
+    // Hard right is √2 louder on the right than centered, as a channel's pan.
     assert!(max_diff(&r, &scaled(&whole_right, std::f32::consts::SQRT_2)) < 1e-4);
 }
 
@@ -508,6 +508,46 @@ fn a_branch_moves_while_the_group_plays_without_a_new_graph() {
     send(&mut controller, 0, BranchValue::Volume, 0.5);
     out.extend(blocks(&mut renderer, 10, 480));
     assert!((level_ratio(&out, &reference, 32 * 480..40 * 480) - 0.25).abs() < 0.01);
+}
+
+/// A parameter of a device inside a group reaches the playing group as a message, from the next
+/// block, without a new graph (an EQ's Audition on a grouped EQ): here a Utility's gain in the
+/// second branch, which takes that branch's half of the sound down.
+#[test]
+fn a_grouped_devices_parameter_moves_while_the_group_plays_without_a_new_graph() {
+    use crate::{MIXER_NESTED, nested_param};
+    let devices = || vec![group(vec![branch(vec![device("utility", &[])]), branch(vec![device("utility", &[])])], &[])];
+    let project = project(vec![note(0.0, 8.0, 69)], 8.0, devices());
+    let play = || {
+        crate::Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let mut untouched = play();
+    let reference = blocks(&mut untouched, 30, 480);
+    let mut renderer = play();
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 10, 480);
+    let gain = suhina_device_registry::info("utility").and_then(|info| info.param_index("gain")).unwrap();
+    // The second branch's Utility at silence: half the sound once its gain has glided down.
+    controller.set_device_param(TrackId(1), MIXER_NESTED, nested_param(0, 1, 0, gain), -120.0).unwrap();
+    out.extend(blocks(&mut renderer, 20, 480));
+    assert!((level_ratio(&out, &reference, 22 * 480..30 * 480) - 0.5).abs() < 0.02);
+    // A message naming a branch, a device or a group the graph has not is let go.
+    controller.set_device_param(TrackId(1), MIXER_NESTED, nested_param(7, 9, 9, gain), -120.0).unwrap();
+    blocks(&mut renderer, 2, 480);
+}
+
+#[test]
+fn a_nested_parameter_names_its_group_branch_device_and_parameter() {
+    use crate::{nested_of_param, nested_param};
+    for parts in [(0, 0, 0, 0), (3, 15, 2, 339), ((1 << 20) - 1, 4095, 4095, 65_535)] {
+        assert_eq!(nested_of_param(nested_param(parts.0, parts.1, parts.2, parts.3)), parts);
+    }
 }
 
 #[test]

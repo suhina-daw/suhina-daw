@@ -229,6 +229,35 @@ fn a_fader_drag_is_one_undo_step_and_a_double_click_resets_it_to_0_db() {
     assert!((volume(&harness) - 1.0).abs() < 1e-9, "{}", volume(&harness));
 }
 
+/// A number typed into the fader shows on its dB readout over it, not over the fader, which stays
+/// in sight; Enter sets it.
+#[test]
+fn a_number_typed_into_the_fader_shows_on_its_readout() {
+    let mut harness = window_with(Settings::default(), false);
+    let fader = harness.get_by_label("Drums volume").rect();
+    let readout = harness.get_by_label("Drums volume readout").rect();
+    harness.get_by_label("Drums volume").click();
+    harness.run();
+    harness.event(egui::Event::Text("-15".into()));
+    harness.run();
+    let shown: Vec<Pos2> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "-15" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(readout.contains(shown[0]), "{shown:?} on the readout {readout:?}");
+    assert!(!fader.contains(shown[0]), "{shown:?} not on the fader {fader:?}");
+    harness.key_press(Key::Enter);
+    harness.run();
+    let db = 20.0 * volume(&harness).log10();
+    assert!((db + 15.0).abs() < 1e-6, "{db}");
+}
+
 #[test]
 fn the_output_dropdown_routes_the_track_into_a_group_as_one_undo_step() {
     let mut harness = window_at(OUTPUT_AT);
@@ -683,7 +712,7 @@ fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
     assert!(b.right() <= pan.right());
     let volume = harness.get_by_label("Drums volume").rect();
     let meter = harness.get_by_label_contains("Drums level:").rect();
-    // The fader is centred in the strip, as Main's is (#1487 B19); sends occupy one horizontal row
+    // The fader is centered in the strip, as Main's is (#1487 B19); sends occupy one horizontal row
     // below the controls.
     assert!((volume.center().x - pan.center().x).abs() <= 0.5, "{volume:?} {pan:?}");
     assert_eq!(a.left(), pan.left());
@@ -922,4 +951,35 @@ fn x_on_one_of_several_picked_devices_removes_them_all() {
     harness.run();
     assert_eq!(main_chain(&harness), ["Utility"]);
     assert_eq!(chain_of(&harness, "Drums"), before, "Drums keeps its devices");
+}
+
+/// A device picked in a strip's device list takes the duplicate key of either keymap preset
+/// (Ctrl+D with Select first, Ctrl+B with Draw first): a copy after it, one undo step (#1355).
+#[test]
+fn ctrl_d_duplicates_a_device_picked_in_a_strips_list() {
+    use suhina_ui::settings::keymap::{Keymap, Preset};
+    let devices = |h: &Harness<'static, App>| {
+        h.state().session().map(|s| s.project().channels[0].devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+    };
+    for (preset, key) in [(Preset::SelectFirst, Key::D), (Preset::DrawFirst, Key::B)] {
+        let mut harness = window_at(DEVICES_AT + 40.0);
+        let mut keymap = Keymap::default();
+        keymap.set_preset(preset);
+        harness.state_mut().set_keymap(keymap);
+        harness.run();
+        harness.get_by_label("Show Utility on Drums").click();
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, key);
+        harness.run();
+        let after = devices(&harness).unwrap_or_default();
+        assert_eq!(after.len(), 3, "{preset:?}: {after:?}");
+        assert_eq!(after.first().map(String::as_str), Some("Utility"), "{preset:?}");
+        assert!(
+            after.get(1).is_some_and(|name| name.starts_with("Utility")),
+            "{preset:?}: the copy after it: {after:?}"
+        );
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run();
+        assert_eq!(devices(&harness).map(|d| d.len()), Some(2), "{preset:?}: one undo step");
+    }
 }

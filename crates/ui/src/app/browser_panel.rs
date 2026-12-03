@@ -138,6 +138,9 @@ impl App {
                 self.ask_pick(PickField::CopyToFolder);
             }
         }
+        if let Some(path) = out.reveal {
+            self.reveal = Some(path);
+        }
         if out.toggle_autoplay {
             self.settings.preview_autoplay = !self.settings.preview_autoplay;
             self.settings_changed = true;
@@ -178,6 +181,45 @@ impl App {
             self.settings.map_window = false;
             self.settings_changed = true;
         }
+    }
+
+    /// The samples and MIDI files among `items`, each with the length its clip will have, from
+    /// what the browser has read of it (asked for here when it has not, so it comes in a few
+    /// frames into the drag) and the project's tempo and bar.
+    pub(super) fn carried_files(&mut self, items: &[BrowserItem]) -> Vec<drop::DroppedFile> {
+        let project = self.session().map_or((120.0, 4.0), |s| {
+            let transport = &s.project().transport;
+            (transport.tempo_bpm, transport.meter().position(0.0).bar_beats)
+        });
+        let mut files = Vec::new();
+        for item in items.iter().filter(|item| item.kind.is_file_clip()) {
+            let audio = item.kind == drop::ItemKind::Sample;
+            let path = item.path();
+            let info = path.as_ref().and_then(|path| self.browser.info(path, false).cloned());
+            // A sample with no tempo in its header gets the one the drop detects.
+            if audio && let Some(path) = &path {
+                self.browser.detect_tempo(path);
+            }
+            let file = |name: String, beats: f64| {
+                drop::DroppedFile::new(
+                    audio,
+                    name,
+                    info.as_ref().and_then(|f| f.seconds),
+                    info.as_ref().and_then(|f| f.tempo.map(|t| t.bpm)),
+                    beats,
+                    project,
+                )
+            };
+            match info.as_ref().filter(|f| !audio && !f.midi_tracks.is_empty()) {
+                // One clip per track of a MIDI file, named as the drop names them.
+                Some(f) => files.extend(f.midi_tracks.iter().map(|(track, end)| {
+                    let name = track.as_ref().map_or_else(|| item.name.clone(), |n| format!("{} – {n}", item.name));
+                    file(name, *end)
+                })),
+                None => files.push(file(item.name.clone(), info.as_ref().map_or(0.0, |f| f.beats))),
+            }
+        }
+        files
     }
 
     /// Where a drag from the browser or the map is, in the main window: the pointer, or for a
@@ -230,6 +272,8 @@ impl App {
             (i.viewport().focused.unwrap_or(false), i.viewport().minimized.unwrap_or(false))
         });
         builder = builder.with_window_level(map_window_level(main_focused, self.map_window.focused));
+        let own_frame = self.own_window_frame();
+        builder = crate::kit::own_window::builder(builder, own_frame);
         let revision = self.revision;
         let had_drag = self.browser.drag.is_some();
         let mut settings = self.settings.clone();
@@ -239,17 +283,20 @@ impl App {
         let frame = ctx.show_viewport_immediate(id, builder, |ui, class| {
             let embedded = class == egui::ViewportClass::EmbeddedWindow;
             // Embedded (a toolkit without windows of its own, as in tests) the map gets a fixed size.
+            // In a window of its own, the map is under the system's title bar, on the window's
+            // base: `window`'s background, as under the main window.
             let rect = if embedded {
-                Rect::from_min_size(ui.available_rect_before_wrap().min, MAP_WINDOW_SIZE.into())
+                let rect = Rect::from_min_size(ui.available_rect_before_wrap().min, MAP_WINDOW_SIZE.into());
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    crate::kit::style_class::surface_or(crate::kit::element::app_fill("window")),
+                );
+                rect
             } else {
-                ui.max_rect()
+                crate::kit::own_window::base(ui, own_frame).under_title_bar()
             };
             ui.allocate_rect(rect, egui::Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                crate::kit::style_class::surface_or(crate::kit::element::app_fill("window")),
-            );
             let changed = panel.show(ui, rect, browser, projects, &mut settings, revision);
             // The window has its own keyboard: its keys run the same actions as the main window's,
             // unless a field in it is being typed in. Embedded, the main window reads them.

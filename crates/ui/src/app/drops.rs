@@ -468,11 +468,16 @@ impl App {
         let target = self.drop_target(&items, pointer);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
         if !dropped {
+            self.system_separate = Some(separate);
             if let Some(pointer) = pointer {
                 self.drag_label(ui, pointer, &items, target, separate);
             }
             return;
         }
+        // The drop does what the label said while the files hovered: on Windows the drag runs in
+        // the system's own loop, and the window, given the focus by the drop, reads Ctrl afresh,
+        // so eight files the label put on eight new tracks went onto one.
+        let separate = self.system_separate.take().unwrap_or(separate);
         self.view.drop = None;
         self.arrangement.drop = None;
         match (target, pointer) {
@@ -735,6 +740,9 @@ impl App {
 
     /// A track's name, or its id when the project has none by that id.
     pub(super) fn track_name(&self, track: TrackId) -> String {
+        if track == TrackId::MAIN {
+            return "Main".to_string();
+        }
         self.session()
             .and_then(|s| s.project().track(track).map(|_| s.project().shown_track_name(track)))
             .unwrap_or_else(|| track.0.to_string())
@@ -757,6 +765,49 @@ impl App {
             (&carry.from, &target)
         {
             if track == to_track && scene == to_scene {
+                return;
+            }
+            // One of several slots selected: the whole block goes, the clip carried landing where
+            // it was dropped, moved or with Ctrl copied, in one undo step (#1317).
+            let block = self.view.picked_slots();
+            if block.len() > 1 && block.contains(&(*track, *scene)) {
+                let slots: Vec<serde_json::Value> =
+                    block.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                let mut params = json!({
+                    "track": track.0, "scene": scene, "slots": slots,
+                    "toTrack": to_track.0, "toScene": to_scene, "copy": copy,
+                });
+                self.view.add_slot_columns(&mut params);
+                let Ok(session) = self.projects.session_mut(None) else { return };
+                match session.execute("clip.moveSlot", &params) {
+                    Ok(result) => {
+                        self.revision += 1;
+                        // The clips it moved, not the slots: empty ones in the block move nothing.
+                        let verb = if copy { "Copied" } else { "Moved" };
+                        let count = result[if copy { "copied" } else { "moved" }].as_u64().unwrap_or(0);
+                        self.status = Status::Done(format!("{verb} {count} clips"));
+                        // The block is selected where it landed, counted as the command counted it.
+                        let order = self.view.slot_columns().to_vec();
+                        let place = |t: TrackId| order.iter().position(|x| *x == t).and_then(|i| i64::try_from(i).ok());
+                        let shift = |a: i64, b: usize, c: usize| -> Option<i64> {
+                            Some(a + i64::try_from(b).ok()? - i64::try_from(c).ok()?)
+                        };
+                        let moved: Vec<(TrackId, usize)> = block
+                            .iter()
+                            .filter_map(|(t, s)| {
+                                let across = place(*to_track)? - place(*track)?;
+                                let at = usize::try_from(place(*t)? + across).ok()?;
+                                let row = usize::try_from(shift(i64::try_from(*s).ok()?, *to_scene, *scene)?).ok()?;
+                                Some((*order.get(at)?, row))
+                            })
+                            .collect();
+                        self.view.select_slot(*to_track, *to_scene);
+                        if moved.len() > 1 {
+                            self.view.selected_slots = moved;
+                        }
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
+                }
                 return;
             }
             if !copy {
@@ -1022,6 +1073,7 @@ impl App {
         for (id, params) in commands {
             match self.projects.execute(id, &params) {
                 Ok(result) => {
+                    self.note_added_plugin(id, &params, &result);
                     self.revision += 1;
                     self.timeline = None;
                     // A Stems file arrives as one group: it opens folded, so the drop reads as a

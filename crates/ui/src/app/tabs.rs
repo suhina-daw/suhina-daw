@@ -33,13 +33,20 @@ impl App {
         let returns_hidden = self.arrangement.returns_hidden;
         let waveform_zoom = self.arrangement.waveform_zoom;
         self.view = stash.view;
+        let first_shown = stash.arrangement.is_none();
         self.arrangement = stash.arrangement.unwrap_or_default();
+        // A project shown for the first time (new, opened, imported) starts on the default grid
+        // of Settings, not the built-in one.
+        if first_shown {
+            self.arrangement.grid =
+                crate::detail::piano_roll_grid::PianoGrid::from_setting(self.settings.view.default_grid);
+        }
         self.arrangement.headers_left = headers_left;
         self.arrangement.returns_hidden = returns_hidden;
         self.arrangement.waveform_zoom = waveform_zoom;
         self.arrangement.waveform_appearance = self.settings.view.waveform;
-        self.arrangement.audio_colour_strength = self.settings.view.audio_colour_strength;
-        self.arrangement.header_colour_strength = self.settings.view.header_colour_strength;
+        self.arrangement.audio_color_strength = self.settings.view.audio_color_strength;
+        self.arrangement.header_color_strength = self.settings.view.header_color_strength;
         self.arrangement.header_width = header_width;
         self.selected_device = stash.selected_device;
         self.revision = stash.revision.wrapping_add(1);
@@ -66,6 +73,9 @@ impl App {
         self.device_carry = None;
         ctx.data_mut(|d| d.remove::<(TrackId, usize)>(egui::Id::unique(crate::interaction::drop::DEVICE_CARRY)));
         self.arrangement.cancel_gesture();
+        // The audio editor's marker drag and its zoom belong to a clip of the project being left;
+        // a clip of the same address in the next one must not take the drag's release.
+        self.audio_editor.forget_clip();
         self.stash_shown();
         for gone in self.stashes.keys().copied().filter(|id| self.projects.get(*id).is_none()).collect::<Vec<_>>() {
             self.stashes.remove(&gone);
@@ -217,7 +227,7 @@ impl App {
             );
             let fill = motion::mix(idle, crate::kit::style_class::surface_or(fill_of("panel")), lit);
             element.paint_with(&painter, tab, crate::kit::element::Native { radius: 0.0, fill });
-            // The shown tab stands out unless a rule colours the tab itself; the row's `color` does not.
+            // The shown tab stands out unless a rule colors the tab itself; the row's `color` does not.
             let text = element.own_color_or(motion::mix(caption, ink, lit));
             widgets::paint_text(
                 &painter,
@@ -246,16 +256,18 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(PAD, 6.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(egui::RichText::new(format!("Open {name}:")).color(crate::kit::element::name_ink()));
-                if ui.button("In a new tab").clicked() {
+                if crate::kit::controls::button(ui, "In a new tab").clicked() {
                     choice = Some(OpenAs::NewTab);
                 }
-                if ui.button(format!("In place of {current}")).clicked() {
+                if crate::kit::controls::button(ui, &format!("In place of {current}")).clicked() {
                     choice = Some(OpenAs::Replace);
                 }
-                if ui.button("Cancel").clicked() {
+                if crate::kit::controls::button(ui, "Cancel").clicked() {
                     cancel = true;
                 }
-                ui.checkbox(&mut self.remember_choice, "Remember");
+                if crate::kit::controls::check_box(ui, "Remember", self.remember_choice).clicked() {
+                    self.remember_choice = !self.remember_choice;
+                }
             });
         });
         if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -297,10 +309,10 @@ impl App {
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     unpack = true;
                 }
-                if ui.button("Unpack and open").clicked() {
+                if crate::kit::controls::button(ui, "Unpack and open").clicked() {
                     unpack = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if crate::kit::controls::button(ui, "Cancel").clicked() {
                     cancel = true;
                 }
             });

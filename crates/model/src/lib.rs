@@ -15,6 +15,7 @@ pub mod automation;
 mod build;
 mod clip_audio;
 mod comping;
+mod eq_slots;
 mod groups;
 mod id_list;
 mod ids;
@@ -29,8 +30,9 @@ pub use tempo::{
 
 pub use audio_data::{AudioData, AudioPool};
 pub use clip_audio::{
-    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, GAIN_POINT_RANGE, GainPoint, MAX_GAIN_POINTS, TRANSPOSE_RANGE,
-    TempoSource, db_to_gain, envelope_db_at, gain_to_db, max_clip_gain,
+    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
+    MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
+    envelope_db_at, gain_to_db, max_clip_gain,
 };
 pub use groups::{
     Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
@@ -52,6 +54,10 @@ pub fn is_project_file(path: &std::path::Path) -> bool {
 pub fn is_preset_file(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".preset.suhina"))
 }
+pub use eq_slots::{
+    EQ_PASSING, eq_device_legacy_types, eq_device_to_slots, eq_drop_passing, eq_legacy_type, eq_legacy_types,
+    eq_slot_id, eq_two_curves_to_slots,
+};
 pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};
 pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -99,6 +105,9 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub transport: Transport,
+    /// The mixer's crossfader: 0 at the A end, 1 at the B end, centered by default
+    /// (`docs/spec/crossfader.md`).
+    pub crossfader: Crossfader,
     pub tracks: Vec<Track>,
     pub channels: Vec<Channel>,
     /// Shared pool of clip contents; clips refer to these by id.
@@ -119,6 +128,10 @@ pub struct Project {
     /// the lanes that have points; a layout of a channel that is gone stays, unused, so an undo
     /// brings it back.
     pub lane_layouts: Vec<LaneLayout>,
+    /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
+    /// look, saved with the project, nothing the engine plays. A device that is gone stays,
+    /// unused, so an undo of its removal brings it back folded.
+    pub collapsed_devices: Vec<DeviceId>,
     /// The next id a clip, an arrangement lane or a scene gets: the three kinds share this
     /// counter, and a value is never handed out twice, deleted objects' included
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with
@@ -201,6 +214,9 @@ pub struct Track {
     /// A presentation folder: a track without a channel that only gathers the tracks inside it
     /// (`parent`) in view, playing nothing and changing nothing they play (#1416).
     pub folder: bool,
+    /// Which side of the mixer's crossfader this track is on: A, B, or off (heard on both).
+    /// A group's assign governs its children until it is off (`docs/spec/crossfader.md`).
+    pub crossfade_assign: CrossfadeAssign,
     pub extensions: Extensions,
 }
 
@@ -263,25 +279,61 @@ pub enum MidiPort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
-/// The colour a new MIDI track or clip gets (and every new track with *One colour*).
-pub const NEW_MIDI_COLOUR: Rgb = Rgb(0x4F, 0xC3, 0xF7);
+/// The color a new MIDI track or clip gets (and every new track with *One color*).
+pub const NEW_MIDI_COLOR: Rgb = Rgb(0x57, 0xC0, 0xFF);
 
-/// The colour a new audio track or clip gets.
-pub const NEW_AUDIO_COLOUR: Rgb = Rgb(0xFF, 0x9A, 0x3C);
+/// The color a new audio track or clip gets.
+pub const NEW_AUDIO_COLOR: Rgb = Rgb(0xFF, 0x99, 0x39);
 
-/// What a track saved without a colour of its own (a project from before tracks stored one)
+/// What a track saved without a color of its own (a project from before tracks stored one)
 /// shows, by its place among the tracks: these four in turn. Fixed, since it says what a saved
 /// file means: such a track looks the same in every theme and every version.
-pub const LEGACY_TRACK_COLOURS: [Rgb; 4] =
+pub const LEGACY_TRACK_COLORS: [Rgb; 4] =
     [Rgb(0xFF, 0x9A, 0x3C), Rgb(0xF2, 0xD5, 0x41), Rgb(0x4F, 0xC3, 0xF7), Rgb(0xB3, 0x8B, 0xFF)];
 
 impl Project {
-    /// Gives every track without a colour of its own the one it shows
-    /// ([`LEGACY_TRACK_COLOURS`] by its place), so every track has its own.
-    pub fn fill_track_colours(&mut self) {
+    /// Gives every track without a color of its own the one it shows
+    /// ([`LEGACY_TRACK_COLORS`] by its place), so every track has its own.
+    pub fn fill_track_colors(&mut self) {
         for (place, track) in self.tracks.iter_mut().enumerate() {
-            track.color.get_or_insert(LEGACY_TRACK_COLOURS[place % LEGACY_TRACK_COLOURS.len()]);
+            track.color.get_or_insert(LEGACY_TRACK_COLORS[place % LEGACY_TRACK_COLORS.len()]);
         }
+    }
+}
+
+/// Which side of the mixer's crossfader a track is assigned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossfadeAssign {
+    A,
+    B,
+    /// Heard on both sides; the default.
+    #[default]
+    Off,
+}
+
+impl CrossfadeAssign {
+    /// The next assign a strip's A/B/off button cycles to: A to B to off to A.
+    pub fn next(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::Off,
+            Self::Off => Self::A,
+        }
+    }
+}
+
+/// The mixer's crossfader value: 0 at the A end, 1 at the B end, centered by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossfader(pub f64);
+
+impl Crossfader {
+    /// The centered value a new project and a double-clicked crossfader have.
+    pub const CENTER: f64 = 0.5;
+}
+
+impl Default for Crossfader {
+    fn default() -> Self {
+        Self(Self::CENTER)
     }
 }
 
@@ -303,7 +355,7 @@ pub struct Channel {
     pub role: ChannelRole,
     /// Linear gain; 1.0 is unity.
     pub volume: f64,
-    /// -1.0 is hard left, 0.0 centre, 1.0 hard right.
+    /// -1.0 is hard left, 0.0 center, 1.0 hard right.
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
@@ -401,6 +453,9 @@ pub struct DeviceInput {
     pub source: SignalPoint,
     /// The key's level before the device reads it, linear: 1 leaves it as the source has it.
     pub gain: f64,
+    /// Whether the device reads it: off, the device hears its own input again, and the source,
+    /// tap and gain stay for when it is switched back on.
+    pub enabled: bool,
 }
 
 impl DeviceInput {
@@ -411,7 +466,7 @@ impl DeviceInput {
 
     /// A key from `channel` at `tap`, at unity gain, on the default port.
     pub fn key(channel: ChannelId, tap: TapPoint) -> Self {
-        Self { port: Self::KEY.into(), source: SignalPoint::Channel { channel, tap }, gain: 1.0 }
+        Self { port: Self::KEY.into(), source: SignalPoint::Channel { channel, tap }, gain: 1.0, enabled: true }
     }
 }
 
@@ -797,8 +852,8 @@ pub struct Clip {
     pub follow_action: FollowAction,
     /// How the clip launches from a launcher slot: mode, legato and its own quantisation.
     pub launch: LaunchSettings,
-    /// The clip's own colour; `None` shows its track's, so a new clip takes the track's colour
-    /// and follows it. A clip moved to another track keeps the colour it had.
+    /// The clip's own color; `None` shows its track's, so a new clip takes the track's color
+    /// and follows it. A clip moved to another track keeps the color it had.
     pub color: Option<Rgb>,
     /// The clip plays through its channel's ARA plug-in, the clip host (ADR 0033 › 2, #990): its
     /// raw audio is edited there, then its gain and fades follow. Arrangement audio clips only.
@@ -891,7 +946,7 @@ impl FadeShape {
         // SPDX-License-Identifier: GPL-3.0-or-later
         // From Lemon Studio crates/os-model/src/lib.rs (fade_curve) at
         // 011a03f23d9db7f10f07cd7d165cc978a9dda263; the tension law written over Suhina's
-        // normalised curve, with bounded inputs.
+        // normalized curve, with bounded inputs.
         if self == Self::Cosine && exponent != 1.0 {
             let base = if exponent < 1.0 { 1.0 / exponent } else { exponent };
             let squared = base * base;
@@ -1143,7 +1198,7 @@ pub struct TakeLane {
     /// Its name, as the window shows it ("Take 3").
     pub name: String,
     pub clips: Vec<Clip>,
-    /// Its colour, set from its menu (Recolor lane, #989); `None` takes the palette's in turn.
+    /// Its color, set from its menu (Recolor lane, #989); `None` takes the palette's in turn.
     pub color: Option<Rgb>,
 }
 

@@ -21,6 +21,7 @@ const BLOCK: usize = 240;
 fn track(id: u32, name: &str, audio_input: InputChannels) -> Track {
     Track {
         folder: false,
+        crossfade_assign: Default::default(),
         id: TrackId(id),
         name: name.into(),
         color: None,
@@ -194,7 +195,7 @@ fn a_slot_records_from_the_next_bar_and_plays_its_take_looped() {
 #[test]
 fn the_arrangement_records_after_the_count_in() {
     let mut rig = rig(project());
-    rig.session.set_new_clips_take_track_colour(false);
+    rig.session.set_new_clips_take_track_color(false);
     rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
     rig.run("transport.setCountIn", json!({ "bars": 1 })).unwrap();
     let started = rig.run("transport.record", json!({ "on": true })).unwrap();
@@ -228,7 +229,7 @@ fn the_arrangement_records_after_the_count_in() {
     assert_eq!(lane.clips.len(), 1);
     let clip = &lane.clips[0];
     assert_ne!(clip.id.0, 0, "the take's clip has an id the clip commands take");
-    assert_eq!(clip.color, Some(suhina_session::colours::MIDI));
+    assert_eq!(clip.color, Some(suhina_session::colors::MIDI));
     // It ends where the playhead was when asked: within a block of beat 3.
     assert!(close(clip.start, 0.0) && (clip.length - 3.0).abs() < 0.02, "{clip:?}");
     let got = notes(p.content(clip.content).unwrap());
@@ -245,6 +246,83 @@ fn the_arrangement_records_after_the_count_in() {
     assert!((BEAT * 2..BEAT * 2 + SR as usize / 10).contains(&frames), "{frames}");
     rig.run("edit.undo", json!({})).unwrap();
     assert!(rig.session.project().arrangement.lanes.iter().all(|l| l.clips.is_empty()));
+}
+
+/// A recording into the arrangement whose end cannot reach the engine at once, its command queue
+/// full, still ends there: the session sends the recorder off again until it gets through, and
+/// the track plays its arrangement again without a Stop.
+#[test]
+fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
+    let mut built = project_built();
+    let note = Note {
+        time: 0.0,
+        duration: 0.25,
+        key: 60,
+        velocity: 1.0,
+        release_velocity: 0.5,
+        channel: 0,
+        muted: false,
+        velocity_range: 0,
+    };
+    built.contents.push(ClipContent {
+        linked: false,
+        id: ContentId(1),
+        name: "loop".into(),
+        length: 1.0,
+        lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![note].into()) }].into(),
+        extensions: Extensions::default(),
+        scale: None,
+    });
+    built.arrangement.lanes.push(ArrangementLane {
+        id: Default::default(),
+        name: String::new(),
+        track: Some(TrackId(1)),
+        clips: vec![Clip {
+            id: Default::default(),
+            content: ContentId(1),
+            start: 0.0,
+            length: 64.0,
+            offset: 0.0,
+            loop_range: Some(LoopRange { start: 0.0, end: 1.0 }),
+            enabled: true,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            fade_in_curve: Default::default(),
+            fade_out_curve: Default::default(),
+            follow_action: Default::default(),
+            launch: Default::default(),
+            color: None,
+            ara: false,
+            audio: Default::default(),
+            swing: Default::default(),
+            extensions: Extensions::default(),
+        }],
+    });
+    let mut rig = rig(suhina_test_support::with_ids(built));
+    rig.session.set_implicit_tones(true);
+    rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
+    rig.run("transport.record", json!({ "on": true })).unwrap();
+    rig.render_to(BEAT * 2, 0.0);
+
+    // The queue fills with harmless commands, so the end of the take cannot be sent.
+    let mut queued = 0;
+    while rig.run("launcher.setQuantization", json!({ "value": "1 bar" })).is_ok() {
+        queued += 1;
+        assert!(queued < 10_000, "the command queue never filled");
+    }
+    let _ = rig.run("transport.record", json!({ "on": false }));
+    assert!(!rig.session.records_arrangement());
+    rig.settle();
+
+    // The engine drains the queue; the session sends the recorder off again meanwhile.
+    rig.render_to(BEAT * 4, 0.0);
+    let mut out = vec![0.0f32; BEAT * 2 * 2];
+    for block in out.chunks_mut(BLOCK * 2) {
+        rig.renderer.process(block);
+        let notices = rig.session.sync_recording(false);
+        rig.notices.extend(notices);
+    }
+    assert!(out.iter().any(|s| s.abs() > 1e-3), "the arrangement plays again without a Stop");
 }
 
 #[test]
@@ -373,6 +451,39 @@ fn an_audio_take_is_written_to_a_file_and_becomes_a_clip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A track that is not heard, another track soloed or itself muted, records its input as one
+/// heard does: the take was empty and nothing was kept (seen in use with a track soloed).
+#[test]
+fn a_track_not_heard_records_its_input() {
+    for (case, solo_keys, mute_mic) in [("another track soloed", true, false), ("muted", false, true)] {
+        let dir = std::env::temp_dir().join(format!("suhina-recording-unheard-{}-{solo_keys}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = project();
+        p.channels[0].solo = solo_keys;
+        p.channels[1].mute = mute_mic;
+        let mut rig = rig(p);
+        rig.session.save(&dir.join("song.suhina"), false).unwrap();
+        rig.run("track.setArm", json!({ "track": 2, "armed": true })).unwrap();
+        rig.run("transport.play", json!({})).unwrap();
+        rig.render_to(BEAT, 0.25);
+        rig.run("transport.record", json!({ "on": true })).unwrap();
+        rig.render_to(BEAT * 3, 0.25);
+        rig.run("transport.record", json!({ "on": false })).unwrap();
+        rig.render_to(BEAT * 3 + BLOCK * 4, 0.25);
+        let notices = rig.settle();
+        assert!(notices.is_empty(), "{case}: {notices:?}");
+        let p = rig.session.project();
+        let lane = p.arrangement.lanes.iter().find(|l| l.track == Some(TrackId(2))).expect("a lane");
+        assert_eq!(lane.clips.len(), 1, "{case}: the take is kept");
+        let file = dir.join("Recorded").join("Mic bar 1.wav");
+        let samples: Vec<f32> =
+            hound::WavReader::open(&file).unwrap().into_samples::<f32>().map(Result::unwrap).collect();
+        assert!(!samples.is_empty() && samples.iter().all(|s| *s == 0.25), "{case}: the input's level");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn sampler_recording_replaces_source_without_creating_a_clip() {
     let dir = std::env::temp_dir().join(format!("suhina-sampler-recording-{}", std::process::id()));
@@ -470,10 +581,10 @@ fn moving_back_while_recording_keeps_each_pass_as_a_take_and_the_latest_plays() 
     assert!(clips.iter().all(|c| c.id.0 != 0), "comped clips have ids: {clips:?}");
     rig.run("edit.undo", json!({})).unwrap();
     assert_eq!(lane_clips(&rig.session, 1)[0].content, second.content);
-    // A part comped with the take lane's colour shows it on the track (#953).
+    // A part comped with the take lane's color shows it on the track (#953).
     rig.run("take.comp", json!({ "track": 1, "take": 1, "start": 0.0, "end": 1.0, "color": "#33aa55" })).unwrap();
-    let coloured = lane_clips(&rig.session, 1);
-    assert_eq!(coloured.iter().find(|c| close(c.start, 0.0)).and_then(|c| c.color), Some(Rgb(0x33, 0xaa, 0x55)));
+    let colored = lane_clips(&rig.session, 1);
+    assert_eq!(colored.iter().find(|c| close(c.start, 0.0)).and_then(|c| c.color), Some(Rgb(0x33, 0xaa, 0x55)));
     assert!(rig.run("take.comp", json!({ "track": 1, "take": 1, "color": "green" })).is_err());
     rig.run("edit.undo", json!({})).unwrap();
     // A take can be deleted; the track keeps its clips.

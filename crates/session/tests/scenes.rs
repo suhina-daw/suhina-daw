@@ -87,6 +87,22 @@ fn inserting_a_scene_adds_a_row_of_empty_slots_and_undo_removes_it() {
     assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..project() });
 }
 
+/// A project with no scene, its tracks without columns (as an import can be), gets its first
+/// scene from scene.insert, with an empty slot for every track.
+#[test]
+fn the_first_scene_gives_every_track_a_slot() {
+    let mut empty = project();
+    empty.launcher = Launcher::default();
+    let tracks: Vec<TrackId> = empty.tracks.iter().map(|t| t.id).collect();
+    let mut session = Session::new(empty);
+    assert_eq!(run(&mut session, "scene.insert", json!({})).unwrap()["scene"], 0);
+    let p = session.project();
+    assert_eq!(p.launcher.scenes.len(), 1);
+    let columns: Vec<TrackId> = p.launcher.columns.iter().map(|c| c.track).collect();
+    assert_eq!(columns, tracks, "a column for every track");
+    assert!(p.launcher.columns.iter().all(|c| c.slots.len() == 1 && c.slots[0].clip.is_none() && c.slots[0].has_stop));
+}
+
 #[test]
 fn duplicating_a_scene_copies_its_clips_below_it() {
     let mut session = Session::new(project());
@@ -171,7 +187,7 @@ fn malformed_scene_parameters_are_refused_and_change_nothing() {
         ("scene.setTimeSignature", json!({ "scene": 99, "numerator": 3, "denominator": 3 })),
         ("scene.setTimeSignature", json!({ "scene": 99, "numerator": 300, "denominator": 4 })),
         ("scene.setTimeSignature", json!({ "scene": 99, "numerator": "3", "denominator": 4 })),
-        ("scene.setTempo", json!({ "scene": 99, "bpm": 120, "colour": "red" })),
+        ("scene.setTempo", json!({ "scene": 99, "bpm": 120, "color": "red" })),
     ];
     for (id, params) in bad {
         assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params} was accepted");
@@ -353,4 +369,137 @@ fn follow_tempo_map_takes_the_transport_back_from_a_scene() {
     assert_eq!(state["tempo_bpm"], session.project().transport.tempo_bpm);
     assert_eq!(state["time_signature"], "4/4");
     assert_eq!(session.can_undo(), undo);
+}
+
+/// The name of the clip in `track`'s slot of `scene` (the content it plays), or "-" for none.
+fn slot_name(session: &Session, track: u32, scene: usize) -> String {
+    let p = session.project();
+    p.launcher
+        .columns
+        .iter()
+        .find(|c| c.track == TrackId(track))
+        .and_then(|c| c.slots.get(scene))
+        .and_then(|s| s.clip.as_ref())
+        .and_then(|clip| p.content(clip.content))
+        .map_or_else(|| "-".into(), |content| content.name.clone())
+}
+
+/// The launcher as names: each track's slots, scene by scene.
+fn grid(session: &Session) -> Vec<[String; 2]> {
+    (1..=2).map(|t| [slot_name(session, t, 0), slot_name(session, t, 1)]).collect()
+}
+
+/// Several slots copied as a block paste as one, keeping their places; one undo takes the paste
+/// back; a block that would go past the last scene is refused and changes nothing (#1317).
+#[test]
+fn a_block_of_slots_copies_and_pastes_with_its_shape() {
+    let mut session = Session::new(project());
+    let slots = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }]);
+    run(&mut session, "clip.copy", json!({ "slots": slots })).unwrap();
+    let before = grid(&session);
+    run(&mut session, "clip.paste", json!({ "track": 2, "scene": 0 })).unwrap();
+    assert_eq!(grid(&session), [["Clip 1", "Clip 2"], ["Clip 1", "Clip 2"]].map(|r| r.map(String::from)));
+    assert_ne!(
+        session.project().launcher.columns[0].slots[0].clip.as_ref().map(|c| c.content),
+        session.project().launcher.columns[1].slots[0].clip.as_ref().map(|c| c.content),
+        "each pasted clip plays a content of its own"
+    );
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(grid(&session), before, "one undo step");
+    // Its top-left on scene 1, the block's second clip would land past the last scene.
+    let refused = run(&mut session, "clip.paste", json!({ "track": 2, "scene": 1 }));
+    assert!(refused.is_err_and(|e| e.contains("past the last scene")));
+    assert_eq!(grid(&session), before, "nothing pasted");
+}
+
+/// Delete with slots clears every listed slot's clip in one undo step; an empty slot among them is
+/// passed over; a list of only empty slots, an empty list or an unknown track is refused.
+#[test]
+fn deleting_several_slots_clears_them_in_one_step() {
+    let mut session = Session::new(project());
+    let before = grid(&session);
+    let deleted = run(
+        &mut session,
+        "clip.delete",
+        json!({ "slots": [{ "track": 1, "scene": 1 }, { "track": 2, "scene": 0 }, { "track": 2, "scene": 1 }] }),
+    )
+    .unwrap();
+    assert_eq!(deleted["deleted"], 2);
+    assert_eq!(grid(&session), [["Clip 1", "-"], ["-", "-"]].map(|r| r.map(String::from)));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(grid(&session), before);
+    assert!(run(&mut session, "clip.delete", json!({ "slots": [{ "track": 2, "scene": 0 }] })).is_err());
+    assert!(run(&mut session, "clip.delete", json!({ "slots": [] })).is_err());
+    assert!(run(&mut session, "clip.delete", json!({ "slots": [{ "track": 9, "scene": 0 }] })).is_err());
+    assert!(run(&mut session, "clip.delete", json!({ "slots": [3] })).is_err());
+    assert_eq!(grid(&session), before, "refusals change nothing");
+}
+
+/// A block dragged moves with its shape, the clip grabbed landing where it was dropped and the
+/// clips there replaced; with copy, the sources stay; one that would leave the launcher is refused
+/// and nothing moves.
+#[test]
+fn a_block_of_slots_moves_or_copies_as_one() {
+    let mut session = Session::new(project());
+    let column = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }]);
+    let ids: Vec<Option<ClipId>> =
+        session.project().launcher.columns[0].slots.iter().map(|s| s.clip.as_ref().map(|c| c.id)).collect();
+    run(&mut session, "clip.moveSlot", json!({ "track": 1, "scene": 0, "slots": column, "toTrack": 2, "toScene": 0 }))
+        .unwrap();
+    assert_eq!(grid(&session), [["-", "-"], ["Clip 1", "Clip 2"]].map(|r| r.map(String::from)));
+    let moved: Vec<Option<ClipId>> =
+        session.project().launcher.columns[1].slots.iter().map(|s| s.clip.as_ref().map(|c| c.id)).collect();
+    assert_eq!(moved, ids, "moved, the same clips");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+
+    run(
+        &mut session,
+        "clip.moveSlot",
+        json!({ "track": 1, "scene": 0, "slots": column, "toTrack": 2, "toScene": 0, "copy": true }),
+    )
+    .unwrap();
+    assert_eq!(grid(&session), [["Clip 1", "Clip 2"], ["Clip 1", "Clip 2"]].map(|r| r.map(String::from)));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+
+    let before = grid(&session);
+    let down = run(&mut session, "clip.moveSlot", json!({ "track": 1, "scene": 0, "slots": column, "toScene": 1 }));
+    assert!(down.is_err_and(|e| e.contains("past the last scene")));
+    let across = run(
+        &mut session,
+        "clip.moveSlot",
+        json!({ "track": 2, "scene": 1, "slots": [{ "track": 2, "scene": 1 }], "toTrack": 3 }),
+    );
+    assert!(across.is_err());
+    assert_eq!(grid(&session), before, "nothing moved");
+}
+
+/// A block is counted across the tracks the window shows (`columns`): one it leaves out (folded
+/// away in a group) is never landed on, so a move or paste onto it is refused and nothing changes;
+/// the columns given in another order count the block in that order (#1317).
+#[test]
+fn a_block_counts_across_the_columns_given() {
+    let mut session = Session::new(project());
+    let before = grid(&session);
+    let column = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }]);
+    let shown = json!([1]);
+    let moved = run(
+        &mut session,
+        "clip.moveSlot",
+        json!({ "track": 1, "scene": 0, "slots": column, "columns": shown, "toTrack": 2, "toScene": 0 }),
+    );
+    assert!(moved.is_err(), "track 2 is not shown: {moved:?}");
+    run(&mut session, "clip.copy", json!({ "slots": column, "columns": shown })).unwrap();
+    let pasted = run(&mut session, "clip.paste", json!({ "track": 2, "scene": 0, "columns": shown }));
+    assert!(pasted.is_err(), "nor pasted on: {pasted:?}");
+    assert_eq!(grid(&session), before, "refusals change nothing");
+
+    // Shown right to left, track 2 is the block's first column: pasted with its top-left on track 2,
+    // track 1's clip lands one place right of it, on track 1 (in project order it would land on 2).
+    let row = json!([{ "track": 1, "scene": 0 }, { "track": 2, "scene": 0 }]);
+    run(&mut session, "clip.copy", json!({ "slots": row, "columns": [2, 1] })).unwrap();
+    run(&mut session, "clip.paste", json!({ "track": 2, "scene": 1, "columns": [2, 1] })).unwrap();
+    assert_eq!(slot_name(&session, 1, 1), before[0][0], "track 1's clip, one place right of the block's start");
+    assert_eq!(slot_name(&session, 2, 1), before[1][1], "track 2's slot was empty in the block: left as it was");
+    assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": [9] })).is_err(), "an unknown track");
+    assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": 1 })).is_err(), "not a list");
 }

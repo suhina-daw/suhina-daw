@@ -12,7 +12,7 @@ mod audio_settings;
 mod background;
 mod browser_panel;
 pub mod closing_dialog;
-mod colour_window;
+mod color_window;
 mod control_bar;
 mod detail_area;
 use detail_area::DetailInsets;
@@ -418,7 +418,7 @@ struct AutoArm {
 }
 
 pub struct App {
-    colour_window: colour_window::ColourWindow,
+    color_window: color_window::ColorWindow,
     background: background::Background,
     /// When the level meters last showed something new (`ui.input` time).
     meters_moved_at: f64,
@@ -491,6 +491,14 @@ pub struct App {
     open_request: Option<(PathBuf, OpenAs)>,
     /// Counts changes to the project, so views derived from it are rebuilt only when it changed.
     revision: u64,
+    /// How many of those changes only set a device's values (`suhina_session::VALUE_EDITS`): the
+    /// timeline is built again only when the count of the others moved, and takes the values
+    /// of the tracks in `value_tracks` (all of them for `None`) instead.
+    value_bumps: u64,
+    /// The window's context in the frame being drawn, for actions that ask a panel drawn later
+    /// in the frame (an EQ's Delete of its selected band).
+    frame_ctx: Option<egui::Context>,
+    value_tracks: Vec<Option<TrackId>>,
     /// The Arrangement view's data, the revision it was built from and the folds it was built
     /// with: folding a group changes what the lanes are, without changing the project.
     timeline: Option<(u64, Folds, Timeline)>,
@@ -513,6 +521,13 @@ pub struct App {
     /// The detail area's Clip / Devices switch: for a clip with an editor, the editor or its
     /// track's devices (`docs/spec/ui-clip-editor.md` › Where it opens). Window state.
     detail_showing: detail_view::Showing,
+    /// The detail area shows a track's devices on their own, as a click on the track asked: a
+    /// clip then selected with one click leaves it so (no clip column), and only a double-click,
+    /// or the editor shown some other way, brings the clip in. Window state.
+    track_devices: bool,
+    /// The detail area's view changed after it was drawn this frame (`App::devices_asked`): the
+    /// frame asks for another, so the change shows without waiting for input.
+    detail_redraw: bool,
     /// The arrangement clip the plug-ins that edit clips (ARA) on its track were last told is
     /// selected, and the one whose ARA editor was last opened on its own when it was selected:
     /// once per clip, so an editor the user closes stays closed.
@@ -540,6 +555,9 @@ pub struct App {
     /// The devices picked together (Ctrl or Shift clicks), on the selected device's track; the
     /// strips' lists and the chain light them, and Delete, copy and paste act on them.
     device_picks: Vec<(TrackId, detail_view::DeviceAt)>,
+    /// A cut or a Delete of several devices on its way: the track, the command's `devices` and the
+    /// device to pick beside them once it has run ([`App::pick_after_removal`]).
+    after_removal: Option<(TrackId, Vec<Value>, Option<detail_view::DeviceAt>)>,
     /// Actions picked outside the window (the macOS menu bar), run at the start of the next frame.
     queued: Vec<String>,
     /// Items picked from the system's menu bar, run with the next frame (`run_menu_item`).
@@ -578,6 +596,9 @@ pub struct App {
     tab_switcher: Option<usize>,
     /// The quick-add palette while it is open (`quick_add.rs`).
     quick_add: Option<quick_add::QuickAdd>,
+    /// Plug-ins just added whose editors open once they run (Settings › Plug-ins › Open editor
+    /// when added).
+    pending_editors: Vec<plugin_host::PendingEditor>,
     /// What the palette's buttons narrow it to, kept from one palette to the next.
     quick_add_filter: quick_add::Filter,
     /// What the palette's field said when it was closed without adding, for the next one.
@@ -612,11 +633,12 @@ pub struct App {
     /// The radius of the window's rounded corners, which a see-through window does not clip to:
     /// the bars at the top and bottom round theirs to match. 0 when the system clips them.
     window_corner: u8,
+    /// The main window was asked to be see-through, which its windows of their own follow.
+    see_through_asked: bool,
     /// The detail area was closed as an editor (the splitter dragged down, the toolbar's ×, View ›
-    /// Hide editor): selecting a clip opens it again. And the clip shown last frame, to tell when
-    /// another is selected (`docs/spec/ui-clip-editor.md` › Least height and closing).
+    /// Hide editor): selecting a clip opens it again (`docs/spec/ui-clip-editor.md` › Least height
+    /// and closing).
     editor_closed: bool,
-    last_clip: Option<ClipRef>,
     /// The piano roll's own grid value, used unless Settings has it follow the control bar's.
     piano_grid: crate::detail::piano_roll_grid::PianoGrid,
     detail_width: f32,
@@ -722,6 +744,10 @@ pub struct App {
     /// Samples a drag carried out of every Suhina window, for the desktop app to hand the
     /// system as a drag of files the file manager copies (#865).
     drag_out: Option<Vec<PathBuf>>,
+    /// Whether files dragged in from the system go onto one track each, as the label beside the
+    /// pointer said in the last frame they hovered: the drop does what the label said, though the
+    /// window, given the focus by the drop, reads the keys afresh (`App::system_drag`).
+    system_separate: Option<bool>,
     pending_drop: Option<PendingDrop>,
     /// Where the detail area is this frame and the track it shows, for drops on its devices.
     detail_drop: Option<(Rect, TrackId)>,
@@ -731,6 +757,15 @@ pub struct App {
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
     /// The piano roll a selected MIDI clip shows in the detail area.
     piano_roll: PianoRollState,
+    /// The audio editor's zoom and scroll, for the audio clip it shows.
+    audio_editor: crate::detail::audio_editor::AudioEditorState,
+    /// Whether the audio editor drew its reset dialog in the last frame: it holds the keys and the
+    /// actions as the window's dialogs do (`App::dialog_holds_actions`). Not the editor's own
+    /// `reset_open`, which an editor no longer drawn (the detail area closed, the clip gone) keeps.
+    audio_reset_shown: bool,
+    /// Commands that look for transients in a clip's file, held until the window's background
+    /// analysis has found them, with the project they were made in (`App::with_transients`).
+    transients_waiting: Vec<(Option<ProjectId>, Action)>,
     /// Backups a crash left, offered one at a time (`docs/spec/backups.md` › The offer on
     /// start); the one chosen to open, and a backup to show in the file manager, for the app.
     recovery: Vec<suhina_session::backup::Leftover>,
@@ -757,6 +792,10 @@ pub struct App {
     device_carry: Option<(TrackId, usize)>,
     /// The default Arrangement grid last taken from the settings.
     applied_grid: Option<&'static str>,
+    /// How the plug-ins' own windows look, as last given to the hosts.
+    window_look_sent: Option<suhina_plugins::protocol::WindowLook>,
+    /// The key map's shortcuts the plug-ins' own windows pass on, as last given to the hosts.
+    editor_keys_sent: Option<Vec<suhina_plugins::protocol::KeyChord>>,
     /// How much of the browser shows, 0 to 1, while it slides in or out (#708).
     browser_part: f32,
     /// The hosts' reader threads wake this window ([`suhina_plugins::set_waker`]).
@@ -789,7 +828,7 @@ impl App {
         projects.read_local_audio(true);
         Self {
             projects,
-            colour_window: Default::default(),
+            color_window: Default::default(),
             background: background::Background::default(),
             shown_project: None,
             stashes: HashMap::new(),
@@ -827,6 +866,9 @@ impl App {
             typing: typing_keys::TypingKeys::default(),
             open_request: None,
             revision: 0,
+            value_bumps: 0,
+            frame_ctx: None,
+            value_tracks: Vec::new(),
             timeline: None,
             lane_preview: None,
             touched_lanes: Vec::new(),
@@ -836,7 +878,9 @@ impl App {
             scan: None,
             keymap: Keymap::default(),
             keymap_changed: false,
-            detail_showing: detail_view::Showing::Clip,
+            detail_showing: detail_view::Showing::Devices,
+            track_devices: true,
+            detail_redraw: false,
             ara_told: None,
             ara_opened: None,
             ara_was_open: None,
@@ -846,6 +890,7 @@ impl App {
             selected_device: None,
             device_focus: false,
             device_picks: Vec::new(),
+            after_removal: None,
             queued: Vec::new(),
             queued_menu_items: Vec::new(),
             pending_device_remove: None,
@@ -862,6 +907,7 @@ impl App {
             rename: None,
             tab_switcher: None,
             quick_add: None,
+            pending_editors: Vec::new(),
             quick_add_filter: quick_add::Filter::default(),
             quick_add_kept: String::new(),
             clips_before: Vec::new(),
@@ -875,8 +921,8 @@ impl App {
             window: None,
             title_bar: 0.0,
             window_corner: 0,
+            see_through_asked: true,
             editor_closed: false,
-            last_clip: None,
             piano_grid: crate::detail::piano_roll_grid::PianoGrid::default(),
             detail_width: detail_view::STACK_WIDTH,
             page: PageState::default(),
@@ -925,11 +971,15 @@ impl App {
             map_window: MapWindow::default(),
             copy_to: Vec::new(),
             drag_out: None,
+            system_separate: None,
             pending_drop: None,
             detail_drop: None,
             expanded_panel: None,
             sample_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
+            audio_editor: crate::detail::audio_editor::AudioEditorState::default(),
+            audio_reset_shown: false,
+            transients_waiting: Vec::new(),
             recovery: Vec::new(),
             recovery_open: None,
             reveal: None,
@@ -942,6 +992,8 @@ impl App {
             carry: None,
             device_carry: None,
             applied_grid: None,
+            window_look_sent: None,
+            editor_keys_sent: None,
             browser_part: 1.0,
             waker_set: false,
             selection_drag: None,
@@ -1099,6 +1151,22 @@ impl App {
     pub fn set_window_frame(&mut self, title_bar: f32, corner: u8) {
         self.title_bar = title_bar.max(0.0);
         self.window_corner = corner;
+    }
+
+    /// Whether the main window was asked to be see-through (the GPU renderer): its windows of
+    /// their own are asked the same. On unless this says otherwise.
+    pub fn set_see_through_asked(&mut self, asked: bool) {
+        self.see_through_asked = asked;
+    }
+
+    /// What a window of its own takes after the main window: whether it is see-through, its
+    /// title bar and corners.
+    pub(crate) fn own_window_frame(&self) -> crate::kit::own_window::Frame {
+        crate::kit::own_window::Frame {
+            see_through: self.see_through_asked,
+            title_bar: self.title_bar,
+            corner: self.window_corner,
+        }
     }
 
     /// The open projects.
@@ -1378,6 +1446,12 @@ impl App {
         self.view.selected_slot
     }
 
+    /// The device picked in the chain or a strip's list: its track and where it is, for the
+    /// window's tests and the keys.
+    pub fn picked_device(&self) -> Option<(TrackId, detail_view::DeviceAt)> {
+        self.selected_device.clone()
+    }
+
     /// The Arrangement view's state: what is selected, how far it is scrolled and which groups are
     /// folded. The view draws itself from it, and the window's tests read it.
     pub fn arrangement(&self) -> &ArrangementViewState {
@@ -1501,7 +1575,8 @@ impl App {
         self.recovery_open.take()
     }
 
-    /// A backup to show in the file manager.
+    /// A file or folder to show in the system's file manager, selected there where it can be: a
+    /// backup, a plug-in's file, a missing file's folder, or a browser row.
     pub fn take_reveal_request(&mut self) -> Option<PathBuf> {
         self.reveal.take()
     }
@@ -1641,8 +1716,8 @@ impl App {
         self.arrangement.returns_hidden = settings.view.returns_hidden;
         self.arrangement.waveform_zoom = settings.view.waveform_zoom as f32 / 100.0;
         self.arrangement.waveform_appearance = settings.view.waveform;
-        self.arrangement.audio_colour_strength = settings.view.audio_colour_strength;
-        self.arrangement.header_colour_strength = settings.view.header_colour_strength;
+        self.arrangement.audio_color_strength = settings.view.audio_color_strength;
+        self.arrangement.header_color_strength = settings.view.header_color_strength;
         if settings.map_window {
             self.sample_map.set_window(true, &mut self.browser);
         }
@@ -2411,26 +2486,27 @@ impl App {
             let (mut keep, mut apply) = (true, None);
             // The field sits on the clip's name, where the views drew it last frame: Enter or a
             // click elsewhere renames, Escape leaves the name as it was.
-            let track = target.get("track").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            // A track by its id, an arrangement clip by its id, a slot's clip by its track and scene.
+            // A device by its track and place, a track by its id, an arrangement clip by its id,
+            // a slot's clip by its track and scene.
+            let renamed_device = target.get("rename_device").and_then(serde_json::Value::as_u64);
+            let device = target.get("device").cloned().unwrap_or(serde_json::Value::Null);
             let renamed_track = target.get("rename_track").and_then(serde_json::Value::as_u64);
-            let key = match (renamed_track, target.get("clip").and_then(serde_json::Value::as_u64)) {
-                (Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
-                (None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
-                (None, None) => {
-                    let scene = target.get("scene").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    egui::Id::unique((NAME_RECT_SLOT, track, scene))
-                }
+            let key = rename_key(&target);
+            let what = if renamed_device.is_some() {
+                "Device name"
+            } else if renamed_track.is_some() {
+                "Track name"
+            } else {
+                "Clip name"
             };
-            let what = if renamed_track.is_some() { "Track name" } else { "Clip name" };
             let now = ui.ctx().cumulative_pass_nr();
             let place =
                 ui.ctx().data(|d| d.get_temp::<NameSpot>(key)).filter(|spot| now.saturating_sub(spot.pass) <= 2);
             match place {
                 None => keep = false,
                 Some(spot) => {
-                    // The field takes the name's own place and colours, with no frame of its
-                    // own, the whole name selected to type over (#916).
+                    // The field takes the name's own place and colors, with no frame of its
+                    // own (#916): the name as it reads, the cursor after it.
                     let rect = spot.rect;
                     crate::kit::floating::area(
                         ui.ctx(),
@@ -2440,11 +2516,11 @@ impl App {
                     .order(egui::Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ui.ctx(), |ui| {
-                        // An opaque back in the name's own colour, so the name the view drew
+                        // An opaque back in the name's own color, so the name the view drew
                         // under the field does not show through it.
                         let back = ui.painter().add(egui::Shape::Noop);
-                        // The selected name is a shade of its own ink on its own colour, not
-                        // the theme's selection colour, which on a coloured header reads as a
+                        // The selected name is a shade of its own ink on its own color, not
+                        // the theme's selection color, which on a colored header reads as a
                         // box of its own.
                         let selection = &mut ui.visuals_mut().selection;
                         selection.bg_fill = motion::mix(spot.fill.to_opaque(), spot.text, 0.28);
@@ -2464,14 +2540,20 @@ impl App {
                         );
                         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, what));
                         let covered = field.rect.union(rect);
-                        ui.painter().set(back, egui::Shape::rect_filled(covered, 2.0, spot.fill.to_opaque()));
+                        // A name is typed on where it reads, with nothing behind it: its view
+                        // leaves its own name out meanwhile ([`renaming`]). A field that opens
+                        // elsewhere (a folded strip's, a clip slot's) keeps a back in the name's
+                        // color.
+                        let on_name = ui.ctx().data(|d| d.get_temp::<bool>(key.with(ON_NAME))).unwrap_or(false);
+                        if !on_name {
+                            ui.painter().set(back, egui::Shape::rect_filled(covered, 2.0, spot.fill.to_opaque()));
+                        }
                         if !focused {
                             field.request_focus();
                             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id) {
-                                let all = egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(draft.chars().count()),
-                                );
+                                // The name stays as it reads, the cursor after it, nothing selected.
+                                let end = egui::text::CCursor::new(draft.chars().count());
+                                let all = egui::text::CCursorRange::two(end, end);
                                 state.cursor.set_char_range(Some(all));
                                 state.store(ui.ctx(), field_id);
                             }
@@ -2482,6 +2564,15 @@ impl App {
                         } else if field.lost_focus() && focused {
                             let name = draft.trim();
                             apply = match (renamed_track, target.get("clips")) {
+                                // A device keeps a name too: an empty one leaves it as it was.
+                                _ if renamed_device.is_some() => {
+                                    renamed_device.filter(|_| !name.is_empty()).map(|track| {
+                                        Action::new(
+                                            "device.rename",
+                                            json!({ "track": track, "device": device.clone(), "name": name }),
+                                        )
+                                    })
+                                }
                                 // A track keeps a name: an empty one leaves it as it was.
                                 (Some(_), _) if name.is_empty() => None,
                                 (Some(track), _) => {
@@ -2842,9 +2933,54 @@ impl App {
         }
     }
 
+    /// After `action` ran: a removal of several devices that a cut or Delete readied a pick for
+    /// moves the pick beside them now, in the frame the panels go, as a copy's pick waits for the
+    /// copy. Moved when the keys were pressed, the pick lit the device beside them for a frame while
+    /// the removed panels and the chain's scroll were still there. A removal that failed keeps the
+    /// picks where they were.
+    fn pick_after_removal(&mut self, action: &Action) {
+        if action.id != "device.removeMany" {
+            return;
+        }
+        let Some((track, devices, pick)) = self.after_removal.take() else { return };
+        let same = action.params["track"].as_u64() == Some(u64::from(track.0))
+            && action.params["devices"].as_array().is_some_and(|listed| *listed == devices);
+        if same && !matches!(self.status, Status::Error(_)) {
+            self.selected_device = pick.clone().map(|at| (track, at));
+            self.device_picks = pick.map(|at| vec![(track, at)]).unwrap_or_default();
+        }
+    }
+
     /// The picked devices as a device command's `devices` list: indices, or paths through groups.
     fn picked_devices(&self) -> Vec<Value> {
         self.device_picks().iter().map(|(_, at)| at.value()).collect()
+    }
+
+    /// A press anywhere in a device panel, its knobs and buttons included: the panel's device
+    /// takes the edit keys (Ctrl+D, Delete, Ctrl+C), as a click on its background does, so a
+    /// device the user is working on is the one they act on (#1355). A device not picked yet is
+    /// picked alone; one already among the picks (a group holding one included) keeps them. With
+    /// Ctrl or Shift held, the click that follows picks, adding or ranging as it does, and a
+    /// press on a control alone changes nothing.
+    fn press_device(
+        &mut self,
+        track: TrackId,
+        at: detail_view::DeviceAt,
+        picks: &[(TrackId, detail_view::DeviceAt)],
+        modifiers: bool,
+    ) {
+        let picked = picks.iter().any(|(t, p)| *t == track && p.0.starts_with(&at.0));
+        if picked {
+            self.device_focus = true;
+            self.arrangement.automation.let_go();
+            // A press on an EQ picked again lets Delete take it after its last band went.
+            if let Some(ctx) = self.frame_ctx.as_ref() {
+                crate::detail::eq_curve::picked_again(ctx, track, &at);
+            }
+        } else if !modifiers {
+            self.pick_device(track, at, false, false);
+            self.pending_device_remove = None;
+        }
     }
 
     /// A device clicked in a strip's list or the chain, on the track or inside a group: picked
@@ -2887,6 +3023,10 @@ impl App {
         self.device_focus = true;
         // The devices, not a range of automation, are what the edit keys act on now.
         self.arrangement.automation.let_go();
+        // An EQ picked again lets Delete take it after its last band went.
+        if let Some(ctx) = self.frame_ctx.as_ref() {
+            crate::detail::eq_curve::picked_again(ctx, track, &at);
+        }
         // A fresh pick says where the user is now: a removal's undo or redo no longer moves the
         // selection for them.
         self.pending_device_remove = None;
@@ -2899,7 +3039,7 @@ impl App {
 
     /// Runs one command and shows its outcome in the status bar.
     pub fn run(&mut self, action: &Action) {
-        if self.run_colour_window_action(action) {
+        if self.run_color_window_action(action) {
             return;
         }
         if let Some(gesture) = action.params.get("gesture").and_then(serde_json::Value::as_str) {
@@ -2920,7 +3060,7 @@ impl App {
         // of what was there before, so it lets go.
         if matches!(action.id, "edit.undo" | "edit.redo") {
             self.carry = None;
-            self.colour_history_changed();
+            self.color_history_changed();
         }
         if action.id == "ui.renameClip" {
             let mut target = action.params.clone();
@@ -2997,6 +3137,14 @@ impl App {
                 self.clipboard_write = Some(line);
             }
         }
+        // The fields themselves, not `note_added_plugin`: `session` still borrows the projects.
+        if let Ok(result) = &ran
+            && self.settings.plugin_editor_on_add
+            && let Some(added) =
+                plugin_host::pending_editor(active_project, action.id, params, result, std::time::Instant::now())
+        {
+            self.pending_editors.push(added);
+        }
         match ran {
             Ok(result) if result["no_input"].as_bool() == Some(true) => {
                 self.revision += 1;
@@ -3011,16 +3159,12 @@ impl App {
                 self.status = Status::Hint(format!("Armed, hearing In {input}: change it under Audio From"));
             }
             Ok(result) => {
-                if action.id == "track.setColor"
-                    && result["changed"].as_bool() == Some(true)
-                    && let Some(colour) = action.params["color"].as_str().and_then(suhina_session::colours::parse_hex)
+                let colored = (action.id == "track.setColor" && result["changed"].as_bool() == Some(true))
+                    || action.id == "clip.setColorMany";
+                if colored
+                    && action.params["gesture"].as_str() == Some(crate::interaction::color_picker::panel::GESTURE)
                 {
-                    if action.params["gesture"].as_str() == Some(crate::interaction::colour_picker::panel::GESTURE) {
-                        self.colour_window.pending_recent = Some(colour);
-                    } else {
-                        crate::interaction::colour_picker::panel::remember(&mut self.settings.recent_colours, colour);
-                        self.settings_changed = true;
-                    }
+                    self.color_window.gesture_pending = true;
                 }
                 if action.id == "edit.undo" {
                     self.piano_roll.undo_ran();
@@ -3089,16 +3233,23 @@ impl App {
                     });
                     self.select_tracks(next.into_iter().collect());
                 }
-                // A clip made by a double-click is selected, ready to edit: in the Arrangement
-                // the clip, in the Launcher its slot, so the detail area shows it.
+                // A clip made by a double-click is selected and opened, ready to edit: in the
+                // Arrangement the clip, in the Launcher its slot, so the detail area shows its editor.
                 if action.id == "clip.create"
                     && let Some(track) = result["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId)
                 {
                     let at = |key: &str| result[key].as_u64().and_then(|i| usize::try_from(i).ok());
                     let clip = result["clip"].as_u64().and_then(|c| u32::try_from(c).ok()).map(ClipId);
                     match (clip.filter(|_| at("scene").is_none()), at("scene")) {
-                        (Some(clip), _) => self.arrangement.select_clip(track, clip),
-                        (None, Some(scene)) => self.view.select_slot(track, scene),
+                        (Some(clip), _) => {
+                            self.arrangement.select_clip(track, clip);
+                            // Opened, as a double-click on a clip opens it.
+                            self.arrangement.clip_opened = true;
+                        }
+                        (None, Some(scene)) => {
+                            self.view.select_slot(track, scene);
+                            self.view.clip_opened = true;
+                        }
                         (None, None) => self.view.selected = Some(track),
                     }
                 }
@@ -3154,6 +3305,22 @@ impl App {
                     };
                     self.arrangement.clips_moved(&moved);
                 }
+                // Moved take pieces stay picked where they landed: a piece is picked by its take's
+                // number and its place in it, which the move changes.
+                if action.id == "take.movePieces"
+                    && let (Some(track), Some(moved)) = (result["track"].as_u64(), result["moved"].as_array())
+                    && let Ok(track) = u32::try_from(track)
+                {
+                    let piece = |m: &serde_json::Value| {
+                        Some((
+                            TrackId(track),
+                            usize::try_from(m["take"].as_u64()?).ok()?,
+                            usize::try_from(m["piece"].as_u64()?).ok()?,
+                        ))
+                    };
+                    self.arrangement.take_area = None;
+                    self.arrangement.take_selected = moved.iter().filter_map(piece).collect();
+                }
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)
@@ -3161,9 +3328,32 @@ impl App {
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
+                    if suhina_session::VALUE_EDITS.contains(&action.id) {
+                        self.value_bumps += 1;
+                        let track = action.params["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId);
+                        if self.value_tracks.len() < 64 {
+                            self.value_tracks.push(track);
+                        } else {
+                            self.value_tracks = vec![None];
+                        }
+                    }
                 }
                 self.fold_new_groups(&result);
-                if let Some(done) = describe(action) {
+                // The status line names a track by its name, read from the project as it is now.
+                let done = {
+                    let project = self.session().map(Session::project);
+                    let track_name = |id: &Value| {
+                        let track = id.as_u64().and_then(|n| u32::try_from(n).ok()).map(TrackId);
+                        match (project, track) {
+                            (Some(project), Some(track)) if project.track(track).is_some() => {
+                                project.shown_track_name(track)
+                            }
+                            _ => format!("track {id}"),
+                        }
+                    };
+                    describe(action, &track_name)
+                };
+                if let Some(done) = done {
                     self.status = Status::Done(done);
                 }
             }
@@ -3223,6 +3413,10 @@ impl App {
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
+        self.frame_ctx = Some(ui.ctx().clone());
+        crate::detail::eq_curve::note_press(ui.ctx());
+        crate::detail::detail_view::note_frame_start(ui.ctx());
+        note_renamed(ui.ctx(), self.rename.as_ref().map(|(target, _, _)| target));
         application_bar::resize_edges(ui);
         if let Some(theme) = self.themes.get(&self.settings.theme) {
             crate::kit::skin::configure(&theme.skin);
@@ -3231,10 +3425,10 @@ impl App {
             crate::kit::skin::configure(&crate::kit::skin::Skin::default());
             crate::kit::native_css::set_colors(&theme::Colors::new());
         }
-        // The selection colour is the window's, as the theme's colours are: a chosen one goes over
+        // The selection color is the window's, as the theme's colors are: a chosen one goes over
         // the theme's `selection.background` before the styles are worked out.
         crate::kit::selection::set(self.settings.view.selection);
-        self.arrangement.automation.colours = self.settings.view.automation;
+        self.arrangement.automation.colors = self.settings.view.automation;
         // The backdrop's opacity before the styles: the frame an image first shows in is faded.
         let backdrop = self.background.prepare(ui, &self.settings);
         let _css_frame = crate::kit::native_css::frame_with_motion(
@@ -3243,6 +3437,18 @@ impl App {
         );
         // egui's widgets follow the sheet: the root's `Visuals` the frame's setup rebuilt.
         theme::follow_root_visuals(ui);
+        // Restore the active project's view before the selection follows it or the frame's
+        // snapshot is taken, so a device a command set on the newly active project is neither
+        // overwritten by the previous project's pick nor mistaken for this frame's click.
+        self.follow_active(ui.ctx());
+        self.frame_trace.mark("follow project");
+        // A selection a command from the CLI, MCP or a surface program made moves the window:
+        // the track highlight and the device picked in the chain follow
+        // (docs/spec/selection.md › The window follows).
+        self.follow_session_selection();
+        // What the window points at after following the session: only a change from this, made
+        // in this frame, is a click or a key the frame's end publishes.
+        let selection_before = self.window_selection();
         // The layout settings, as the window's grid reads them (#1370), so a theme's rules for
         // them paint as they lay out.
         let (detail_place, browser_side) = self.window_place(self.session().is_some());
@@ -3337,9 +3543,6 @@ impl App {
             session.set_take_crossfade_ms(take_crossfade);
         }
         self.arrangement.set_size_settings(self.settings.view.track_sizes);
-        if let Some((_, _, timeline)) = &self.timeline {
-            self.arrangement.apply_size_defaults(timeline);
-        }
         self.arrangement.stretch_alt = self.settings.view.stretch_alt;
         self.arrangement.zoom_one = self.settings.view.alt_wheel_one;
         // The Arrangement's toolbar (#991): off, its Select tool; the view has the focus while the
@@ -3348,7 +3551,7 @@ impl App {
         if !self.arrangement.toolbar {
             self.arrangement.tool = arrangement_view::ArrangementTool::Select;
         }
-        self.arrangement.has_focus = !self.piano_roll.focused;
+        self.arrangement.has_focus = !self.piano_roll.focused && !self.audio_editor.focused();
         self.arrangement.take_solo = self.session().and_then(Session::take_solo);
         // The default grid from the settings: at start, and again when the setting changes.
         if self.applied_grid != Some(self.settings.view.default_grid) {
@@ -3364,20 +3567,37 @@ impl App {
             self.arrangement.tool_keys =
                 arrangement_view::TOOL_ACTIONS.iter().map(|id| self.keymap.label(id)).collect();
         }
-        // Any press ends a device panel's hold on Delete and the mute key; a click on a panel
-        // takes it again when the button comes up, whether or not the detail area is shown.
-        if ui.input(|i| i.pointer.primary_pressed()) {
+        // A press on a view ends a device panel's hold on Delete and the mute key, as a press in
+        // another view takes the piano roll's; a click on a panel (the chain's, or the expanded
+        // one's) takes it again. A press on a menu or popup (one a panel opened, say) keeps it.
+        if let Some(at) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
+            && ui
+                .ctx()
+                .layer_id_at(at)
+                .is_none_or(|layer| matches!(layer.order, egui::Order::Background | egui::Order::Middle))
+        {
             self.device_focus = false;
         }
         self.frame_trace.mark("input");
-        self.follow_active(ui.ctx());
-        self.frame_trace.mark("follow project");
         self.poll_scan(ui.ctx());
         self.frame_trace.mark("plug-in scan");
         self.poll_export(ui.ctx());
         self.frame_trace.mark("export");
         self.poll_plugins(ui.ctx());
         self.frame_trace.mark("plug-ins");
+        // A surface program's View buttons reach the window as commands; run their window
+        // actions now (the commands only queue them). A dialog holds the window's actions, as
+        // it holds the menu's and the keys': the queued view actions are passed over.
+        let view_actions = self.projects.take_view_actions();
+        if !self.dialog_holds_actions() {
+            let mut actions = Vec::new();
+            for (id, _) in view_actions {
+                self.do_action(&id, &mut actions);
+            }
+            for action in actions {
+                self.run(&action);
+            }
+        }
         self.tick_backups(ui.ctx());
         self.frame_trace.mark("backups");
         // The sample map's analysis goes on in the background; take in what it finished.
@@ -3385,7 +3605,7 @@ impl App {
         self.frame_trace.mark("sample map analysis");
         let dropped = self.dropped_files(ui);
         let device_keyboard = crate::detail::device_canvas::owns_keyboard(ui.ctx());
-        if !self.colour_window_owns_keyboard(ui.ctx()) && !device_keyboard {
+        if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard {
             keys_for_shortcuts(ui.ctx());
         }
         if !device_keyboard {
@@ -3402,9 +3622,12 @@ impl App {
                 self.run_menu_item(&id, ui.ctx(), &mut actions);
             }
         }
-        // The floating colour tool owns Escape while a text draft or drag is active.
-        self.show_colour_window(ui.ctx(), &mut actions);
-        self.preview_colour_targets(ui.ctx());
+        // The floating color tool owns Escape while a text draft or drag is active.
+        self.show_color_window(ui.ctx(), &mut actions);
+        self.preview_color_targets(ui.ctx());
+        self.follow_plugin_windows(suhina_plugins::take_shortcuts_toggled());
+        // A shortcut pressed in a plug-in's editor window runs as if pressed here.
+        editor_shortcuts(ui.ctx(), suhina_plugins::take_shortcut_keys());
         self.shortcuts(ui, &mut actions);
         self.apply_zoom(ui.ctx());
         self.frame_trace.mark("keys");
@@ -3426,6 +3649,7 @@ impl App {
             grid.click_route = s.click_route();
             grid.input_channels =
                 s.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
+            grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
                 column.recording = s.recording_slot(column.track);
@@ -3503,7 +3727,7 @@ impl App {
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
-                    // The strip reads as the top of the toolbar under it, in the toolbar's colour.
+                    // The strip reads as the top of the toolbar under it, in the toolbar's color.
                     let _style_class = crate::kit::element::TOOLBAR.enter();
                     let top = egui::CornerRadius { nw: corner, ne: corner, sw: 0, se: 0 };
                     ui.painter().rect_filled(
@@ -3615,7 +3839,11 @@ impl App {
             (false, false) => Some((dropped, true)),
             (false, true) => Some((self.hovered_files(ui), false)).filter(|(items, _)| !items.is_empty()),
         };
-        // The lines over and under the views, in their `border-color` (the palette's line colour).
+        // No files from the system over the window: the next drag starts with the keys as they are.
+        if system.is_none() {
+            self.system_separate = None;
+        }
+        // The lines over and under the views, in their `border-color` (the palette's line color).
         // A private image is already painted underneath the window: its transparent regions stay
         // visible instead of being covered with separator ink.
         let image = crate::kit::liquid::background_image(ui.ctx()).is_some();
@@ -3673,11 +3901,14 @@ impl App {
                     self.show_editor();
                 }
                 self.detail_showing = detail_view::Showing::Clip;
+                // The clip view at once, in the detail area drawn this frame: the end of the frame
+                // (`devices_asked`) would only see to it after the area was drawn.
+                self.track_devices = false;
                 self.clip_opened = true;
-            } else if self.detail_open && shown_clip.is_some() && (clicked || shown_clip != self.last_clip) {
-                self.detail_showing = detail_view::Showing::Clip;
             }
-            self.last_clip = shown_clip;
+            // One click on a clip only selects it: the detail area keeps what it shows, a track's
+            // devices staying in view while clips are picked, and the clip editor showing the clip
+            // clicked when it was the editor that showed. A double-click opens the editor.
             self.expanded_panel = None;
             // The EQ panel's analyser reads the meter monitor's spectrum rings; the monitor's
             // arc goes to the panels through the frame's temp data, published here, before
@@ -3694,7 +3925,14 @@ impl App {
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
+            // The EQs an EQ's analyser can draw as its external spectrum, the active project's,
+            // built again when it changed (docs/spec/eq.md › The analyser › Settings).
+            let externals_key = (self.revision, self.projects.active().map(|project| project.0));
+            crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
+            // The audio editor's reset dialog holds the actions only while it is drawn; the
+            // detail area says so again as it draws it.
+            self.audio_reset_shown = false;
             let inner = match detail_rect.filter(|_| grid.is_some()) {
                 Some(detail) if self.detail_open => {
                     let geometry = (main, detail, layout.detail_follows);
@@ -3705,6 +3943,7 @@ impl App {
                     // A hidden piano roll does not keep the keyboard, nor the view to one track, and
                     // a note its audition sounds goes off.
                     self.piano_roll.focused = false;
+                    self.audio_editor.set_focused(false);
                     actions.extend(self.piano_roll.stop_audition());
                     actions.extend(self.piano_roll.settle_on_hide());
                     self.arrangement.focus = None;
@@ -3732,11 +3971,23 @@ impl App {
             self.begin_clip_carry(ui.ctx());
             // A drag from the browser, or files from the system: the views say what is under the
             // pointer.
-            let dragged = self.browser.drag.as_ref().or(system.as_ref().map(|(items, _)| items));
-            let probe = dragged.and_then(|items| {
+            let dragged = self.browser.drag.clone().or_else(|| system.as_ref().map(|(items, _)| items.clone()));
+            let dropped = dragged.as_deref().map(|items| self.carried_files(items)).unwrap_or_default();
+            // The tracks a drop turns to its first file's kind, for the files to be drawn there.
+            let empty_tracks = if dropped.is_empty() {
+                Vec::new()
+            } else {
+                self.session().map_or_else(Vec::new, |s| {
+                    let p = s.project();
+                    p.tracks.iter().map(|t| t.id).filter(|t| suhina_session::takes_any_kind(p, *t)).collect()
+                })
+            };
+            let probe = dragged.as_ref().and_then(|items| {
                 self.drag_pointer(ui.ctx()).map(|pointer| DropProbe {
                     separate: items.iter().filter(|i| i.kind.is_file_clip()).count() > 1
                         && ui.input(|i| i.modifiers.command) != self.settings.drop_separate,
+                    dropped,
+                    empty_tracks,
                     ..DropProbe::new(pointer, items)
                 })
             });
@@ -3761,6 +4012,12 @@ impl App {
             self.arrangement.tracks_copied = tracks_copied;
             self.view.drop = probe.clone();
             self.arrangement.drop = probe;
+            // The slot a carried clip came from, so the Launcher view draws it, and the block it
+            // belongs to, where they would land.
+            self.view.carried = match self.carry.as_ref().map(|c| &c.from) {
+                Some(CarryFrom::Slot { track, scene }) => Some((*track, *scene)),
+                _ => None,
+            };
             let meters =
                 crate::kit::meter::Meters::read(self.session().and_then(|s| s.player()).map(|p| p.meter_monitor()));
             // Meters fall for a moment after the sound stops: drawn again at once while they
@@ -3795,12 +4052,7 @@ impl App {
                 let response = widgets::button_area(ui, close, Id::unique("sample-map-close"), "Close sample map")
                     .on_hover_text("Close the sample map (Esc)");
                 let button = crate::kit::element::BUTTON.response(&response).enter();
-                over.rect_filled(
-                    close,
-                    0.0,
-                    button.hover_fade(widgets::hover(ui, &response), crate::kit::element::Look::background),
-                );
-                let ink = button.color();
+                let ink = widgets::hover_face(ui, &over, close, &button, &response, false, 0.0);
                 drop(button);
                 for (from, to) in
                     [(Vec2::new(-4.0, -4.0), Vec2::new(4.0, 4.0)), (Vec2::new(-4.0, 4.0), Vec2::new(4.0, -4.0))]
@@ -3898,11 +4150,18 @@ impl App {
                             // playhead is read every frame.
                             self.frame_trace.mark("view setup");
                             let mut rebuilt = false;
+                            // A drag of a device's values changes no lane, clip or note: the
+                            // timeline stays and takes the values alone.
+                            let layout = self.revision.wrapping_sub(self.value_bumps);
+                            let values = std::mem::take(&mut self.value_tracks);
                             let timeline = match self.timeline.take() {
                                 Some((revision, folds, mut timeline))
-                                    if revision == self.revision && folds == self.arrangement.folds =>
+                                    if revision == layout && folds == self.arrangement.folds =>
                                 {
                                     timeline.follow(monitor);
+                                    for track in values {
+                                        timeline.automation.follow_values(session.project(), track);
+                                    }
                                     timeline
                                 }
                                 before => {
@@ -4040,7 +4299,7 @@ impl App {
                                 self.clips_before = picked.to_vec();
                             }
                             self.devices_asked();
-                            self.timeline = Some((self.revision, self.arrangement.folds.clone(), timeline));
+                            self.timeline = Some((layout, self.arrangement.folds.clone(), timeline));
                             // The headers can be moved from the view itself; that is the setting too.
                             // Moved there by hand: the user's side from now on, not the theme's.
                             if self.arrangement.headers_left != headers_left(self.settings.track_headers) {
@@ -4068,7 +4327,13 @@ impl App {
                 && !self.settings_open
                 && !self.dialog_holds_actions()
             {
-                detail_view::show_expanded(ui, inner, track, &device, &mut actions);
+                // A press on it picks its device as a press on its panel in the chain does: the
+                // edit keys and the mute key then act on the device, not on the clip shown.
+                if detail_view::show_expanded(ui, inner, track, &device, &mut actions) {
+                    let picks = self.device_picks();
+                    let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.press_device(track, device.at.clone(), &picks, modifiers);
+                }
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui
@@ -4111,7 +4376,14 @@ impl App {
         }
         self.update_title(ui.ctx());
         self.frame_trace.mark("dialogs");
+        // An EQ band heard alone whose panel was not drawn this frame is let go.
+        crate::detail::eq_curve::finish_listening(ui.ctx(), &mut actions);
         let actions: Vec<Action> = actions.into_iter().map(|action| self.remove_every_pick(action)).collect();
+        // Those that look for transients take the ones found in the background, or wait for them.
+        // While a dialog holds the actions, those that waited stay waiting rather than being
+        // dropped with the actions made behind the dialog: they go once it closes.
+        let actions =
+            if actions_held || self.dialog_holds_actions() { actions } else { self.with_transients(ui.ctx(), actions) };
         let ran = actions.len();
         for action in &actions {
             if actions_held || self.dialog_holds_actions() {
@@ -4161,6 +4433,7 @@ impl App {
                 .flatten()
                 .and_then(|track| self.device_count(track).map(|count| (track, count)));
             self.run(action);
+            self.pick_after_removal(action);
             // A removed device takes its selection with it, whichever way it was removed — and
             // the devices after it move up an index, so a selection below the removal follows.
             if action.id == "device.remove"
@@ -4172,7 +4445,19 @@ impl App {
             {
                 let followed = Some((track, selected));
                 if selected == index {
-                    self.selected_device = None;
+                    // The pick goes beside: to the device after it, or the one before it when it
+                    // was the last.
+                    let hosts: Vec<bool> = (0..count)
+                        .map(|i| {
+                            self.session()
+                                .and_then(|s| s.project().channel_of_track(track))
+                                .and_then(|c| c.devices.get(if i < index { i } else { i.saturating_sub(1) }))
+                                .is_some_and(|d| d.clip_host && i != index)
+                        })
+                        .collect();
+                    let beside = plugin_host::beside_removed(&hosts, &[index]).map(detail_view::DeviceAt::at);
+                    self.device_picks = beside.iter().map(|at| (track, at.clone())).collect();
+                    self.selected_device = beside.map(|at| (track, at));
                 } else if selected > index {
                     self.selected_device = Some((track, detail_view::DeviceAt::at(selected - 1)));
                 }
@@ -4190,7 +4475,14 @@ impl App {
                 && let Some(now) = self.device_count(track)
             {
                 if now == count {
-                    self.selected_device = Some((track, detail_view::DeviceAt::at(selected)));
+                    // Undo brings the chain back, not the selection: a removed device stays
+                    // unselected. A device after it keeps the id the session still holds.
+                    if selected == index {
+                        self.selected_device = None;
+                        self.device_picks.clear();
+                    } else {
+                        self.selected_device = Some((track, detail_view::DeviceAt::at(selected)));
+                    }
                 } else if now.checked_add(1) == Some(count) {
                     self.selected_device = (selected != index).then(|| {
                         (track, detail_view::DeviceAt::at(if selected > index { selected - 1 } else { selected }))
@@ -4208,6 +4500,9 @@ impl App {
         }
         // A selection this frame's commands or clicks made arms its track.
         self.follow_selection_with_arm();
+        // A click that selected a track or picked a device sets the same selection the CLI, MCP
+        // and surface programs read (docs/spec/selection.md › The window follows).
+        self.publish_session_selection(selection_before);
         self.end_gesture_on_release(ui.ctx());
         self.frame_trace.mark("commands");
         self.frame_trace.note(|| format!("{ran} commands"));
@@ -4236,6 +4531,9 @@ impl App {
         if grid.is_some_and(|g| {
             g.running || g.columns.iter().any(|c| c.stop_queued || c.slots.iter().any(|s| s.state == SlotState::Queued))
         }) {
+            ui.ctx().request_repaint();
+        }
+        if std::mem::take(&mut self.detail_redraw) {
             ui.ctx().request_repaint();
         }
         self.frame_trace.finish();
@@ -4407,7 +4705,7 @@ impl App {
     }
 }
 
-/// The label beside the pointer while something is dragged: outlined in the accent colour when
+/// The label beside the pointer while something is dragged: outlined in the accent color when
 /// it can land where the pointer is.
 fn drag_label(ctx: &egui::Context, pointer: Pos2, text: &str, lands: bool) {
     drops::pill(ctx, pointer, text, lands);
@@ -4419,9 +4717,102 @@ pub(crate) const NAME_RECT_CLIP: &str = "clip-name-rect";
 pub(crate) const NAME_RECT_SLOT: &str = "slot-name-rect";
 /// Where a track's name is drawn in its header, by track id, in the view shown (#696).
 pub(crate) const NAME_RECT_TRACK: &str = "track-name-rect";
+/// Where a device's name is drawn in its panel's header, by its track's id and its place
+/// ([`device_name_key`]).
+const NAME_RECT_DEVICE: &str = "device-name-rect";
+
+/// The key a device's name spot is kept under: its track's id and its place as `device.rename`
+/// takes it ([`crate::detail::detail_view::DeviceAt::value`]), as text.
+pub(crate) fn device_name_key(track: u64, device: &serde_json::Value) -> egui::Id {
+    egui::Id::unique((NAME_RECT_DEVICE, track, device.to_string()))
+}
+
+/// Where the window keeps the name spot key of the name being typed on, if any.
+const RENAMED: &str = "renamed-name";
+
+/// The key the name spot of a rename in place's `target` is kept under: a device by its track
+/// and place, a track by its id, an arrangement clip by its id, a slot's clip by its track and
+/// scene.
+fn rename_key(target: &serde_json::Value) -> egui::Id {
+    let number = |name: &str| target.get(name).and_then(serde_json::Value::as_u64);
+    match (number("rename_device"), number("rename_track"), number("clip")) {
+        (Some(track), _, _) => device_name_key(track, target.get("device").unwrap_or(&serde_json::Value::Null)),
+        (None, Some(track), _) => egui::Id::unique((NAME_RECT_TRACK, track)),
+        (None, None, Some(clip)) => egui::Id::unique((NAME_RECT_CLIP, clip)),
+        (None, None, None) => {
+            egui::Id::unique((NAME_RECT_SLOT, number("track").unwrap_or(0), number("scene").unwrap_or(0)))
+        }
+    }
+}
+
+/// Notes, before anything is drawn this frame, which name is being typed on (`target`, the
+/// rename in place's), so its view leaves that name out ([`renaming`]).
+fn note_renamed(ctx: &egui::Context, target: Option<&serde_json::Value>) {
+    let key = target.map(rename_key);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(RENAMED), key));
+}
+
+/// Whether the name kept under `key` (its name spot's key) is being typed on in place: its view
+/// then leaves it out, so the field, with nothing behind it, reads as the name itself.
+pub(crate) fn renaming(ctx: &egui::Context, key: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<Option<egui::Id>>(egui::Id::unique(RENAMED))).flatten() == Some(key)
+}
+
+/// Whether the name of the device at `at` on `track` is being typed on in place ([`renaming`]).
+pub(crate) fn renaming_device(ctx: &egui::Context, track: TrackId, at: &detail_view::DeviceAt) -> bool {
+    renaming(ctx, device_name_key(u64::from(track.0), &at.value()))
+}
+
+/// Notes where a view drew a name this pass (`spot`, under `key`), for a rename in place:
+/// `on_name` when the field lies on the name as drawn, so it is typed on there with nothing
+/// behind it and the view leaves the name out while it is ([`renaming`]).
+pub(crate) fn note_name_spot(ctx: &egui::Context, key: egui::Id, spot: NameSpot, on_name: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(key, spot);
+        d.insert_temp(key.with(ON_NAME), on_name);
+    });
+}
+
+/// Room a device's name field keeps after the name, to type on (points).
+const DEVICE_NAME_ROOM: f32 = 24.0;
+/// The narrowest a device's name field is, for a short name (points).
+const DEVICE_NAME_LEAST: f32 = 80.0;
+/// How far a device's name field stays inside its header above and below (points): the picked
+/// panel's outline runs along the header's top, and the field never covers it.
+const DEVICE_NAME_INSET: f32 = 2.0;
+
+/// Notes where a device's name was drawn this pass, in its panel's header (the chain's panel,
+/// its folded strip, a group's panel or the expanded panel), for a rename in place (Ctrl+R). The
+/// field covers the name and a little room after it, never the rest of the header (the maker's
+/// name, its controls) nor the picked panel's outline above it: `room` is where the name may go,
+/// and the field is `name` wide in it, at least [`DEVICE_NAME_LEAST`].
+pub(crate) fn note_device_name(
+    painter: &egui::Painter,
+    track: TrackId,
+    at: &detail_view::DeviceAt,
+    name: &str,
+    spot: (Rect, egui::Color32, egui::Color32, f32),
+    on_name: bool,
+) {
+    let (room, fill, text, size) = spot;
+    let width = painter.layout_no_wrap(name.to_string(), theme::ui_font(size), text).size().x;
+    let width = (width + DEVICE_NAME_ROOM).max(DEVICE_NAME_LEAST).min(room.width());
+    let rect =
+        Rect::from_min_size(room.min, egui::vec2(width, room.height())).shrink2(egui::vec2(0.0, DEVICE_NAME_INSET));
+    let ctx = painter.ctx();
+    let pass = ctx.cumulative_pass_nr();
+    let key = device_name_key(u64::from(track.0), &at.value());
+    note_name_spot(ctx, key, NameSpot { rect, pass, fill, text, size }, on_name);
+}
+
+/// Where a name spot says whether its field lies on the name its view draws ([`note_name_spot`]):
+/// typed on there with nothing behind it, the view leaving its own name out; a field that opens
+/// elsewhere (a folded strip's, across over what is beside it; a clip slot's, over the slot) keeps
+/// a back in the name's color.
+const ON_NAME: &str = "on-name";
 
 /// Where a view drew a name last frame, for a rename in place: its place, the pass it was drawn
-/// in, the colours behind and of the text and the text's size, so the field reads as the name
+/// in, the colors behind and of the text and the text's size, so the field reads as the name
 /// itself (#916).
 #[derive(Debug, Clone, Copy)]
 pub struct NameSpot {
@@ -4442,6 +4833,7 @@ pub(crate) fn clipboard_line(command: &str) -> Option<String> {
         "automation.copy" => "automation",
         "device.copy" => "devices",
         "track.copy" | "track.cut" => "tracks",
+        "range.copy" | "range.cut" => "a range",
         _ => return None,
     };
     Some(format!("Suhina: {what} copied"))
@@ -4545,3 +4937,7 @@ enum CopiedLast {
 #[cfg(test)]
 #[path = "app/instrument_editor_tests.rs"]
 mod instrument_editor_tests;
+
+#[cfg(test)]
+#[path = "app/selection_tests.rs"]
+mod selection_tests;

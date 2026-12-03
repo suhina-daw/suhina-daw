@@ -30,6 +30,27 @@ fn tab_and_the_view_switch_change_the_view() {
 }
 
 #[test]
+fn tab_after_a_value_control_still_switches_the_view() {
+    let mut harness = window(demo_app());
+    harness.run();
+    // A pressed value control takes the arrows and digits, but hands nothing on with Tab.
+    harness.get_by_label("Tempo").click();
+    harness.run();
+    harness.key_press(Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().view(), View::Arrangement);
+    // Dragged too, as a knob or a fader is.
+    let at = harness.get_by_label("Tempo").rect().center();
+    harness.drag_at(at);
+    harness.run();
+    harness.drop_at(at + egui::vec2(0.0, -4.0));
+    harness.run();
+    harness.key_press(Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().view(), View::Session);
+}
+
+#[test]
 fn tab_only_switches_the_view() {
     let mut harness = window(demo_app());
     harness.run();
@@ -119,7 +140,7 @@ fn the_view_switch_is_the_last_control_at_the_right_with_the_cpu_and_ram_left_of
 #[test]
 fn a_narrow_window_leaves_out_what_would_reach_the_position_readout() {
     // At the smallest window the app allows, the blocks that show keep their order and stay
-    // right of the transport in the centre (play, stop and the 64 px position).
+    // right of the transport in the center (play, stop and the 64 px position).
     let mut renderer = suhina_engine::Renderer::stopped(
         &demo_project(),
         &suhina_engine::AudioPool::new(),

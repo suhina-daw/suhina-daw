@@ -18,13 +18,56 @@ use suhina_style::{
 const BORDER_SIDES: [Property; 4] =
     [Property::BorderTopWidth, Property::BorderRightWidth, Property::BorderBottomWidth, Property::BorderLeftWidth];
 
+const MAX_PARSED_SHEETS: usize = 64;
+
+type SheetKey = (u64, usize);
+type CachedSheet = (Arc<str>, Arc<Sheet>);
+
+#[derive(Default)]
+pub(in crate::kit) struct SheetCache(std::sync::Mutex<std::collections::HashMap<SheetKey, CachedSheet>>);
+
+impl SheetCache {
+    pub(in crate::kit) fn get_or_parse(&self, source: &str) -> Option<Arc<Sheet>> {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::hash::DefaultHasher::new();
+        source.hash(&mut hasher);
+        let key = (hasher.finish(), source.len());
+        if let Ok(guard) = self.0.lock()
+            && let Some((stored, sheet)) = guard.get(&key)
+            && stored.as_ref() == source
+        {
+            return Some(Arc::clone(sheet));
+        }
+        let sheet = Arc::new(Sheet::parse(source).ok()?);
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some((stored, existing)) = guard.get(&key)
+                && stored.as_ref() == source
+            {
+                return Some(Arc::clone(existing));
+            }
+            if guard.len() >= MAX_PARSED_SHEETS && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(key, (Arc::from(source), Arc::clone(&sheet)));
+        }
+        Some(sheet)
+    }
+}
+
+/// `source` parsed once per process while cached: scenes and threads share immutable `Sheet`s.
+pub(in crate::kit) fn parsed_sheet(source: &str) -> Option<Arc<Sheet>> {
+    static SHEETS: std::sync::OnceLock<SheetCache> = std::sync::OnceLock::new();
+    SHEETS.get_or_init(SheetCache::default).get_or_parse(source)
+}
+
 pub(super) struct Paint {
-    sheet: Sheet,
+    sheet: Arc<Sheet>,
     /// Whether the base sheet applies under the theme (`"base": "none"` turns it off).
     base: bool,
-    /// The theme's colour map as a `:root` rule ([`super::set_colors`]), in the base tier.
+    /// The theme's color map as a `:root` rule ([`super::set_colors`]), in the base tier.
     colors: Option<Arc<Sheet>>,
-    /// The window's faded colours over a backdrop ([`super::set_window_opacity`]), in the base tier.
+    /// The window's faded colors over a backdrop ([`super::set_window_opacity`]), in the base tier.
     window: Option<Arc<Sheet>>,
     /// The whole tree's element styles, kept by what each depends on, so a tree that changed in a
     /// few elements works out only those (#1489).
@@ -40,7 +83,7 @@ impl Paint {
     /// `None` when the sheet does not parse at all. Declarations the engine does not know are
     /// skipped with a notice, as CSS does, and the rest applies.
     pub fn new(source: &str, base: bool) -> Option<Self> {
-        let sheet = Sheet::parse(source).ok()?;
+        let sheet = parsed_sheet(source)?;
         Some(Self {
             sheet,
             base,
@@ -52,7 +95,7 @@ impl Paint {
         })
     }
 
-    /// Uses the theme's colour map `colors` and the window's rule `window` from now on.
+    /// Uses the theme's color map `colors` and the window's rule `window` from now on.
     pub fn set_base(&mut self, base: bool, colors: Option<Arc<Sheet>>, window: Option<Arc<Sheet>>) {
         self.base = base;
         self.colors = colors;
@@ -123,7 +166,7 @@ impl Paint {
     }
 
     /// The cascade of the user-agent sheet, the base tier (the core variables, the base sheet, the
-    /// theme's colour map and the window's faded colours), the theme, the chosen variant's values,
+    /// theme's color map and the window's faded colors), the theme, the chosen variant's values,
     /// device panel sheets (each bounded to its panel's element) and the user's sheet, in that
     /// order of precedence.
     fn styles(
@@ -184,9 +227,9 @@ pub(in crate::kit) fn user_agent() -> Option<&'static Sheet> {
     SHEET.get_or_init(|| Sheet::parse(suhina_theme_package::USER_AGENT_SHEET).ok()).as_ref()
 }
 
-/// The colour Suhina's base sheet alone gives the element `name` with `attributes`
-/// (`sample-point[kind="kick"]`), with Suhina Studio's colours, as the element's own rule: what it
-/// looks like where no sheet styles the window. `None` where the sheet gives it no colour.
+/// The color Suhina's base sheet alone gives the element `name` with `attributes`
+/// (`sample-point[kind="kick"]`), with Suhina Studio's colors, as the element's own rule: what it
+/// looks like where no sheet styles the window. `None` where the sheet gives it no color.
 pub fn base_color(name: &str, attributes: &[(&str, &str)]) -> Option<Color32> {
     base_property(None, name, attributes, Property::Color)
 }
@@ -337,7 +380,7 @@ pub(super) fn explain(
 
 /// The theme's own sheet, which [`Paint`] styles the window with.
 pub(super) fn theme_sheet(engine: &Engine) -> Option<&Sheet> {
-    engine.native.as_ref().map(|paint| &paint.sheet)
+    engine.native.as_ref().map(|paint| paint.sheet.as_ref())
 }
 
 /// The device panels' sheets with the elements they are the roots of.
@@ -571,7 +614,7 @@ fn computed_from(resolved: Arc<ComputedStyle>) -> Computed {
         Value::Color(Color::Rgba(value)) => value,
         _ => [255; 4],
     };
-    // currentColor in other colours resolves to the foreground.
+    // currentColor in other colors resolves to the foreground.
     let ink = |property| match style.get(property) {
         Value::Color(Color::Current) => {
             let [r, g, b, a] = foreground;

@@ -3,7 +3,7 @@
 
 //! File › Export…: renders the mix to the audio file the user chose — the basic dialog of
 //! [`docs/spec/export.md`](../../docs/spec/export.md) › In the app: the file (typed or
-//! browsed), the format, the sample rate, the depth, normalise, dither and overwrite. The
+//! browsed), the format, the sample rate, the depth, normalize, dither and overwrite. The
 //! export itself is the shared `project.export` command, so the dialog only gathers its
 //! params; the source and range of the render matrix are the slices after this one.
 
@@ -13,7 +13,8 @@ use egui::{Align2, Id, Key, Pos2, Rect, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::app::project_dialog::{BUTTON, CloseChoice, LINE, SAVE_WIDTH, panel};
-use crate::kit::theme::{self, PAD, ROW};
+use crate::kit::dialog;
+use crate::kit::theme::{self, PAD};
 use crate::kit::widgets::{self, button};
 
 /// The formats the dialog offers, in its order; `From the file name` leaves `format` out, so
@@ -240,7 +241,7 @@ impl CloseChoice for ExportChoice {
 
 /// Draws the export dialog over `area`. Returns what was chosen, or `None` while it stays open.
 pub fn show_export(ui: &Ui, area: Rect, state: &mut ExportDialog) -> Option<ExportChoice> {
-    let style_class = crate::kit::element::DIALOG.enter();
+    let style_class = dialog::enter("export");
     crate::kit::floating::area(ui.ctx(), Id::unique("export-dialog"), crate::kit::floating::Kind::Own)
         .order(egui::Order::Foreground)
         .fixed_pos(area.min)
@@ -265,18 +266,18 @@ fn draw_export(
     // checkboxes, the note, and the buttons.
     let mp3 = state.resolved_format() == Some("mp3");
     let rows = if mp3 { 7.0 * LINE + LINE + 4.0 } else { 7.0 * LINE };
-    let panel =
-        panel(ui, dialog, area, Vec2::new(SAVE_WIDTH, ROW + rows + BUTTON.y + 3.0 * PAD), "Export audio", &mut closed);
+    let size = Vec2::new(SAVE_WIDTH, rows + PAD + dialog::BUTTON_HEIGHT);
+    let panel = panel(ui, dialog, area, size, "Export audio", &mut closed);
     let painter = ui.painter_at(area);
     let small = theme::ui_font(theme::TEXT_SMALL);
     let label_width = 76.0;
-    let mut y = panel.top() + ROW + PAD;
+    let mut y = panel.top();
     let mut entered = false;
     let (caption, hint, fault) =
         (crate::kit::element::caption_ink(), crate::kit::element::hint_ink(), crate::kit::element::error_ink());
 
     // The file, with Browse… beside it.
-    let file_row = Rect::from_min_size(Pos2::new(panel.left() + PAD, y), Vec2::new(panel.width() - 2.0 * PAD, LINE));
+    let file_row = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     widgets::text_in(&painter, file_row, Align2::LEFT_CENTER, "File", small.clone(), caption);
     let browse =
         Rect::from_min_size(Pos2::new(file_row.right() - 64.0, file_row.top() + 1.0), Vec2::new(64.0, BUTTON.y));
@@ -296,7 +297,7 @@ fn draw_export(
 
     // A label on the left; the widget goes over the rest of the row, in a scoped `Ui`.
     let label_row = |y: &mut f32, label: &str| {
-        let whole = Rect::from_min_size(Pos2::new(panel.left() + PAD, *y), Vec2::new(panel.width() - 2.0 * PAD, LINE));
+        let whole = Rect::from_min_size(Pos2::new(panel.left(), *y), Vec2::new(panel.width(), LINE));
         widgets::text_in(&painter, whole, Align2::LEFT_CENTER, label, small.clone(), caption);
         let widget = Rect::from_min_max(
             Pos2::new(whole.left() + label_width, whole.top() + 1.0),
@@ -310,12 +311,15 @@ fn draw_export(
     let format_at = label_row(&mut y, "Format");
     let shown = FORMATS[state.format].0;
     ui.scope_builder(egui::UiBuilder::new().max_rect(format_at), |ui| {
-        let response = egui::ComboBox::from_id_salt("export-format")
-            .selected_text(egui::RichText::new(shown).font(small.clone()))
-            .width(170.0)
-            .show_ui(ui, |ui| {
+        let response = widgets::combo_box(
+            ui,
+            egui::ComboBox::from_id_salt("export-format")
+                .selected_text(egui::RichText::new(shown).font(small.clone()))
+                .width(170.0),
+            |ui| {
                 for (index, (name, ext)) in FORMATS.iter().enumerate() {
-                    if ui.selectable_label(state.format == index, *name).clicked() {
+                    if crate::kit::menu::item(ui, name, state.format == index).clicked() {
+                        ui.close();
                         state.format = index;
                         // The file name follows the choice, as the spec's dialog does; from
                         // the file name it does not touch it. And flac cannot take the float
@@ -328,8 +332,9 @@ fn draw_export(
                         }
                     }
                 }
-            })
-            .response;
+            },
+        )
+        .response;
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Format {shown}")));
     });
 
@@ -340,17 +345,21 @@ fn draw_export(
     let rate_shown = format!("{rate} Hz");
     let mut chosen_rate = state.rate;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rate_at), |ui| {
-        let response = egui::ComboBox::from_id_salt("export-rate")
-            .selected_text(egui::RichText::new(&rate_shown).font(small.clone()))
-            .width(170.0)
-            .show_ui(ui, |ui| {
+        let response = widgets::combo_box(
+            ui,
+            egui::ComboBox::from_id_salt("export-rate")
+                .selected_text(egui::RichText::new(&rate_shown).font(small.clone()))
+                .width(170.0),
+            |ui| {
                 for hz in rates {
-                    if ui.selectable_label(rate == *hz, format!("{hz} Hz")).clicked() {
+                    if crate::kit::menu::item(ui, &format!("{hz} Hz"), rate == *hz).clicked() {
                         chosen_rate = *hz;
+                        ui.close();
                     }
                 }
-            })
-            .response;
+            },
+        )
+        .response;
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Sample rate {rate_shown}")));
     });
@@ -368,17 +377,21 @@ fn draw_export(
         let depth_shown = depth.0;
         let mut chosen_depth = state.depth;
         ui.scope_builder(egui::UiBuilder::new().max_rect(depth_at), |ui| {
-            let response = egui::ComboBox::from_id_salt("export-depth")
-                .selected_text(egui::RichText::new(depth_shown).font(small.clone()))
-                .width(170.0)
-                .show_ui(ui, |ui| {
+            let response = widgets::combo_box(
+                ui,
+                egui::ComboBox::from_id_salt("export-depth")
+                    .selected_text(egui::RichText::new(depth_shown).font(small.clone()))
+                    .width(170.0),
+                |ui| {
                     for (index, (name, _)) in DEPTHS.iter().enumerate() {
-                        if ui.selectable_label(state.depth == index, *name).clicked() {
+                        if crate::kit::menu::item(ui, name, state.depth == index).clicked() {
                             chosen_depth = index;
+                            ui.close();
                         }
                     }
-                })
-                .response;
+                },
+            )
+            .response;
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Bit depth {depth_shown}"))
             });
@@ -392,52 +405,67 @@ fn draw_export(
         let mp3_shown = MP3_RATES[state.mp3_rate.min(MP3_RATES.len() - 1)].0;
         let mut chosen_mp3 = state.mp3_rate;
         ui.scope_builder(egui::UiBuilder::new().max_rect(mp3_at), |ui| {
-            let response = egui::ComboBox::from_id_salt("export-mp3-rate")
-                .selected_text(egui::RichText::new(mp3_shown).font(small.clone()))
-                .width(170.0)
-                .show_ui(ui, |ui| {
+            let response = widgets::combo_box(
+                ui,
+                egui::ComboBox::from_id_salt("export-mp3-rate")
+                    .selected_text(egui::RichText::new(mp3_shown).font(small.clone()))
+                    .width(170.0),
+                |ui| {
                     for (index, (name, _)) in MP3_RATES.iter().enumerate() {
-                        if ui.selectable_label(state.mp3_rate == index, *name).clicked() {
+                        if crate::kit::menu::item(ui, name, state.mp3_rate == index).clicked() {
                             chosen_mp3 = index;
+                            ui.close();
                         }
                     }
-                })
-                .response;
+                },
+            )
+            .response;
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("MP3 rate {mp3_shown}")));
         });
         state.mp3_rate = chosen_mp3;
     }
 
-    // Normalise, dither and overwrite on one row; dither greys out where the depth takes none.
-    let checks = Rect::from_min_size(Pos2::new(panel.left() + PAD, y), Vec2::new(panel.width() - 2.0 * PAD, LINE));
+    // Normalize, dither and overwrite on one row; dither grays out where the depth takes none.
+    let checks = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let at = |left: f32, width: f32| {
         Rect::from_min_size(Pos2::new(checks.left() + left, checks.top() + 1.0), Vec2::new(width, LINE - 2.0))
     };
-    ui.put(at(0.0, 96.0), egui::Checkbox::new(&mut state.normalize, "Normalize"))
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, true, "Normalize".to_string()));
+    let check = |ui: &Ui, rect: Rect, label: (&str, &str), on: bool| {
+        crate::kit::widgets::check_box_named(
+            ui,
+            ui.painter(),
+            rect,
+            egui::Id::unique(("export-check", label.0)),
+            label,
+            on,
+        )
+        .clicked()
+    };
+    if check(ui, at(0.0, 96.0), ("Normalize", "Normalize"), state.normalize) {
+        state.normalize = !state.normalize;
+    }
     if state.dither_applies() {
-        ui.put(at(100.0, 84.0), egui::Checkbox::new(&mut state.dither, "Dither"))
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, true, "Dither".to_string()));
+        if check(ui, at(100.0, 84.0), ("Dither", "Dither"), state.dither) {
+            state.dither = !state.dither;
+        }
     } else {
-        // Greyed where it does not apply: 32f needs none, and ogg takes no depth.
-        let mut off = false;
+        // Grayed where it does not apply: 32f needs none, and ogg takes no depth.
         ui.scope(|scope| {
             scope.disable();
-            scope.put(at(100.0, 84.0), egui::Checkbox::new(&mut off, "Dither")).widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::CheckBox, false, "Dither does not apply".to_string())
-            });
+            check(scope, at(100.0, 84.0), ("Dither", "Dither does not apply"), false);
         });
     }
-    ui.put(at(188.0, 120.0), egui::Checkbox::new(&mut state.overwrite, "Overwrite"))
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, true, "Overwrite".to_string()));
+    if check(ui, at(188.0, 120.0), ("Overwrite", "Overwrite"), state.overwrite) {
+        state.overwrite = !state.overwrite;
+    }
     y += LINE + 8.0;
 
     // What the export will run as, or why it will not; while it runs, that.
-    let note = Rect::from_min_size(Pos2::new(panel.left() + PAD, y), Vec2::new(panel.width() - 2.0 * PAD, LINE));
+    let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let path = Path::new(state.path.trim());
     let empty = path.as_os_str().is_empty();
-    let (text, colour) = if state.busy {
+    let (text, color) = if state.busy {
         ("Exporting…".to_string(), hint)
     } else if let Some(said) = state.refusal().filter(|_| !empty) {
         (said.to_string(), fault)
@@ -459,22 +487,22 @@ fn draw_export(
         };
         (format!("{} at {} Hz{}", format.to_uppercase(), rate, what), hint)
     };
-    widgets::text_in(&painter, note, Align2::LEFT_CENTER, &text, small, colour);
+    widgets::text_in(&painter, note, Align2::LEFT_CENTER, &text, small, color);
 
-    let export_at =
-        Rect::from_min_size(Pos2::new(panel.right() - PAD - BUTTON.x, panel.bottom() - PAD - BUTTON.y), BUTTON);
-    let cancel_at = Rect::from_min_size(Pos2::new(export_at.left() - 4.0 - BUTTON.x, export_at.top()), BUTTON);
     // While the export renders on its worker the buttons wait: the job was sent whole, and
     // cancelling it is the render matrix's slice. While the states are being gathered the
     // Cancel works: the close cancels the gather, the late replies changing nothing.
-    let chosen = if state.busy {
-        None
-    } else {
-        state.job().filter(|_| button(ui, &painter, export_at, "Export", "Export the mix to the file") || entered)
-    };
-    if (!state.busy || state.gathering)
-        && (button(ui, &painter, cancel_at, "Cancel", "Cancel exporting") || ui.input(|i| i.key_pressed(Key::Escape)))
-    {
+    let cancels = !state.busy || state.gathering;
+    let mut buttons = Vec::new();
+    if cancels {
+        buttons.push(dialog::Action::new("Cancel", "Cancel exporting"));
+    }
+    if !state.busy {
+        buttons.push(dialog::Action::new("Export", "Export the mix to the file"));
+    }
+    let clicked = dialog::actions(ui, &painter, panel, &buttons).and_then(|index| buttons.get(index)).map(|b| b.text);
+    let chosen = if state.busy { None } else { state.job().filter(|_| clicked == Some("Export") || entered) };
+    if cancels && (clicked == Some("Cancel") || ui.input(|i| i.key_pressed(Key::Escape))) {
         return Some(ExportChoice::Cancel);
     }
     if closed.is_some() {
