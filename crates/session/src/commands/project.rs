@@ -21,11 +21,6 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Bool,
                 "true writes a copy (a template, a backup) and the project stays with its own file",
             ),
-            optional(
-                "scenes",
-                ParamType::Bool,
-                "true writes the launcher's scenes beside the arrangement (for a host with a session view); false writes the arrangement only",
-            ),
         ],
         kind: CommandKind::READ,
         run: save,
@@ -167,11 +162,6 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("copy must be true or false".into()),
     };
-    let scenes = match Args::new(params).value("scenes") {
-        None => true,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err("scenes must be true or false".into()),
-    };
     let format = match Args::new(params).value("format") {
         None => None,
         Some(Value::String(format)) if !format.trim().is_empty() => Some(format.trim().to_ascii_lowercase()),
@@ -200,9 +190,6 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if format == "suhina" && from_extension.as_deref() == Some("dawproject") {
         return Err("a .dawproject path needs format dawproject".into());
     }
-    if format != "dawproject" && Args::new(params).value("scenes").is_some() {
-        return Err("scenes is only for a DAWproject file".into());
-    }
     if format == "dawproject" {
         let mut path = path;
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
@@ -229,14 +216,12 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
             }
         }
         let base = session.audio_folder().map(std::path::Path::to_path_buf);
-        let options = suhina_dawproject::WriteOptions { scenes };
-        let warnings = suhina_dawproject::write_file_with(&path, &project, base.as_deref(), options)
+        let warnings = suhina_dawproject::write_file(&path, &project, base.as_deref())
             .map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok(json!({
             "path": path.display().to_string(),
             "copy": true,
             "format": "dawproject",
-            "scenes": scenes,
             "warnings": warnings,
         }));
     }

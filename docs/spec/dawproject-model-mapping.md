@@ -206,9 +206,8 @@ The writer produces one self-contained file:
   it has no `loopStart`/`loopEnd`. Cubase imports only a MIDI clip's content window and does
   not repeat MIDI loop points, so the looped form lost most of its notes there. Reading the
   file back gives an unlooped clip with the same notes; the loop markers are not kept.
-- The arrangement is always written. The launcher's scenes are written too by default, and
-  `WriteOptions::scenes: false` leaves them out: Cubase has no session view and imports the
-  short scene clips in place of the arrangement when they are there.
+- The arrangement and the launcher's scenes are both written. A host without a session view,
+  such as Cubase, reads the arrangement and ignores the scenes.
 - Every point and value at full `f64` precision.
 
 Left out, each with a warning: the loop region and loop switch, swing, the crossfader,

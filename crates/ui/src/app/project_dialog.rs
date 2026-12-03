@@ -236,9 +236,6 @@ pub struct SavePrompt {
     pub collect: bool,
     /// The format the save writes; the name's extension follows it.
     pub format: SaveFormat,
-    /// Write the launcher's scenes beside the arrangement. Off by default: most importing hosts
-    /// have no session view, and Cubase reads the scene clips instead of the arrangement.
-    pub scenes: bool,
     /// Set once Save was pressed on a file that is here already: the prompt asks before it
     /// replaces it.
     pub replace: Option<PathBuf>,
@@ -308,8 +305,7 @@ fn draw_save(
     }
     let mut closed: Option<SaveChoice> = None;
     let title = if prompt.template { "Save as template" } else { "Save project" };
-    let scenes_row = !prompt.template && prompt.format == SaveFormat::Dawproject;
-    let rows = if prompt.template { 2.0 } else { 3.0 + if scenes_row { 1.0 } else { 0.0 } };
+    let rows = if prompt.template { 2.0 } else { 3.0 };
     let panel = panel(
         ui,
         dialog,
@@ -373,23 +369,7 @@ fn draw_save(
         });
         y += LINE + 4.0;
     }
-    if scenes_row {
-        let check = Rect::from_min_size(Pos2::new(panel.left(), y + 1.0), Vec2::new(panel.width(), LINE - 2.0));
-        let label =
-            ("Include session view (scenes)", "Include session view; without it the file holds only the arrangement");
-        let response = crate::kit::widgets::check_box_named(
-            ui,
-            &painter,
-            check,
-            egui::Id::unique("save-scenes"),
-            label,
-            prompt.scenes,
-        );
-        if response.clicked() {
-            prompt.scenes = !prompt.scenes;
-        }
-        y += LINE + 4.0;
-    }
+
     let path = save_path(prompt.folder.trim(), prompt.name.trim(), prompt.format);
     let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let text = match &path {
@@ -1231,7 +1211,6 @@ mod tests {
             focus: true,
             collect: false,
             format: SaveFormat::Suhina,
-            scenes: false,
             replace: None,
         };
         let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
@@ -1269,7 +1248,6 @@ mod tests {
             focus: true,
             collect: false,
             format: SaveFormat::Suhina,
-            scenes: false,
             replace: None,
         };
         let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
@@ -1287,11 +1265,6 @@ mod tests {
         harness.get_by_label("DAWproject (.dawproject)").click();
         harness.run();
         assert_eq!(harness.state().0.format, SaveFormat::Dawproject);
-        // The arrangement alone is the default; the session view is for a host that has one.
-        assert!(!harness.state().0.scenes);
-        harness.get_by_label("Include session view; without it the file holds only the arrangement").click();
-        harness.run();
-        assert!(harness.state().0.scenes);
         harness.get_by_label("Save").click();
         harness.run();
         assert_eq!(harness.state().1, Some(SaveChoice::Save(Path::new("songs").join("Night drive.dawproject"))));
@@ -1311,7 +1284,6 @@ mod tests {
             focus: true,
             collect: false,
             format: SaveFormat::Suhina,
-            scenes: false,
             replace: None,
         };
         let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(

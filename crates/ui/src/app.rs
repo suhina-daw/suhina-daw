@@ -1401,7 +1401,7 @@ impl App {
         }
         match self.own_file(leaving.project) {
             Some(path) => {
-                if self.save_to(&path, false, false) {
+                if self.save_to(&path, false) {
                     self.leave(leaving);
                 }
             }
@@ -2344,7 +2344,7 @@ impl App {
         match self.own_file(id) {
             Some(path) if !ask => {
                 if !collect || self.collect_into(&path) {
-                    self.save_to(&path, false, false);
+                    self.save_to(&path, false);
                 }
             }
             own => {
@@ -2358,7 +2358,6 @@ impl App {
                     focus: true,
                     collect,
                     format: SaveFormat::Suhina,
-                    scenes: false,
                     replace: None,
                 });
             }
@@ -2382,18 +2381,14 @@ impl App {
             focus: true,
             collect: false,
             format: SaveFormat::Suhina,
-            scenes: false,
             replace: None,
         });
     }
 
     /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
     /// saved.
-    fn save_to(&mut self, path: &Path, template: bool, scenes: bool) -> bool {
-        let mut params = json!({ "path": path.display().to_string(), "copy": template });
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
-            params["scenes"] = json!(scenes);
-        }
+    fn save_to(&mut self, path: &Path, template: bool) -> bool {
+        let params = json!({ "path": path.display().to_string(), "copy": template });
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
                 let written = saved["path"].as_str().map_or_else(|| path.to_path_buf(), PathBuf::from);
@@ -2455,7 +2450,7 @@ impl App {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
                     let collected = !prompt.collect || self.collect_into(&path);
-                    let saved = collected && self.save_to(&path, prompt.template, prompt.scenes);
+                    let saved = collected && self.save_to(&path, prompt.template);
                     if let Some(leaving) = self.save_then.take()
                         && saved
                     {

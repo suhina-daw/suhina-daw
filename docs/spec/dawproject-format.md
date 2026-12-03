@@ -297,8 +297,7 @@ launches. Scenes have no tempo or time signature of their own.
   (`docs/spec/missing-files.md` › Project file boundaries).
 - Writes audio and plug-in state into the container, so a written `.dawproject` is a single
   file. Audio that cannot be found is written as an external reference and reported.
-- Writes the arrangement always, and the launcher's scenes only when asked (`WriteOptions`;
-  the default). A host without a session view imports the arrangement when the scenes are
-  absent; a host with one gets the session view too.
+- Writes the arrangement and the launcher's scenes. A host without a session view, such as
+  Cubase, reads the arrangement and ignores the scenes.
 - Writes the `metadata.xml` an imported file carried back as it was; a project that never had
   one gets an empty `<MetaData/>`, as the model has no title, artist or other library fields.

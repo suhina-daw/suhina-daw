@@ -22,36 +22,12 @@ const MAX_WRITTEN: u64 = 8 * 1024 * 1024 * 1024;
 /// The most notes one unrolled content may hold; a longer loop keeps its loop points instead.
 const MAX_UNROLLED_NOTES: usize = 1_000_000;
 
-/// What a written package holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WriteOptions {
-    /// Write the launcher's scenes beside the arrangement. Hosts with a session view use them;
-    /// a host without one, such as Cubase, reads the arrangement and is confused by scenes.
-    pub scenes: bool,
-}
-
-impl Default for WriteOptions {
-    fn default() -> Self {
-        Self { scenes: true }
-    }
-}
-
 /// Writes `project` as a DAWproject file at `path` and returns what was left out. Audio paths are
 /// resolved against `audio_base` first, as the session's project folder; a file that cannot be
 /// found is written as an external reference.
 pub fn write_file(path: &Path, project: &Project, audio_base: Option<&Path>) -> Result<Vec<String>, DawProjectError> {
-    write_file_with(path, project, audio_base, WriteOptions::default())
-}
-
-/// [`write_file`] with the parts the caller chooses.
-pub fn write_file_with(
-    path: &Path,
-    project: &Project,
-    audio_base: Option<&Path>,
-    options: WriteOptions,
-) -> Result<Vec<String>, DawProjectError> {
     let base = audio_base.map(Path::to_path_buf).unwrap_or_default();
-    let mut writer = Writer::new(project, base, path, options);
+    let mut writer = Writer::new(project, base, path);
     let xml = writer.project();
     let warnings = std::mem::take(&mut writer.warnings);
     writer.finish(path, &xml)?;
@@ -63,8 +39,6 @@ struct Writer<'a> {
     project: &'a Project,
     audio_base: PathBuf,
     out_folder: PathBuf,
-    /// Whether the launcher's scenes are written beside the arrangement.
-    scenes: bool,
     xml: Xml,
     warnings: Vec<String>,
     /// Embedded audio as `(path inside the package, file on disk)`.
@@ -88,13 +62,12 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(project: &'a Project, audio_base: PathBuf, path: &Path, options: WriteOptions) -> Self {
+    fn new(project: &'a Project, audio_base: PathBuf, path: &Path) -> Self {
         let out_folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut writer = Self {
             project,
             audio_base,
             out_folder,
-            scenes: options.scenes,
             xml: Xml::default(),
             warnings: Vec::new(),
             audio: Vec::new(),
@@ -153,9 +126,7 @@ impl<'a> Writer<'a> {
         self.transport(&project.transport);
         self.structure();
         self.arrangement();
-        if self.scenes {
-            self.scenes();
-        }
+        self.scenes();
         self.xml.close("Project");
         std::mem::take(&mut self.xml.out)
     }

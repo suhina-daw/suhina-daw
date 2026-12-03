@@ -191,12 +191,9 @@ When the file named is there already, **Save** asks **Replace file?** with **Rep
 **Cancel** instead of writing over it; Cancel returns to the name and folder. The question is
 inside the prompt, so the path shown, the chosen type and what is written always agree.
 
-A DAWproject save also has **Include session view (scenes)**, off by default: on, the
-launcher's clips go into the package's `Scenes` for a host with a session view (Bitwig); off,
-the file holds only the arrangement, for a host without one (Cubase reads the short scene
-clips in place of the arrangement when they are there). The API default of
-`project.save scenes` is `true`, so a script that asks for none of this keeps the whole
-project; the window starts at `false` because most exchange hosts want the arrangement.
+A DAWproject save always writes the launcher's scenes beside the arrangement. A host with a
+session view (Bitwig) shows them; a host without one (Cubase) reads the arrangement and
+ignores them.
 
 ## Not decided yet
 
