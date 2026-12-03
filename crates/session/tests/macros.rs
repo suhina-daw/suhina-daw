@@ -269,3 +269,120 @@ fn macro_edits_are_undone_saved_and_read_back() {
     run(&mut s, "edit.undo", json!({})).unwrap();
     assert_eq!(s.project(), &before);
 }
+
+#[test]
+fn the_randomizer_leaves_a_mapped_parameter_to_its_macro() {
+    // The group holds an FM synth, the one device with a randomizer.
+    let synth = || {
+        let mut p = session().project().clone();
+        let group = p.channels[0].devices[0].as_group().cloned().unwrap();
+        let mut group = group;
+        group.branches[0].devices = vec![Device::new("FM", DeviceKind::Builtin("fm-synth".into()))];
+        p.channels[0].devices[0].kind = DeviceKind::Group(Box::new(group));
+        Session::new(p)
+    };
+    let randomize = json!({ "track": 1, "device": "0/0/0", "seed": 5 });
+    // Which parameters the randomizer moves from this seed, unmapped.
+    let mut free = synth();
+    let before = device_at(devices(&free), &[0, 0, 0]).unwrap().params.clone();
+    run(&mut free, "device.randomize", randomize.clone()).unwrap();
+    let after = &device_at(devices(&free), &[0, 0, 0]).unwrap().params;
+    let moved: Vec<String> = after
+        .iter()
+        .filter(|p| before.iter().rev().find(|b| b.id == p.id).is_none_or(|b| b.value != p.value))
+        .map(|p| p.id.clone())
+        .collect();
+    assert!(moved.len() > 1, "{moved:?}");
+    // Mapped, the first of them follows its macro alone; the others still move.
+    let mut s = synth();
+    let param = &moved[0];
+    run(&mut s, "macro.map", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": param })).unwrap();
+    let held = value(&s, &[0, 0, 0], param);
+    let done = run(&mut s, "device.randomize", randomize).unwrap();
+    assert_eq!(done["changed"].as_u64().unwrap() as usize, moved.len() - 1);
+    assert_eq!(value(&s, &[0, 0, 0], param), held, "the macro's value stays");
+    assert_eq!(value(&s, &[0, 0, 0], &moved[1]), value(&free, &[0, 0, 0], &moved[1]));
+}
+
+#[test]
+fn unmapping_undoes_and_every_macro_edit_redoes() {
+    let mut s = session();
+    let map = json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "drive" });
+    run(&mut s, "macro.rename", json!({ "track": 1, "device": 0, "macro": 1, "name": "Heat" })).unwrap();
+    run(&mut s, "macro.map", map.clone()).unwrap();
+    set_macro(&mut s, json!(0), 1, 0.5);
+    let mapped = s.project().clone();
+    run(&mut s, "macro.unmap", map).unwrap();
+    let unmapped = s.project().clone();
+    // Undoing the unmap brings the mapping back, and the parameter is refused by hand again.
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(s.project(), &mapped);
+    assert!(
+        run(&mut s, "device.setParam", json!({ "track": 1, "device": "0/0/0", "param": "drive", "value": 0.5 }))
+            .is_err()
+    );
+    // Back to the start, then each edit redone in turn.
+    for _ in 0..3 {
+        run(&mut s, "edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(devices(&s)[0].as_group().unwrap().macros[0].name, "Macro 1");
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    assert_eq!(devices(&s)[0].as_group().unwrap().macros[0].name, "Heat");
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    assert_eq!(devices(&s)[0].as_group().unwrap().macros[0].mappings.len(), 1);
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    assert_eq!(s.project(), &mapped);
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    assert_eq!(s.project(), &unmapped);
+}
+
+#[test]
+fn malformed_unmap_rename_and_list_requests_are_refused() {
+    let mut s = session();
+    run(&mut s, "macro.map", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "drive" }))
+        .unwrap();
+    let before = s.project().clone();
+    for (command, params) in [
+        ("macro.unmap", json!({ "track": 1, "device": 0, "target": "0/0", "param": "drive" })),
+        ("macro.unmap", json!({ "track": 1, "device": 0, "macro": "one", "target": "0/0", "param": "drive" })),
+        ("macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0" })),
+        ("macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/9", "param": "drive" })),
+        ("macro.unmap", json!({ "track": 1, "device": "0/0/0", "macro": 1, "target": "0/0", "param": "drive" })),
+        ("macro.rename", json!({ "track": 1, "device": 0, "macro": 1 })),
+        ("macro.rename", json!({ "track": 1, "device": 0, "macro": 1, "name": 5 })),
+        ("macro.rename", json!({ "track": 1, "device": "0/0/0", "macro": 1, "name": "x" })),
+        ("macro.list", json!({ "track": 1 })),
+        ("macro.list", json!({ "track": 1, "device": "0/0/0" })),
+        ("macro.list", json!({ "track": 9, "device": 0 })),
+    ] {
+        assert!(run(&mut s, command, params.clone()).is_err(), "{command} {params}");
+    }
+    assert_eq!(s.project(), &before);
+}
+
+#[test]
+fn removing_or_moving_a_mapped_device_out_drops_its_mapping_and_undo_brings_it_back() {
+    for (command, params) in [
+        ("device.remove", json!({ "track": 1, "device": "0/0/0" })),
+        ("device.move", json!({ "track": 1, "device": "0/0/0", "to": 1 })),
+    ] {
+        let mut s = session();
+        run(&mut s, "macro.map", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "drive" }))
+            .unwrap();
+        let mapped = s.project().clone();
+        run(&mut s, command, params).unwrap();
+        assert!(devices(&s)[0].as_group().unwrap().macros[0].mappings.is_empty(), "{command}");
+        run(&mut s, "edit.undo", json!({})).unwrap();
+        assert_eq!(s.project(), &mapped, "{command}");
+    }
+}
+
+#[test]
+fn a_macro_s_name_is_at_most_two_hundred_characters() {
+    let mut s = session();
+    let long = "x".repeat(201);
+    let error = run(&mut s, "macro.rename", json!({ "track": 1, "device": 0, "macro": 1, "name": long })).unwrap_err();
+    assert!(error.contains("at most 200"), "{error}");
+    let fits = "x".repeat(200);
+    run(&mut s, "macro.rename", json!({ "track": 1, "device": 0, "macro": 1, "name": fits })).unwrap();
+}
