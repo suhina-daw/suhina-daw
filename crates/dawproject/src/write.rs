@@ -412,11 +412,13 @@ impl<'a> Writer<'a> {
         if let Some(state) = &device.state {
             let bytes = match &device.kind {
                 DeviceKind::Vst3 { id } => {
+                    // The DAWproject reader keeps the controller as `vst3-controller`; a
+                    // project's own extension and the session call it `Vst3ControllerState`.
                     let controller = device
                         .extensions
                         .0
                         .iter()
-                        .find(|e| e.format == "dawproject" && e.key == "vst3-controller")
+                        .find(|e| matches!(e.key.as_str(), "vst3-controller" | "Vst3ControllerState"))
                         .map(|e| e.data.as_slice());
                     match vst3_join(id, state, controller) {
                         Some(bytes) => bytes,
@@ -442,19 +444,23 @@ impl<'a> Writer<'a> {
 
     fn arrangement(&mut self) {
         let project = self.project;
-        self.xml.open("Arrangement", &[]);
-        self.xml.open("Lanes", &[("timeUnit", "beats")]);
+        let arrangement_id = self.id();
+        self.xml.open("Arrangement", &[("id", &arrangement_id)]);
+        let lanes_id = self.id();
+        self.xml.open("Lanes", &[("timeUnit", "beats"), ("id", &lanes_id)]);
         let mut track_channels: Vec<(TrackId, ChannelId)> = Vec::new();
         for lane in &project.arrangement.lanes {
             if lane.clips.is_empty() {
                 continue;
             }
+            let lane_id = self.id();
             let track = lane.track.and_then(|t| self.track_ids.get(&t).cloned());
             match track.as_deref() {
-                Some(track) => self.xml.open("Lanes", &[("track", track)]),
-                None => self.xml.open("Lanes", &[]),
+                Some(track) => self.xml.open("Lanes", &[("track", track), ("id", &lane_id)]),
+                None => self.xml.open("Lanes", &[("id", &lane_id)]),
             }
-            self.xml.open("Clips", &[("timeUnit", "beats")]);
+            let clips_id = self.id();
+            self.xml.open("Clips", &[("timeUnit", "beats"), ("id", &clips_id)]);
             for clip in &lane.clips {
                 self.clip(clip);
             }
@@ -637,9 +643,9 @@ impl<'a> Writer<'a> {
         let first = !self.written_contents.contains(&clip.content);
         let reference = self.content_ids.get(&clip.content).cloned();
         let mut attrs = vec![("time", num(clip.start)), ("duration", num(clip.length))];
-        if clip.offset != 0.0 {
-            attrs.push(("playStart", num(clip.offset)));
-        }
+        // Written even at zero: Cubase reads the clip's content window from this.
+        attrs.push(("playStart", num(clip.offset)));
+        attrs.push(("enable", if clip.enabled { "true".to_string() } else { "false".to_string() }));
         if let Some(loop_range) = clip.loop_range {
             attrs.push(("loopStart", num(loop_range.start)));
             attrs.push(("loopEnd", num(loop_range.end)));
@@ -648,9 +654,6 @@ impl<'a> Writer<'a> {
         attrs.push(("fadeTimeUnit", "beats".to_string()));
         attrs.push(("fadeInTime", num(clip.fade_in)));
         attrs.push(("fadeOutTime", num(clip.fade_out)));
-        if !clip.enabled {
-            attrs.push(("enable", "false".to_string()));
-        }
         if !content.name.is_empty() {
             attrs.push(("name", content.name.clone()));
         }

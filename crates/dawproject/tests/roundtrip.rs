@@ -32,18 +32,25 @@ fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
     writer.finish().unwrap();
 }
 
-/// The bytes of a VST3 `.vstpreset` holding a component and a controller state.
+/// The bytes of a VST3 `.vstpreset` holding a component and a controller state: the header
+/// names the list offset, and the `List` chunk maps `Comp` and `Cont` to their bytes.
 fn vst3_preset(class: &str, component: &[u8], controller: &[u8]) -> Vec<u8> {
+    let list_offset = 48 + component.len() + controller.len();
     let mut out = Vec::new();
     out.extend_from_slice(b"VST3");
     out.extend_from_slice(&1i32.to_le_bytes());
     out.extend_from_slice(class.as_bytes());
-    out.extend_from_slice(b"Comp");
-    out.extend_from_slice(&(component.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(list_offset as u64).to_le_bytes());
     out.extend_from_slice(component);
-    out.extend_from_slice(b"Cont");
-    out.extend_from_slice(&(controller.len() as u64).to_le_bytes());
     out.extend_from_slice(controller);
+    out.extend_from_slice(b"List");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(b"Comp");
+    out.extend_from_slice(&48u64.to_le_bytes());
+    out.extend_from_slice(&(component.len() as u64).to_le_bytes());
+    out.extend_from_slice(b"Cont");
+    out.extend_from_slice(&((48 + component.len()) as u64).to_le_bytes());
+    out.extend_from_slice(&(controller.len() as u64).to_le_bytes());
     out
 }
 
@@ -306,6 +313,7 @@ fn sample_project(audio: &Path) -> Project {
     channel.volume = 0.8;
     channel.pan = 0.25;
     let mut plugin = Device::new("Synth", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    plugin.instrument = true;
     plugin.state = Some(vec![1, 2, 3, 4].into());
     plugin.params.push(DeviceParam::new("1", 0.5));
     plugin.automation.push(suhina_model::AutomationLane {
@@ -441,6 +449,7 @@ fn a_project_round_trips_through_a_written_file() {
     assert_eq!((channel.volume, channel.pan), (0.8, 0.25));
     let device = &channel.devices[0];
     assert_eq!(device.state.as_deref(), Some([1, 2, 3, 4].as_slice()));
+    assert!(device.instrument, "an instrument stays one through its role");
     assert_eq!(device.params, vec![DeviceParam::new("1", 0.5)]);
     let pitch = device.automation.iter().find(|lane| lane.param == "1").unwrap();
     assert_eq!(pitch.points.len(), 2);

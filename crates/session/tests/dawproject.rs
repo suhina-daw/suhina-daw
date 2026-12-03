@@ -61,6 +61,48 @@ fn a_dawproject_file_opens_and_a_copy_saves_as_one() {
 }
 
 #[test]
+fn saving_asks_the_installed_plugins_for_the_instrument_role() {
+    use suhina_model::{ChannelId, Device, DeviceKind};
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+
+    let dir = folder("role");
+    let mut project = blank_project();
+    project
+        .channels
+        .iter_mut()
+        .find(|c| c.id == ChannelId(1))
+        .unwrap()
+        .devices
+        .push(Device::new("Synth", DeviceKind::Vst3 { id: "00112233445566778899AABBCCDDEEFF".into() }));
+    // The device came from an older import and does not say it is an instrument; the installed
+    // plug-in does. Cubase only imports notes on instrument tracks, so the role must be right.
+    assert!(!project.channels[0].devices[0].instrument);
+    let mut session = Session::new(project);
+    let mut catalog = Catalog::new();
+    let plugin = PluginInfo {
+        path: "Synth.vst3".into(),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Synth".into(),
+        vendor: "Vendor".into(),
+        version: "1.0".into(),
+        features: vec!["Instrument".into(), "Synth".into()],
+        replaces: Vec::new(),
+        ara: false,
+    };
+    catalog.insert(plugin.path.clone(), vec![plugin]);
+    session.rack_mut().set_env(std::sync::Arc::new(suhina_session::PluginEnv::new(catalog, "no-such-host".into())));
+
+    let file = dir.join("Role.dawproject");
+    session
+        .execute("project.save", &json!({ "path": file.display().to_string(), "format": "dawproject" }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let import = suhina_dawproject::read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let device = import.project.channels.iter().flat_map(|c| &c.devices).next().unwrap();
+    assert!(device.instrument, "the installed instrument's role was written");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn embedded_audio_is_vouched_for_by_the_session_and_readable_without_local_trust() {
     use suhina_model::{
         AudioRegion, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,

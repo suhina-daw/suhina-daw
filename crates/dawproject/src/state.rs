@@ -10,36 +10,52 @@ use suhina_plugins::vst2::{self, CHUNK_BANK, PROGRAM_BANK, Preset};
 
 /// The class id a VST3 preset names: 32 characters, the FUID written without dashes.
 pub(crate) const CLASS_ID: usize = 32;
-/// A `.vstpreset` header: `VST3`, a version, the class id.
-const HEADER: usize = 4 + 4 + CLASS_ID;
+/// A `.vstpreset` header: `VST3`, a version, the class id and the offset of the chunk list.
+const HEADER: usize = 4 + 4 + CLASS_ID + 8;
+/// One entry of the `List` chunk: a four-character id, an offset and a size.
+const LIST_ENTRY: usize = 4 + 8 + 8;
 /// The longest state file the reader accepts.
 pub(crate) const MAX_STATE_BYTES: usize = 1024 * 1024 * 1024;
 
 /// The component and controller states inside VST3 `.vstpreset` bytes, and the class id.
+/// The layout is Steinberg's: the header names the list offset, and the `List` chunk that sits
+/// there maps `Comp` and `Cont` to their offsets and sizes.
 pub(crate) fn vst3_split(preset: &[u8]) -> Option<(String, Vec<u8>, Option<Vec<u8>>)> {
     if preset.get(..4)? != b"VST3" {
         return None;
     }
-    let class = std::str::from_utf8(preset.get(8..HEADER)?).ok()?.trim().to_string();
+    let class = std::str::from_utf8(preset.get(8..HEADER - 8)?).ok()?.trim().to_string();
+    let list_offset = u64::from_le_bytes(preset.get(HEADER - 8..HEADER)?.try_into().ok()?);
+    let list_offset = usize::try_from(list_offset).ok()?;
+    let list = preset.get(list_offset..)?;
+    if list.get(..4)? != b"List" {
+        return None;
+    }
+    let count = u64::from(u32::from_le_bytes(list.get(4..8)?.try_into().ok()?));
+    let count = usize::try_from(count).ok()?;
+    // A count larger than the entries that fit in the rest of the list is malformed.
+    if count > list.len().checked_sub(8)? / LIST_ENTRY {
+        return None;
+    }
     let mut component = None;
     let mut controller = None;
-    let mut at = HEADER;
-    while at + 12 <= preset.len() {
-        let id = preset.get(at..at + 4)?;
-        let size = u64::from_le_bytes(preset.get(at + 4..at + 12)?.try_into().ok()?);
+    for index in 0..count {
+        let at = 8 + index.checked_mul(LIST_ENTRY)?;
+        let entry = list.get(at..at + LIST_ENTRY)?;
+        let id = entry.get(..4)?;
+        let offset = u64::from_le_bytes(entry.get(4..12)?.try_into().ok()?);
+        let size = u64::from_le_bytes(entry.get(12..20)?.try_into().ok()?);
+        let offset = usize::try_from(offset).ok()?;
         let size = usize::try_from(size).ok()?;
-        let from = at + 12;
-        let bytes = preset.get(from..from.checked_add(size)?)?.to_vec();
-        match id {
-            b"Comp" => component = Some(bytes),
-            b"Cont" => controller = Some(bytes),
-            _ => return None,
+        if size > MAX_STATE_BYTES {
+            return None;
         }
-        at = from + size;
-    }
-    // Some writers pad a chunk to a four-byte boundary; anything else is not this container.
-    if at != preset.len() && !preset[at..].iter().all(|b| *b == 0) {
-        return None;
+        let bytes = preset.get(offset..offset.checked_add(size)?)?;
+        match id {
+            b"Comp" => component = Some(bytes.to_vec()),
+            b"Cont" => controller = Some(bytes.to_vec()),
+            _ => {}
+        }
     }
     component.map(|component| (class, component, controller))
 }
@@ -51,17 +67,30 @@ pub(crate) fn vst3_join(class_id: &str, component: &[u8], controller: Option<&[u
     if class.len() != CLASS_ID || !class.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let mut out = Vec::with_capacity(HEADER + 12 + component.len() + controller.map_or(0, |c| 12 + c.len()));
+    if component.len().saturating_add(controller.map_or(0, <[u8]>::len)) > MAX_STATE_BYTES {
+        return None;
+    }
+    let entries = if controller.is_some() { 2 } else { 1 };
+    let list_offset = HEADER.checked_add(component.len())?.checked_add(controller.map_or(0, <[u8]>::len))?;
+    let size = list_offset.checked_add(4 + 4 + entries * LIST_ENTRY)?;
+    let mut out = Vec::with_capacity(size);
     out.extend_from_slice(b"VST3");
     out.extend_from_slice(&1i32.to_le_bytes());
     out.extend_from_slice(class.to_ascii_uppercase().as_bytes());
-    out.extend_from_slice(b"Comp");
-    out.extend_from_slice(&(component.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(list_offset as u64).to_le_bytes());
     out.extend_from_slice(component);
     if let Some(controller) = controller {
-        out.extend_from_slice(b"Cont");
-        out.extend_from_slice(&(controller.len() as u64).to_le_bytes());
         out.extend_from_slice(controller);
+    }
+    out.extend_from_slice(b"List");
+    out.extend_from_slice(&(entries as u32).to_le_bytes());
+    out.extend_from_slice(b"Comp");
+    out.extend_from_slice(&(HEADER as u64).to_le_bytes());
+    out.extend_from_slice(&(component.len() as u64).to_le_bytes());
+    if let Some(controller) = controller {
+        out.extend_from_slice(b"Cont");
+        out.extend_from_slice(&((HEADER + component.len()) as u64).to_le_bytes());
+        out.extend_from_slice(&(controller.len() as u64).to_le_bytes());
     }
     Some(out)
 }
@@ -124,6 +153,10 @@ mod tests {
     fn a_vst3_preset_round_trips_through_its_chunks() {
         let class = "0123456789ABCDEF0123456789ABCDEF";
         let preset = vst3_join(class, b"component", Some(b"controller")).unwrap();
+        let list_offset = u64::from_le_bytes(preset[40..48].try_into().unwrap()) as usize;
+        assert_eq!(&preset[..4], b"VST3");
+        assert_eq!(list_offset, 48 + b"component".len() + b"controller".len());
+        assert_eq!(&preset[list_offset..list_offset + 4], b"List");
         let (found, component, controller) = vst3_split(&preset).unwrap();
         assert_eq!(found, class);
         assert_eq!(component, b"component");
@@ -132,6 +165,26 @@ mod tests {
         assert_eq!(vst3_split(&only).unwrap().2, None);
         assert!(vst3_split(b"not a preset").is_none());
         assert!(vst3_join("not a class id", b"x", None).is_none());
+    }
+
+    #[test]
+    fn a_preset_with_a_bad_list_or_chunk_is_rejected() {
+        let class = "0123456789ABCDEF0123456789ABCDEF";
+        let preset = vst3_join(class, b"component", None).unwrap();
+        // A list offset outside the file.
+        let mut bad = preset.clone();
+        bad[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(vst3_split(&bad).is_none());
+        // A chunk offset outside the file.
+        let list_offset = u64::from_le_bytes(preset[40..48].try_into().unwrap()) as usize;
+        let mut bad = preset.clone();
+        let chunk = list_offset + 8 + 4;
+        bad[chunk..chunk + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(vst3_split(&bad).is_none());
+        // A count larger than the list holds.
+        let mut bad = preset;
+        bad[list_offset + 4..list_offset + 8].copy_from_slice(&1_000_000u32.to_le_bytes());
+        assert!(vst3_split(&bad).is_none());
     }
 
     #[test]

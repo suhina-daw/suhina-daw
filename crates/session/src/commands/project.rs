@@ -200,7 +200,21 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
             name.push(".dawproject");
             path.set_file_name(name);
         }
-        let project = session.project_as_heard();
+        let mut project = session.project_as_heard();
+        // A project imported from another format may not say which plug-ins are instruments
+        // (an old `.als` import left them all `false`). DAWproject decides the track's kind
+        // from the role, so ask the installed plug-ins before writing it.
+        if let Some(env) = session.plugins.env() {
+            for channel in &mut project.channels {
+                suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+                    if !device.instrument
+                        && let Some((found, _)) = crate::device_plugin(&env.catalog, device)
+                    {
+                        device.instrument = crate::is_instrument(found.plugin);
+                    }
+                });
+            }
+        }
         let base = session.audio_folder().map(std::path::Path::to_path_buf);
         let warnings = suhina_dawproject::write_file(&path, &project, base.as_deref())
             .map_err(|e| format!("{}: {e}", path.display()))?;

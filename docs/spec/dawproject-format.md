@@ -267,7 +267,13 @@ launches. Scenes have no tempo or time signature of their own.
   UUID (8-4-4-4-12, no braces) for VST3, the text id for CLAP.
 - `deviceRole` is `instrument`, `noteFX`, `audioFX` or `analyzer`; `loaded` is informational.
 - `State` is a file inside the container, in the plug-in's preset container: VST2 in FXB or
-  FXP, VST3 in `.vstpreset`, CLAP in `.clap-preset`.
+  FXP, VST3 in `.vstpreset`, CLAP in `.clap-preset`. A VST3 `.vstpreset` is Steinberg's
+  layout: a 48-byte header ending in the offset of a `List` chunk, and that chunk's entries
+  locating the component (`Comp`) and controller (`Cont`) states. Other layouts are not a
+  `.vstpreset` and are rejected.
+- `deviceRole` comes from the model. A project imported before the model kept the role may
+  not say an instrument is one; the session asks the installed plug-ins before writing, so
+  the role is still `instrument`.
 - `Parameters` holds the parameters that automation names; `parameterID` is the plug-in's own
   parameter id (VST2 index, VST3 `ParamID`). The note in the schema says built-in parameters
   live in their own elements (`Equalizer` bands, `Compressor.Threshold`, …) and must not
