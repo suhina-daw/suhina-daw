@@ -4,7 +4,7 @@ The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip lau
 pad bank and Scene Launch buttons, the Function button's Stop/Mute/Solo pages for the lower pad
 row, the eight faders and their buttons, the ninth fader and its button, the Track buttons and
 Shift banking, the eight encoders in Plugin, Mixer, Sends and Transport modes, the transport and
-workflow buttons, and feedback on every LED.
+workflow buttons, the selected track on the screen, and feedback on every LED.
 
 Suhina ships it: the manifest, the script, this README and `LICENSE-CC0.txt` ride inside the
 executable and unpack into the library's `Scripts/MIDI/launchkey-61-mk4/` folder, and the app
@@ -18,8 +18,8 @@ Suhina's own, written from public documentation alone — the repository's clean
 - **Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0**: the DAW mode
   handshake (Enable DAW Mode `9Fh 0Ch 7Fh`, Disable DAW Mode `9Fh 0Ch 00h`), the Control Change
   map of the buttons, encoders and faders, the pad notes and their color channels, the color
-  palette and the custom-color SysEx, the mode reports on Channel 7, and the buttons' and fader
-  buttons' Control Changes on Channel 1.
+  palette and the custom-color SysEx, the screen's configure and text messages, the mode reports
+  on Channel 7, and the buttons' and fader buttons' Control Changes on Channel 1.
 - **Novation's public *Launchkey 61 User Guide***: the physical layout, the default DAW control
   modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
   their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
@@ -49,8 +49,9 @@ reset and leaves DAW mode.
 - **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
   lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
   shows the clip's exact color through the pads' custom-color SysEx; a queued clip flashes green,
-  a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move the window one scene at a time, and
-  Scene Launch launches (or stops) the upper scene; Shift + Scene Launch stops every clip.
+  a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move
+  the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
+  Scene Launch stops every clip.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color.
@@ -65,6 +66,8 @@ reset and leaves DAW mode.
   Mixer pages track volume and pan, Sends pages the eight tracks' sends to each return, and
   Transport turns the first encoder into a relative playhead scrub and the eighth into a
   relative tempo control.
+- **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
+  on the stationary two-line display; a selection change brings it up as a temporary display.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport; Metronome toggles
   the click; Undo and Shift + Undo run undo and redo. The Play, Stop, Record, Loop, Metronome and
   Undo lights follow the session; Capture MIDI and Quantise are left dark, as Suhina has no
@@ -72,9 +75,9 @@ reset and leaves DAW mode.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 
-Not yet: the screen's text (the device's own temporary display names the raw control), the
-Transport mode's zoom, loop points and markers, the Custom encoder and pad modes, and
-aftertouch. The fader buttons' Select page uses the selected white and a dim gray because the
+Not yet: the screen's other text (an encoder's or fader's own temporary display names its raw
+control), the Transport mode's zoom, loop points and markers, the Custom encoder and pad modes,
+and aftertouch. The fader buttons' Select page uses the selected white and a dim gray because the
 track reading carries no track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on
 the beat; a queued clip flashes at the device's own rate.

@@ -43,6 +43,9 @@ fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset()
         assert(fake.sent("\xB6\x1D\x02"), "the pads take the DAW layout")
         assert(fake.sent("\xB6\x1E\x02"), "the encoders take Plugin")
         assert(fake.sent("\xB6\x1F\x01"), "the faders take Volume")
+        local header = "\x00\x20\x29\x02\x14"
+        assert(fake.sent(suhina.midi.sysex(header .. "\x04\x20\x61")), "the stationary screen is a name and value")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x04\x21\x61")), "the pop-up screen is a name and value")
         assert(#fake.commands == 0, "nothing commands the session while the ports open")
         local reset = fake.quit_reset
         assert(reset[#reset] == "\x9F\x0C\x00", "the quit reset leaves DAW mode last")
@@ -133,6 +136,28 @@ fn clip_pads_take_the_tracks_exact_rgb_colors() {
         assert(fake.sent(rgb_pad(0x61, 121, 106, 32)), "the bass pad takes its yellow")
         assert(fake.sent(rgb_pad(0x62, 39, 97, 123)), "the keys pad takes its blue")
         assert(fake.sent(rgb_pad(0x63, 89, 69, 127)), "the lead pad takes its purple")
+        "##,
+    );
+}
+
+#[test]
+fn the_screen_shows_the_selected_tracks_name_and_level() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local header = "\x00\x20\x29\x02\x14"
+        local function sysex(data) return suhina.midi.sysex(data) end
+        fake.state("project.selection", fake.selection(2, 8, "Utility"))
+        assert(fake.sent(sysex(header .. "\x06\x20\x00Track 2")), "the name on the stationary screen")
+        assert(fake.sent(sysex(header .. "\x06\x20\x01Vol 0.0 dB")), "the level on the stationary screen")
+        assert(fake.sent(sysex(header .. "\x04\x21\x7F")), "the pop-up on a selection")
+        local strips = fake.tracks(4)
+        strips[2].mute = true
+        fake.state("project.tracks", strips)
+        assert(fake.sent(sysex(header .. "\x06\x20\x01M Vol 0.0 dB")), "mute on the level line")
+        fake.state("project.selection", { track = suhina.null, track_name = "Main", device = suhina.null })
+        assert(fake.sent(sysex(header .. "\x06\x20\x00Main")), "the main name")
+        assert(fake.sent(sysex(header .. "\x06\x20\x01Main output")), "the main line")
         "##,
     );
 }

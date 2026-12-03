@@ -512,6 +512,16 @@ fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
     fixture
         .pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == daw_mode), "the DAW mode message");
     fixture.pump_until(|f| written_contains(f, [0xB6, 0x1E, 0x02]), "the Plugin encoder mode");
+    // The two-line track screen is configured on the controller's own SysEx header.
+    fixture.pump_until(
+        |f| {
+            f.midi
+                .written_for("APC out")
+                .iter()
+                .any(|m| m.starts_with(&[0xF0, 0x00, 0x20, 0x29, 0x02, 0x14, 0x04, 0x20, 0x61]))
+        },
+        "the screen's name/value display",
+    );
     // The first state-driven light: the fader buttons only leave off once `project.tracks`
     // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
     // through a look before a button is pressed.

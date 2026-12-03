@@ -81,6 +81,18 @@ local PURPLE = 49
 -- The lower pad row's pages, cycled by Function: clip launching, stop, mute and solo.
 local PAGE_CLIP, PAGE_STOP, PAGE_MUTE, PAGE_SOLO = "clip", "stop", "mute", "solo"
 
+-- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
+-- after a control's temporary display) and on the global temporary screen (shown on a
+-- selection change).
+local SCREEN_STATIONARY = 0x20
+local SCREEN_GLOBAL = 0x21
+local SCREEN_CONFIGURE = 0x04
+local SCREEN_TEXT = 0x06
+local SCREEN_NAME_VALUE = 0x01
+local SCREEN_AUTO = 0x60
+local SCREEN_TRIGGER = 0x7F
+local SCREEN_CANCEL = 0x00
+
 -- What the subscriptions last reported.
 local grid, state, strips, selection, record_state, info = nil, nil, nil, nil, nil, nil
 
@@ -114,6 +126,8 @@ local shift_down = false
 -- What each LED last had, so a refresh writes only what changed: pads by note, buttons by
 -- controller.
 local leds = {}
+-- The screen's last name and value, so a refresh writes the text only when it changes.
+local screen_cache = nil
 
 -- The subscriptions, by the token each returned.
 local kinds = {}
@@ -177,6 +191,49 @@ local function button_led(controller, color)
     end
     leds[key] = color
     send(suhina.midi.cc(CHANNEL_LED, controller, color))
+end
+
+-- The Launchkey's screen: a configure or trigger command, or a text field. The two-line
+-- name/value arrangement is all the track display needs.
+local function screen_message(command, target, value, text)
+    local data = string.char(0x00, 0x20, 0x29, 0x02, 0x14, command, target, value)
+    if text ~= nil then
+        data = data .. text
+    end
+    return suhina.midi.sysex(data)
+end
+
+local function screen_configure(target)
+    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_AUTO | SCREEN_NAME_VALUE, nil))
+end
+
+local function screen_set(target, field, text)
+    send(screen_message(SCREEN_TEXT, target, field, text))
+end
+
+local function screen_trigger(target)
+    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_TRIGGER, nil))
+end
+
+-- Printable ASCII within the screen's field width; a non-ASCII byte is left out rather than
+-- shown as a broken glyph.
+local function screen_text(text, cap)
+    if type(text) ~= "string" then
+        return ""
+    end
+    local out = {}
+    for index = 1, #text do
+        local byte = text:byte(index)
+        if byte >= 0x20 and byte <= 0x7E then
+            out[#out + 1] = string.char(byte)
+        elseif byte == 0x09 then
+            out[#out + 1] = " "
+        end
+        if #out >= cap then
+            break
+        end
+    end
+    return table.concat(out)
 end
 
 -- The window's first track and scene, and the grid's limits.
@@ -299,8 +356,7 @@ local function scene_has_clips(scene)
     return false
 end
 
-local function strip_of(track)
-    local id = track_id(track)
+local function strip_by_id(id)
     if id == nil or is_nil(strips) then
         return nil
     end
@@ -310,6 +366,10 @@ local function strip_of(track)
         end
     end
     return nil
+end
+
+local function strip_of(track)
+    return strip_by_id(track_id(track))
 end
 
 -- Whether a slot's take is recording, so the pad pulses red and a second press ends it.
@@ -1124,6 +1184,60 @@ local function report_window()
     })
 end
 
+-- The selected track's name and volume, with M/S/R for mute, solo and record arm. A fader's
+-- own temporary display still covers the volume while it moves; the stationary display returns
+-- to this line.
+local function screen_value(strip)
+    if strip == nil then
+        return "Vol -inf"
+    end
+    local value = "Vol -inf"
+    if type(strip.volume_db) == "number" and strip.volume_db > -150 then
+        value = string.format("Vol %.1f dB", strip.volume_db)
+    end
+    local flags = ""
+    if strip.mute == true then
+        flags = flags .. "M "
+    end
+    if strip.solo == true then
+        flags = flags .. "S "
+    end
+    if strip.armed == true then
+        flags = flags .. "R "
+    end
+    return flags .. value
+end
+
+-- Writes the selected track to the stationary screen and, on a selection change, brings the
+-- global temporary screen up so the new track is seen at once; a fader move only updates the
+-- stationary line behind the device's own value display.
+local function screen_track(show)
+    local name, value = "Suhina", "Select a track"
+    if not is_nil(selection) then
+        if not is_nil(selection.track_name) then
+            name = selection.track_name
+        end
+        if is_nil(selection.track) then
+            value = "Main output"
+        else
+            value = screen_value(strip_by_id(selection.track))
+        end
+    end
+    name = screen_text(name, 16)
+    value = screen_text(value, 16)
+    local key = name .. "\0" .. value
+    if key ~= screen_cache then
+        screen_cache = key
+        screen_set(SCREEN_STATIONARY, 0, name)
+        screen_set(SCREEN_STATIONARY, 1, value)
+        screen_set(SCREEN_GLOBAL, 0, name)
+        screen_set(SCREEN_GLOBAL, 1, value)
+    end
+    if show then
+        screen_trigger(SCREEN_GLOBAL)
+    end
+end
+
 refresh = function()
     clamp_window()
     if selection ~= nil then
@@ -1132,6 +1246,7 @@ refresh = function()
     draw_pads()
     refresh_buttons()
     report_window()
+    screen_track(false)
 end
 
 -- The ports opening and closing.
@@ -1141,6 +1256,7 @@ suhina.on_ports(function(inputs, outputs)
     if not ports_open then
         reported_window = nil
         leds = {}
+        screen_cache = nil
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
     end
@@ -1159,12 +1275,16 @@ suhina.on_ports(function(inputs, outputs)
     fader_mode_buttons = "arm"
     shift_down = false
     reported_window = nil
+    screen_cache = nil
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
     send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
+    screen_configure(SCREEN_STATIONARY)
+    screen_configure(SCREEN_GLOBAL)
     reset_pads()
     refresh()
+    screen_track(true)
 end)
 
 suhina.on_port_message(function(bytes, port, timestamp)
@@ -1199,6 +1319,9 @@ suhina.on_state(function(token, value)
         info = value
     end
     refresh()
+    if kind == "selection" then
+        screen_track(true)
+    end
 end)
 
 local function subscribe(id, kind)
@@ -1228,5 +1351,7 @@ for controller = 0, 127 do
     quit_reset[#quit_reset + 1] = suhina.midi.cc(CHANNEL_LED, controller, 0)
     quit_reset[#quit_reset + 1] = suhina.midi.cc(3, controller, 0)
 end
+quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_STATIONARY, SCREEN_CANCEL, nil)
+quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_GLOBAL, SCREEN_CANCEL, nil)
 quit_reset[#quit_reset + 1] = DAW_MODE_OFF
 suhina.quit_reset(quit_reset)
