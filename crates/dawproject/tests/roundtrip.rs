@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use suhina_dawproject::{DawProjectError, read_file, write_file};
@@ -30,6 +30,13 @@ fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
         writer.write_all(bytes).unwrap();
     }
     writer.finish().unwrap();
+}
+
+fn read_entry(path: &Path, name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut text = String::new();
+    archive.by_name(name).unwrap().read_to_string(&mut text).unwrap();
+    text
 }
 
 /// The bytes of a VST3 `.vstpreset` holding a component and a controller state: the header
@@ -437,6 +444,10 @@ fn a_project_round_trips_through_a_written_file() {
     let warnings = write_file(&file, &source, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(file.is_file());
+    // VST3 classes are written as the FUID text real files and Cubase's cache use: no dashes.
+    let xml = read_entry(&file, "project.xml");
+    assert!(xml.contains(r#"deviceID="0123456789ABCDEF0123456789ABCDEF""#), "{xml}");
+    assert!(!xml.contains("01234567-89ab"), "a dashed UUID is not the FUID text: {xml}");
 
     let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
     let p = &import.project;

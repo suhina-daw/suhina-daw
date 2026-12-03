@@ -254,7 +254,7 @@ launches. Scenes have no tempo or time signature of their own.
 
 ```xml
 <Vst3Plugin deviceName="Serum" deviceVendor="Xfer Records"
-            deviceID="5D8B2F1A-…-…" deviceRole="instrument" loaded="true" id="id7" name="Serum">
+            deviceID="56534558667350736572756D20320000" deviceRole="instrument" loaded="true" id="id7" name="Serum">
   <Parameters>
     <RealParameter parameterID="1" value="0.5" unit="normalized" id="p1" name="Cutoff"/>
   </Parameters>
@@ -263,8 +263,10 @@ launches. Scenes have no tempo or time signature of their own.
 </Vst3Plugin>
 ```
 
-- `deviceID` is the plug-in's identifier in its own standard: decimal for VST2, a canonical
-  UUID (8-4-4-4-12, no braces) for VST3, the text id for CLAP.
+- `deviceID` is the plug-in's identifier in its own standard: decimal for VST2, the VST3
+  class id as 32 hex digits without dashes for VST3, the text id for CLAP. Real files (Bitwig)
+  and Cubase's plug-in cache use the FUID text without dashes; the reader also accepts the
+  canonical UUID form.
 - `deviceRole` is `instrument`, `noteFX`, `audioFX` or `analyzer`; `loaded` is informational.
 - `State` is a file inside the container, in the plug-in's preset container: VST2 in FXB or
   FXP, VST3 in `.vstpreset`, CLAP in `.clap-preset`. A VST3 `.vstpreset` is Steinberg's

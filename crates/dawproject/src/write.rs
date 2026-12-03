@@ -905,12 +905,12 @@ fn num(value: f64) -> String {
 }
 
 /// A VST3 class id from the model's 32 hex digits, as the canonical 8-4-4-4-12 UUID.
+/// The VST3 class id as its FUID text: 32 hex digits, no dashes. Bitwig writes it this way and
+/// Cubase's plug-in cache compares the same text; the schema's canonical-UUID note is the one
+/// thing real files do not follow.
 fn vst3_uuid(id: &str) -> String {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
-    if hex.len() != 32 {
-        return id.to_string();
-    }
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+    if hex.len() == 32 { hex.to_ascii_uppercase() } else { id.to_string() }
 }
 
 /// A small XML writer: elements in order, text and attribute values escaped.
@@ -989,7 +989,8 @@ mod tests {
     }
 
     #[test]
-    fn vst3_ids_become_canonical_uuids() {
-        assert_eq!(vst3_uuid("0123456789ABCDEF0123456789ABCDEF"), "01234567-89AB-CDEF-0123-456789ABCDEF");
+    fn vst3_ids_are_written_as_fuid_text() {
+        assert_eq!(vst3_uuid("0123456789ABCDEF0123456789ABCDEF"), "0123456789ABCDEF0123456789ABCDEF");
+        assert_eq!(vst3_uuid("01234567-89AB-CDEF-0123-456789ABCDEF"), "0123456789ABCDEF0123456789ABCDEF");
     }
 }
