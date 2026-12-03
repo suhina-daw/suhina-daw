@@ -2651,6 +2651,54 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     assert!(hit.unwrap().contains(mark.center()));
 }
 
+/// The chain's scroll bar takes the pointer as a scroll area's does: a drag on it moves the chain
+/// with the pointer, and a click in its track brings the thumb there. A bar only painted, or one
+/// under the panels, takes no press (#867).
+#[test]
+fn the_chain_scroll_bar_is_clicked_and_dragged() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Scroll {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    // The chain's scroll is its own state, moved by the bar and read back by the view.
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    assert_eq!(offset(&harness), 0.0);
+    // The thumb is at the bar's left end: drag it to the right, and the chain follows.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let from = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for x in [20.0, 60.0, 100.0] {
+        harness.hover_at(from + egui::vec2(x, 0.0));
+        harness.step();
+    }
+    harness.drop_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    let dragged = offset(&harness);
+    assert!(dragged > 20.0, "a drag moves the chain: {dragged}");
+    // A click in the track, left of the thumb, brings the thumb to the pointer.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let at = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+    let clicked = offset(&harness);
+    assert!(clicked < dragged - 20.0, "a click moves the chain back: {dragged} to {clicked}");
+}
+
 /// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
 /// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
 /// or one wider than the area, brings its left edge to the start.

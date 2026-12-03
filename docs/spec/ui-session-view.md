@@ -528,6 +528,9 @@ width by default; `viewport_size` overrides the preferred body width and height 
 orientations. Constrained views scroll the contents. Custom controls use the same parameter commands,
 undo history and smoothing as stock controls.
 
+A chain wider than the area has a scroll bar along its bottom, over the panels: drag its thumb, click
+its track to bring the thumb there, or turn the wheel sideways (Shift and the wheel).
+
 ## Shortcuts (to observe and list)
 
 Tab (Launcher/Arrangement), Ctrl+D (duplicate), Ctrl+T / Ctrl+Shift+T / Ctrl+Alt+T (insert audio /
