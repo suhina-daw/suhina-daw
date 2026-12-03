@@ -47,13 +47,22 @@ bit-identical oracle. Stop, seek, graph replacement and their declicking are not
 this initial experiment. They need transport integration before the prototype can run in
 the application. The current engine's handling of those operations is unchanged.
 
+### What the comparison covers
+
+The bit-identical comparison covers one chain taken out of the renderer, fed by the caller's
+source. The tests compare the probe with the same chain driven block by block through the
+calls the renderer makes (`begin`, `automate_mix`, `complete`, `mix`); the example compares a
+switching probe with a probe whose lead is 0. Neither goes through `Renderer::process`, so they
+do not show that the renderer's own offline render stays bit-identical when a track switches
+paths in it: that comparison comes with the paths in the renderer (#1509, ADR 0038 › 12).
+
 ## Reproducing the sample-domain measurements
 
 Run `cargo run -p suhina-engine --example render_path_probe --features render-path-prototype
 -- --lead-ms 50` (one command). Repeat with 100 and 200. The example prints its sample rate,
 block size, rounded lead, sample comparison and the first changed sample after a device
 parameter change, beside the response of the live mixer. It fails if the switching render
-differs from the ordinary chain or the measured sample offsets violate the queue contract.
+differs from a probe with no lead or the measured sample offsets violate the queue contract.
 These are audio-frame measurements, not wall-clock performance or hardware latency results.
 
 The example also supplies audio from the ordinary renderer's clip launcher. A self-authored
@@ -71,11 +80,13 @@ CI runs the example on Windows, macOS and Linux and saves the JSON lines as arti
 
 - Full application integration (#1509): the desktop setting and commands, automatic
   live-track selection, scheduling commands at the play cursor across queued sources,
-  stop/seek declicking, graph swaps and per-track worker scheduling.
+  stop/seek declicking, graph swaps and per-track worker scheduling, and a track switching
+  paths inside the renderer's own offline render, compared bit for bit.
 - Actual controller-to-output and quantized-launch measurements on Windows and macOS,
-  with the hardware and run metadata required by ADR 0038. CI exercises the actual
+  with the hardware and run metadata required by ADR 0038
+  ([#1791](https://github.com/suhina-daw/suhina-daw/issues/1791)). CI exercises the actual
   launcher in software, without a controller, audio driver or output device.
-- A decision about actions that require immediate response: draining a full 50–200 ms
-  queue already exceeds a 10 ms bound in the sample domain. ADR 0038 records this
-  consequence without marking the policy validated; #1508 remains open for the remaining
-  acceptance measurements and decision.
+- A decision about actions that require immediate response
+  ([#1791](https://github.com/suhina-daw/suhina-daw/issues/1791)): draining a full 50–200 ms
+  queue already exceeds a 10 ms bound in the sample domain. ADR 0038 records this consequence
+  without marking the policy validated.

@@ -87,6 +87,57 @@ fn switching_preserves_every_sample_of_the_ordinary_stateful_chain() {
     }
 }
 
+/// Mixer automation is read at the play cursor, not at the render cursor that runs ahead: a
+/// volume lane moving through the whole run gives every sample of the ordinary chain, while
+/// the queue is full as well. Read at the render cursor, the lane would be one lead early.
+#[test]
+fn a_mixer_lane_follows_the_play_cursor_while_ahead() {
+    let lane = |p: &mut suhina_model::Project| {
+        p.channels[0].automation.push(suhina_model::AutomationLane {
+            param: suhina_model::automation::VOLUME.into(),
+            points: vec![suhina_model::AutomationPoint::new(0.0, 0.2), suhina_model::AutomationPoint::new(8.0, 1.0)]
+                .into(),
+            enabled: true,
+        });
+    };
+    let build = || {
+        let project = ProjectBuilder::new()
+            .audio_track(1, "Probe")
+            .with(|p| {
+                p.channels[0].devices = vec![Device::new("utility", DeviceKind::Builtin("utility".into()))];
+                lane(p);
+            })
+            .build();
+        let mut renderer = Renderer::new(&project, RATE, suhina_device_registry::factory()).unwrap();
+        renderer.set_offline(true);
+        renderer
+    };
+    for lead in [50, 200] {
+        let mut probe = Probe::new(build(), TrackId(1), Config { block_frames: 64, lead_ms: lead }).unwrap();
+        let mut renderer = build();
+        let mut plain = renderer.graph.chains.remove(0);
+        assert!(probe.chain.mix.is_some() && plain.mix.is_some(), "the lane is built");
+        let mut actual = [0.0; 128];
+        let mut expected = actual;
+        let mut ahead_blocks = 0;
+        for block in 0..400 {
+            if block == 2 || block == 160 {
+                probe.set_path(Path::Ahead).unwrap();
+            }
+            if block == 100 || block == 300 {
+                probe.set_path(Path::Live).unwrap();
+            }
+            let status = probe.process(&mut actual, true, &mut signal).unwrap();
+            ordinary(&mut plain, block * 64, &mut expected);
+            if status.state == State::Ahead {
+                ahead_blocks += 1;
+            }
+            assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()), "{lead} ms, block {block}");
+        }
+        assert!(ahead_blocks > 0, "{lead} ms: the queue was full during the lane");
+    }
+}
+
 #[test]
 fn budget_and_reversed_requests_keep_one_unbroken_source_stream() {
     let mut probe = probe(64, 50, &["utility"]);

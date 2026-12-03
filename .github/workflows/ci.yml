@@ -48,6 +48,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       pack: ${{ steps.diff.outputs.pack }}
+      probe: ${{ steps.diff.outputs.probe }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,11 +65,11 @@ jobs:
           PROMOTED: ${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch }}
         run: |
           if [ "$PROMOTED" = true ]; then
-            printf 'code=false\npack=false\n' >> "$GITHUB_OUTPUT"
+            printf 'code=false\npack=false\nprobe=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            printf 'code=true\npack=true\n' >> "$GITHUB_OUTPUT"
+            printf 'code=true\npack=true\nprobe=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --no-renames --name-only "$BASE" HEAD)
@@ -85,6 +86,13 @@ jobs:
             echo "pack=true"
           else
             echo "pack=false"
+          fi >> "$GITHUB_OUTPUT"
+          # The render-path laboratory's measurements (docs/spec/render-path-prototype.md) run
+          # only when the laboratory itself changes.
+          if printf '%s\n' "$changed" | grep -Eq '^crates/engine/(src/render_path_probe|examples/render_path_probe)'; then
+            echo "probe=true"
+          else
+            echo "probe=false"
           fi >> "$GITHUB_OUTPUT"
 
   # Runs on every change, documentation included.
@@ -299,22 +307,6 @@ jobs:
       - name: Install cargo-nextest
         shell: bash
         run: scripts/install_nextest.sh
-      - name: Render-path sample-domain measurements
-        if: matrix.partition == 1
-        shell: bash
-        run: |
-          mkdir -p target
-          : > target/render-path-report.jsonl
-          for lead in 0 50 100 200; do
-            cargo run -p suhina-engine --profile test --example render_path_probe --features render-path-prototype -- --lead-ms "$lead" >> target/render-path-report.jsonl
-          done
-          cat target/render-path-report.jsonl
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.partition == 1
-        with:
-          name: render-path-${{ runner.os }}
-          path: target/render-path-report.jsonl
-          if-no-files-found: error
       # On Linux under a virtual X server, so the plug-in editor tests open real windows.
       # -noreset: without it the X server resets as its last client leaves, and a test that opens
       # the next window at that moment has its connection reset.
@@ -500,19 +492,6 @@ jobs:
       # The corpus tests need Live Sets that are not in the repository, so the `corpus` feature
       # stays off here.
       - run: cargo clippy --workspace --all-targets --features suhina-engine/render-path-prototype -- -D warnings
-      - name: Render-path sample-domain measurements
-        run: |
-          mkdir -p target
-          : > target/render-path-report.jsonl
-          for lead in 0 50 100 200; do
-            cargo run -p suhina-engine --profile test --example render_path_probe --features render-path-prototype -- --lead-ms "$lead" >> target/render-path-report.jsonl
-          done
-          cat target/render-path-report.jsonl
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: render-path-${{ runner.os }}
-          path: target/render-path-report.jsonl
-          if-no-files-found: error
       - run: cargo nextest run --workspace --profile "$PROFILE"
         env:
           PROFILE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.pack != 'true' && 'ci-pr' || 'ci' }}
@@ -543,6 +522,42 @@ jobs:
           subprocess.run([str(candidates[0]), str(target / "device-exports" / "SuhinaDevices.vst3")], check=True)
           PY
 
+  # The render-path laboratory's sample-domain measurements (docs/spec/render-path-prototype.md,
+  # ADR 0038 › Phase 3) on the three systems, saved as artifacts. Not part of `ci`: they are
+  # measurements, and a change elsewhere that moves their fixed expectations must not stop another
+  # pull request's tests. They run when the laboratory changes, and by hand (workflow_dispatch).
+  render-path:
+    name: render-path measurements (${{ matrix.os }})
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.probe == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Render-path sample-domain measurements
+        shell: bash
+        run: |
+          mkdir -p target
+          : > target/render-path-report.jsonl
+          for lead in 0 50 100 200; do
+            cargo run -p suhina-engine --profile test --example render_path_probe --features render-path-prototype -- --lead-ms "$lead" >> target/render-path-report.jsonl
+          done
+          cat target/render-path-report.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: render-path-${{ runner.os }}
+          path: target/render-path-report.jsonl
+          if-no-files-found: error
 
   # Pull requests from forks: every commit must carry a Signed-off-by line (Developer
   # Certificate of Origin, CONTRIBUTING.md). Branches of this repository are the maintainers', and

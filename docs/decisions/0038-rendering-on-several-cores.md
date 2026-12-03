@@ -296,7 +296,8 @@ first changed one frame after its control, for every setting on every platform.
 These are checks of the proposed policy, not an amendment choosing another one. Neither
 the queue contract passing nor a bit-identical continuous switch validates Studio mode's
 live acceptance. Hardware measurements and a decision about immediate-response actions
-remain required by #1508 before decision 10 is validated.
+remain required by [#1791](https://github.com/suhina-daw/suhina-daw/issues/1791) before
+decision 10 is validated.
 
 ## Alternatives
 
