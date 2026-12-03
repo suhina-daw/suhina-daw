@@ -1271,6 +1271,12 @@ fn envelope(
 fn rgba(color: egui::Color32) -> [u8; 4] {
     color.to_srgba_unmultiplied()
 }
+/// The ink that reads on `fill`: dark on a light color, white on a dark one.
+pub(crate) fn ink_on(fill: egui::Color32) -> egui::Color32 {
+    let [r, g, b, a] = accent_text(fill);
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
 fn accent_text(accent: egui::Color32) -> [u8; 4] {
     let [r, g, b, _] = accent.to_srgba_unmultiplied();
     let luminance = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
@@ -2067,13 +2073,8 @@ fn paint_control(
         drawings
     };
     let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
-    let native = Vec2::new(control.bounds[2], control.bounds[3]).max(Vec2::splat(1.0));
     let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
-    let mut scale = (bounds.size() / native).clamp(Vec2::splat(1.0 / 8192.0), Vec2::splat(4096.0));
-    if knob {
-        scale = Vec2::splat(scale.x.min(scale.y));
-    }
-    let origin = if knob { bounds.center() - native * scale * 0.5 } else { bounds.min };
+    let (origin, scale) = control_frame(control, bounds);
     let point = |p: &[UiValue; 2]| origin + Vec2::new(value(&p[0]), value(&p[1])) * scale;
     let circle = knob
         .then(|| {
@@ -2245,6 +2246,67 @@ fn paint_control(
     }
 }
 
+/// Where a control's drawings land in `bounds`: their origin and their scale from the control's
+/// own size. A knob or a dial keeps its shape, centered, at the smaller of the two scales.
+fn control_frame(control: &CustomControl, bounds: Rect) -> (Pos2, Vec2) {
+    let native = Vec2::new(control.bounds[2], control.bounds[3]).max(Vec2::splat(1.0));
+    let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
+    let mut scale = (bounds.size() / native).clamp(Vec2::splat(1.0 / 8192.0), Vec2::splat(4096.0));
+    if knob {
+        scale = Vec2::splat(scale.x.min(scale.y));
+    }
+    let origin = if knob { bounds.center() - native * scale * 0.5 } else { bounds.min };
+    (origin, scale)
+}
+
+/// The line a value control shows its value on, as wide as the control in `bounds`: its readout,
+/// the text drawing bound to one of its parameters (a knob's "0 st" under it). A number typed into
+/// it shows there, so the knob stays in sight. `None` when it has no readout, or when its text is
+/// the whole control (a button's, a number's), where what is typed covers the control.
+fn readout_line(control: &CustomControl, drawings: &[Draw], bounds: Rect, values: &Values) -> Option<Rect> {
+    if matches!(control.widget, Some(Widget::Button { .. } | Widget::Number { .. })) {
+        return None;
+    }
+    let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
+    let (position, size) = drawings.iter().find_map(|draw| match draw {
+        Draw::Text { position, size, parameter: Some(id), .. } if bound(id) => Some((position, *size)),
+        _ => None,
+    })?;
+    let (origin, scale) = control_frame(control, bounds);
+    let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
+    let top = origin.y + value(&position[1]) * scale.y;
+    let height = scaled_font(size, scale.x.min(scale.y)).size * 1.3;
+    let line = Rect::from_min_max(Pos2::new(bounds.left(), top), Pos2::new(bounds.right(), top + height));
+    (line.is_finite() && line.height() > 0.0).then_some(line)
+}
+
+/// The format a control shows its value in: a number field's own, else that of the readout line
+/// bound to its parameter, else a plain number.
+fn shown_format(control: &CustomControl, drawings: &[Draw]) -> TextFormat {
+    if let Some(Widget::Number { format, .. }) = &control.widget {
+        return *format;
+    }
+    let bound = |id: &str| [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().any(|b| b.parameter == id);
+    drawings
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Text { parameter: Some(id), format, .. } if bound(id) => Some(*format),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// A number typed into a control, read in the unit its value is shown in (`current` is the value
+/// now): a percentage or a balance in hundredths, seconds in milliseconds while they show as
+/// milliseconds; anything else as it is.
+pub(crate) fn typed_in_shown_unit(typed: f64, format: TextFormat, current: f64) -> f64 {
+    match format {
+        TextFormat::Percent | TextFormat::Balance => typed / 100.0,
+        TextFormat::Seconds if current < 1.0 => typed / 1000.0,
+        _ => typed,
+    }
+}
+
 /// The sampler's mode buttons: a drawn glyph over the caption, both in the accent on a lighter
 /// face for the chosen mode, in the dimmer text color for the others.
 fn paint_sample_mode(
@@ -2313,16 +2375,41 @@ fn paint_sample_mode(
     );
 }
 
-/// The native sampler gives up waveform height before its fixed-size controls scroll.
+/// The native sampler gives up waveform height before its fixed-size controls scroll; a canvas
+/// with a display that follows its room ([`follows_room`], the EQ's) grows to the height it is
+/// given, up to [`MAX_ROOM`].
 pub(super) fn fitted_size(canvas: &DeviceUi, available_height: f32) -> Vec2 {
     let sampler =
         canvas.size == [900., 220.] && canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleWaveform)));
-    Vec2::new(canvas.size[0], if sampler { available_height.clamp(168., 220.) } else { canvas.size[1] })
+    let height = if sampler {
+        available_height.clamp(168., 220.)
+    } else if follows_room(canvas) {
+        available_height.clamp(canvas.size[1], MAX_ROOM.max(canvas.size[1]))
+    } else {
+        canvas.size[1]
+    };
+    Vec2::new(canvas.size[0], height)
+}
+
+/// The most a canvas that follows its room grows to, in points.
+const MAX_ROOM: f32 = 1200.0;
+
+/// Whether `canvas` holds a host-drawn display that lays out from the rectangle it is given (the
+/// EQ's), so a taller panel gives it a taller display rather than empty room: its other controls
+/// keep their places and sizes. A strip never does: it is already scaled to its rect on both
+/// axes, and growing its display as well would scale the growth a second time (#1745).
+pub(crate) fn follows_room(canvas: &DeviceUi) -> bool {
+    !canvas.strip && has_display(canvas)
+}
+
+/// Whether `canvas` holds a host-drawn display that lays out from its rectangle (the EQ's).
+pub(crate) fn has_display(canvas: &DeviceUi) -> bool {
+    canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
 }
 
 fn fitted_control_bounds(control: &CustomControl, height_reduction: f32) -> [f32; 4] {
     let [x, mut y, w, mut h] = control.bounds;
-    if matches!(control.widget, Some(Widget::SampleWaveform)) {
+    if matches!(control.widget, Some(Widget::SampleWaveform | Widget::EqCurve)) {
         h -= height_reduction;
     } else if y >= 138. {
         y -= height_reduction;
@@ -2393,7 +2480,14 @@ pub(crate) fn show(
     // bar. Any other canvas shown larger is stretched the same way; one shown shorter is fitted by
     // its controls (`fitted_size`), not squeezed.
     let stretch = Vec2::new(rect.width() / canvas.size[0].max(1.0), rect.height() / canvas.size[1].max(1.0));
-    let stretch = if canvas.strip { stretch } else { stretch.max(Vec2::splat(1.0)) };
+    // A canvas that follows its room grows its display instead (`fitted_size`).
+    let stretch = if canvas.strip {
+        stretch
+    } else if follows_room(canvas) {
+        Vec2::splat(1.0)
+    } else {
+        stretch.max(Vec2::splat(1.0))
+    };
     let stretch = if (stretch - Vec2::splat(1.0)).length() < 0.001 { Vec2::splat(1.0) } else { stretch };
     // Shared by a device's compact and expanded canvases, but never part of its sound state.
     let page_id = crate::detail::detail_view::list_fold_id(ui, track, at).with("device-local-page");
@@ -2852,16 +2946,37 @@ pub(crate) fn show(
         }
         let focused = response.has_focus();
         remember_keyboard_owner(&response);
-        let (dx, dy, button, fine) = ui.input(|i| {
+        // In a docked panel the window takes egui's focus from every control but a text field at
+        // each frame's start, so the shortcuts keep the keys: a value control takes the arrows
+        // (Shift with them too) and a typed number the way every value control does, once clicked,
+        // until a click elsewhere (`widgets::value_keys`), docked or in a device's own window. It
+        // takes the arrow events, so the focus's own reading below sees none of them twice.
+        let takes_values = !matches!(
+            control.gesture,
+            UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
+        );
+        // A number typed shows on the control's value text, not over the whole knob.
+        let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
+        let (held_steps, held_shift, typed) =
+            if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
+        let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
+        // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
+        let shown = shown_format(control, drawings);
+        let (mut dx, mut dy, button, fine) = ui.input(|i| {
             (
                 i32::from(focused && i.key_pressed(egui::Key::ArrowRight))
                     - i32::from(focused && i.key_pressed(egui::Key::ArrowLeft)),
                 i32::from(focused && i.key_pressed(egui::Key::ArrowUp))
                     - i32::from(focused && i.key_pressed(egui::Key::ArrowDown)),
                 focused && (i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter)),
-                if i.modifiers.shift { 0.1 } else { 1.0 },
+                if i.modifiers.shift || held_shift { 0.1 } else { 1.0 },
             )
         });
+        if control.y.is_some() {
+            dy += held_steps;
+        } else {
+            dx += held_steps;
+        }
         let held_id = response.id.with("held");
         let held = response.is_pointer_button_down_on() || button;
         let was_held = ui.ctx().data_mut(|d| {
@@ -3079,14 +3194,20 @@ pub(crate) fn show(
             };
             // A negative scale steps the other way too; a stepper's own buttons keep their direction.
             let key_delta = (if axis == 0 { dx } else { dy }) * binding.drag_scale.signum() as i32 + step_click;
+            // A parameter in semitones (a transpose, a pitch) steps one semitone with an arrow key,
+            // and an octave with Shift: a tenth of a semitone would round away on a whole-semitone
+            // value, and an octave is the step a pitch is moved by.
+            let semitones = p.unit == "st";
             if key_delta != 0
                 && !matches!(
                     control.gesture,
                     UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
                 )
-                && (discrete || p.ui.step > 0.0 || step_click != 0)
+                && (discrete || p.ui.step > 0.0 || step_click != 0 || semitones)
             {
-                let step = if discrete {
+                let step = if semitones && step_click == 0 {
+                    if fine < 1.0 { crate::kit::widgets::OCTAVE } else { 1.0 }
+                } else if discrete {
                     p.ui.step.max(1.0)
                 } else if let Some(Widget::Stepper { decimals }) = control.widget {
                     10_f64.powi(-(decimals.min(8) as i32)) * fine
@@ -3098,10 +3219,18 @@ pub(crate) fn show(
             if response.double_clicked() {
                 value = p.default;
             }
+            // A number typed and Enter: the value itself, for the control's own parameter (its
+            // upright binding, else its sideways one).
+            let primary = (axis == 1) == control.y.is_some();
+            let typed_here = typed_value.filter(|v| primary && v.is_finite());
+            if let Some(typed) = typed_here {
+                value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
+            }
             // Reuse the SDK's discrete/range rules through the shared command.
-            let changed = next != old || response.double_clicked() || step_click != 0;
+            let changed = next != old || response.double_clicked() || step_click != 0 || typed_here.is_some();
             let interacting = response.clicked()
                 || response.dragged()
+                || typed_here.is_some()
                 || dx != 0
                 || dy != 0
                 || (control.gesture == UiGesture::Momentary && (held || was_held));

@@ -249,6 +249,44 @@ impl App {
                 if self.piano_has_keyboard() => {}
             "pianoRoll.loop" if self.audio_editor_has_keyboard() => actions.extend(self.audio_editor_loop()),
             _ if crate::settings::keymap::piano_roll_only(action) => actions.extend(self.piano_key(action)),
+            // While an EQ has the keys (it has a band selected, or its expanded panel is open, and
+            // it was pressed last), the edit keys act on its bands, or on nothing when it has none
+            // to act on: never on the EQ itself, the clip or the view behind it, as the piano
+            // roll's keys act on its notes. Its panel does, when it is drawn later in this frame.
+            "selection.delete"
+            | "selection.copy"
+            | "selection.cut"
+            | "selection.paste"
+            | "selection.duplicate"
+            | "selection.selectAll"
+            | "selection.rename"
+            | "selection.split"
+            | "selection.consolidate"
+            | "selection.group"
+            | "selection.takeUp"
+            | "selection.takeDown"
+                if let Some((track, at)) = self.eq_with_keys() =>
+            {
+                use crate::detail::eq_curve::{BandKey, ask_band_key};
+                let key = match action {
+                    "selection.delete" => BandKey::Delete,
+                    "selection.copy" => BandKey::Copy,
+                    "selection.cut" => BandKey::Cut,
+                    "selection.paste" => BandKey::Paste,
+                    "selection.duplicate" => BandKey::Duplicate,
+                    "selection.selectAll" => BandKey::SelectAll,
+                    _ => return,
+                };
+                if let Some(ctx) = self.frame_ctx.clone() {
+                    suhina_plugins::trace!(
+                        "{action}: the EQ {} on track {} has the keys: {}",
+                        at.value(),
+                        track.0,
+                        crate::detail::eq_curve::band_state(&ctx, track, &at)
+                    );
+                    ask_band_key(&ctx, track, &at, key);
+                }
+            }
             // Lane headers or group headings picked: Delete takes them out of the track's layout,
             // one undo step (#1322).
             "selection.delete" if self.shown == View::Arrangement && self.arrangement.automation.has_picks() => {
@@ -289,8 +327,9 @@ impl App {
                 let devices = self.picked_devices();
                 actions.push(Action::new("device.copy", json!({ "track": track.0, "devices": devices })));
                 if action == "selection.cut" {
-                    self.selected_device = None;
-                    self.device_picks.clear();
+                    let removed: Vec<detail_view::DeviceAt> =
+                        self.device_picks().into_iter().map(|(_, at)| at).collect();
+                    self.pick_beside_after_removal(track, &removed, &devices);
                     actions.push(Action::new("device.removeMany", json!({ "track": track.0, "devices": devices })));
                 }
             }
@@ -347,18 +386,47 @@ impl App {
                 let suffix = self.settings.view.copy_suffix();
                 actions.push(Action::new("track.paste", json!({ "after": null, "suffix": suffix })));
             }
-            "selection.copy" | "selection.paste" if self.shown == View::Session => {
+            // The Launcher view: the selected slots, one or several (#1317). Ctrl+C copies their
+            // clips as a block, Ctrl+V pastes the copy with its top-left on the selected slot,
+            // Ctrl+X copies and deletes them, and Ctrl+D copies the block right below itself.
+            "selection.copy" | "selection.paste" | "selection.cut" | "selection.duplicate"
+                if self.shown == View::Session =>
+            {
+                let picked = self.view.picked_slots();
                 let Some((track, scene)) = self.view.selected_slot else {
                     self.status = Status::Hint("Click a clip slot first".into());
                     return;
                 };
-                let params = json!({ "track": track.0, "scene": scene });
-                actions.push(Action::new(if action == "selection.copy" { "clip.copy" } else { "clip.paste" }, params));
-            }
-            // Cut and duplicate of a slot's clip wait for launcher clip commands; Delete works,
-            // in the arm below.
-            "selection.cut" | "selection.duplicate" if self.shown == View::Session => {
-                self.status = Status::Hint("In the Launcher view, a slot's clip can be copied and pasted".into());
+                let slots: Vec<Value> = picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                // The tracks a block is counted across, as the view shows them (#1317); none
+                // before the view was drawn, when the commands count every track with slots.
+                let with_columns = |mut params: Value| {
+                    self.view.add_slot_columns(&mut params);
+                    params
+                };
+                match action {
+                    "selection.paste" => {
+                        let params = with_columns(json!({ "track": track.0, "scene": scene }));
+                        actions.push(Action::new("clip.paste", params));
+                    }
+                    "selection.copy" => {
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
+                    }
+                    "selection.cut" => {
+                        actions.push(Action::new("clip.copy", with_columns(json!({ "slots": slots }))));
+                        actions.push(Action::new("clip.delete", json!({ "slots": slots })));
+                    }
+                    _ => {
+                        // Below the block: by as many scenes as it is tall.
+                        let top = picked.iter().map(|(_, s)| *s).min().unwrap_or(scene);
+                        let bottom = picked.iter().map(|(_, s)| *s).max().unwrap_or(scene);
+                        let params = with_columns(json!({
+                            "track": track.0, "scene": scene, "slots": slots,
+                            "toScene": scene + (bottom - top + 1), "copy": true,
+                        }));
+                        actions.push(Action::new("clip.moveSlot", params));
+                    }
+                }
             }
             // Take lanes picked by their headers: Delete deletes them, in one undo step.
             "selection.delete" if self.shown == View::Arrangement && !self.arrangement.take_lanes_picked.is_empty() => {
@@ -475,10 +543,10 @@ impl App {
                     actions.push(delete);
                     return;
                 }
-                // A device selected in the detail area (its panel's click) is deleted before any
-                // clip, while the detail shows the chain.
+                // A device the user picked is deleted before any clip. A device the session
+                // followed after a header click is not: Delete there takes the track.
                 if action == "selection.delete"
-                    && (self.detail_shows_devices() || self.device_focus)
+                    && self.device_focus
                     && let Some((track, at)) = self.selected_device.clone()
                     // Main's chain too, which has no track of its own (#690).
                     && self.session().is_some_and(|s| {
@@ -487,13 +555,26 @@ impl App {
                             .is_some_and(|ch| suhina_engine::model::device_at(&ch.devices, &at.0).is_some())
                     })
                 {
+                    if let Some(ctx) = self.frame_ctx.as_ref() {
+                        suhina_plugins::trace!(
+                            "delete: the picked device {} on track {} ({} picked): {}",
+                            at.value(),
+                            track.0,
+                            self.device_picks().len(),
+                            crate::detail::eq_curve::band_state(ctx, track, &at)
+                        );
+                    }
                     let picks = self.device_picks();
                     let devices = self.picked_devices();
-                    self.selected_device = None;
-                    self.device_picks.clear();
                     if picks.len() > 1 {
+                        // The picks stay on them until they are removed, and then go beside them.
+                        let removed: Vec<detail_view::DeviceAt> = picks.into_iter().map(|(_, at)| at).collect();
+                        self.pick_beside_after_removal(track, &removed, &devices);
                         actions.push(Action::new("device.removeMany", json!({ "track": track.0, "devices": devices })));
                     } else {
+                        self.device_picks.clear();
+                        // The pick stays on it until it is removed: the removal's result moves it
+                        // beside (`App::run`'s removal follow), and an undo brings it back to it.
                         actions.push(Action::new("device.remove", json!({ "track": track.0, "device": at.value() })));
                     }
                     return;
@@ -522,6 +603,15 @@ impl App {
                 // The Launcher view: Delete takes the selected slot's clip off its slot, and the
                 // detail area falls back to the track's devices.
                 if self.shown == View::Session {
+                    // Several slots: their clips, in one undo step (#1317).
+                    let picked = self.view.picked_slots();
+                    if action == "selection.delete" && picked.len() > 1 {
+                        let slots: Vec<Value> =
+                            picked.iter().map(|(t, s)| json!({ "track": t.0, "scene": s })).collect();
+                        self.view.clear_slots();
+                        actions.push(Action::new("clip.delete", json!({ "slots": slots })));
+                        return;
+                    }
                     if action == "selection.delete"
                         && let Some((track, scene)) = self.view.selected_slot
                         && self.session().is_some_and(|s| {
@@ -562,6 +652,19 @@ impl App {
                 self.open_color_window(None);
             }
             "selection.rename" => {
+                // A device panel pressed last: the device's name, in its header, as Rename in its
+                // menu does (`device.rename`). A device that stays selected while a clip or a
+                // track was pressed since is not: the key renames what was pressed.
+                if self.device_focus
+                    && let Some((track, at)) = self.selected_device.clone()
+                    && let Some(name) = self.session().and_then(|s| {
+                        let devices = &s.project().channel_of_track(track)?.devices;
+                        suhina_engine::model::device_at(devices, &at.0).map(|d| d.name.clone())
+                    })
+                {
+                    self.rename = Some((json!({ "rename_device": track.0, "device": at.value() }), name, false));
+                    return;
+                }
                 // A track header clicked last: the track's name, in its header (#696).
                 let focused_track = match self.shown {
                     View::Arrangement if self.arrangement.track_focus => {
@@ -661,9 +764,10 @@ impl App {
                 }
             }
             "selection.mute" => {
-                // A device panel clicked last: the key turns that device off or on again, as its
-                // header's square does.
-                if (self.detail_shows_devices() || self.device_focus)
+                // A device panel pressed last: the key turns that device off or on again, as its
+                // header's square does. A device that stays selected while a clip or a track was
+                // pressed since is not: the key acts on what was pressed, as Delete does.
+                if self.device_focus
                     && let Some((track, at)) = self.selected_device.clone()
                     && let Some(enabled) = self.session().and_then(|s| {
                         // Main's chain too (#690).
@@ -770,6 +874,26 @@ impl App {
                 if !self.device_picks.contains(&(track, at)) {
                     self.selected_device = self.device_picks.last().cloned();
                 }
+            }
+            // A track header clicked last (the headers have the keys): Ctrl+A picks every track,
+            // as Shift-clicking from the first header to the last would, the returns left out.
+            "selection.selectAll" if self.headers_have_keys() => {
+                let tracks: Vec<TrackId> = self
+                    .session()
+                    .map(|session| {
+                        let project = session.project();
+                        let is_return = |t: TrackId| {
+                            project
+                                .channel_of_track(t)
+                                .is_some_and(|c| c.role == suhina_engine::model::ChannelRole::Effect)
+                        };
+                        project.tracks.iter().map(|t| t.id).filter(|t| !is_return(*t)).collect()
+                    })
+                    .unwrap_or_default();
+                // The view stays where it is: the selection grows around the header clicked.
+                let (arrangement_reveal, view_reveal) = (self.arrangement.reveal, self.view.reveal);
+                self.select_tracks(tracks);
+                (self.arrangement.reveal, self.view.reveal) = (arrangement_reveal, view_reveal);
             }
             "selection.selectAll" => {
                 let lanes: Vec<arrangement_view::LaneClips> = self
@@ -1360,6 +1484,15 @@ impl App {
         }
     }
 
+    /// Whether the view shown has a track header selected and the keys on the headers (a header
+    /// was clicked last, not a clip, a slot or a lane).
+    pub(super) fn headers_have_keys(&self) -> bool {
+        match self.shown {
+            View::Arrangement => self.arrangement.track_focus && !self.arrangement.selected_tracks.is_empty(),
+            View::Session => self.view.track_focus && self.view.selected.is_some(),
+        }
+    }
+
     /// Selects `tracks` in both views as a header click would, the first one shown in the
     /// detail area and scrolled into view (#918); nothing for none.
     pub(super) fn select_tracks(&mut self, tracks: Vec<TrackId>) {
@@ -1411,8 +1544,8 @@ impl App {
         }
     }
 
-    /// The track copied devices are pasted on: the track of the clip or slot clicked last, else
-    /// the selected track.
+    /// The track worked on, which copied devices are pasted on and the quick-add palette adds
+    /// to: the track of the clip or slot clicked last, else the selected track.
     pub(super) fn paste_track(&self) -> Option<TrackId> {
         match self.shown {
             View::Session if !self.view.track_focus => {
@@ -1431,6 +1564,80 @@ impl App {
             View::Session => self.view.selected,
             View::Arrangement => self.arrangement.selected_tracks.first().copied(),
         }
+    }
+
+    /// Moves the window to the session's selection (`docs/spec/selection.md` › The window
+    /// follows): a command from the CLI, MCP or a surface program moves the track highlight and
+    /// the device picked in the chain. The window's own multi-picks stay its own; only the one
+    /// the selection names changes.
+    pub(super) fn follow_session_selection(&mut self) {
+        let Some(session) = self.session() else { return };
+        let Some(track) = session.selected_track() else {
+            // An empty selection clears a window highlight whose track has gone, as a removal
+            // does. A window pick of a track that exists stays until the frame publishes it.
+            if let Some(shown) = self.selected_track()
+                && session.project().track(shown).is_none()
+            {
+                self.arrangement.selected_tracks.clear();
+                self.view.selected = None;
+                self.view.selected_tracks.clear();
+                self.view.selected_slot = None;
+                self.selected_device = None;
+                self.device_picks.clear();
+            }
+            return;
+        };
+        let device = session.selected_device_path();
+        if self.selected_track() != Some(track) {
+            self.arrangement.select_one(track);
+            self.view.selected = Some(track);
+            self.view.selected_tracks = vec![track];
+            if self.view.selected_slot.is_some_and(|(slot_track, _)| slot_track != track) {
+                self.view.selected_slot = None;
+            }
+        }
+        let picked = device.map(|path| (track, detail_view::DeviceAt(path)));
+        if self.selected_device != picked {
+            self.selected_device = picked.clone();
+            self.device_picks = picked.into_iter().collect();
+        }
+    }
+
+    /// Sets the session's selection from the window's, after a click or a key moved it
+    /// (`docs/spec/selection.md` › The window follows): the window runs the same commands a
+    /// script or an agent would, so both point at the same track and device.
+    /// `window_before` is what the window pointed at when the frame began, after following the
+    /// session: only a change from that is the window's to publish.
+    pub(super) fn publish_session_selection(
+        &mut self,
+        window_before: (Option<TrackId>, Option<(TrackId, detail_view::DeviceAt)>),
+    ) {
+        // A command the frame ran — a surface program's, the CLI's, MCP's — can move the
+        // session's selection before the window has followed it. The window still shows the old
+        // one, and publishing that would undo the command (a controller's Device arrow would
+        // step and spring back).
+        if self.window_selection() == window_before {
+            return;
+        }
+        let Some(track) = self.selected_track() else { return };
+        let Some(session) = self.session() else { return };
+        let selected_track = session.selected_track();
+        if selected_track != Some(track) {
+            self.run(&Action::new("track.select", json!({ "track": track.0 })));
+        }
+        // A device clicked on another track goes in the same frame as that track's selection;
+        // otherwise the next frame would follow the track's first device and replace it.
+        let Some((picked_track, at)) = self.selected_device.clone().filter(|(t, _)| *t == track) else { return };
+        let now = self.session().and_then(Session::selected_device_path);
+        if now.as_deref() != Some(at.0.as_slice()) {
+            self.run(&Action::new("device.select", json!({ "track": picked_track.0, "device": at.value() })));
+        }
+    }
+
+    /// What the window points at for the selection: its primary track and the device picked in
+    /// the chain. The window's own multi-picks are not part of it.
+    pub(super) fn window_selection(&self) -> (Option<TrackId>, Option<(TrackId, detail_view::DeviceAt)>) {
+        (self.selected_track(), self.selected_device.clone())
     }
 }
 
@@ -1485,11 +1692,12 @@ pub(super) fn mapping_target(p: &serde_json::Value) -> String {
     }
 }
 
-/// What the status bar says after a command ran, or nothing for silent ones.
-pub(super) fn describe(action: &Action) -> Option<String> {
+/// What the status bar says after a command ran, or nothing for silent ones. `track_name` names
+/// a track the command's parameters give (by id), as its header shows it.
+pub(super) fn describe(action: &Action, track_name: &dyn Fn(&serde_json::Value) -> String) -> Option<String> {
     let p = &action.params;
     Some(match action.id {
-        "clip.launch" => format!("Launched scene {} on track {}", shown_scene(&p["scene"]), p["track"]),
+        "clip.launch" => format!("Launched scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"])),
         "scene.launch" => format!("Launched scene {}", shown_scene(&p["scene"])),
         "track.stop" => format!("Stopping track {}", p["track"]),
         "launcher.stopAll" => "Stopping all clips".into(),
@@ -1515,9 +1723,15 @@ pub(super) fn describe(action: &Action) -> Option<String> {
             }
         }
         "transport.setTempo" => format!("Tempo {}", p["bpm"]),
-        "clip.copy" => "Copied the clip".into(),
+        "clip.copy" => match p["slots"].as_array().map(Vec::len) {
+            Some(n) if n > 1 => format!("Copied {n} slots"),
+            _ => "Copied the clip".into(),
+        },
+        "clip.delete" if p["slots"].as_array().is_some_and(|s| s.len() > 1) => {
+            format!("Deleted the clips of {} slots", p["slots"].as_array().map_or(0, Vec::len))
+        }
         "clip.paste" if p.get("scene").is_some() => {
-            format!("Pasted into scene {} on track {}", shown_scene(&p["scene"]), p["track"])
+            format!("Pasted into scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"]))
         }
         "clip.paste" => "Pasted the clip".into(),
         "edit.undo" => "Undone".into(),

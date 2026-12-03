@@ -133,10 +133,15 @@ fn source_text(source: Option<TempoSource>, warped: bool) -> &'static str {
     }
 }
 
-/// A transpose split into whole semitones and cents (−50 … +50).
+/// A transpose split into whole semitones and cents, the cents over −50 and up to +50: half way
+/// between two semitones reads as the lower one and +50. So what the two fields compose splits
+/// back into the same fields: `x` and +50 is `x` + 0.5, read again as `x` and +50, not as `x`+1
+/// and −50, which a cents drag held at +50 then raised by a semitone on every frame.
 pub(super) fn split_transpose(transpose: f64) -> (f64, f64) {
-    let semitones = transpose.round();
-    let cents = ((transpose - semitones) * 100.0).round().clamp(CENTS.0, CENTS.1);
+    let total = (transpose * 100.0).round();
+    // `+ 0.0` turns the −0 of a ceiling just under zero into 0, so it never reads as "-0".
+    let semitones = ((total - 50.0) / 100.0).ceil() + 0.0;
+    let cents = (total - semitones * 100.0).clamp(CENTS.0, CENTS.1);
     (semitones, cents)
 }
 
@@ -177,6 +182,15 @@ pub(super) struct Field {
     pub align: Align2,
     /// Drawn faint: a value that does not apply now (the loop's, while the loop is off).
     pub dim: bool,
+    /// In whole semitones: Shift with an arrow key steps an octave, not a tenth
+    /// ([`widgets::drag_semitones`]).
+    pub semitones: bool,
+    /// Typed into as the control bar's tempo is, with no text field: clicked, it takes the keys,
+    /// a number typed shows over it and Enter sets it, the arrows step it; a double-click puts it
+    /// at `reset`.
+    pub typed_over: bool,
+    /// What a double-click sets, for a field typed over (`None`: a double-click does nothing).
+    pub reset: Option<f64>,
 }
 
 fn tenth(v: f64) -> f64 {
@@ -199,61 +213,57 @@ fn field_surface(ui: &Ui, painter: &egui::Painter, rect: Rect, response: &egui::
     el.color()
 }
 
-/// A button's or switch's surface (`element` `button`), or a list's (`dropdown`), of `kind` (`panel`
-/// a button or a list, `panel-toggle` a switch), as the sheet paints it (`:hover`, `:active`,
-/// `[checked]` while `checked`): its background, fading to the one it has under the pointer, its
-/// border and radius, 3-point corners where it sets none and, with `outline`, a hairline in its
-/// `border-color`. `colors` are a switch's fill and ink where the sheet gives none
-/// ([`widgets::toggle_colors`]): a switch that is on keeps them unless the sheet gives `[checked]` a
-/// background or color of its own, so a theme that styles every button alike does not hide which
-/// switches are on. Returns the sheet's `color` for its text, else the switch's, else the
-/// element's own.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn button_face(
+/// The face of a panel's list (`dropdown[kind="panel"]`) in `rect`: its CSS box, its fill and ink
+/// fading to the ones it has under the pointer. Returns its ink.
+pub(super) fn list_face(ui: &Ui, painter: &egui::Painter, rect: Rect, response: &egui::Response) -> egui::Color32 {
+    use crate::kit::element::{Look, Native};
+    let el = crate::kit::element::DROPDOWN.attribute("kind", "panel").response(response).enter();
+    let hovered = widgets::hover(ui, response);
+    let fill = el.hover_fade(hovered, Look::background);
+    el.paint_with(painter, rect, Native { radius: 3.0, fill });
+    el.hover_fade(hovered, Look::color)
+}
+
+/// The face of a panel's switch or tick box in `rect`, `on` or not: a toggle as every view's is
+/// (`button[kind="toggle"]`, lit with `[checked]`, [`widgets::lit_toggle`]), so every switch of
+/// the panels shows it is on in the same highlight. Returns its ink.
+pub(super) fn switch_face(
     ui: &Ui,
-    element: crate::kit::element::Name,
-    kind: &'static str,
     painter: &egui::Painter,
     rect: Rect,
     response: &egui::Response,
-    checked: bool,
-    colors: Option<(egui::Color32, egui::Color32)>,
-    outline: bool,
+    on: bool,
 ) -> egui::Color32 {
-    use crate::kit::element::{Checked, Look, Native};
-    // The element alone, to tell a `[checked]` rule from the one every button has.
-    let plain = if checked { element.native(Native::default()).style() } else { None };
-    let el = element.attribute("kind", kind).response(response).attr(Checked, checked).enter();
-    let fill = colors.map_or_else(|| el.hover_fade(widgets::hover(ui, response), Look::background), |c| c.0);
-    let ink = colors.map_or_else(|| el.hover_fade(widgets::hover(ui, response), Look::color), |c| c.1);
-    let style = el.style().filter(|s| {
-        plain.as_ref().is_none_or(|p| {
-            (s.authored.background && s.background != p.background) || (s.authored.color && s.color != p.color)
-        })
-    });
-    let Some(style) = style else {
-        painter.rect_filled(rect, 3.0, fill);
-        if outline {
-            painter.rect_stroke(rect, 3.0, theme::hairline(el.border()), egui::StrokeKind::Inside);
-        }
-        return ink;
-    };
-    let boxed = el.paint_with(painter, rect, Native { radius: 3.0, fill });
-    if outline && !(style.authored.border || style.authored.border_width) {
-        painter.rect_stroke(rect, boxed.radius, theme::hairline(el.border()), egui::StrokeKind::Inside);
-    }
-    if style.authored.color { style.color } else { ink }
+    let checked = [crate::kit::element::Checked];
+    let lit = widgets::lit_toggle(ui, response, crate::kit::element::BUTTON.builder(), &checked, on);
+    let (fill, ink) = lit.colors();
+    widgets::toggle_surface(painter, rect, &lit.el, response, fill, lit.toggle.image(lit.lit), 3.0);
+    ink
 }
 
-/// A button that cannot be pressed now: the panel's own look, which the theme does not restyle.
-pub(super) fn disabled_face(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, 3.0, crate::detail::detail_fill("panel"));
-    painter.rect_stroke(
-        rect,
-        3.0,
-        theme::hairline(crate::kit::element::DETAIL_FILL.attribute("kind", "outline").look().border()),
-        egui::StrokeKind::Inside,
-    );
+/// A panel's button: a push button as every view's is (`button[kind="push"]`, [`widgets::push_face`]),
+/// `:disabled` while it cannot be pressed, its words `size` points high. Returns its response; a
+/// disabled one is never clicked.
+pub(super) fn push_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    id: Id,
+    (text, label): (&str, &str),
+    enabled: bool,
+    size: f32,
+) -> egui::Response {
+    // Pressed or not, it is the same button on the same layer; disabled, its response says so.
+    let response = if enabled {
+        widgets::button_area(ui, rect, id, label)
+    } else {
+        let builder = egui::UiBuilder::new().layer_id(ui.layer_id()).max_rect(rect).disabled();
+        let mut child = Ui::new(ui.ctx().clone(), id.with("disabled"), builder);
+        child.set_clip_rect(ui.clip_rect());
+        widgets::button_area(&child, rect, id, label)
+    };
+    widgets::push_face_sized(ui, painter, rect, &response, (text, widgets::Push::Plain), None, size);
+    response
 }
 
 /// The places of a text a drag steps: each a range of characters and its step.
@@ -284,7 +294,20 @@ pub(super) fn number_field(
     field: Field,
 ) -> Option<Change> {
     let edit_id = id.with("typing");
+    // The text the field itself last put in the box: while the box still holds it, it is the
+    // value's, not the user's, and follows the value as it is applied.
+    let written_id = id.with("written");
+    let short =
+        |v: f64| (text.shown)(v).split_whitespace().next().unwrap_or_default().trim_start_matches('+').to_string();
     if let Some(mut typed) = ui.data(|d| d.get_temp::<String>(edit_id)) {
+        let unedited = ui.data(|d| d.get_temp::<String>(written_id)).is_some_and(|w| w == typed);
+        if unedited && typed != short(value) {
+            typed = short(value);
+            ui.data_mut(|d| {
+                d.insert_temp(edit_id, typed.clone());
+                d.insert_temp(written_id, typed.clone());
+            });
+        }
         // The arrows step the value while the text field is open, as they step every value
         // control (#707): taken before the field moves its cursor with them.
         let steps = ui.input_mut(|i| {
@@ -294,15 +317,24 @@ pub(super) fn number_field(
                 || i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
             i32::from(up) - i32::from(down)
         });
+        // A step keeps the box drawn this frame, so it keeps the keyboard: a widget with the focus
+        // that is not drawn for a frame loses it, and the box would close after one step.
+        let mut stepped = None;
         if steps != 0 {
-            let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-            let from = (text.parse)(&typed).unwrap_or(value);
-            let next =
-                (field.snap)(from + f64::from(steps) * field.per_tick * fine).clamp(field.range.0, field.range.1);
-            let shown =
-                (text.shown)(next).split_whitespace().next().unwrap_or_default().trim_start_matches('+').to_string();
-            ui.data_mut(|d| d.insert_temp(edit_id, shown));
-            return Some(Change { value: next, more: false });
+            // Shift steps finer, except in whole semitones, where it steps an octave as the
+            // field does when it is not open (`widgets::drag_semitones`).
+            let step = match (ui.input(|i| i.modifiers.shift), field.semitones) {
+                (true, true) => widgets::OCTAVE,
+                (true, false) => field.per_tick * 0.1,
+                (false, _) => field.per_tick,
+            };
+            // From the value as applied while the box holds the field's own text, so a step adds
+            // exactly its interval; from the number typed when the user typed one.
+            let from = if unedited { value } else { (text.parse)(&typed).unwrap_or(value) };
+            let next = (field.snap)(from + f64::from(steps) * step).clamp(field.range.0, field.range.1);
+            typed = short(next);
+            ui.data_mut(|d| d.insert_temp(written_id, typed.clone()));
+            stepped = Some(Change { value: next, more: false });
         }
         let edit = egui::TextEdit::singleline(&mut typed)
             .id(id.with("text"))
@@ -328,6 +360,7 @@ pub(super) fn number_field(
         if response.lost_focus() || entered || escaped {
             ui.data_mut(|d| {
                 d.remove::<String>(edit_id);
+                d.remove::<String>(written_id);
                 d.remove::<bool>(id.with("started"));
             });
             if entered && !escaped {
@@ -337,7 +370,7 @@ pub(super) fn number_field(
             return None;
         }
         ui.data_mut(|d| d.insert_temp(edit_id, typed));
-        return None;
+        return stepped;
     }
     let preview_id = id.with("preview");
     let grab_id = id.with("grab");
@@ -363,10 +396,10 @@ pub(super) fn number_field(
     widgets::text_in(painter, text_area, field.align, &shown, mono.clone(), ink);
     // One click opens the text field (a drag moves the value instead): a double-click was
     // needed before, and a click that only took the keys was easy to miss.
-    if response.clicked() {
-        let start =
-            (text.shown)(value).split_whitespace().next().unwrap_or_default().trim_start_matches('+').to_string();
+    if response.clicked() && !field.typed_over {
+        let start = short(value);
         ui.data_mut(|d| {
+            d.insert_temp(written_id, start.clone());
             d.insert_temp(edit_id, start);
             d.remove::<f64>(preview_id);
             d.remove::<(f64, f64)>(grab_id);
@@ -412,7 +445,48 @@ pub(super) fn number_field(
         Some(step) if !places.is_empty() => (step / 4.0, step),
         _ => (field.per_point, field.per_tick),
     };
-    let drag = widgets::drag_value(ui, &response, &mut preview, value, per_point, per_tick, field.range, value);
+    // Typed over: clicked, it takes the keys as every value control does, with no text field; a
+    // number typed shows over it and Enter sets it (read by the field's own `parse`), the arrows
+    // step it (the place under the pointer's step), Shift a tenth, or an octave in semitones.
+    if field.typed_over {
+        let (steps, shift, typed) = widgets::value_keys(ui, &response);
+        if let Some(number) = typed.as_deref().and_then(|t| (text.parse)(t)) {
+            return Some(Change { value: (field.snap)(number).clamp(field.range.0, field.range.1), more: false });
+        }
+        if steps != 0 {
+            let fine = (field.snap)(value + per_tick * 0.1) != (field.snap)(value);
+            let step = match (shift, field.semitones) {
+                (true, true) => widgets::OCTAVE,
+                (true, false) if fine => per_tick * 0.1,
+                _ => per_tick,
+            };
+            let next = (field.snap)(value + f64::from(steps) * step).clamp(field.range.0, field.range.1);
+            return Some(Change { value: next, more: false });
+        }
+    }
+    let drag = if field.semitones && places.is_empty() {
+        widgets::drag_semitones(
+            ui,
+            &response,
+            &mut preview,
+            value,
+            per_point,
+            field.range,
+            field.reset.unwrap_or(value),
+            None,
+        )
+    } else {
+        widgets::drag_value(
+            ui,
+            &response,
+            &mut preview,
+            value,
+            per_point,
+            per_tick,
+            field.range,
+            field.reset.unwrap_or(value),
+        )
+    };
     match drag {
         Drag::Moving(v) => {
             ui.data_mut(|d| d.insert_temp(preview_id, v));
@@ -491,7 +565,7 @@ pub(super) fn clip_name(
     }
 }
 
-/// A small button, as the kit draws one; returns whether it was clicked.
+/// A small push button ([`push_button`]); returns whether it was clicked.
 pub(super) fn small_button(
     ui: &Ui,
     painter: &egui::Painter,
@@ -500,25 +574,16 @@ pub(super) fn small_button(
     label: &str,
     enabled: bool,
 ) -> bool {
-    let response = widgets::button_area(ui, rect, Id::unique(("clip-panel-button", label)), label);
-    let ink = if enabled {
-        button_face(ui, crate::kit::element::BUTTON, "panel", painter, rect, &response, false, None, true)
-    } else {
-        disabled_face(painter, rect);
-        super::hint_ink()
-    };
     let size = if rect.height() < 15.0 { theme::TEXT_TINY } else { theme::TEXT_SMALL };
-    widgets::text_in(painter, rect, Align2::CENTER_CENTER, text, theme::ui_font(size), ink);
-    enabled && response.clicked()
+    let id = Id::unique(("clip-panel-button", label));
+    push_button(ui, painter, rect, id, (text, label), enabled, size).clicked()
 }
 
 /// A switch the width of its part, showing `text`, lit while on; named "`name`: On" or "Off".
 pub(super) fn toggle(ui: &Ui, painter: &egui::Painter, rect: Rect, name: &str, text: &str, on: bool) -> bool {
     let state = if on { "On" } else { "Off" };
     let response = widgets::button_area(ui, rect, Id::unique(("clip-panel-switch", name)), format!("{name}: {state}"));
-    let colors = widgets::toggle_colors(ui, &response, on);
-    let ink =
-        button_face(ui, crate::kit::element::BUTTON, "panel-toggle", painter, rect, &response, on, Some(colors), !on);
+    let ink = switch_face(ui, painter, rect, &response, on);
     widgets::text_in(painter, rect, Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT_SMALL), ink);
     response.clicked()
 }
@@ -529,9 +594,7 @@ fn scale_switch(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool) -> bool 
     let state = if on { "On" } else { "Off" };
     let response =
         widgets::button_area(ui, rect, Id::unique("clip-panel-scale-switch"), format!("Scale switch: {state}"));
-    let colors = widgets::toggle_colors(ui, &response, on);
-    let ink =
-        button_face(ui, crate::kit::element::BUTTON, "panel-toggle", painter, rect, &response, on, Some(colors), !on);
+    let ink = switch_face(ui, painter, rect, &response, on);
     let keys = Rect::from_center_size(rect.center(), Vec2::new(12.0, 10.0));
     let line = egui::Stroke::new(1.0, ink);
     painter.rect_stroke(keys, 1.0, line, egui::StrokeKind::Inside);
@@ -568,7 +631,7 @@ pub(super) fn drop_down(
     list_width: f32,
 ) -> Option<usize> {
     let response = widgets::button_area(ui, rect, id, format!("{name}: {shown}"));
-    let ink = button_face(ui, crate::kit::element::DROPDOWN, "panel", painter, rect, &response, false, None, false);
+    let ink = list_face(ui, painter, rect, &response);
     let text = Rect::from_min_max(rect.min + Vec2::new(6.0, 0.0), rect.max - Vec2::new(14.0, 0.0));
     widgets::text_in(painter, text, Align2::LEFT_CENTER, shown, theme::ui_font(theme::TEXT_SMALL), ink);
     // The chevron is the list's own color, unless a theme colors the list's text.
@@ -619,24 +682,10 @@ pub(super) fn drop_down(
             };
             let (row, item) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
             item.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *selected, *label));
-            let lit = *selected || item.hovered() || lit_entry == Some(index);
-            // A row is a `button[kind="entry"]`, `[checked]` while chosen: as egui's own lists in a
-            // menu are, lit with the pointer's fill and the chosen one's.
-            let entry = crate::kit::element::BUTTON.attribute("kind", "entry");
-            let look = entry.response(&item).attr(crate::kit::element::Checked, *selected).look();
-            if lit {
-                let fill = if *selected {
-                    look.background()
-                } else {
-                    crate::kit::element::BUTTON
-                        .attribute("kind", "entry")
-                        .pointer(true, false, false)
-                        .look()
-                        .background()
-                };
-                ui.painter().rect_filled(row, 2.0, fill);
-            }
-            let ink = if *selected { look.own_color_or(theme::text_on(look.background())) } else { look.color() };
+            // A row is a `list-row[kind="menu"]`, `[selected]` while chosen, as a menu's rows are;
+            // the one the keys are on is lit as the one under the pointer is.
+            let hot = item.hovered() || lit_entry == Some(index);
+            let ink = crate::kit::menu::row_face(ui.painter(), row, *selected, hot, true);
             let inset = row.shrink2(Vec2::new(6.0, 0.0));
             widgets::text_in(ui.painter(), inset, Align2::LEFT_CENTER, label, theme::ui_font(theme::TEXT_SMALL), ink);
             if item.clicked() {
@@ -991,6 +1040,9 @@ pub(super) fn clip_part(
         snap: |v| (v * 4.0).round() / 4.0,
         align: Align2::RIGHT_CENTER,
         dim: false,
+        semitones: false,
+        typed_over: false,
+        reset: None,
     };
     let position = |v: f64| bars_text(v, bar, true);
     let parse_position = |t: &str| bars_parse(t, bar, true);
@@ -1219,10 +1271,9 @@ fn audio_part(
     let name = row(y, NAME);
     name_over(painter, name, "Tempo", Align2::LEFT_BOTTOM);
     let find = set_button(name);
-    let response = widgets::button_area(ui, find, Id::unique(("clip-panel-find", panel.clip.0)), "Find tempo");
-    // A `button`, as the panel's other buttons.
-    let ink = button_face(ui, crate::kit::element::BUTTON, "panel", painter, find, &response, false, None, true);
-    widgets::text_in(painter, find, Align2::CENTER_CENTER, "Find", theme::ui_font(theme::TEXT_TINY), ink);
+    // A push button, as the panel's other buttons.
+    let id = Id::unique(("clip-panel-find", panel.clip.0));
+    let response = push_button(ui, painter, find, id, ("Find", "Find tempo"), true, theme::TEXT_TINY);
     let mut set: Option<(f64, TempoSource, bool)> = None;
     let open = egui::Popup::menu(&response).show(|ui| {
         // Wide enough for "File name: 120.00" on one line: the menu took the button's narrow
@@ -1270,6 +1321,10 @@ fn audio_part(
         snap: thousandth,
         align: Align2::RIGHT_CENTER,
         dim: false,
+        semitones: false,
+        // Typed over as the control bar's tempo is; no tempo to put it back to on a double-click.
+        typed_over: true,
+        reset: None,
     };
     let id = Id::unique(("clip-panel-field", "Tempo", clip.0));
     let value = panel.tempo.unwrap_or(f64::NAN);
@@ -1396,8 +1451,17 @@ fn warp_part(
     let number = |ui: &mut Ui, y: &mut f32, name: &str, value: f64, range: (f64, f64), unit: &'static str| {
         name_over(painter, row(*y, NAME), name, Align2::LEFT_BOTTOM);
         *y += NAME;
-        let field =
-            Field { range, per_point: 0.5, per_tick: 1.0, snap: whole, align: Align2::RIGHT_CENTER, dim: false };
+        let field = Field {
+            range,
+            per_point: 0.5,
+            per_tick: 1.0,
+            snap: whole,
+            align: Align2::RIGHT_CENTER,
+            dim: false,
+            semitones: false,
+            typed_over: false,
+            reset: None,
+        };
         let shown = move |v: f64| format!("{v:.0} {unit}");
         let text = Text { shown: &shown, parse: &plain_number, places: None };
         let id = Id::unique(("clip-panel-field", name, clip));
@@ -1527,8 +1591,8 @@ fn gain_part(
     });
     // Clicked, it takes the keys: a number typed and Enter set it, the arrows step it by 1 dB
     // (Shift: 0.1), as every value control does (#707). Dragged, the gain follows as it moves, in
-    // one undo step; a double-click puts it at 0 dB.
-    let (steps, fine_keys, typed) = widgets::value_keys(ui, &response);
+    // one undo step; a double-click puts it at 0 dB. What is typed shows on the readout under it.
+    let (steps, fine_keys, typed) = widgets::value_keys_at(ui, &response, field);
     let mut set: Option<Change> = None;
     if let Some(number) = typed.as_deref().and_then(plain_number) {
         set = Some(Change { value: number.clamp(GAIN_RANGE.0, GAIN_RANGE.1), more: false });
@@ -1575,6 +1639,10 @@ fn gain_part(
         snap: tenth,
         align: Align2::CENTER_CENTER,
         dim: false,
+        semitones: false,
+        // Typed over as the control bar's tempo is; a double-click puts it at 0 dB.
+        typed_over: true,
+        reset: Some(0.0),
     };
     let text = Text { shown: &gain_text, parse: &plain_number, places: None };
     if let Some(change) =
@@ -1645,7 +1713,14 @@ fn pitch_part(
     let mut set_semitones: Option<Change> = None;
     let mut set_cents: Option<Change> = None;
     let mut sent: Option<f64> = None;
-    match widgets::drag_value(ui, &response, &mut preview, semitones, 0.25, 1.0, SEMITONES, 0.0) {
+    // Under it the semitones and the cents side by side, typed, their units under them.
+    let top = rect.bottom() + 6.0;
+    let half = (part.width() - 4.0) / 2.0;
+    let st = Rect::from_min_size(Pos2::new(part.left(), top), Vec2::new(half, FIELD));
+    let ct = Rect::from_min_size(Pos2::new(st.right() + 4.0, top), Vec2::new(half, FIELD));
+    // Shift with an arrow key steps an octave. A number typed into the knob shows on the
+    // semitones field, so the knob stays in sight.
+    match widgets::drag_semitones(ui, &response, &mut preview, semitones, 0.25, SEMITONES, 0.0, Some(st)) {
         Drag::Moving(v) => {
             ui.data_mut(|d| d.insert_temp(preview_id, v));
             widgets::value_drag_returns_to(ui.ctx(), center);
@@ -1659,37 +1734,51 @@ fn pitch_part(
     }
     let position = ((shown - SEMITONES.0) / (SEMITONES.1 - SEMITONES.0)) as f32;
     widgets::dial(painter, center, KNOB, position, Some(&response));
-    // Under it the semitones and the cents side by side, typed, their units under them.
-    let top = rect.bottom() + 6.0;
-    let half = (part.width() - 4.0) / 2.0;
-    let st = Rect::from_min_size(Pos2::new(part.left(), top), Vec2::new(half, FIELD));
-    let ct = Rect::from_min_size(Pos2::new(st.right() + 4.0, top), Vec2::new(half, FIELD));
     for (rect, unit) in [(st, "st"), (ct, "ct")] {
         let under = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() + 1.0), Vec2::new(rect.width(), 11.0));
         widgets::text_in(painter, under, Align2::CENTER_TOP, unit, theme::ui_font(theme::TEXT_TINY), super::hint_ink());
     }
-    let centered = |range, per_point| Field {
+    // Typed over as the control bar's tempo is; a double-click puts the field's own part at 0.
+    let centered = |range, per_point, semitones, reset| Field {
         range,
         per_point,
         per_tick: 1.0,
         snap: whole,
         align: Align2::CENTER_CENTER,
         dim: false,
+        semitones,
+        typed_over: true,
+        reset: Some(reset),
     };
     let text = Text { shown: &signed, parse: &plain_number, places: None };
     let id = Id::unique(("clip-panel-field", "Semitones", clip.0));
-    if let Some(change) = number_field(ui, painter, st, id, "Semitones", semitones, text, centered(SEMITONES, 0.25)) {
+    if let Some(change) =
+        number_field(ui, painter, st, id, "Semitones", semitones, text, centered(SEMITONES, 0.25, true, 0.0))
+    {
         set_semitones = Some(change);
     }
-    let text = Text { shown: &signed, parse: &plain_number, places: None };
+    // The Cents field moves the whole transpose a cent at a time: dragged or stepped past +50 it
+    // goes on into the next semitone, and below −50 into the one under, the Semitones field
+    // following, so a drag runs smoothly both ways. It shows the cents part; a number typed is
+    // the cents of the semitone shown.
+    let total = (info.transpose * 100.0).round();
+    let cents_text = |total: f64| signed(split_transpose(total / 100.0).1);
+    let typed_cents = |text: &str| plain_number(text).map(|c| semitones * 100.0 + c.clamp(CENTS.0, CENTS.1));
+    let text = Text { shown: &cents_text, parse: &typed_cents, places: None };
     let id = Id::unique(("clip-panel-field", "Cents", clip.0));
-    if let Some(change) = number_field(ui, painter, ct, id, "Cents", cents, text, centered(CENTS, 0.5)) {
+    let all_cents = (SEMITONES.0 * 100.0, SEMITONES.1 * 100.0);
+    if let Some(change) =
+        number_field(ui, painter, ct, id, "Cents", total, text, centered(all_cents, 0.5, false, semitones * 100.0))
+    {
         set_cents = Some(change);
     }
     if let Some(change) = set_semitones.or(set_cents) {
-        let st = set_semitones.map_or(semitones, |c| c.value);
-        let ct = set_cents.map_or(cents, |c| c.value);
-        let transpose = (((st + ct / 100.0) * 100.0).round() / 100.0).clamp(SEMITONES.0, SEMITONES.1);
+        let transpose = match (set_semitones, set_cents) {
+            (Some(st), _) => st.value + cents / 100.0,
+            (None, Some(total)) => total.value / 100.0,
+            (None, None) => info.transpose,
+        };
+        let transpose = ((transpose * 100.0).round() / 100.0).clamp(SEMITONES.0, SEMITONES.1);
         sent = Some(transpose);
         if change.more || (transpose - info.transpose).abs() > 1e-9 {
             let params = on_clip(at, json!({ "transpose": transpose }));

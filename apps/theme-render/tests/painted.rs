@@ -105,7 +105,7 @@ fn report(theme: &str, summary: &str, details: &str) -> String {
 // listed as covered without having a runnable test. Variants are independent cases too.
 macro_rules! theme_tests {
     ($($name:ident => $id:literal),+ $(,)?) => {
-        const TESTED_THEMES: &[&str] = &[$($id),+];
+        pub(super) const TESTED_THEMES: &[&str] = &[$($id),+];
 
         mod themes {
             $(

@@ -488,12 +488,7 @@ pub(super) fn track_header(
             !hidden,
         );
         let (fill, text) = lit.colors();
-        lit.el.paint_over(
-            painter,
-            button,
-            crate::kit::element::Native { radius: 0.0, fill },
-            lit.toggle.image(lit.lit),
-        );
+        widgets::toggle_surface(painter, button, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
         drop(lit);
         // Three stacked lines: the lanes under the track.
         let glyph = button.shrink2(Vec2::new(4.0, 4.0));
@@ -534,23 +529,17 @@ pub(super) fn track_header(
         name.min.x = (type_rect.right() + 3.0).min(name.right());
     }
     let name_size = parts.name_size;
-    if name_visible {
+    let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(lane.track.0)));
+    if name_visible && !crate::app::renaming(ui.ctx(), name_key) {
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &lane.name, theme::ui_font(name_size), name_color);
     }
     work_trace.mark("layout and name");
     // The name's place, for a rename in place (Ctrl+R, #696).
     drop(name_style);
     let pass = ui.ctx().cumulative_pass_nr();
-    ui.ctx().data_mut(|d| {
-        let spot = crate::app::NameSpot {
-            rect: name.intersect(clip),
-            pass,
-            fill: header_fill,
-            text: name_color,
-            size: name_size,
-        };
-        d.insert_temp(Id::unique((crate::app::NAME_RECT_TRACK, u64::from(lane.track.0))), spot);
-    });
+    let spot =
+        crate::app::NameSpot { rect: name.intersect(clip), pass, fill: header_fill, text: name_color, size: name_size };
+    crate::app::note_name_spot(ui.ctx(), name_key, spot, true);
     if let Some(solo) = parts.solo.filter(|r| r.intersects(clip))
         && let Some(action) =
             widgets::solo_button(ui, painter, solo, id.with("solo"), &controlled, &lane.name, lane.solo)

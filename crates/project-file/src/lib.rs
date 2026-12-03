@@ -24,14 +24,14 @@ use serde_json::{Map, Value, json};
 use suhina_model::{
     Arrangement, ArrangementLane, AudioInput, AudioRegion, AutomationLane, AutomationPoint, Branch, CLIP_GAIN_MAX_DB,
     Channel, ChannelId, ChannelRole, Clip, ClipAudio, ClipContent, ClipId, ClipSwing, ContentId, ContentKinds,
-    ContentLane, ControllerMapping, Device, DeviceGroup, DeviceId, DeviceInput, DeviceKind, DeviceParam, Extension,
-    Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE, GainPoint, InputChannels, LaneData,
-    LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher, LauncherColumn, LoopRange, MAX_CHANGE_BEAT,
-    MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro,
-    MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput, MidiPort, Monitor, Note, Project, Rgb,
-    SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
-    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
-    max_clip_gain, valid_bpm,
+    ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
+    DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
+    GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
+    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
+    MidiPort, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot,
+    StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId,
+    Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 16;
+pub const VERSION: u64 = 19;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -267,6 +267,10 @@ fn project_value(p: &Project) -> Value {
         }
     }
     out.insert("transport".into(), transport);
+    // Version 17: left out while the crossfader is centered.
+    if p.crossfader.0 != Crossfader::CENTER {
+        out.insert("crossfader".into(), json!(number(p.crossfader.0)));
+    }
     out.insert("tracks".into(), p.tracks.iter().map(track_value).collect());
     out.insert("channels".into(), p.channels.iter().map(channel_value).collect());
     out.insert("contents".into(), p.contents.iter().map(content_value).collect());
@@ -323,6 +327,14 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
+    // From version 18 (#1082): the devices folded to a strip, by id, in order, each once; left out
+    // when none is.
+    if !p.collapsed_devices.is_empty() {
+        let mut ids: Vec<u32> = p.collapsed_devices.iter().map(|d| d.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        out.insert("collapsed_devices".into(), json!(ids));
+    }
     // Left out when there is none, so a project without one is written as before.
     if let Some(scale) = p.default_scale {
         out.insert("default_scale".into(), scale_value(scale));
@@ -367,6 +379,17 @@ fn track_value(t: &Track) -> Value {
         "channel": t.channel.map(|c| c.0),
         "parent": t.parent.map(|p| p.0),
     });
+    // Version 17: left out while the track is off the crossfader.
+    if t.crossfade_assign != CrossfadeAssign::Off {
+        let assign = match t.crossfade_assign {
+            CrossfadeAssign::A => "a",
+            CrossfadeAssign::B => "b",
+            CrossfadeAssign::Off => "off",
+        };
+        if let Some(map) = out.as_object_mut() {
+            map.insert("crossfade_assign".into(), assign.into());
+        }
+    }
     if let Some(map) = out.as_object_mut() {
         // Only a presentation folder says so (#1416).
         if t.folder {
@@ -1214,8 +1237,13 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         }
         mappings
     };
+    let crossfader = float_or(p, "crossfader", Crossfader::CENTER, "project")?;
+    if !(0.0..=1.0).contains(&crossfader) {
+        return Err("project.crossfader: expected a number from 0 to 1".into());
+    }
     let mut project = Project {
         transport,
+        crossfader: Crossfader(crossfader),
         tracks,
         channels,
         contents,
@@ -1225,6 +1253,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         default_scale: read_scale(p, "default_scale", "project")?,
         controller_mappings,
         lane_layouts: read_lane_layouts(p)?,
+        collapsed_devices: read_collapsed_devices(p)?,
         next_id: optional_whole(p, "next_id", "project")?.unwrap_or(0),
     };
     // A file written before ids, or an object added by hand without one: the objects without an
@@ -1232,6 +1261,15 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // A stale `next_id` moves past the ids in use. Markers, automation points and tempo changes
     // got new ids as their lists were built: the file holds none (#763 › 1).
     project.assign_ids().map_err(|e| ProjectFileError(format!("project: {e}")))?;
+    // Before version 19 the EQ's cuts were four types of fixed steepness (Low Cut 48 and 12, High
+    // Cut 12 and 48): its bands and their type lanes move onto the types as they are now and the
+    // cuts' Slope, so each band sounds as it did (docs/spec/eq.md › Projects saved before the cut
+    // slopes).
+    if version < 19 {
+        for channel in &mut project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
     Ok(project)
 }
 
@@ -1272,6 +1310,25 @@ fn lane_layout_value(layout: &LaneLayout) -> Value {
 fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     let o = object(value, at)?;
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
+}
+
+/// The project's `collapsed_devices` (version 18 on): the devices folded to a strip, each a
+/// device's id.
+fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
+    let listed = list(p, "collapsed_devices", "project")?;
+    if listed.len() > 65_536 {
+        return Err("project.collapsed_devices: too many devices".into());
+    }
+    listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(DeviceId)
+                .ok_or_else(|| ProjectFileError(format!("project.collapsed_devices[{i}]: expected a device's id")))
+        })
+        .collect()
 }
 
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
@@ -1348,6 +1405,20 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
         midi_input: read_midi_input(t.get("midi_input"), at)?,
         audio_input: read_audio_input(t.get("audio_input"), at)?,
         folder: flag(t, "folder", false, at)? || was_folder,
+        crossfade_assign: match t.get("crossfade_assign") {
+            None | Some(Value::Null) => CrossfadeAssign::Off,
+            Some(Value::String(text)) => match text.as_str() {
+                "off" => CrossfadeAssign::Off,
+                "a" => CrossfadeAssign::A,
+                "b" => CrossfadeAssign::B,
+                other => {
+                    return Err(
+                        format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\", got {other:?}").into()
+                    );
+                }
+            },
+            Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
+        },
         extensions,
     })
 }
@@ -1589,7 +1660,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let placeholder = matches!(kind, DeviceKind::Foreign { .. });
     let was_instrument = (hosted && take_extension(&mut extensions, "instrument", <[u8]>::is_empty))
         | (placeholder && take_extension(&mut extensions, "missing-instrument", <[u8]>::is_empty));
-    Ok(Device {
+    let mut device = Device {
         inputs,
         instrument: flag(d, "instrument", false, at)? || was_instrument,
         // From version 6 (#763 › 1); earlier files' devices get theirs when the project is opened.
@@ -1602,7 +1673,14 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         automation,
         clip_host: flag(d, "clip_host", false, at)?,
         extensions,
-    })
+    };
+    // An EQ saved with two curves and a Mode, before its 24 band slots: its values and automation
+    // move onto the slots so it sounds as it did (docs/spec/eq.md › Projects saved with two
+    // curves). The ids tell, so no format version marks it.
+    suhina_model::eq_device_to_slots(&mut device);
+    // Nor does a project hold the EQ's audition: one a file carries is dropped.
+    suhina_model::eq_drop_passing(&mut device);
+    Ok(device)
 }
 
 /// A device group. Its limits (branch and macro counts, depth, ranges) are checked by

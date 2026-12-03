@@ -3,7 +3,7 @@ description: The timing contract for plug-in delay compensation, device automati
 read_when: PDC, delay compensation, delayed automation, device input time, render ahead timing, automation after latency
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-02
 covers:
   - crates/engine/src/plugin.rs
   - crates/engine/src/plugin_params.rs
@@ -110,6 +110,21 @@ and processing. Manual controls keep their next-block response.
 This applies to audio effects. Native instruments and MIDI effects keep their existing
 source-time contexts until note/event alignment is implemented together with their timing;
 moving a context alone would move it away from the notes that drive the instrument.
+
+## Graph swaps
+
+An edit builds a new graph and compensates it for the delays of the devices it built; the running
+devices that stay (the same device, with the new values) keep their tails and state. A built-in
+device can decide its delay when it is built: an EQ delays by its transform's frame while a band
+in use is Spectral, and decides that when it is built, so automation never changes its delay in
+the middle of a graph. A running built-in device that, with the new values, would delay by
+another amount than the copy the graph was built with gives its place to that copy, at the top
+of a chain and inside a device group: the graph never compensates a delay the sound does not
+have, nor misses one it has. The device starts again then (its tail is cut), as it does when the
+delay changes for any other reason. It gives its place too when the copy was built otherwise with
+the same delay: an EQ in the Low Latency way delays by none with its transform or without it, so
+a band made Spectral, or another resolution, is told apart by what the device was built with (its
+build key), not by its delay. A plug-in follows a new delay itself.
 
 ## History and compensation limits
 

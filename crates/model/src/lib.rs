@@ -15,6 +15,7 @@ pub mod automation;
 mod build;
 mod clip_audio;
 mod comping;
+mod eq_slots;
 mod groups;
 mod id_list;
 mod ids;
@@ -53,6 +54,10 @@ pub fn is_project_file(path: &std::path::Path) -> bool {
 pub fn is_preset_file(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".preset.suhina"))
 }
+pub use eq_slots::{
+    EQ_PASSING, eq_device_legacy_types, eq_device_to_slots, eq_drop_passing, eq_legacy_type, eq_legacy_types,
+    eq_slot_id, eq_two_curves_to_slots,
+};
 pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};
 pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -100,6 +105,9 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub transport: Transport,
+    /// The mixer's crossfader: 0 at the A end, 1 at the B end, centered by default
+    /// (`docs/spec/crossfader.md`).
+    pub crossfader: Crossfader,
     pub tracks: Vec<Track>,
     pub channels: Vec<Channel>,
     /// Shared pool of clip contents; clips refer to these by id.
@@ -120,6 +128,10 @@ pub struct Project {
     /// the lanes that have points; a layout of a channel that is gone stays, unused, so an undo
     /// brings it back.
     pub lane_layouts: Vec<LaneLayout>,
+    /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
+    /// look, saved with the project, nothing the engine plays. A device that is gone stays,
+    /// unused, so an undo of its removal brings it back folded.
+    pub collapsed_devices: Vec<DeviceId>,
     /// The next id a clip, an arrangement lane or a scene gets: the three kinds share this
     /// counter, and a value is never handed out twice, deleted objects' included
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with
@@ -202,6 +214,9 @@ pub struct Track {
     /// A presentation folder: a track without a channel that only gathers the tracks inside it
     /// (`parent`) in view, playing nothing and changing nothing they play (#1416).
     pub folder: bool,
+    /// Which side of the mixer's crossfader this track is on: A, B, or off (heard on both).
+    /// A group's assign governs its children until it is off (`docs/spec/crossfader.md`).
+    pub crossfade_assign: CrossfadeAssign,
     pub extensions: Extensions,
 }
 
@@ -283,6 +298,42 @@ impl Project {
         for (place, track) in self.tracks.iter_mut().enumerate() {
             track.color.get_or_insert(LEGACY_TRACK_COLORS[place % LEGACY_TRACK_COLORS.len()]);
         }
+    }
+}
+
+/// Which side of the mixer's crossfader a track is assigned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossfadeAssign {
+    A,
+    B,
+    /// Heard on both sides; the default.
+    #[default]
+    Off,
+}
+
+impl CrossfadeAssign {
+    /// The next assign a strip's A/B/off button cycles to: A to B to off to A.
+    pub fn next(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::Off,
+            Self::Off => Self::A,
+        }
+    }
+}
+
+/// The mixer's crossfader value: 0 at the A end, 1 at the B end, centered by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossfader(pub f64);
+
+impl Crossfader {
+    /// The centered value a new project and a double-clicked crossfader have.
+    pub const CENTER: f64 = 0.5;
+}
+
+impl Default for Crossfader {
+    fn default() -> Self {
+        Self(Self::CENTER)
     }
 }
 

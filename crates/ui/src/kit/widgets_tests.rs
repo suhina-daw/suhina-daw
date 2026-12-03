@@ -346,6 +346,48 @@ fn the_frame_a_value_drag_lets_go_the_icon_shows_the_pointer() {
     assert_eq!(icon(None), egui::CursorIcon::Default);
 }
 
+/// A number typed into a control that shows its value all over itself covers it inside its ring;
+/// one whose value text is a part of it (a knob's) shows on that part, as wide as the number needs.
+#[test]
+fn a_typed_number_shows_over_the_value_text_and_widens_to_fit() {
+    let knob = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(40.0, 40.0));
+    let text = Vec2::new(10.0, 12.0);
+    assert_eq!(typed_field(knob, knob, text), knob.shrink(1.0), "over the whole control");
+    let value = Rect::from_min_size(Pos2::new(0.0, 44.0), Vec2::new(40.0, 14.0));
+    assert_eq!(typed_field(knob, value, text), value, "on the value text, which it fits");
+    let wide = typed_field(knob, value, Vec2::new(60.0, 12.0));
+    assert_eq!(wide.center(), value.center(), "widened about the value text's middle");
+    assert_eq!(wide.width(), 66.0);
+    assert_eq!(wide.height(), value.height());
+}
+
+/// A knob with its value beside it keeps the value's place for a number typed into it, so the
+/// typed number shows there and not over the knob; with its value inside it, or none, it keeps
+/// none and what is typed covers the knob as before.
+#[test]
+fn a_knob_keeps_its_value_s_place_for_a_typed_number() {
+    let ctx = egui::Context::default();
+    let id = Id::unique("pan-knob");
+    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
+    let kept = |place: ValuePosition| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let response = ui.interact(rect, id, Sense::drag());
+            let el = test_el("pan").enter();
+            let white = Color32::WHITE;
+            knob_with_value(ui.painter(), rect, &el, 0.5, white, Some(&response), "C", white, place, 10.0);
+        });
+        output.textures_delta.clear();
+        ctx.data(|d| d.get_temp::<Rect>(typed_place(id)))
+    };
+    let Some(beside) = kept(ValuePosition::Right) else {
+        panic!("the value beside the knob is kept");
+    };
+    assert!(beside.left() > rect.left() + 10.0 && beside.right() <= rect.right(), "right of the knob: {beside:?}");
+    assert_eq!(kept(ValuePosition::Inside), None, "its value on the knob itself");
+    assert_eq!(kept(ValuePosition::Right).map(|r| r.left()), Some(beside.left()));
+    assert_eq!(kept(ValuePosition::None), None, "no value shown");
+}
+
 /// `text_in` cuts a name with an ellipsis while a letter still fits before it, and draws
 /// nothing at all where only the ellipsis, or not even that, would fit (#1198).
 #[test]
@@ -403,10 +445,12 @@ fn a_lit_toggle_is_the_palette_s_where_no_rule_reaches_it() {
     output.textures_delta.clear();
 }
 
-/// A flat button paints its fill and its words in the palette's colors where no rule reaches it,
-/// and the colors of a rule for `button` where one does.
+/// A push face paints its fill, its words and its edge in the base sheet's colors where no theme's
+/// rule reaches it, and the colors of a rule for `button` where one does. Drawn as its CSS shape
+/// (`image: none`), so its fill is a rectangle's color, its corners rounded 4px by the base sheet's
+/// `button[kind="push"]`, with no edge unless a rule gives it a border.
 #[test]
-fn a_flat_button_takes_the_buttons_rule_and_else_the_palette() {
+fn a_push_face_takes_the_buttons_rule_and_else_the_base_sheet() {
     let rgb = egui::Color32::from_rgb;
     let colors = |css: &str| {
         crate::kit::skin::configure(&crate::kit::skin::Skin {
@@ -414,17 +458,21 @@ fn a_flat_button_takes_the_buttons_rule_and_else_the_palette() {
             ..Default::default()
         });
         let ctx = egui::Context::default();
-        let mut found = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        let mut found = (Color32::TRANSPARENT, Color32::TRANSPARENT, None, 0.0);
         for _ in 0..3 {
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let _frame = crate::kit::native_css::frame_with_motion(ui, false);
                 let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(60.0, 20.0));
-                let response = button_area(ui, rect, Id::unique("flat"), "Flat");
-                flat_button(ui, ui.painter(), rect, &response, "Flat", (theme::TEXT_SMALL, None));
+                let response = button_area(ui, rect, Id::unique("push"), "Push");
+                push_face(ui, ui.painter(), rect, &response, ("Push", Push::Plain), None);
             });
             for shape in &output.shapes {
                 match &shape.shape {
-                    egui::Shape::Rect(rect) if rect.fill.a() > 0 => found.0 = rect.fill,
+                    egui::Shape::Rect(rect) if rect.fill.a() > 0 => {
+                        found.0 = rect.fill;
+                        found.3 = f32::from(rect.corner_radius.nw);
+                    }
+                    egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => found.2 = Some(rect.stroke),
                     egui::Shape::Text(text) => found.1 = text.fallback_color,
                     _ => {}
                 }
@@ -434,14 +482,45 @@ fn a_flat_button_takes_the_buttons_rule_and_else_the_palette() {
         crate::kit::skin::configure(&crate::kit::skin::Skin::default());
         found
     };
+    let studio = crate::kit::theme::studio;
+    assert_eq!(colors("button { image: none; }"), (studio("control-background"), studio("text-primary"), None, 4.0));
     assert_eq!(
-        colors(""),
-        (crate::kit::theme::studio("control-background"), crate::kit::theme::studio("text-primary"))
+        colors(
+            "button { image: none; background-color: #102030; color: #405060; border-color: #708090; border-width: 1px; }"
+        ),
+        (rgb(0x10, 0x20, 0x30), rgb(0x40, 0x50, 0x60), Some(egui::Stroke::new(1.0, rgb(0x70, 0x80, 0x90))), 4.0)
     );
-    assert_eq!(
-        colors("button { background-color: #102030; color: #405060; }"),
-        (rgb(0x10, 0x20, 0x30), rgb(0x40, 0x50, 0x60))
-    );
+}
+
+/// A button drawn with artwork keeps the outline the sheet gives it, as one drawn as its CSS shape
+/// does.
+#[test]
+fn a_button_with_artwork_still_has_its_outline() {
+    let magenta = Color32::from_rgb(0xFF, 0x00, 0xFF);
+    let has_outline = |css: &str| {
+        crate::kit::skin::configure(&crate::kit::skin::Skin {
+            css: Some(std::sync::Arc::from(css)),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let mut found = false;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let _frame = crate::kit::native_css::frame_with_motion(ui, false);
+                let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(60.0, 20.0));
+                let response = button_area(ui, rect, Id::unique("push"), "Push");
+                push_face(ui, ui.painter(), rect, &response, ("Push", Push::Plain), None);
+            });
+            found = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color == magenta)
+            });
+            output.textures_delta.clear();
+        }
+        crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+        found
+    };
+    assert!(has_outline("button { outline: 2px solid #FF00FF; }"), "with the artwork");
+    assert!(has_outline("button { image: none; outline: 2px solid #FF00FF; }"), "and without it");
 }
 
 /// A drop-down draws its arrow in `dropdown-arrow { color }` as its scope sees it, as the painted
@@ -472,4 +551,21 @@ fn a_drop_downs_arrow_takes_the_sheets_dropdown_arrow_color() {
     };
     assert!(painted("dropdown-arrow { color: #FF00FF; }"), "the arrow takes the sheet's color");
     assert!(!painted("dropdown-arrow { color: #00FF00; }"), "and only that");
+}
+
+/// A control drawn in a [`cell`] takes no room: what its parent lays out next starts where it
+/// would without it, and the cell grays the control when it is off.
+#[test]
+fn a_cell_takes_no_room_and_grays_its_control() {
+    let ctx = egui::Context::default();
+    let (after, enabled) = theme::in_style_frame(&ctx, |ui| {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(100.0, 22.0), Sense::hover());
+        let check = Rect::from_center_size(row.center(), Vec2::splat(16.0));
+        let cell = cell(ui, check, false);
+        check_box_named(&cell, ui.painter(), check, Id::unique("cell-check"), ("", "Cell"), true);
+        let (next, _) = ui.allocate_exact_size(Vec2::new(100.0, 22.0), Sense::hover());
+        (next.top() - row.bottom() - ui.spacing().item_spacing.y, cell.is_enabled())
+    });
+    assert_eq!(after, 0.0);
+    assert!(!enabled);
 }

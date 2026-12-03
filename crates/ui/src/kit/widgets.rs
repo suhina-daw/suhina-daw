@@ -259,11 +259,23 @@ pub fn paint_text(painter: &Painter, pos: Pos2, galley: Arc<Galley>, color: Colo
     super::native_css::paint_text(painter, pos, galley, color);
 }
 
+/// A child of `ui` over `rect` that takes no room in it, disabled unless `enabled`: where a
+/// control that only senses and paints (`button_area`, `check_box_named`) is drawn so that it
+/// takes `:disabled`. `ui.put` or `ui.scope_builder` would move `ui`'s cursor to the end of the
+/// child's empty extent, so whatever `ui` lays out next would start too high.
+pub fn cell(ui: &mut Ui, rect: Rect, enabled: bool) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if !enabled {
+        child.disable();
+    }
+    child
+}
+
 /// Makes `rect` clickable, with a label for screen readers and tests.
 pub fn button_area(ui: &Ui, rect: Rect, id: egui::Id, label: impl ToString) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     let label = label.to_string();
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
     response
 }
 
@@ -328,6 +340,25 @@ pub fn button_surface(
     surface(painter, rect, el, response, on, fill, radius, None);
 }
 
+/// The face of the button `el`, entered with `response`, in `rect`: its fill fading to the one it
+/// has under the pointer, drawn as every button's is ([`button_surface`]: its artwork, or its CSS
+/// shape with `image: none`, and its border), `on` for its lit artwork, `radius` where the sheet
+/// gives none. Returns its words' or glyph's ink, fading the same way: for a button whose glyph
+/// or words its caller draws (a close cross, a back arrow, a take's buttons).
+pub fn hover_face(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    el: &Entered,
+    response: &Response,
+    on: bool,
+    radius: f32,
+) -> Color32 {
+    let hovered = hover(ui, response);
+    button_surface(painter, rect, el, response, on, el.hover_fade(hovered, Look::background), radius);
+    el.hover_fade(hovered, Look::color)
+}
+
 /// [`button_surface`]; with `decided`, `fill` is the button's whole fill, its caller's from the
 /// element already, painted over the sheet's `background-color`, with that much (0 to 1) of the
 /// sheet's background image.
@@ -342,20 +373,21 @@ fn surface(
     radius: f32,
     decided: Option<f32>,
 ) {
-    let style = el.style();
-    // A shape the sheet gives the button wins over the artwork Suhina ships, not over the theme's own.
-    let shaped = style
-        .as_ref()
-        .is_some_and(|style| style.authored.background || style.authored.radius || style.authored.border_width);
-    let role = super::skin::button_role(el);
-    if !shaped || role != "button" || super::skin::has_own("button") {
-        let fill = if decided.is_some() { fill } else { el.background_or(fill) };
-        let radius = el.radius_or(radius);
-        if super::skin::button(painter, rect, el, super::skin::State::response(response, on), fill, radius) {
-            // The artwork cast the shadows already, in its own shape.
-            el.paint_gradients_with(painter, rect, radius, decided.unwrap_or(1.0));
-            return;
+    // The button's artwork, unless the sheet says `image: none` for it (`skin::button`): the sheet
+    // chooses the artwork, so a background or radius it gives tints and rounds the artwork rather
+    // than replacing it, and its border is drawn over it, as CSS draws a border over the
+    // background.
+    let fill = if decided.is_some() { fill } else { el.background_or(fill) };
+    let artwork_radius = el.radius_or(radius);
+    if super::skin::button(painter, rect, el, super::skin::State::response(response, on), fill, artwork_radius) {
+        // The artwork cast the shadows already, in its own shape.
+        el.paint_gradients_with(painter, rect, artwork_radius, decided.unwrap_or(1.0));
+        if let Some(style) = el.style() {
+            super::native_css::border(painter, rect, artwork_radius, &style);
         }
+        // The outline and the overflow clip, as the sheet's box has them without artwork.
+        el.contain_artwork(painter, rect, artwork_radius);
+        return;
     }
     let native = super::element::Native { radius, fill };
     match decided {
@@ -378,6 +410,22 @@ pub fn toggle_inks(
     let sides = plain.map(|plain| Sides { lit: el.look(), plain: plain.clone(), entered_lit: true });
     let toggle = Toggle::of(el, sides.as_ref(), UnlitInk::Own, (fills.1, inks.1), fills.0, |_| inks.0);
     if plain.is_some() { toggle.on } else { toggle.off }
+}
+
+/// How much of the sheet's background image a toggle drawn as `el` shows ([`Toggle::image`]) while
+/// it is `lit`, for a toggle whose fill its caller works out with [`toggle_inks`] (`plain` as
+/// there): a lit state's own image all of it, the plain button's none while lit.
+pub fn toggle_image(el: &Entered, plain: Option<&super::element::Look>, lit: bool) -> f32 {
+    let sides = plain.map(|plain| Sides { lit: el.look(), plain: plain.clone(), entered_lit: true });
+    let toggle = Toggle::of(
+        el,
+        sides.as_ref(),
+        UnlitInk::Own,
+        (Color32::TRANSPARENT, Color32::TRANSPARENT),
+        Color32::TRANSPARENT,
+        |_| Color32::TRANSPARENT,
+    );
+    toggle.image(if lit { 1.0 } else { 0.0 })
 }
 
 /// Which color a toggle's unlit ink takes from the sheet.
@@ -505,7 +553,8 @@ const MIN_STACKED_KNOB: f32 = 10.0;
 /// A knob in `rect` at `position` (0 to 1) with its value `text` where the sheet puts it
 /// ([`ValuePosition`], `default` where it says nothing), in `ink` unless the sheet's `color` says
 /// otherwise, at its `font-size` (`font_size` where it says none). `el` is the control its caller
-/// entered (`pan`, `send`).
+/// entered (`pan`, `send`). With its value beside, above or below it, a number typed into the
+/// knob (`response`) shows there ([`typed_shows_at`]), so the knob stays in sight.
 #[allow(clippy::too_many_arguments)]
 pub fn knob_with_value(
     painter: &Painter,
@@ -560,6 +609,10 @@ pub fn knob_with_value(
         }
     };
     knob(painter, knob_area.center(), knob_area.width(), position, pointer, response);
+    if let Some(response) = response {
+        let apart = !matches!(place, ValuePosition::None | ValuePosition::Inside) && text_area.is_positive();
+        typed_shows_at(&response.ctx, response.id, apart.then(|| text_area.intersect(painter.clip_rect())));
+    }
     if place != ValuePosition::None && text_area.is_positive() {
         text_in(painter, text_area, align, text, theme::mono_font(size_text), ink);
     }
@@ -603,9 +656,8 @@ pub fn lit_toggle(
     lit_toggle_of(ui, response, builder, attrs, on, (Some("toggle"), Readable::Always))
 }
 
-/// [`lit_toggle`] of a toggle of its own `kind` (a `button[kind="record"]`), whose lit ink the sheet
-/// gives and which stays the sheet's where only the sheet's fill is under it: the record and
-/// metronome buttons of the control bar and the Launcher.
+/// [`lit_toggle`] of a toggle of its own `kind` (a `button[kind="record"]`), whose lit ink is the
+/// sheet's on any fill: the record and metronome buttons of the control bar and the Launcher.
 pub fn lit_toggle_kind(
     ui: &Ui,
     response: &Response,
@@ -614,7 +666,22 @@ pub fn lit_toggle_kind(
     on: bool,
     kind: &'static str,
 ) -> Lit {
-    lit_toggle_of(ui, response, builder, attrs, on, (Some(kind), Readable::OnThemeFill))
+    lit_toggle_of(ui, response, builder, attrs, on, (Some(kind), Readable::Design))
+}
+
+/// [`lit_toggle_kind`] of a toggle that shows words or a letter (a part of a row of choices, a
+/// chip, In/Auto/Off, solo's S): its ink is moved off a fill it does not read on, whatever fill
+/// the sheet gives it lit, so a theme that lights it in a pale fill and gives no color still shows
+/// its words.
+pub fn lit_toggle_words(
+    ui: &Ui,
+    response: &Response,
+    builder: super::element::Builder<'_>,
+    attrs: &[super::element::Attr],
+    on: bool,
+    kind: &'static str,
+) -> Lit {
+    lit_toggle_of(ui, response, builder, attrs, on, (Some(kind), Readable::Always))
 }
 
 /// [`lit_toggle_kind`] of a toggle with no `kind` of its own, whose states `attrs` (`[playing]`) the
@@ -626,17 +693,18 @@ pub fn lit_toggle_state(
     attrs: &[super::element::Attr],
     on: bool,
 ) -> Lit {
-    lit_toggle_of(ui, response, builder, attrs, on, (None, Readable::OnThemeFill))
+    lit_toggle_of(ui, response, builder, attrs, on, (None, Readable::Design))
 }
 
-/// How a lit toggle's ink is kept readable on its fill: a rule's ink is its own, else the sheet's
-/// ink is moved off a fill it does not read on.
+/// Whether a lit toggle's ink, the sheet's, is moved off a fill it does not read on (under 3:1).
+/// It never depends on which sheet gave the ink or the fill (#1696).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Readable {
-    /// On every fill.
+    /// Always: a letter on the button (solo's S, a toggle's words).
     Always,
-    /// Only on a fill a theme's rule gave, the sheet's own pair being the design's.
-    OnThemeFill,
+    /// Never: the pair is the button's look, whatever their contrast (the record and arm buttons'
+    /// red on dark red, a scene's launch button).
+    Design,
 }
 
 /// [`Lit`] of a toggle of `kind`, or the one its builder gives it, whose ink is kept readable as
@@ -688,9 +756,10 @@ fn sheet_toggle(
     let lit = ends(true);
     let fill = at(&lit, Look::background);
     let ink = at(&lit, Look::color);
-    let (themed_ink, themed_fill) =
-        lit.0.style().map_or((false, false), |style| (style.authored.color, style.authored.background));
-    let ink = if themed_ink || (keep == Readable::OnThemeFill && !themed_fill) { ink } else { readable(ink, fill) };
+    let ink = match keep {
+        Readable::Always => readable(ink, fill),
+        Readable::Design => ink,
+    };
     Toggle { off, on: (fill, ink), own_image: entered_lit && lit.0.image_unlike(&plain.0) }
 }
 
@@ -1096,6 +1165,9 @@ pub fn value_active(ctx: &egui::Context) -> bool {
         .is_some_and(|(_, drawn)| pass.saturating_sub(drawn) <= 2);
     // A control that reads separators too (a time signature, `3/4`) takes `/` and Space.
     let separators = active && ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(SEPARATORS))).unwrap_or(false);
+    // Tab only when the control holding the keys hands them on with it ([`value_tab`]); after any
+    // other control it still switches views.
+    let tabs = active && takes_tab(ctx);
     active
         && ctx.input(|i| {
             i.events.iter().any(|event| match event {
@@ -1108,7 +1180,8 @@ pub fn value_active(ctx: &egui::Context) -> bool {
                                 | egui::Key::Enter
                                 | egui::Key::Escape
                                 | egui::Key::Backspace
-                        ) || (separators && *key == egui::Key::Space))
+                        ) || (tabs && *key == egui::Key::Tab)
+                            || (separators && *key == egui::Key::Space))
                 }
                 egui::Event::Text(text) => text.chars().all(|c| {
                     c.is_ascii_digit() || matches!(c, '-' | '.' | ',') || (separators && matches!(c, '/' | ' '))
@@ -1118,8 +1191,73 @@ pub fn value_active(ctx: &egui::Context) -> bool {
         })
 }
 
+/// Makes the value control `id` the one that takes the keys, as a click on it does: what is typed
+/// next goes to it, with nothing typed yet (a double-click on an EQ's dot readies its Frequency,
+/// Tab hands the keys to the next value).
+pub(crate) fn activate_value(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(ACTIVE_VALUE), (id, pass));
+        d.remove::<bool>(egui::Id::unique(SEPARATORS));
+        d.remove::<String>(id.with("typed"));
+    });
+}
+
+/// Whether the value control `id` takes the keys now: it is the active one, and it was drawn in
+/// the last passes.
+pub(crate) fn is_active_value(ctx: &egui::Context, id: egui::Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)))
+        .is_some_and(|(active, drawn)| active == id && pass.saturating_sub(drawn) <= 2)
+}
+
+/// Tab, or Shift+Tab, pressed while the value control `response` takes the keys: it lets them go,
+/// and this gives what was typed into it (empty when nothing was) and whether Shift was held, for
+/// the caller to set the value and hand the keys on with [`activate_value`]. `None` otherwise.
+/// Read before the control's own keys ([`value_keys`]).
+pub(crate) fn value_tab(ui: &Ui, response: &Response) -> Option<(bool, String)> {
+    let ctx = ui.ctx();
+    let key = egui::Id::unique(ACTIVE_VALUE);
+    if !ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id) {
+        return None;
+    }
+    // Marks this control as one that reads Tab, so [`value_active`] keeps Tab from the window.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TABS), response.id));
+    let mut back = None;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.command && back.is_none() =>
+            {
+                back = Some(modifiers.shift);
+                false
+            }
+            _ => true,
+        });
+    });
+    let back = back?;
+    let typed_id = response.id.with("typed");
+    let typed = ctx.data_mut(|d| {
+        let typed = d.get_temp::<String>(typed_id).unwrap_or_default();
+        d.remove::<(egui::Id, u64)>(key);
+        d.remove::<String>(typed_id);
+        typed
+    });
+    Some((back, typed))
+}
+
 /// Whether the control holding the keys reads `/` and Space as separators: see [`hold_value_keys`].
 const SEPARATORS: &str = "active-value-separators";
+/// The last value control that read Tab ([`value_tab`]).
+const TABS: &str = "active-value-tabs";
+
+/// Whether the control holding the keys hands them on with Tab: it called [`value_tab`].
+fn takes_tab(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        let held = d.get_temp::<(egui::Id, u64)>(egui::Id::unique(ACTIVE_VALUE)).map(|(id, _)| id);
+        held.is_some() && d.get_temp::<egui::Id>(egui::Id::unique(TABS)) == held
+    })
+}
 
 /// Makes `id` the value control that takes this frame's keys, for a control that reads them
 /// itself rather than through [`drag_value`]; `separators` says it reads `/` and Space too, so
@@ -1205,9 +1343,50 @@ pub(crate) fn chooser_keys(ui: &Ui, response: &Response, open: bool) -> (i32, bo
 
 /// The keys an active value control takes this frame: arrow steps (up is +1), and Enter with
 /// the number typed into it. Ctrl (Cmd) with a key leaves it to the window's shortcuts, as
-/// [`value_active`] says.
+/// [`value_active`] says. What is typed shows over the whole control: a control whose value text
+/// is only part of it shows it there with [`value_keys_at`].
 pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<String>) {
+    value_keys_at(ui, response, response.rect)
+}
+
+/// What a typed number may hold: digits, a minus sign and a decimal point or comma.
+fn number_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '-' | '.' | ',')
+}
+
+/// [`value_keys`] for a value that is typed with more than a number's characters: `accept` says
+/// which characters a typed text may hold (a frequency also takes a note name, "A4" or "D#5 +13",
+/// and "k" notation, "6k3").
+pub(crate) fn value_keys_accepting(
+    ui: &Ui,
+    response: &Response,
+    accept: fn(char) -> bool,
+) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, response.rect, accept)
+}
+
+/// [`value_keys`] for a control that shows its value in `typed_at`, a part of it (a knob's or a
+/// fader's value text): the ring still marks the whole control while it takes the keys, and what
+/// is typed shows in a box over `typed_at`, as wide as it needs, so the knob or fader stays in
+/// sight.
+pub(crate) fn value_keys_at(ui: &Ui, response: &Response, typed_at: Rect) -> (i32, bool, Option<String>) {
+    value_keys_with(ui, response, typed_at, number_char)
+}
+
+/// The keys of [`value_keys`], what is typed shown over `typed_at` and made of what `accept` lets in.
+fn value_keys_with(
+    ui: &Ui,
+    response: &Response,
+    typed_at: Rect,
+    accept: fn(char) -> bool,
+) -> (i32, bool, Option<String>) {
     let ctx = ui.ctx();
+    // A caller that gives no place of its own takes the one its control's painting keeps.
+    let typed_at = if typed_at == response.rect {
+        ctx.data(|d| d.get_temp::<Rect>(typed_place(response.id))).filter(Rect::is_positive).unwrap_or(typed_at)
+    } else {
+        typed_at
+    };
     let key = egui::Id::unique(ACTIVE_VALUE);
     let typed_id = response.id.with("typed");
     let pass = ctx.cumulative_pass_nr();
@@ -1259,7 +1438,7 @@ pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<Str
                 typed.pop();
                 false
             }
-            egui::Event::Text(text) if text.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',')) => {
+            egui::Event::Text(text) if text.chars().all(accept) => {
                 typed.push_str(text);
                 false
             }
@@ -1295,16 +1474,45 @@ pub(crate) fn value_keys(ui: &Ui, response: &Response) -> (i32, bool, Option<Str
     let look = TEXT_INPUT.attribute("kind", "typed").look();
     painter.rect_stroke(response.rect, radius, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
     if !typed.is_empty() {
-        painter.rect_filled(response.rect.shrink(1.0), 0.0, look.background());
-        painter.text(
-            response.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            &typed,
-            theme::mono_font(theme::TEXT_SMALL),
-            look.color(),
-        );
+        let galley = painter.layout_no_wrap(typed, theme::mono_font(theme::TEXT_SMALL), look.color());
+        let field = typed_field(response.rect, typed_at, galley.size());
+        painter.rect_filled(field, 0.0, look.background());
+        if field != response.rect.shrink(1.0) {
+            // Over the value text alone it is a field of its own, ringed like the control.
+            painter.rect_stroke(field, 2.0, Stroke::new(1.0, look.border()), egui::StrokeKind::Outside);
+        }
+        painter.galley(field.center() - galley.size() / 2.0, galley, look.color());
     }
     (steps, fine, None)
+}
+
+/// Keeps `at`, where the value control `id` shows its value apart from itself (a knob's value
+/// beside or under it), for a number typed into it: [`value_keys`] shows it there from the next
+/// frame on. The control's painting keeps it each frame, as its keys are read before it is
+/// painted; `None` (its value shown on itself, or not at all) lets what is typed cover it.
+pub fn typed_shows_at(ctx: &egui::Context, id: Id, at: Option<Rect>) {
+    ctx.data_mut(|d| match at {
+        Some(at) => {
+            d.insert_temp(typed_place(id), at);
+        }
+        None => d.remove::<Rect>(typed_place(id)),
+    });
+}
+
+/// Where [`typed_shows_at`] keeps a control's place.
+fn typed_place(id: Id) -> Id {
+    id.with("typed-at")
+}
+
+/// Where a number typed into a value control shows: inside its ring over the whole `control` when
+/// the control shows its value all over itself, else over `typed_at`, its value text, widened
+/// about its center to fit the typed text (`text` is its size) with a little room.
+pub(crate) fn typed_field(control: Rect, typed_at: Rect, text: Vec2) -> Rect {
+    if typed_at == control {
+        return control.shrink(1.0);
+    }
+    let size = Vec2::new(typed_at.width().max(text.x + 6.0), typed_at.height().max(text.y + 2.0));
+    Rect::from_center_size(typed_at.center(), size)
 }
 
 /// The way a value control is dragged: up or down (up raises it), across (right raises it), or
@@ -1421,8 +1629,59 @@ pub fn drag_value_axis(
     default: f64,
     axis: DragAxis,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, true)
+    drag_value_axis_at(ui, response, preview, value, per_point, per_tick, range, default, axis, response.rect)
 }
+
+/// [`drag_value_axis`] for a control that shows its value in `typed_at`, apart from where it is
+/// dragged (a fader's dB readout): a number typed into it shows there ([`value_keys_at`]).
+#[allow(clippy::too_many_arguments)]
+pub fn drag_value_axis_at(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    per_point: f64,
+    per_tick: f64,
+    range: (f64, f64),
+    default: f64,
+    axis: DragAxis,
+    typed_at: Rect,
+) -> Drag {
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, axis, Some(typed_at), None)
+}
+
+/// [`drag_value`] for a value in whole semitones: an arrow key steps one semitone, and Shift with
+/// it an octave (12) rather than a tenth, which the whole-semitone value would round away. The
+/// drag and the wheel are [`drag_value`]'s. A number typed into it shows over `typed_at` (a knob's
+/// semitones field under it, [`value_keys_at`]) where given, else over the control.
+#[allow(clippy::too_many_arguments)]
+pub fn drag_semitones(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    per_point: f64,
+    range: (f64, f64),
+    default: f64,
+    typed_at: Option<Rect>,
+) -> Drag {
+    drag_value_inner(
+        ui,
+        response,
+        preview,
+        value,
+        per_point,
+        1.0,
+        range,
+        default,
+        DragAxis::Vertical,
+        Some(typed_at.unwrap_or(response.rect)),
+        Some(OCTAVE),
+    )
+}
+
+/// The semitones Shift with an arrow key steps a value in semitones by.
+pub const OCTAVE: f64 = 12.0;
 
 /// [`drag_value`] for a control that reads its keys itself (a time signature, typed as `3/4`
 /// across its two numbers, [`hold_value_keys`]): the drag, the wheel and a double-click only.
@@ -1437,7 +1696,7 @@ pub fn drag_value_without_keys(
     range: (f64, f64),
     default: f64,
 ) -> Drag {
-    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, false)
+    drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1451,11 +1710,17 @@ fn drag_value_inner(
     range: (f64, f64),
     default: f64,
     axis: DragAxis,
-    keys: bool,
+    // Whether it takes the keys, and where a number typed into it shows.
+    keys: Option<Rect>,
+    // What Shift with an arrow key steps by instead of a tenth of `per_tick`.
+    shift_tick: Option<f64>,
 ) -> Drag {
     let _el = VALUE.response(response).enter();
     // Keys to the control clicked last: the arrows step it, Enter sets what was typed.
-    let (steps, fine, typed) = if keys { value_keys(ui, response) } else { (0, false, None) };
+    let (steps, fine, typed) = match keys {
+        Some(typed_at) => value_keys_at(ui, response, typed_at),
+        None => (0, false, None),
+    };
     if let Some(typed) = typed
         && let Ok(number) = typed.replace(',', ".").trim().parse::<f64>()
         && number.is_finite()
@@ -1464,7 +1729,12 @@ fn drag_value_inner(
         return Drag::Set(typed_value(number, range));
     }
     if steps != 0 {
-        let step = f64::from(steps) * per_tick * if fine { 0.1 } else { 1.0 };
+        let step = f64::from(steps)
+            * match (fine, shift_tick) {
+                (true, Some(tick)) => tick,
+                (true, None) => per_tick * 0.1,
+                (false, _) => per_tick,
+            };
         *preview = None;
         return Drag::Done(stepped(value, range, step));
     }
@@ -1699,6 +1969,18 @@ pub fn formatted_value(el: &Entered, text: &str) -> String {
     out
 }
 
+/// A crossfader's value as the ends and the share between them: A, B, or the percentage toward
+/// B (`docs/spec/crossfader.md`).
+pub fn format_crossfader(value: f64) -> String {
+    if value <= 0.005 {
+        "A".into()
+    } else if value >= 0.995 {
+        "B".into()
+    } else {
+        format!("{}", (value * 100.0).round())
+    }
+}
+
 /// A pan position as the mixer shows it: 50L … C … 50R.
 pub fn format_pan(pan: f64) -> String {
     let amount = (pan * 50.0).round() as i64;
@@ -1737,46 +2019,10 @@ pub(crate) fn play_glyph(painter: &egui::Painter, center: Pos2, playing: bool, c
     }
 }
 
-/// A plain push button's face: `button` with `id` (none: any button), entered with its `response`.
-/// Its fill fades from its `background-color` to the one it has under the pointer; its edge is its
-/// `border-color`; its label its `color`.
+/// A push button the caller made `response` for (with [`button_area`]): [`push_face`] of the
+/// button with `id`, named `label`.
 pub(crate) fn push_button(ui: &Ui, painter: &Painter, rect: Rect, id: &str, response: &Response, label: &str) {
-    let hover = hover(ui, response);
-    let el = BUTTON.id(id).response(response).enter();
-    push_face(painter, rect, &el, hover, label);
-}
-
-/// [`push_button`] of the button `el`, its caller entered.
-pub(crate) fn push_face(painter: &Painter, rect: Rect, el: &Entered, hover: f32, label: &str) {
-    let fill = el.hover_fade(hover, Look::background);
-    el.paint_with(painter, rect, super::element::Native { radius: 0.0, fill });
-    if !el.style().is_some_and(|s| s.authored.border || s.authored.border_width) {
-        painter.rect_stroke(rect, 0.0, theme::hairline(el.border()), egui::StrokeKind::Inside);
-    }
-    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(theme::TEXT_SMALL), el.color());
-}
-
-/// A button the view paints itself, in a flat fill: `button` entered with its `response` (of its
-/// `kind`, when it has one: `button[kind="secondary"]` for one that stands back), its fill its
-/// `background-color`, fading to the one it has under the pointer; its text its `color`, in a font
-/// of `size`.
-pub(crate) fn flat_button(
-    ui: &Ui,
-    painter: &Painter,
-    rect: Rect,
-    response: &Response,
-    label: &str,
-    (size, kind): (f32, Option<&str>),
-) {
-    let builder = BUTTON.response(response);
-    let el = match kind {
-        Some(kind) => builder.attribute("kind", kind),
-        None => builder,
-    }
-    .enter();
-    let fill = el.hover_fade(hover(ui, response), Look::background);
-    painter.rect_filled(rect, 0.0, fill);
-    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(size), el.color());
+    push_face(ui, painter, rect, response, (label, Push::Plain), Some(id));
 }
 
 /// A button with `text` on it, `label` for screen readers and tests; true when clicked. Its id is
@@ -1800,23 +2046,93 @@ pub(crate) fn button_with_id(
     label: &str,
     primary: bool,
 ) -> Response {
+    labeled_button(ui, painter, rect, id, (text, label), if primary { Push::Primary } else { Push::Plain })
+}
+
+/// What a push button is for, which its colors say ([`push_button`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Push {
+    /// An ordinary button: `button`'s fill, edge and `color`.
+    Plain,
+    /// The dialog's main action: the accent's fill and edge, its words in `label[kind="inverse"]`'s
+    /// `color`.
+    Primary,
+    /// An action that removes or discards something: `button`'s fill and edge, its words in
+    /// `label[kind="error"]`'s `color`.
+    Danger,
+    /// A button that stands back (a row's Remove): `button[kind="secondary"]`, its words dimmer.
+    Secondary,
+}
+
+/// A push button in `rect` with `text` on it, named `label` ([`button_with_id`]), as `push` says.
+pub(crate) fn labeled_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    id: Id,
+    (text, label): (&str, &str),
+    push: Push,
+) -> Response {
     let response = button_area(ui, rect, id, label);
-    let el = BUTTON.response(&response).enter();
-    let hovered = hover(ui, &response);
+    push_face(ui, painter, rect, &response, (text, push), None);
+    response
+}
+
+/// A push button's face in `rect` for `response`, with `text` on it: `button[kind="push"]`
+/// (`[kind="primary"]` for the dialog's main action, `[kind="secondary"]` for one that stands
+/// back), with `id` when it has one. Its artwork or CSS box as the sheet says ([`button_surface`]),
+/// rounded and edged as its CSS says (the base sheet: `border-radius: 4px`, an edge only on the
+/// primary one), its words in its `color` (an
+/// inverse label's on the primary one, an error label's on a danger one), small.
+pub(crate) fn push_face(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    response: &Response,
+    (text, push): (&str, Push),
+    id: Option<&str>,
+) {
+    push_face_sized(ui, painter, rect, response, (text, push), id, theme::TEXT_SMALL);
+}
+
+/// [`push_face`] with its words `size` points high: a button too small for the small font (a
+/// clip panel's Set and Find).
+pub(crate) fn push_face_sized(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    response: &Response,
+    (text, push): (&str, Push),
+    id: Option<&str>,
+    size: f32,
+) {
+    let primary = push == Push::Primary;
+    let kind = match push {
+        Push::Primary => "primary",
+        Push::Secondary => "secondary",
+        Push::Plain | Push::Danger => "push",
+    };
+    let builder = BUTTON.attribute("kind", kind);
+    let builder = match id {
+        Some(id) => builder.id(id),
+        None => builder,
+    };
+    let el = builder.response(response).enter();
+    let hovered = hover(ui, response);
     let fill = if primary {
         motion::mix(el.accent(), el.hover_fade(1.0, Look::background), hovered * 0.25)
     } else {
         el.hover_fade(hovered, Look::background)
     };
-    let radius = el.radius_or(0.0);
-    button_surface(painter, rect, &el, &response, primary, fill, radius);
-    // Its edge in its `border-color` (the accent for the primary one), its text in its `color`.
-    let edge = if primary { el.accent() } else { el.border() };
-    painter.rect_stroke(rect, radius, theme::hairline(edge), egui::StrokeKind::Inside);
-    let small = theme::ui_font(theme::TEXT_SMALL);
-    let ink = if primary { super::element::LABEL.attribute("kind", "inverse").look().color() } else { el.color() };
-    text_in(painter, rect, Align2::CENTER_CENTER, text, small, ink);
-    response
+    // The sheet's radius, the base sheet's too (4px): square where nothing gives one.
+    let radius = el.style().map_or(0.0, |style| style.radius);
+    button_surface(painter, rect, &el, response, primary, fill, radius);
+    let ink = match push {
+        Push::Primary => super::element::LABEL.attribute("kind", "inverse").look().color(),
+        Push::Danger => super::element::LABEL.attribute("kind", "error").look().color(),
+        Push::Plain | Push::Secondary => el.color(),
+    };
+    text_in(painter, rect, Align2::CENTER_CENTER, text, theme::ui_font(size), ink);
 }
 
 /// A horizontal slider of a percentage, 0 to 100 (swing, #1221): a click puts the handle there, a
@@ -2008,8 +2324,20 @@ fn band_handle(ui: &Ui, painter: &Painter, band: Rect, response: &Response, shar
 /// and its `background-color` for the mark; the words a `label[kind="check"]`'s `color`, its
 /// `:hover` one under the pointer. The response; a click asks for the other value.
 pub fn check_box(ui: &Ui, painter: &Painter, rect: Rect, id: Id, label: &str, on: bool) -> Response {
+    check_box_named(ui, painter, rect, id, (label, label), on)
+}
+
+/// [`check_box`] with `words` beside its mark (none: the caller writes them) and named `name`.
+pub fn check_box_named(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    id: Id,
+    (label, name): (&str, &str),
+    on: bool,
+) -> Response {
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, label));
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, name));
     let mark = Rect::from_center_size(Pos2::new(rect.left() + 6.0, rect.center().y), Vec2::splat(11.0));
     let el = BUTTON.attribute("kind", "check").response(&response).attr(Checked, on).enter();
     let edge = if response.has_focus() { el.accent() } else { el.border() };
@@ -2039,9 +2367,9 @@ pub fn option_face(
     chosen: bool,
     kind: &'static str,
 ) -> (Color32, Color32) {
-    let lit = lit_toggle_kind(ui, response, BUTTON.builder(), &[Checked], chosen, kind);
+    let lit = lit_toggle_words(ui, response, BUTTON.builder(), &[Checked], chosen, kind);
     let (fill, color) = lit.colors();
-    lit.el.paint_over(painter, rect, super::element::Native { radius: 0.0, fill }, lit.toggle.image(lit.lit));
+    toggle_surface(painter, rect, &lit.el, response, fill, lit.toggle.image(lit.lit), 0.0);
     if response.has_focus() {
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, lit.el.accent()), egui::StrokeKind::Inside);
     }

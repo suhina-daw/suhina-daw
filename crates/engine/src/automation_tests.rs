@@ -257,3 +257,49 @@ fn a_split_s_curve_plays_as_the_whole_did() {
     let envelope = Envelope::new(&hostile, 1000.0, false, Position::Value).unwrap();
     assert!((0..=8000).all(|f| (-1.0..=1.0).contains(&envelope.value_at(f))));
 }
+
+/// An EQ whose band is Static now and has a Mode lane that makes it Spectral is built with the
+/// spectral transform, so the chain is compensated for its delay from the start and the lane is
+/// heard when it reaches Spectral (#1747); a lane turned off does not count.
+#[test]
+fn a_mode_lane_that_reaches_spectral_builds_the_eqs_delay() {
+    let latency = |lanes: Vec<AutomationLane>| {
+        let mut eq = suhina_model::Device::new("EQ", suhina_model::DeviceKind::Builtin("eq".into()));
+        eq.params = vec![suhina_model::DeviceParam::new("a3InUse", 1.0), suhina_model::DeviceParam::new("a3Mode", 0.0)];
+        eq.automation = lanes;
+        let project = crate::chain_tests::project(Vec::new(), 4.0, vec![eq]);
+        crate::Renderer::new(&project, 48_000, suhina_device_registry::factory())
+            .map(|r| r.latency())
+            .unwrap_or(u32::MAX)
+    };
+    assert_eq!(latency(Vec::new()), 0, "Static, no lane");
+    let frame = suhina_dsp::spectral_dynamics::FRAME as u32;
+    assert_eq!(latency(vec![lane("a3Mode", &[(0.0, 0.0), (2.0, 2.0)])]), frame, "a lane to Spectral");
+    let mut off = lane("a3Mode", &[(0.0, 0.0), (2.0, 2.0)]);
+    off.enabled = false;
+    assert_eq!(latency(vec![off]), 0, "a lane turned off plays nothing");
+}
+
+/// Three EQs saved with two curves whose mode was automated: each mode lane becomes 24 lanes of
+/// placements and In Use flags (docs/spec/eq.md › Projects saved with two curves), and the chain
+/// plays all 72, so every EQ's routing still changes on time.
+#[test]
+fn a_chain_plays_every_lane_of_three_migrated_eqs() {
+    let device = suhina_device_registry::create("eq", 48_000.0).unwrap();
+    let info = device.info();
+    let mut lanes = DeviceLanes::none();
+    for slot in 0..3 {
+        let mut eq = suhina_model::Device::new("EQ", suhina_model::DeviceKind::Builtin("eq".into()));
+        eq.params = vec![suhina_model::DeviceParam::new("mode", 0.0)];
+        eq.automation = vec![lane("mode", &[(0.0, 0.0), (4.0, 1.0), (8.0, 2.0)])];
+        suhina_model::eq_device_to_slots(&mut eq);
+        assert_eq!(eq.automation.len(), 24);
+        lanes.add(slot, device.as_ref(), &eq.automation, 100.0);
+    }
+    for slot in 0..3 {
+        for id in ["a1Place", "a8Place", "a16Place", "a9InUse", "a16InUse"] {
+            let param = info.param_index(id).unwrap();
+            assert!(lanes.covers(slot, param), "EQ {slot}'s {id} lane plays");
+        }
+    }
+}

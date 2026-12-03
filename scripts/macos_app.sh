@@ -2,11 +2,12 @@
 # Copyright (C) 2026 The Suhina contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Turns a macOS package folder holding the binaries `suhina`, `suhina-cli` and
-# `suhina-plugin-host` into one holding `Suhina.app`, the desktop app that Finder opens and that
-# can be dragged to Applications (docs/releasing.md › Packages, #799). The three binaries go into
-# Suhina.app/Contents/MacOS, side by side, so both programs still find the plug-in host next to
-# themselves; `suhina-cli` in the package folder is a link to the one in the app.
+# Turns a macOS package folder holding the binaries `suhina`, `suhina-cli`, `suhina-plugin-host`
+# and `suhina-lua-runner` into one holding `Suhina.app`, the desktop app that Finder opens and
+# that can be dragged to Applications (docs/releasing.md › Packages, #799). The four binaries go
+# into Suhina.app/Contents/MacOS, side by side, so the programs still find the plug-in host and
+# the Lua runner next to themselves; `suhina-cli` in the package folder is a link to the one in
+# the app.
 #
 # The bundle is signed ad hoc (no identity): Apple silicon runs only signed code, and a bundle
 # whose parts are signed together opens after the usual warning about an unidentified developer
@@ -30,7 +31,7 @@ short=${version%%[-+]*}
 app="$package/Suhina.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-for bin in suhina suhina-cli suhina-plugin-host; do
+for bin in suhina suhina-cli suhina-plugin-host suhina-lua-runner; do
   mv "$package/$bin" "$app/Contents/MacOS/$bin"
 done
 
@@ -94,7 +95,9 @@ plutil -lint "$app/Contents/Info.plist"
 
 # Inside out: the helpers first, then the bundle, whose signature covers Info.plist and the app's
 # own executable.
-codesign --force --sign - "$app/Contents/MacOS/suhina-cli" "$app/Contents/MacOS/suhina-plugin-host"
+codesign --force --sign - \
+  "$app/Contents/MacOS/suhina-cli" "$app/Contents/MacOS/suhina-plugin-host" \
+  "$app/Contents/MacOS/suhina-lua-runner"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 

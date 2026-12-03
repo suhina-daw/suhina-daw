@@ -383,7 +383,7 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
             Chip::List => !showing_map,
             Chip::Map => showing_map,
         };
-        let lit = widgets::lit_toggle_kind(ui, &response, BUTTON.builder(), &[Checked], chosen, "chip");
+        let lit = widgets::lit_toggle_words(ui, &response, BUTTON.builder(), &[Checked], chosen, "chip");
         if response.clicked() {
             match chip {
                 Chip::Recent(group) => {
@@ -475,6 +475,19 @@ pub fn show(ui: &mut Ui, area: Rect, state: &mut BrowserState, cx: Context<'_>) 
     out
 }
 
+/// The search field's egui id.
+const SEARCH_ID: &str = "browser-search";
+
+/// The search field lets go of the keyboard and the list takes the arrow keys: once something is
+/// added from the results (Enter), or a row is pressed (a click, or the start of a drag onto a
+/// track, which egui does not count as a click). Otherwise the field keeps the keyboard, and the
+/// next Ctrl+Z undoes its text instead of the change just made (#1357).
+fn leave_search(ctx: &egui::Context, state: &mut BrowserState) {
+    ctx.memory_mut(|m| m.surrender_focus(Id::unique(SEARCH_ID)));
+    state.search_focused = false;
+    state.list_focused = true;
+}
+
 fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, out: &mut BrowserOut) {
     let tier = inks();
     let painter = ui.painter_at(rect);
@@ -494,7 +507,7 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, ou
         Pos2::new(rect.left() + PAD + 14.0, rect.top() + 4.0),
         Pos2::new(rect.right() - PAD - key_width - 6.0, rect.bottom() - 4.0),
     );
-    let id = Id::unique("browser-search");
+    let id = Id::unique(SEARCH_ID);
     // egui lets go of a field's focus on Escape before the field is drawn, so whether the
     // field had the keyboard is remembered from the frame before.
     let focused = ui.ctx().memory(|m| m.has_focus(id)) || state.search_focused;
@@ -513,6 +526,7 @@ fn search_field(ui: &mut Ui, rect: Rect, state: &mut BrowserState, key: &str, ou
         }
         if enter && !state.selected.is_empty() {
             out.add = state.selected.clone();
+            leave_search(ui.ctx(), state);
         }
         if escape {
             state.stop_preview = true;
@@ -1261,7 +1275,7 @@ fn results_view(
             click_row(state, &rows, index, modifiers);
             state.handled_press = Some(row.item.key.clone());
         }
-        state.list_focused = true;
+        leave_search(ui.ctx(), state);
     }
     if let Some((index, modifiers)) = clicked {
         let key = rows.get(index).map(|r| r.item.key.clone());
@@ -2700,9 +2714,9 @@ fn tag_entry(ui: &mut Ui, tag: &suhina_library::Tag, on: bool) -> egui::Response
                 .unwrap_or_else(|| hot.background().gamma_multiply(hover)),
         );
     }
-    let check = BUTTON.attribute("kind", "tag-check").response(&response).attr(Checked, on).look();
+    let check = BUTTON.attribute("kind", "tag-check").response(&response).attr(Checked, on).enter();
     let box_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - BOX / 2.0), Vec2::splat(BOX));
-    painter.rect_filled(box_rect, 3.0, check.background());
+    widgets::button_surface(painter, box_rect, &check, &response, on, check.background(), 3.0);
     if on {
         let r = box_rect.shrink(2.5);
         let tick = [
@@ -2712,6 +2726,7 @@ fn tag_entry(ui: &mut Ui, tag: &suhina_library::Tag, on: bool) -> egui::Response
         ];
         painter.add(egui::Shape::line(tick.to_vec(), Stroke::new(1.5, check.color())));
     }
+    drop(check);
     let swatch = Pos2::new(box_rect.right() + 6.0 + SWATCH / 2.0, rect.center().y);
     painter.circle_filled(swatch, SWATCH / 2.0, tag_color(&tag.color));
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + text_left, rect.top()), rect.right_bottom());
@@ -2778,7 +2793,7 @@ fn plugins_view_switch(
         if response.clicked() && chosen != view {
             run(projects, "library.setPluginsView", json!({ "view": view.name() }), out);
         }
-        let lit = widgets::lit_toggle_kind(ui, &response, BUTTON.builder(), &[Checked], chosen == view, "chip");
+        let lit = widgets::lit_toggle_words(ui, &response, BUTTON.builder(), &[Checked], chosen == view, "chip");
         let (fill, text) = lit.colors();
         widgets::toggle_surface(&painter, rect, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
         widgets::text_in(&painter, rect, Align2::CENTER_CENTER, name, theme::ui_font(theme::TEXT_SMALL), text);
@@ -3387,10 +3402,11 @@ fn footer_overflow(
     });
     let response = widgets::button_area(ui, clipped, Id::unique("browser-footer-more"), "More tags");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More tags".to_string()));
-    let fill = widgets::hover(ui, &response);
-    // `button[kind="more"]`: its `background-color` under the pointer, fading in with it.
-    let hot = BUTTON.attribute("kind", "more").hover_ends(fill).1;
-    painter.rect_filled(clipped, 0.0, hot.background().gamma_multiply(fill));
+    // `button[kind="more"]`: no fill until the pointer is on it (the base sheet's), fading in.
+    {
+        let el = BUTTON.attribute("kind", "more").response(&response).enter();
+        widgets::hover_face(ui, painter, clipped, &el, &response, false, 0.0);
+    }
     painter.text(clipped.center(), Align2::CENTER_CENTER, "…", theme::ui_font(theme::TEXT_SMALL), tier.secondary);
     if tags.iter().any(|t| state.tag_filter.contains(&t.id)) {
         painter.circle_stroke(clipped.center(), DOT / 2.0 + 1.5, Stroke::new(1.0, tier.primary));

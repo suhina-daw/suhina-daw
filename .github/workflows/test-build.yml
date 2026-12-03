@@ -334,8 +334,19 @@ jobs:
             features=(--features suhina/asio,suhina-cli/asio)
           fi
           for target in ${TARGETS//,/ }; do
-            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host --target "$target" "${features[@]}"
+            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target" "${features[@]}"
           done
+      # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins
+      # (docs/spec/plugin-hosting.md › 32-bit plug-ins on Windows), with the C runtime linked
+      # statically like the rest.
+      - name: Build the 32-bit plug-in host
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo build --release --locked -p suhina-plugin-host --target i686-pc-windows-msvc
 
       - name: Collect and smoke-test the package
         shell: bash
@@ -344,7 +355,7 @@ jobs:
           VERSION: ${{ steps.name.outputs.version }}
         run: |
           mkdir -p "dist/$PACKAGE"
-          for bin in suhina-cli suhina suhina-plugin-host; do
+          for bin in suhina-cli suhina suhina-plugin-host suhina-lua-runner; do
             case "$RUNNER_OS" in
               Windows) cp "target/x86_64-pc-windows-msvc/release/$bin.exe" "dist/$PACKAGE/" ;;
               macOS)
@@ -352,15 +363,25 @@ jobs:
               *) cp "target/x86_64-unknown-linux-gnu/release/$bin" "dist/$PACKAGE/" ;;
             esac
           done
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/i686-pc-windows-msvc/release/suhina-plugin-host.exe "dist/$PACKAGE/suhina-plugin-host-32.exe"
+          fi
           # Suhina.app on macOS, as release.yml makes it.
           if [ "$RUNNER_OS" = "macOS" ]; then scripts/macos_app.sh "dist/$PACKAGE" "$VERSION"; fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           cp devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
           exe="dist/$PACKAGE/suhina-cli"
-          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; fi
+          runner="dist/$PACKAGE/suhina-lua-runner"
+          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; runner="$runner.exe"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then runner="dist/$PACKAGE/Suhina.app/Contents/MacOS/suhina-lua-runner"; fi
+          # The app starts surface programs' scripts in the runner beside itself; without it a
+          # controller's program never runs.
+          test -f "$runner"
           if [ "$RUNNER_OS" = "Windows" ]; then
             "$exe" audio devices > audio-devices.json
             jq -e '.hosts | any(.name == "ASIO")' audio-devices.json
+            # The 32-bit host loads its built-in VST2 test plug-in.
+            "dist/$PACKAGE/suhina-plugin-host-32.exe" --scan test:vst2 | grep -q '^SUHINA-SCAN {"plugins"'
           fi
           output=$("$exe" --version)
           echo "$output"
@@ -453,5 +474,16 @@ jobs:
             features=(--features suhina/asio,suhina-cli/asio)
           fi
           for target in ${TARGETS//,/ }; do
-            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host --target "$target" "${features[@]}"
+            cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target" "${features[@]}"
           done
+      # The 32-bit plug-in host, the bridge for 32-bit Windows plug-ins
+      # (docs/spec/plugin-hosting.md › 32-bit plug-ins on Windows), with the C runtime linked
+      # statically like the rest.
+      - name: Build the 32-bit plug-in host
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo build --release --locked -p suhina-plugin-host --target i686-pc-windows-msvc

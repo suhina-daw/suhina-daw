@@ -105,7 +105,6 @@ pub(crate) struct CurveDrag {
 pub(crate) struct ValueDrag {
     pub(super) track: TrackId,
     pub(super) control: Control,
-    pub(super) start: f64,
     pub(super) now: f64,
     pub(super) tracks: Vec<TrackId>,
 }
@@ -219,8 +218,12 @@ pub struct ArrangementViewState {
     /// than coming in at the height a new project starts with.
     lane_zoom: f32,
     pub(super) sizes: TrackSizes,
-    pub(super) apply_track_default: bool,
-    pub(super) apply_return_default: bool,
+    /// The default sizes of a track and of a return, as Settings had them when the project's
+    /// view was first drawn (the project opened): a row without a height of its own keeps that
+    /// named size, and a later change of the setting applies to the next project opened, not to
+    /// this one. A named size's height tuned in Settings still moves those rows, as it moves
+    /// every row set to that size.
+    opened_defaults: Option<(TrackSize, TrackSize)>,
     pub(super) expanded_heights: HashMap<TrackId, f32>,
     /// The selected clips, in the order they were picked, and the one clicked last: a Shift-click
     /// takes the run of clips from it, and the other views work on it.
@@ -397,8 +400,7 @@ impl Default for ArrangementViewState {
             heights: HashMap::new(),
             lane_zoom: 1.0,
             sizes: TrackSizes::default(),
-            apply_track_default: false,
-            apply_return_default: false,
+            opened_defaults: None,
             expanded_heights: HashMap::new(),
             selected: Vec::new(),
             anchor: None,
@@ -691,6 +693,14 @@ impl ArrangementViewState {
         self.anchor = Some(key);
     }
 
+    /// Selects `track` alone from outside the view — the window following the session's
+    /// selection (`docs/spec/selection.md` › The window follows) — with the anchor on it, so a
+    /// Shift-click after it takes the run from the selection.
+    pub fn select_one(&mut self, track: TrackId) {
+        self.selected_tracks = vec![track];
+        self.track_anchor = Some(track);
+    }
+
     /// Picks the track `track` the way a click on its header does: Shift takes the run of tracks
     /// between the last one picked and this one, Ctrl (Cmd) adds it or takes it away. A time
     /// selection goes over to the tracks picked, keeping its span: the stretch picked (the loop's,
@@ -851,9 +861,7 @@ impl ArrangementViewState {
             *height = (*height * factor).clamp(MIN_LANE, MAX_LANE);
         }
         // The zoom of a track added later, against the default size it starts from.
-        let base = crate::kit::style_class::theme_track_height()
-            .unwrap_or(f32::from(self.sizes.height(self.sizes.tracks)))
-            .max(1.0);
+        let base = self.base_height();
         self.lane_zoom = (self.lane_zoom * factor).clamp(MIN_LANE / base, MAX_LANE / base);
         let ratio = if before > 0.0 { content(self) / before } else { 1.0 };
         self.scroll.y = ((self.scroll.y + anchor) * ratio - anchor).max(0.0);
@@ -1038,10 +1046,15 @@ impl ArrangementViewState {
 
     /// How tall a return track's row is: a row's height until its edge is dragged.
     pub(super) fn return_height(&self, track: TrackId) -> f32 {
-        self.heights.get(&track).copied().unwrap_or(f32::from(self.sizes.height(self.sizes.returns)))
+        self.heights.get(&track).copied().unwrap_or_else(|| match self.opened_defaults {
+            Some((_, returns)) => f32::from(self.sizes.height(returns)),
+            None => f32::from(self.sizes.height(self.sizes.returns)),
+        })
     }
 
-    /// Set every track and return to one named size, including folded/hidden rows.
+    /// Set every track and return to one named size, including folded/hidden rows. A track added
+    /// later is that size too, and zooms with the rest from there: the lanes' zoom is set to it, as
+    /// zooming them to it would.
     pub(super) fn resize_all(&mut self, timeline: &Timeline, size: TrackSize) {
         let height = f32::from(self.sizes.height(size));
         for lane in &timeline.lanes {
@@ -1050,36 +1063,25 @@ impl ArrangementViewState {
                 self.expanded_heights.insert(lane.track, height);
             }
         }
+        let base = self.base_height();
+        self.lane_zoom = (height / base).clamp(MIN_LANE / base, MAX_LANE / base);
     }
 
     /// Apply named sizes live, retaining manual heights that do not match a preset.
     pub fn set_size_settings(&mut self, sizes: TrackSizes) {
+        // The defaults as the project opened: taken once, the first time its view is drawn.
+        if self.opened_defaults.is_none() {
+            self.opened_defaults = Some((sizes.tracks, sizes.returns));
+        }
         if sizes == self.sizes {
             return;
         }
-        self.apply_track_default |= sizes.tracks != self.sizes.tracks;
-        self.apply_return_default |= sizes.returns != self.sizes.returns;
         for height in self.heights.values_mut().chain(self.expanded_heights.values_mut()) {
             if let Some(size) = TrackSize::ALL.into_iter().find(|s| f32::from(self.sizes.height(*s)) == *height) {
                 *height = f32::from(sizes.height(size));
             }
         }
         self.sizes = sizes;
-    }
-
-    /// A changed default applies to its rows immediately, including a previous Resize all.
-    pub(crate) fn apply_size_defaults(&mut self, timeline: &Timeline) {
-        if !self.apply_track_default && !self.apply_return_default {
-            return;
-        }
-        for lane in &timeline.lanes {
-            if if lane.kind == ColumnKind::Return { self.apply_return_default } else { self.apply_track_default } {
-                self.heights.remove(&lane.track);
-                self.expanded_heights.remove(&lane.track);
-            }
-        }
-        self.apply_track_default = false;
-        self.apply_return_default = false;
     }
 
     /// Toggle a lane between the smallest row and its last expanded height.
@@ -1111,10 +1113,18 @@ impl ArrangementViewState {
 
     /// How tall a row is that has not been resized: the theme's height or the default size, as far
     /// as the lanes have been zoomed.
-    fn zoomed_height(&self) -> f32 {
-        let base =
-            crate::kit::style_class::theme_track_height().unwrap_or(f32::from(self.sizes.height(self.sizes.tracks)));
-        (base * self.lane_zoom).clamp(MIN_LANE, MAX_LANE)
+    pub(super) fn zoomed_height(&self) -> f32 {
+        (self.base_height() * self.lane_zoom).clamp(MIN_LANE, MAX_LANE)
+    }
+
+    /// The height a row starts from before the lanes are zoomed: the theme's
+    /// (`--suhina-track-height`) or the default track size as the project opened with it.
+    fn base_height(&self) -> f32 {
+        let default = match self.opened_defaults {
+            Some((tracks, _)) => f32::from(self.sizes.height(tracks)),
+            None => f32::from(self.sizes.height(self.sizes.tracks)),
+        };
+        crate::kit::style_class::theme_track_height().unwrap_or(default).max(1.0)
     }
 
     /// How tall the view is when it shows only `track` ([`Self::focus`]): the ruler, the loop

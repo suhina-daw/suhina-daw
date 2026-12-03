@@ -55,6 +55,37 @@ fn shift_click_takes_the_rectangle_from_the_anchor_across_tracks() {
     assert_eq!(state.selected.len(), 4, "from bar 1 to bar 9 on both tracks");
 }
 
+/// In a stack of overlapping clips, a Shift-click from a clip of the lower row to another of it
+/// takes that row only, not the clips above them; across lanes, the rows between as drawn.
+#[test]
+fn shift_click_in_a_stacks_lower_row_keeps_to_that_row() {
+    // Track 1 stacked: a long clip on its top row, three short ones under it; track 2 below.
+    let spot = |track: u32, clip: u32, lane: usize, stacked: usize, start: f64, length: f64| ClipSpot {
+        key: (TrackId(track), ClipId(clip)),
+        row: spot_row(lane, stacked),
+        start,
+        end: start + length,
+    };
+    let order = [
+        spot(1, 1, 0, 0, 0.0, 16.0),
+        spot(1, 2, 0, 1, 4.0, 2.0),
+        spot(1, 3, 0, 1, 6.0, 2.0),
+        spot(1, 4, 0, 1, 8.0, 2.0),
+        spot(2, 5, 1, 0, 4.0, 4.0),
+    ];
+    let mut state = ArrangementViewState::default();
+    state.pick_clip((TrackId(1), ClipId(2)), false, false, &order);
+    state.pick_clip((TrackId(1), ClipId(4)), true, false, &order);
+    let picked: Vec<u32> = state.selected.iter().map(|(_, c)| c.0).collect();
+    assert_eq!(picked, [2, 3, 4], "the lower row only, not the long clip above");
+    // From the lower row down to the next track: that row and the track below, still not the
+    // top row.
+    state.pick_clip((TrackId(2), ClipId(5)), true, false, &order);
+    let mut picked: Vec<u32> = state.selected.iter().map(|(_, c)| c.0).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, [2, 3, 5]);
+}
+
 #[test]
 fn zoom_reaches_ten_times_further_in_than_before_and_stops() {
     let mut width = DEFAULT_BEAT_WIDTH;
@@ -607,6 +638,30 @@ fn a_tracks_take_lanes_show_under_it_and_fold_away() {
     assert_eq!(state.below(track, &timeline), automation, "folded away");
 }
 
+/// Shift and a click on a take's piece picks the pieces from the last one picked to it: on the
+/// lanes between them, those that touch the time from the earlier start to the later end, as Shift
+/// picks clips; the one picked first stays last, so the next Shift-click goes on from it.
+#[test]
+fn shift_picks_the_take_pieces_between_the_last_picked_and_the_clicked() {
+    let mut project = crate::demo::demo_project();
+    let lane = project.arrangement.lanes.iter().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
+    let (track, clip) = (lane.track.unwrap(), lane.clips[0].clone());
+    let piece =
+        |start: f64, length: f64| suhina_engine::model::Clip { id: ClipId::NONE, start, length, ..clip.clone() };
+    let take = |name: &str, clips| suhina_engine::model::TakeLane { track, name: name.into(), clips, color: None };
+    project.arrangement.takes = vec![
+        take("Take 1", vec![piece(0.0, 4.0), piece(4.0, 4.0)]),
+        take("Take 2", vec![piece(0.0, 8.0)]),
+        take("Take 3", vec![piece(2.0, 4.0), piece(6.0, 2.0)]),
+    ];
+    let timeline = Timeline::build(&project, None);
+    let picked = clip::pieces_between(&timeline, (track, 1, 0), (track, 3, 0));
+    assert_eq!(picked, [(track, 1, 1), (track, 2, 0), (track, 3, 0), (track, 1, 0)]);
+    // Back up from the same first piece: the one lane, its own piece and the one beside.
+    let back = clip::pieces_between(&timeline, (track, 1, 0), (track, 1, 1));
+    assert_eq!(back, [(track, 1, 1), (track, 1, 0)]);
+}
+
 /// While a take records, the passes already done add no lanes under the track (#1078).
 #[test]
 fn a_take_still_recording_has_no_lanes_under_its_track() {
@@ -928,6 +983,7 @@ fn a_narrow_clip_draws_no_name_and_nothing_outside_itself() {
             paint_clip(
                 &lanes,
                 rect,
+                rect.x_range(),
                 lane,
                 &clip,
                 Shown::of(&clip),
@@ -977,6 +1033,7 @@ fn the_time_selection_lights_a_clips_body_in_the_selection_color() {
                 paint_clip(
                     ui.painter(),
                     rect,
+                    rect.x_range(),
                     lane,
                     &clip,
                     Shown::of(&clip),
@@ -1038,6 +1095,7 @@ fn the_piano_rolls_time_selection_is_lit_on_its_clip() {
                 paint_clip(
                     ui.painter(),
                     rect,
+                    rect.x_range(),
                     lane,
                     &clip,
                     Shown::of(&clip),
@@ -1213,6 +1271,7 @@ fn painted_clip_span(
             paint_clip(
                 ui.painter(),
                 rect,
+                rect.x_range(),
                 lane,
                 clip,
                 Shown::of(clip),
@@ -1326,4 +1385,131 @@ fn a_loop_bars_ends_take_a_press_ten_points_out_and_in_and_a_short_bar_keeps_a_m
     // 15 points wide: 5 points in from each end take it, the middle 5 move the bar.
     let short = |x| loop_bar_part(x, 100.0, 115.0);
     assert_eq!([short(105.0), short(107.5), short(110.0)], [Some(Start), Some(Body), Some(End)]);
+}
+
+/// A stacked clip's row keeps a least height however low the lane is zoomed: on a lane with
+/// more rows than points every row is still drawn, inside the lane, overlapping its neighbors
+/// rather than shrinking to nothing. A lane with room keeps its even rows.
+#[test]
+fn a_stacked_clips_row_never_shrinks_to_nothing_on_a_low_lane() {
+    let lane = Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(500.0, 160.0));
+    // Room for three rows: an even share each, a point between them.
+    let rows: Vec<(f32, f32)> = (0..3).map(|r| (sub_row(lane, r, 3).top(), sub_row(lane, r, 3).bottom())).collect();
+    assert_eq!(rows, [(100.0, 119.0), (120.0, 139.0), (140.0, 159.0)]);
+
+    for (height, count) in [(14.0, 5), (14.0, 12), (8.0, 40), (3.0, 10), (1.0, 3)] {
+        let low = Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(500.0, 100.0 + height));
+        for row in 0..count {
+            let drawn = sub_row(low, row, count);
+            assert!(drawn.height() > 0.0, "{height} high, row {row} of {count}: {drawn:?}");
+            assert!(drawn.height() >= LEAST_SUB_ROW.min(height), "{height} high, row {row} of {count}: {drawn:?}");
+            assert!(drawn.top() >= low.top() && drawn.bottom() <= low.bottom() + 1e-3, "inside the lane: {drawn:?}");
+        }
+    }
+}
+
+/// The new tracks' rows drawn below the tracks while files hover there fit the room, so all of
+/// them show zoomed in too: as tall as a new track's lane while they fit, lower when they would not,
+/// never so low the names no longer fit.
+#[test]
+fn carried_files_rows_fit_the_room_below_the_tracks() {
+    // Zoomed out: five 40-point rows fit in 300 points.
+    assert_eq!(ghost_row_height(40.0, 300.0, 5), 40.0);
+    // Zoomed in: five 120-point lanes in 130 points of room become 26 points each.
+    assert_eq!(ghost_row_height(120.0, 130.0, 5), 26.0);
+    // Many files in little room stop at the lowest row a name fits in.
+    assert_eq!(ghost_row_height(120.0, 60.0, 20), MIN_GHOST_ROW);
+    // No new track, or no room: a lane's height.
+    assert_eq!(ghost_row_height(120.0, 130.0, 0), 120.0);
+    assert_eq!(ghost_row_height(120.0, 0.0, 3), 120.0);
+    // A lane lower than the least row keeps its own height.
+    assert_eq!(ghost_row_height(14.0, 10.0, 5), 14.0);
+}
+
+/// After Resize all, a track added later is as tall as the others, and stays so as the lanes
+/// zoom: the new tracks a drop makes no longer come in at a height of their own.
+#[test]
+fn a_track_added_after_resize_all_is_as_tall_as_the_others_and_zooms_with_them() {
+    let timeline = Timeline::build(&crate::demo::demo_project(), None);
+    let tracks: Vec<&Lane> = timeline.lanes.iter().filter(|l| l.kind != ColumnKind::Return).collect();
+    let mut state = ArrangementViewState::default();
+    state.resize_all(&timeline, TrackSize::Large);
+    let large = state.height(tracks[0]);
+    assert_eq!(state.lane_height(TrackId(999)), large, "a new track comes in at the size chosen");
+    state.zoom_lanes(&timeline.lanes, 0.5, 0.0);
+    assert_eq!(state.height(tracks[0]), (large * 0.5).round());
+    assert_eq!(state.lane_height(TrackId(999)), (large * 0.5).round(), "and zooms with the rest");
+}
+
+/// The default track and return sizes apply as a project opens, not afterwards: changing the
+/// setting leaves the open project's rows, and the tracks added to it later, as they were.
+#[test]
+fn a_changed_default_size_leaves_the_open_project_as_it_is() {
+    let timeline = Timeline::build(&crate::demo::demo_project(), None);
+    let ret = timeline.lanes.iter().find(|l| l.kind == ColumnKind::Return).map(|l| l.track);
+    let mut state = ArrangementViewState::default();
+    let opened = TrackSizes::default();
+    state.set_size_settings(opened);
+    let small = f32::from(opened.height(TrackSize::Small));
+    assert_eq!(state.lane_height(TrackId(999)), small, "a track at the default as the project opened");
+    let mut changed = opened;
+    changed.tracks = TrackSize::Large;
+    changed.returns = TrackSize::Medium;
+    state.set_size_settings(changed);
+    assert_eq!(state.lane_height(TrackId(999)), small, "a new track still at the opening default");
+    if let Some(ret) = ret {
+        assert_eq!(state.return_height(ret), f32::from(opened.height(TrackSize::Compact)), "and a return");
+    }
+    // A project opened after the change starts at the new default.
+    let mut next = ArrangementViewState::default();
+    next.set_size_settings(changed);
+    assert_eq!(next.lane_height(TrackId(999)), f32::from(changed.height(TrackSize::Large)));
+}
+
+/// Zoomed far in, a clip's drawn body is cut within reach of the view, but its fade is measured
+/// from its true start: a fade-in 120,000 points wide whose clip starts 100,000 points left of
+/// the view shows in the view at the level it has there, five sixths of the way up, not as a
+/// whole fade starting where the body was cut.
+#[test]
+fn a_fade_far_wider_than_the_view_is_drawn_where_it_is() {
+    let lane = Rect::from_min_max(Pos2::new(0.0, 10.0), Pos2::new(1000.0, 52.0));
+    let x_of = |beat: f64| (beat * 1000.0 - 100_000.0) as f32;
+    let rect = clip_rect(lane, 0.0, 400.0, &x_of);
+    assert!(rect.left() > -100_000.0, "the body is cut within reach: {rect:?}");
+    let ends = clip_ends(0.0, 400.0, &x_of);
+    assert_eq!(ends.min, -100_000.0, "the true start");
+    let faded = fade_space(rect, ends);
+    let line =
+        fade_line_within(rect, FadeEdge::In, ends.min, ends.min + 120_000.0, FadeCurve::default(), lane.x_range());
+    let (first, last) = (line[0], line[line.len() - 1]);
+    assert_eq!((first.x, last.x), (0.0, 1000.0), "only the part in view is drawn");
+    let (top, bottom) = (rect.top() + 2.0, rect.bottom());
+    let at = |x: f32| bottom - (x + 100_000.0) / 120_000.0 * (bottom - top);
+    assert!((first.y - at(0.0)).abs() < 0.01, "{} at the view's left, not {}", first.y, at(0.0));
+    assert!((last.y - at(1000.0)).abs() < 0.01);
+    // Its handle is where the fade ends, far right of the view, not inside it.
+    assert_eq!(fade_handle(faded, FadeEdge::In, 120_000.0).min.x, 20_000.0);
+    // Out of view, nothing of it is drawn.
+    assert!(fade_line_within(rect, FadeEdge::In, -5000.0, -4000.0, FadeCurve::default(), lane.x_range()).is_empty());
+}
+
+/// Zoomed far in, the waveform's fade is measured from the clip's true start, not from where its
+/// drawn body was cut near the view: a long fade-in nearly done at the view is nearly full there,
+/// however much of it lies out of sight to the left.
+#[test]
+fn a_zoomed_in_waveforms_fade_is_measured_from_the_clips_true_start() {
+    let linear = FadeCurve::default();
+    let shown = Shown { gain_db: 0.0, fade_in: 40_000.0, fade_out: 0.0, fade_in_curve: linear, fade_out_curve: linear };
+    // 8 points a beat: the clip starts 300,000 points left of the view, its fade-in 320,000 long.
+    let per_point = 1.0 / 8.0;
+    let ends = egui::Rangef::new(-300_000.0, 1_000_000.0);
+    let at_view = column_fade(0.0, ends, per_point, &shown);
+    assert!((at_view - 300_000.0 / 320_000.0).abs() < 1e-3, "{at_view}");
+    // Past the fade, full level.
+    assert_eq!(column_fade(30_000.0, ends, per_point, &shown), 1.0);
+    // A clip in view: the fade starts at its left end.
+    let near = egui::Rangef::new(100.0, 900.0);
+    let shown = Shown { fade_in: 10.0, ..shown };
+    assert!(column_fade(100.0, near, per_point, &shown) < 0.01);
+    assert!((column_fade(140.0, near, per_point, &shown) - 0.5).abs() < 0.01);
 }

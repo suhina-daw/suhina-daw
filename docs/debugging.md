@@ -3,7 +3,7 @@ description: How to find out what the running app does around a bug: the trace l
 read_when: debugging, bug hunting, trace, SUHINA_TRACE, --trace, diagnostic log, live debugging, UI lag, slow frame, frame time, stutter, plug-in host log, ARA, Melodyne, playhead jumps, flicker, timing, latency, screen recording, video frames, contact sheet, tester, hang, freeze, working a bug through
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/ui-gpu/src/liquid.rs
   - apps/suhina/src/main.rs
@@ -71,7 +71,7 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `placement sent …` / `placement waits` | app | an embedded editor's placement going to its host |
 | `app gets ara notes for clip-N: count` | app | notes an ARA plug-in found, taken in |
 | `app: ara position S -> beat B` | app | an ARA plug-in's click in its timeline, as the transport takes it |
-| `midi in <port>: [bytes] read as …` | app (`crates/midi`) | every MIDI message from a controller but notes (wheels, knobs, pedals, pressure), and what it was read as (`None`: ignored) |
+| `midi in <port>: [bytes] read as …` | app (`crates/midi`, MIDI driver thread) | controller messages and resolved MPE expression (note-on/off events are omitted). `None` means no outgoing event: ignored input, a latched configuration/control, or a deferred release. Diagnostics remain opt-in and never run on the audio render thread. |
 | `vst3 midi mapping: …` | host (`vst3/events.rs`) | a VST3 plug-in starting: how many controllers its `IMidiMapping` maps and to which parameter the mod wheel, aftertouch and pitch bend go, or that it has none (then it cannot be sent controllers at all) |
 | `vst3 events N: notes …, controllers …, bends …, pressure …; mapped …, last …` | host (`vst3.rs`) | once a second of audio, when instance N was given any: how many notes, controllers, pitch bends and pressure messages reached it, how many its `IMidiMapping` turned into parameter changes, and the last of those (id, value) |
 | `host up, connecting` / `host connected` | host | the host process starting |
@@ -86,6 +86,10 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `ara musical context changed` | host | the tempo map or time signatures sent to the plug-in again |
 | `slow frame N ms: part ms, …; what was shown` | app (`kit/frame_trace.rs`) | a frame whose drawing took 25 ms or more, part by part (› UI time) |
 | `frames: N in 1.0 s …` | app | once a second while the window draws: frames, drawing time on average and the longest, the longest wait between frames |
+| `gpu: NAME (BACKEND, TYPE), driver …` | app (`apps/suhina/src/gpu_watch.rs`) | once at the start: the graphics adapter the window draws with |
+| `gpu: the device was lost after N s (REASON): …` | app | the graphics device was lost (a driver reset, the card gone); from then on the window draws nothing instead of closing (`gpu: the device is lost: …`). egui-wgpu would otherwise panic on its next frame with "Failed to create staging buffer for index data" (egui issues 8265, 8450), the one wgpu error that is passed over silently |
+| `gpu: error: …` | app | any other error wgpu reports (validation, out of memory), which its own handler would turn into a panic |
+| `frames drawn: N in 5.0 s, the largest about N indices (N over 200000); its heaviest parts:`, then `frames drawn:   x,y–x,y: N indices — lines N (N), meshes N (N), circles N (N), text N (N), …; heaviest a line of N points: N, …; text "…"` | app | every 5 s while tracing: the largest frame's triangle indices, estimated from its shapes, then its eight heaviest clip rectangles, each by kind of shape (how many, how many indices), its three heaviest shapes, and the first text drawn in it to tell which panel or view it is |
 | `audio: device underruns N (+n), input underruns N (+n), stretched frames late N (+n), … plug-in blocks late N (+n, most <plug-in on track>: n), not sent N (+n), longest trip N µs, longest plug-in time N µs, engine load …` | app | once a second while playing (including clean intervals); while stopped, when sound went missing since the last look or the engine's load is 70 % or more (› Audio dropouts) |
 | `slow engine update: N ms (graph …)` | app (`session/src/lib.rs`) | a project change whose new engine graph took 25 ms or more to make, part by part |
 | `slow <work>: N ms` | app | library listings, browser rows, the sample map and its cache, a drop, adding to a track: anything that took 5 ms or more |

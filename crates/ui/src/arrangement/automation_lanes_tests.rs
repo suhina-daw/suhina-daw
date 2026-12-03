@@ -936,3 +936,36 @@ fn picked_groups_are_let_go_of_when_the_layout_changes() {
     lanes.keep_picks(track, &one);
     assert!(lanes.picked_groups.is_empty());
 }
+
+/// A device's values set while its lanes are built (a drag of a knob or an EQ band) are taken
+/// without building the lanes again, and come out as a build would make them.
+#[test]
+fn following_a_devices_values_matches_a_new_build() {
+    let mut project = crate::demo::demo_project();
+    let channel = project.tracks[0].channel;
+    let track = project.tracks[0].id;
+    let Some(at) = project.channels.iter().position(|c| Some(c.id) == channel) else { return };
+    let mut lane = AutomationLane::new("gain");
+    lane.insert(AutomationPoint::new(4.0, -6.0));
+    project.channels[at].devices.push(suhina_engine::model::Device {
+        instrument: false,
+        inputs: Vec::new(),
+        id: Default::default(),
+        name: "Utility".into(),
+        kind: DeviceKind::Builtin("utility".into()),
+        enabled: true,
+        state: None,
+        params: Vec::new(),
+        automation: vec![lane],
+        clip_host: false,
+        extensions: Default::default(),
+    });
+    let mut params = Params::build(&project);
+    let device = &mut project.channels[at].devices[0];
+    device.params.push(suhina_engine::model::DeviceParam::new("gain", 3.0));
+    device.automation[0].enabled = false;
+    params.follow_values(&project, Some(track));
+    let key = LaneKey { device: Some(0), param: "gain".into() };
+    assert_eq!(params.param(track, &key).map(|p| (p.current, p.enabled)), Some((3.0, false)));
+    assert_eq!(params, Params::build(&project), "the same as building them again");
+}

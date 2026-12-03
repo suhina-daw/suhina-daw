@@ -35,6 +35,7 @@
 
 mod crash_log;
 mod data_folder;
+mod gpu_watch;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 #[cfg(target_os = "macos")]
@@ -254,6 +255,7 @@ fn main() -> ExitCode {
     window.app.projects_mut().set_device_inputs(settings.device_inputs());
     // The MIDI controllers, every port on but the ones the settings turn off (Settings › MIDI,
     // `midi.*`, ADR 0017).
+    window.app.projects_mut().set_midi_mpe(settings.midi_mpe.clone());
     window.app.projects_mut().set_midi_inputs_off(settings.midi_inputs_off.clone());
     let midi_warnings = window.app.projects_mut().set_midi_system(std::sync::Arc::new(suhina_midi::Midi::new()));
     if let Some(start_up) = window.start_up.as_mut() {
@@ -283,8 +285,13 @@ fn main() -> ExitCode {
     let keep = [window.app.nam_models_folder(), window.app.ir_folder()];
     let old_warnings = pack_materialize::migrate_old_folders(&nam_base, &nam_sounds, &keep);
     pack_materialize::unpack_pack(&nam_sounds);
+    // The shipped surface programs unpack into the library's Scripts/MIDI folder beside the
+    // pack's files: each file only when it is missing, and a script that could not be written
+    // joins the start-up warnings (docs/spec/shipped-scripts.md, issue 1676).
+    let (_, script_warnings) = suhina_session::shipped_scripts::unpack(&nam_base.join("Scripts").join("MIDI"));
     if let Some(start_up) = window.start_up.as_mut() {
         start_up.warnings.extend(old_warnings);
+        start_up.warnings.extend(script_warnings);
     }
     // The user's own presets save into the library's Presets folders (`device.savePreset`,
     // docs/decisions/0036-library-and-shipped-content.md › 5), and the browser lists them
@@ -324,6 +331,12 @@ fn main() -> ExitCode {
             // Agents' work and later starts' projects ask the window for a frame through it.
             let _ = repaint.set(cc.egui_ctx.clone());
             suhina_ui::kit::theme::install(&cc.egui_ctx);
+            // The graphics card's adapter, a lost device and its errors, and each frame's size, in
+            // the trace; a lost device leaves the window blank instead of closing it.
+            if let Some(gpu) = cc.wgpu_render_state.as_ref() {
+                gpu_watch::watch(gpu);
+            }
+            gpu_watch::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref().map(|gpu| gpu.device.clone()));
             let owner = native_window(cc);
             window.editors_embeddable = owner.is_some();
             window.app.set_editor_owner(owner);
@@ -725,6 +738,16 @@ impl Window {
             warnings.push(e);
         }
         self.app.set_file_library(library);
+        // The extensions store lives beside the library's indexes (ADR 0015), unless
+        // SUHINA_EXTENSIONS named another root at start-up.
+        if let Some(settings) = data_dir() {
+            self.app.projects_mut().set_extensions_root(&settings.join("extensions"));
+            // The shipped surface programs install into the store when it does not hold them,
+            // so the port scan runs them without the user adding anything
+            // (docs/spec/shipped-scripts.md, issue 1676); a failure joins the start-up
+            // warnings.
+            warnings.extend(self.app.projects_mut().install_shipped_scripts());
+        }
         // The sample map analyses the library's samples in the background (ADR 0013).
         self.app.projects_mut().start_sound_map();
         // What a crash left in the backups folder is offered (`docs/spec/backups.md`).
@@ -841,7 +864,10 @@ impl Window {
         }
         let from = data_dir().unwrap_or_else(|| default.clone());
         let pointer = (!chosen.is_empty()).then_some(to.as_path());
-        let moved = data_folder::move_data(&from, &to, false)
+        // The extension store rides when it is the settings folder's own: an independent
+        // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
+        let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
+        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
             .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
         match moved {
             Ok((backup, count)) => {
@@ -851,6 +877,11 @@ impl Window {
                 self.recent.set_file(Some(to.join(RECENT_FILE)));
                 self.app.projects_mut().set_backup_folder(Some(to.join(suhina_session::backup::SETTINGS_SUBFOLDER)));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
+                // The extension store reads the new folder's from now on; an independent
+                // `SUHINA_EXTENSIONS` root was not moved and the session keeps it.
+                if extensions_rides {
+                    self.app.projects_mut().set_extensions_root(&to.join("extensions"));
+                }
                 // The settings were moved with the rest; they are written there whole now.
                 let settings = self.app.settings().clone();
                 if let Err(e) = save_settings(&settings) {
@@ -883,7 +914,7 @@ impl Window {
             && from != to
             && from.is_dir()
         {
-            match data_folder::move_data(&from, &to, true) {
+            match data_folder::move_data(&from, &to, true, false) {
                 Ok((backup, count)) => self.app.set_status(Status::Done(format!(
                     "Moved {count} theme files to {}; a backup of them is in {}",
                     to.display(),
@@ -1168,16 +1199,46 @@ fn native_window(cc: &eframe::CreationContext<'_>) -> Option<u64> {
 }
 
 /// eframe's wgpu settings: on Windows the DX12 swapchain is made from a DirectComposition visual,
-/// the kind that hands the window's alpha to the compositor.
+/// the kind that hands the window's alpha to the compositor, and only DX12 and GL are started.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     #[allow(unused_mut)]
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     #[cfg(target_os = "windows")]
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
+        create.instance_descriptor.backends = windows_backends(eframe::wgpu::Backends::from_env());
         create.instance_descriptor.backend_options.dx12.presentation_system =
             eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual;
     }
     options
+}
+
+/// The wgpu backends Suhina starts on Windows: the ones `WGPU_BACKEND` names, else DX12 with GL
+/// as the fallback. Vulkan is left out because wgpu lists the adapters of every backend it is
+/// given, and starting Vulkan loads the GPU's Vulkan driver and the layers installed on the
+/// machine even though the window is drawn with DX12. A faulty one crashes the app at launch:
+/// Intel's driver 31.0.101.2135 for UHD Graphics 620 does, with no layer loaded.
+#[cfg(any(target_os = "windows", test))]
+fn windows_backends(from_env: Option<eframe::wgpu::Backends>) -> eframe::wgpu::Backends {
+    from_env.unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL)
+}
+
+#[cfg(test)]
+mod wgpu_backend_tests {
+    use super::windows_backends;
+    use eframe::wgpu::Backends;
+
+    #[test]
+    fn windows_starts_dx12_and_gl_but_not_vulkan() {
+        let backends = windows_backends(None);
+        assert!(backends.contains(Backends::DX12));
+        assert!(backends.contains(Backends::GL));
+        assert!(!backends.contains(Backends::VULKAN));
+    }
+
+    #[test]
+    fn wgpu_backend_from_the_environment_wins() {
+        assert_eq!(windows_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+    }
 }
 
 /// The height of macOS's title bar and the radius of a window's corners, in points: 32 and 16

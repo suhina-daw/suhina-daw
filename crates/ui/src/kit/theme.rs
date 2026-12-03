@@ -1043,19 +1043,26 @@ pub(crate) const MONO_FONT: &[u8] = include_bytes!("../../fonts/ibm-plex-mono/IB
 /// egui's fonts with ours first: Manrope for UI text, IBM Plex Mono for numbers. egui's own
 /// fonts stay behind them for characters ours lack.
 fn fonts() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    let manrope = egui::FontData::from_static(UI_FONT).tweak(egui::FontTweak {
-        coords: egui::epaint::text::VariationCoords::new([(b"wght", 500.0)]),
-        ..Default::default()
-    });
-    fonts.font_data.insert("manrope".into(), std::sync::Arc::new(manrope));
-    fonts.font_data.insert("encode-sans".into(), std::sync::Arc::new(egui::FontData::from_static(LEGACY_UI_FONT)));
-    fonts.font_data.insert("ibm-plex-mono".into(), std::sync::Arc::new(egui::FontData::from_static(MONO_FONT)));
-    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "encode-sans".into());
-    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "manrope".into());
-    fonts.families.insert(FontFamily::Name("encode-sans".into()), vec!["encode-sans".into()]);
-    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "ibm-plex-mono".into());
-    fonts
+    static FONTS: std::sync::OnceLock<egui::FontDefinitions> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = egui::FontDefinitions::default();
+            let manrope = egui::FontData::from_static(UI_FONT).tweak(egui::FontTweak {
+                coords: egui::epaint::text::VariationCoords::new([(b"wght", 500.0)]),
+                ..Default::default()
+            });
+            fonts.font_data.insert("manrope".into(), std::sync::Arc::new(manrope));
+            fonts
+                .font_data
+                .insert("encode-sans".into(), std::sync::Arc::new(egui::FontData::from_static(LEGACY_UI_FONT)));
+            fonts.font_data.insert("ibm-plex-mono".into(), std::sync::Arc::new(egui::FontData::from_static(MONO_FONT)));
+            fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "encode-sans".into());
+            fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "manrope".into());
+            fonts.families.insert(FontFamily::Name("encode-sans".into()), vec!["encode-sans".into()]);
+            fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "ibm-plex-mono".into());
+            fonts
+        })
+        .clone()
 }
 
 /// Sets the fonts, and egui's visuals and text styles to the tokens, for the few stock widgets

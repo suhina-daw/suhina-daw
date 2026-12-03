@@ -3,7 +3,7 @@ description: How recording works: MIDI and audio takes into a clip slot or the a
 read_when: recording, record, take, record button, clip.record, transport.record, count-in, transport.setCountIn, record.state, MIDI recording, audio recording, Recorded folder, latency compensation of a take, overdub, loopback
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/engine/src/record.rs
   - crates/engine/src/record_tests.rs
@@ -37,7 +37,9 @@ names no other program's behaviour.
     (`track.setMidiInput`), as a MIDI clip;
   - a track with an audio input (`track.setAudioInput`) records the input's channel or pair,
     before the track's devices and mixer, as an audio clip. Monitoring (In, Auto, Off) changes
-    only what is heard while recording, not what is recorded. An audio track armed
+    only what is heard while recording, not what is recorded, and so does a mute or another
+    track's solo: a track that is not heard records its input all the same, only silent. An
+    audio track armed
     while it hears no input (`track.setArm`, from the window or MCP) gets the default track input
     of the audio device chosen (Settings › Audio, `audio.setTrackInput`, ADR 0017; each audio
     device keeps its own with its Input), or with none chosen for it the device's first
@@ -93,7 +95,12 @@ MIDI/audio creation color without recoloring earlier clips.
 2. `transport.record` with `on: false` or `transport.stop` ends it at the playhead.
 3. Each take becomes a clip on its track from the beat recording started to the beat it ended,
    replacing what it covers, like a clip pasted there, as soon as it has ended: the arm, Play or
-   Stop make no difference (#909).
+   Stop make no difference (#909). While a track records into the arrangement, its arrangement
+   clips are silent, so an old clip the take will replace is not heard under what is being
+   played; they play again when the recording ends (`transport.record` off, or Stop, also a Stop
+   during the count-in). Clips launched from its slots are not affected, their sounding notes
+   included. The silence belongs to the track, not to its place, so a track added or deleted
+   before it meanwhile does not move it to another.
 4. **Every pass over the beats is a take of its own.** When the playhead jumps while recording
    (the loop wrapping at its end, or a click on the ruler), the pass so far ends where the
    playhead was and a new one begins where it went. Each pass becomes a clip on the track, the
@@ -120,16 +127,23 @@ name; the take commands' `take` is that number. Take lanes do not play: their cl
 greyed. They are where the best parts of each pass are picked and put together on the track
 (comping):
 
-- The pointer over a take lane is the text cursor, as for selecting. A single click takes nothing;
-  a **double-click** on a piece of a take copies the whole piece onto the track over what is there.
+- The pointer over a take lane is the text cursor, as for selecting. A single click comps nothing:
+  it picks the piece under it, the only one picked (outlined), and lets go of the clips and the
+  time selection, so **Delete** acts on the piece; a click between pieces lets go of them all. A
+  **double-click** on a piece of a take copies the whole piece onto the track over what is there.
   With **Ctrl** held the take lane takes ordinary clicks: a click adds a piece to the pieces picked
-  or takes it out (each outlined; **Recolor** colors the one clicked), and a drag comps nothing. A
-  click without Ctrl lets go of them all. **Delete** deletes the picked pieces
+  or takes it out (each outlined; **Recolor** colors the one clicked), and a drag comps nothing.
+  **Shift** and a click picks the pieces from the last one picked to the one clicked, as Shift picks
+  clips: on the lanes between them, every piece that touches the time from the earlier start to the
+  later end; the next Shift-click goes on from the same first piece.
+  **Delete** deletes the picked pieces
   (`take.deletePieces {track, take, pieces}`, one undo step per take); a take left with no piece
   stays as an empty lane, ready for others to be moved onto, and the track's clips stay.
 - **Ctrl and a drag** anywhere on a take lane only paints an **area** across the track's take lanes:
   the lanes from the one the drag began on to the one under the pointer, between two beats (on the
-  grid; Alt for no grid). Pieces wholly inside it are picked too. **Delete** deletes what is in the
+  grid; Alt for no grid), drawn as one box over the lanes it covers, the lines between them
+  included, as a range across automation lanes is, in `time-selection[kind="take"]`'s colors (the
+  theme's accent by default, as for automation). Pieces wholly inside it are picked too. **Delete** deletes what is in the
   area (`take.deleteRange {track, takes, start, end}`) and **Ctrl+X** cuts it for pasting
   (`take.cutRange`), one undo step either way: a piece crossing an edge keeps its parts outside, and
   a take left with nothing stays as an empty lane. A click on a take lane, a clip or the time
@@ -138,6 +152,8 @@ greyed. They are where the best parts of each pass are picked and put together o
   handle*, [arrangement editing](arrangement-editing.md)): a drag from its name bar, or from its lower
   half, moves it along the timeline on the grid (Alt for no grid), with the pieces picked when it is
   one of them, each on its own lane (`take.movePieces {track, takes, pieces, by}`, one undo step).
+  The moved pieces are picked where they land (`take.movePieces` answers with `moved`, each one's
+  take and place in it), so a second drag or **Delete** acts on them.
   With Settings › Arrangement › *Select time with* on Ctrl only the name bar moves it, so a drag below
   it still comps. A
   moved piece covers what it lands on in its lane and plays what it played. Parts comped from it
@@ -163,7 +179,10 @@ greyed. They are where the best parts of each pass are picked and put together o
   an empty lane numbered after the track's other takes (`take.add`), for pieces to be moved onto.
   The menu of a take lane holds the Arrangement's grid too, as the track's lane's does.
 - A click on a take lane's **header** picks the lane; with **Ctrl** it adds the lane or takes it out,
-  with **Shift** it picks the lanes from the last one picked up to it, on one track at a time.
+  with **Shift** it picks the lanes from the last one picked up to it, on one track at a time. A
+  picked lane looks as a selected track does: its header in the one selection color (Settings ›
+  Appearance › Selection color, else the theme's), its color kept in its strip, and its lane in
+  `track-lane[selected]`'s tint.
   **Delete** deletes the picked lanes in one undo step (`take.delete {track, takes}`). A press
   anywhere else lets go of them. Lanes go only this way, by their **✕**, **Delete take** or **Delete
   unused takes**, never because they are empty.
@@ -305,7 +324,10 @@ were ended, without the wait the thread gives a device for frames still on their
 
 - **A full disk, or a file that cannot be written**, ends that take: what was written so far is
   kept and becomes the clip when the take ends, and the reason is reported (a notice in the
-  window's status line, `notices` in `record.state`).
+  window's status line, `notices` in `record.state`). A surface program subscribed to
+  `record.state` cannot take the notice first: every reading in the frame reports it without
+  draining it, and the window still shows it. A notice made after the frame's surface readings
+  stays for the next frame's reading.
 - **A lost device** (the output fails or is opened again) ends every take the same way, keeping
   what was recorded. An input device that goes away while the output plays on records silence.
 - **More input than the ring holds** (the writer thread could not keep up for seconds) is
@@ -328,7 +350,7 @@ were ended, without the wait the thread gives a device for frames still on their
 | `take.deleteUnused` | `track`: deletes the take lanes the comp uses nothing of; one undo step |
 | `take.swap` | `clip`, `direction` (`up` or `down`): the part replaced by the same span of the next take that has something there; one undo step |
 | `take.moveCut` | `clip`, `to`: moves the cut between the part and the one right after it; one undo step |
-| `record.state` | Whether the arrangement records, the takes running (track, slot or arrangement, audio or MIDI, start and end beat, notes so far, frames written, file), the count-in setting and the beats it has left, notices |
+| `record.state` | A reading: whether the arrangement records, the takes running (track, slot or arrangement, audio or MIDI, start and end beat, notes so far, frames written, file), the count-in setting, the beats it has left and pending notices; it finishes no take and drains no notice |
 
 `clip.launch` on a slot that records ends its take; `transport.stop` ends every take. All of
 them are transport commands: none is undone itself, and the clip each take makes is one undo

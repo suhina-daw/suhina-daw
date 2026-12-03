@@ -34,12 +34,14 @@
 //! project's plug-ins with it and hands their audio halves to the engine.
 
 pub mod arch;
+pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod surface;
 pub mod trace;
 pub mod vst2;
 
@@ -652,6 +654,11 @@ struct Group {
     /// process ends, so a dead host is never counted.
     ram: Option<u64>,
     next_ping: u64,
+    /// How the editors' windows look, as last sent to the current process (`window_look`).
+    look_sent: Option<protocol::WindowLook>,
+    /// The app's shortcuts the editors' windows pass on, as last sent to the current process
+    /// (`editor_keys`).
+    keys_sent: Option<Vec<protocol::KeyChord>>,
 }
 
 impl Group {
@@ -666,6 +673,39 @@ impl Group {
             ara_analysis: Vec::new(),
             ram: None,
             next_ping: 0,
+            look_sent: None,
+            keys_sent: None,
+        }
+    }
+
+    /// Sends the process `look` for its editors' windows unless it has it already. Never waits
+    /// for an answer (there is none); a line that cannot be written is sent again next time.
+    fn send_look(&mut self, look: protocol::WindowLook) {
+        if self.look_sent == Some(look) {
+            return;
+        }
+        let Some(process) = &self.process else { return };
+        let mut line = Message::WindowLook(look).encode();
+        line.push('\n');
+        let mut writer = lock(&process.control);
+        if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
+            self.look_sent = Some(look);
+        }
+    }
+
+    /// Sends the process the app's shortcuts its editors' windows pass on unless it has them
+    /// already. Never waits for an answer (there is none); a line that cannot be written is sent
+    /// again next time.
+    fn send_keys(&mut self, keys: &[protocol::KeyChord]) {
+        if self.keys_sent.as_deref() == Some(keys) {
+            return;
+        }
+        let Some(process) = &self.process else { return };
+        let mut line = Message::EditorKeys { keys: keys.to_vec() }.encode();
+        line.push('\n');
+        let mut writer = lock(&process.control);
+        if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
+            self.keys_sent = Some(keys.to_vec());
         }
     }
 
@@ -683,6 +723,8 @@ impl Group {
         self.latencies.clear();
         self.ara_notes.clear();
         self.ram = None;
+        // A new process has not been told how its windows look.
+        self.look_sent = None;
     }
 
     /// Ends the current process and starts a new one for the group.
@@ -738,7 +780,11 @@ impl Group {
                     self.ara_analysis.push((*instance, *progress));
                 }
             }
-            Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_) => take_in_transport(message),
+            Message::TransportKey
+            | Message::TypedKey { .. }
+            | Message::ShortcutKey(_)
+            | Message::ShortcutsToggled { .. }
+            | Message::AraPlayback(_) => take_in_transport(message),
             Message::Memory { bytes } => {
                 // Only a process that is still there reports; the host sends it once a second,
                 // so the latest is what the control bar adds.
@@ -959,7 +1005,10 @@ impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
-    pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+    pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
+        // is then that host's ([`bridge`]).
+        launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
         let group = group_for_launch(&launch);
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits) = {
@@ -1657,6 +1706,19 @@ pub fn take_typed_keys() -> Vec<(u8, bool)> {
     std::mem::take(&mut *lock(&TYPED_KEYS))
 }
 
+/// Shortcuts pressed in plug-in editor windows that the window has not taken yet.
+static SHORTCUT_KEYS: Mutex<Vec<protocol::ShortcutPress>> = Mutex::new(Vec::new());
+/// At most this many wait; more are dropped.
+const MAX_SHORTCUT_KEYS: usize = 32;
+
+/// The app's shortcuts pressed in plug-in editor windows since the last call, oldest first: the
+/// window runs each as if it had been pressed there. Takes in what the hosts sent without waiting
+/// for any of them.
+pub fn take_shortcut_keys() -> Vec<protocol::ShortcutPress> {
+    drain_groups();
+    std::mem::take(&mut *lock(&SHORTCUT_KEYS))
+}
+
 pub fn take_transport_keys() -> u32 {
     drain_groups();
     TRANSPORT_KEYS.swap(0, std::sync::atomic::Ordering::Relaxed)
@@ -1664,12 +1726,60 @@ pub fn take_transport_keys() -> u32 {
 
 /// Takes in what every host sent, without waiting for a group that is busy.
 fn drain_groups() {
+    let look = *lock(&WINDOW_LOOK);
+    let keys = lock(&EDITOR_KEYS).clone();
     let groups = lock(&GROUPS);
     for group in groups.values().filter_map(Weak::upgrade) {
         if let Some(mut group) = try_lock(&group) {
             group.drain();
+            // Each process is told how its editors' windows look once it runs, and again when
+            // that changes; a process busy with a request is told on a later call.
+            if let Some(look) = look {
+                group.send_look(look);
+            }
+            if let Some(keys) = &keys {
+                group.send_keys(keys);
+            }
         }
     }
+}
+
+/// How the editors' own windows look and whether the app's shortcuts pressed there go to the
+/// app, as the window last said ([`set_window_look`]).
+static WINDOW_LOOK: Mutex<Option<protocol::WindowLook>> = Mutex::new(None);
+
+/// Sets how the editors' own windows look (the title bar Suhina draws over each editor) and
+/// whether the app's shortcuts pressed there go to the app: every host process running is told
+/// now or, while it is busy, on a later call that takes in what the hosts sent; one started
+/// later is told once it runs. The window calls it on every frame; only a change is sent.
+pub fn set_window_look(look: protocol::WindowLook) {
+    *lock(&WINDOW_LOOK) = Some(look);
+    drain_groups();
+}
+
+/// The app's shortcuts the editors' windows pass on to the app, as the window last said
+/// ([`set_editor_keys`]).
+static EDITOR_KEYS: Mutex<Option<Vec<protocol::KeyChord>>> = Mutex::new(None);
+
+/// Sets which of the app's shortcuts the editors' windows pass on to the app (those that act on
+/// the project or the window as a whole); every other key stays with the plug-in. Every host
+/// process running is told now or on a later call, one started later once it runs. The window
+/// calls it when its key map changes; only a change is sent.
+pub fn set_editor_keys(keys: Vec<protocol::KeyChord>) {
+    *lock(&EDITOR_KEYS) = Some(keys);
+    drain_groups();
+}
+
+/// What the button on an editor window's title bar last switched the app's shortcuts to there, since
+/// the last call: the window keeps it as its setting.
+static SHORTCUTS_TOGGLED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether the app's shortcuts go to the app from the editors' windows, as the button on one of
+/// their panels last set it since the last call; `None` when it was not pressed. Takes in what
+/// the hosts sent without waiting for any of them.
+pub fn take_shortcuts_toggled() -> Option<bool> {
+    drain_groups();
+    lock(&SHORTCUTS_TOGGLED).take()
 }
 
 /// The resident memory, in bytes, of every host process that has reported it and still runs,
@@ -1725,6 +1835,13 @@ fn take_in_transport(message: &Message) {
                 keys.push((*key, *pressed));
             }
         }
+        Message::ShortcutKey(press) => {
+            let mut keys = lock(&SHORTCUT_KEYS);
+            if keys.len() < MAX_SHORTCUT_KEYS {
+                keys.push(press.clone());
+            }
+        }
+        Message::ShortcutsToggled { on } => *lock(&SHORTCUTS_TOGGLED) = Some(*on),
         Message::AraPlayback(request) => {
             let mut requests = lock(&ARA_PLAYBACK);
             // A newer position or loop replaces one not taken yet (a loop dragged in the editor
@@ -1770,8 +1887,10 @@ fn take_in_edit(edits: &EditInbox, instance: u32, id: u32, value: f64) {
     }
 }
 
-/// Wakes the control window after asynchronous host or retained-engine work completes.
-/// Control threads only: this reads the registered callback under a lock.
+/// Wakes the control window after asynchronous host or retained-engine work completes, or when
+/// a surface program's event (a controller's command, a send-back) arrived for the next look.
+/// Control threads only: this reads the registered callback under a lock. A no-op when nothing
+/// installed a waker (the tests).
 pub fn wake() {
     if let Some(waker) = lock(&WAKER).clone() {
         waker();
@@ -1804,14 +1923,22 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                             message,
                             Message::TransportKey
                                 | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
+                                | Message::ShortcutsToggled { .. }
                                 | Message::AraPlayback(_)
                                 | Message::AraNotes { .. }
                                 | Message::AraAnalysis { .. }
                                 | Message::EditorClosed { .. }
                                 | Message::ParamChanged { .. }
                         );
-                        if matches!(message, Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_))
-                        {
+                        if matches!(
+                            message,
+                            Message::TransportKey
+                                | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
+                                | Message::ShortcutsToggled { .. }
+                                | Message::AraPlayback(_)
+                        ) {
                             take_in_transport(&message);
                             wake();
                             continue;

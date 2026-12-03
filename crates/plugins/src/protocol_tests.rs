@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 19);
+    assert_eq!(VERSION, 21);
     let messages = [
         Message::Hello { version: VERSION },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
@@ -88,6 +88,16 @@ fn every_message_round_trips() {
         Message::Reconfigured { instance: 7, latency: 512 },
         Message::TransportKey,
         Message::TypedKey { key: b'A', pressed: true },
+        Message::ShortcutKey(ShortcutPress { key: "S".into(), ctrl: true, shift: false, alt: false, repeat: false }),
+        Message::ShortcutKey(ShortcutPress { key: "F9".into(), ctrl: false, shift: true, alt: true, repeat: true }),
+        Message::WindowLook(WindowLook {
+            panel: [1, 2, 3],
+            text: [250, 240, 230],
+            border: [40, 40, 40],
+            accent: [0xA6, 0xA3, 0xFF],
+            shortcuts: false,
+        }),
+        Message::ShortcutsToggled { on: true },
         Message::AraPlayback(AraPlayback::Start),
         Message::AraPlayback(AraPlayback::Stop),
         Message::AraPlayback(AraPlayback::Position(12.5)),
@@ -274,6 +284,14 @@ fn malformed_lines_are_refused() {
         r#"{"op":"error","instance":"x","message":"m"}"#,
         r#"{"op":"error","instance":-3,"message":"m"}"#,
         r#"{"op":"error","instance":1}"#,
+        r#"{"op":"shortcut_key","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"AVeryLongKeyNameIndeed","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"S","ctrl":1,"shift":false,"alt":false}"#,
+        r##"{"op":"window_look","panel":"#123","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#zz0000","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#000000","text":"#ffffff","border":"#ffffff","accent":"#ffffff"}"##,
+        r#"{"op":"shortcuts_toggled"}"#,
     ] {
         assert_eq!(Message::decode(line), None, "{line}");
     }

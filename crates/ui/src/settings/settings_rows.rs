@@ -204,6 +204,14 @@ pub(crate) static ROWS: &[Entry] = &[
         &["midi_input_off"],
         crate::settings::settings_view::midi_inputs,
     ),
+    block(
+        Page::Midi,
+        "Expression",
+        "MPE",
+        "Per-input note expression mode, lower and upper zones, and pitch bend ranges",
+        &["midi_mpe"],
+        crate::settings::settings_view::midi_mpe,
+    ),
     row(
         Page::Midi,
         "Arming",
@@ -242,6 +250,22 @@ pub(crate) static ROWS: &[Entry] = &[
             let options = [("Window", EditorPlacement::Window), ("Device view", EditorPlacement::DeviceView)];
             cx.choose(r, &options, |s| &mut s.plugin_editors);
         },
+    ),
+    row(
+        Page::Plugins,
+        "Editors",
+        "Open editor when added",
+        "Whether a plug-in's editor opens by itself once the plug-in is added to a track",
+        &["plugin_editor_on_add"],
+        |cx, r| cx.on_off(r, |s| &mut s.plugin_editor_on_add),
+    ),
+    row(
+        Page::Plugins,
+        "Editors",
+        "Shortcuts in plug-in windows",
+        "Suhina's shortcuts pressed in a plug-in's own window run in Suhina rather than in the plug-in",
+        &["plugin_window_shortcuts"],
+        |cx, r| cx.on_off(r, |s| &mut s.plugin_window_shortcuts),
     ),
     row(
         Page::Devices,
