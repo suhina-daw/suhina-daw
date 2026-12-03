@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use suhina_dawproject::{DawProjectError, read_file, write_file};
+use suhina_dawproject::{DawProjectError, WriteOptions, read_file, write_file, write_file_with};
 use suhina_model::{
     AudioRegion, AutomationPoint, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
     Device, DeviceKind, DeviceParam, Extensions, LaneData, LaneId, LoopRange, Note, Project, Scene, SceneId, Slot,
@@ -484,6 +484,47 @@ fn a_project_round_trips_through_a_written_file() {
 
     assert_eq!(p.arrangement.markers[0].name, "Chorus");
     assert_eq!(p.launcher.scenes[0].name, "Intro");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_looped_notes_clip_is_written_unrolled() {
+    let dir = folder("unroll");
+    let mut project = sample_project(&dir.join("missing.wav"));
+    let clip = &mut project.arrangement.lanes[0].clips[0];
+    clip.length = 12.0;
+    clip.loop_range = Some(LoopRange { start: 0.0, end: 4.0 });
+    let file = dir.join("Unrolled.dawproject");
+    write_file(&file, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let clip = &import.project.arrangement.lanes[0].clips[0];
+    assert_eq!(clip.loop_range, None, "the loop was unrolled into the clip");
+    assert_eq!(clip.offset, 0.0);
+    let content = import.project.content(clip.content).unwrap();
+    let LaneData::Notes(notes) = &content.lanes[0].data else { panic!("notes expected") };
+    // Two notes at 0 and 1 in a four-beat loop, three passes over the twelve beats.
+    assert_eq!(notes.len(), 6);
+    assert_eq!(notes.iter().map(|n| n.time).collect::<Vec<_>>(), vec![0.0, 1.0, 4.0, 5.0, 8.0, 9.0]);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_session_view_is_written_only_when_asked() {
+    let dir = folder("scenes");
+    let source = sample_project(&dir.join("missing.wav"));
+    let file = dir.join("NoScenes.dawproject");
+    write_file_with(&file, &source, Some(&dir), WriteOptions { scenes: false }).unwrap_or_else(|e| panic!("{e}"));
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(import.project.launcher.scenes.is_empty(), "the arrangement-only file has no scenes");
+    assert!(
+        import.project.arrangement.lanes.iter().any(|lane| !lane.clips.is_empty()),
+        "the arrangement is still there"
+    );
+    // The default keeps the launcher for a host with a session view.
+    let with = dir.join("Scenes.dawproject");
+    write_file(&with, &source, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let import = read_file(&with).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!import.project.launcher.scenes.is_empty());
     let _clean = std::fs::remove_dir_all(&dir);
 }
 

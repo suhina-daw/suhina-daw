@@ -48,7 +48,20 @@ fn a_dawproject_file_opens_and_a_copy_saves_as_one() {
         .execute("project.save", &json!({ "path": by_extension.display().to_string() }))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(saved["format"].as_str(), Some("dawproject"));
+    assert_eq!(saved["scenes"], json!(true));
     assert!(by_extension.is_file());
+
+    // A host without a session view gets the arrangement only.
+    let no_scenes = dir.join("NoScenes.dawproject");
+    let saved = session
+        .execute(
+            "project.save",
+            &json!({ "path": no_scenes.display().to_string(), "format": "dawproject", "scenes": false }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(saved["scenes"], json!(false));
+    let import = suhina_dawproject::read_file(&no_scenes).unwrap_or_else(|e| panic!("{e}"));
+    assert!(import.project.launcher.scenes.is_empty(), "the session view was left out");
 
     // The copy opens with the same tracks and clip.
     let (copy_session, warnings) = Session::open(&copy).unwrap_or_else(|e| panic!("{e}"));

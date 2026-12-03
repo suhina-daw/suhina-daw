@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use suhina_model::{Project, ValidationError};
 
 pub use read::read_file;
-pub use write::write_file;
+pub use write::{WriteOptions, write_file, write_file_with};
 
 /// The file extension, without the dot.
 pub const EXTENSION: &str = "dawproject";

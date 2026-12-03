@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use suhina_model::{
     AudioRegion, AutomationLane, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, Device, DeviceKind,
-    LaneData, Project, StretchMode, Track, TrackId, Transport,
+    LaneData, Note, Project, StretchMode, Track, TrackId, Transport,
 };
 
 use crate::DawProjectError;
@@ -19,13 +19,39 @@ use crate::state::{state_extension, vst3_join};
 
 /// A larger container than this is not written.
 const MAX_WRITTEN: u64 = 8 * 1024 * 1024 * 1024;
+/// The most notes one unrolled content may hold; a longer loop keeps its loop points instead.
+const MAX_UNROLLED_NOTES: usize = 1_000_000;
+
+/// What a written package holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Write the launcher's scenes beside the arrangement. Hosts with a session view use them;
+    /// a host without one, such as Cubase, reads the arrangement and is confused by scenes.
+    pub scenes: bool,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self { scenes: true }
+    }
+}
 
 /// Writes `project` as a DAWproject file at `path` and returns what was left out. Audio paths are
 /// resolved against `audio_base` first, as the session's project folder; a file that cannot be
 /// found is written as an external reference.
 pub fn write_file(path: &Path, project: &Project, audio_base: Option<&Path>) -> Result<Vec<String>, DawProjectError> {
+    write_file_with(path, project, audio_base, WriteOptions::default())
+}
+
+/// [`write_file`] with the parts the caller chooses.
+pub fn write_file_with(
+    path: &Path,
+    project: &Project,
+    audio_base: Option<&Path>,
+    options: WriteOptions,
+) -> Result<Vec<String>, DawProjectError> {
     let base = audio_base.map(Path::to_path_buf).unwrap_or_default();
-    let mut writer = Writer::new(project, base, path);
+    let mut writer = Writer::new(project, base, path, options);
     let xml = writer.project();
     let warnings = std::mem::take(&mut writer.warnings);
     writer.finish(path, &xml)?;
@@ -37,6 +63,8 @@ struct Writer<'a> {
     project: &'a Project,
     audio_base: PathBuf,
     out_folder: PathBuf,
+    /// Whether the launcher's scenes are written beside the arrangement.
+    scenes: bool,
     xml: Xml,
     warnings: Vec<String>,
     /// Embedded audio as `(path inside the package, file on disk)`.
@@ -60,12 +88,13 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(project: &'a Project, audio_base: PathBuf, path: &Path) -> Self {
+    fn new(project: &'a Project, audio_base: PathBuf, path: &Path, options: WriteOptions) -> Self {
         let out_folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut writer = Self {
             project,
             audio_base,
             out_folder,
+            scenes: options.scenes,
             xml: Xml::default(),
             warnings: Vec::new(),
             audio: Vec::new(),
@@ -124,7 +153,9 @@ impl<'a> Writer<'a> {
         self.transport(&project.transport);
         self.structure();
         self.arrangement();
-        self.scenes();
+        if self.scenes {
+            self.scenes();
+        }
         self.xml.close("Project");
         std::mem::take(&mut self.xml.out)
     }
@@ -640,13 +671,18 @@ impl<'a> Writer<'a> {
             self.warn(format!("a clip plays content {} that does not exist; skipped", clip.content.0));
             return;
         };
+        // Cubase imports only a MIDI clip's content window and does not repeat loop points, so
+        // a looped notes clip is written unrolled into one pass on the clip's own timeline.
+        let unroll = can_unroll(content, clip);
         let first = !self.written_contents.contains(&clip.content);
-        let reference = self.content_ids.get(&clip.content).cloned();
+        let reference = if unroll { None } else { self.content_ids.get(&clip.content).cloned() };
         let mut attrs = vec![("time", num(clip.start)), ("duration", num(clip.length))];
         // Written even at zero: Cubase reads the clip's content window from this.
-        attrs.push(("playStart", num(clip.offset)));
+        attrs.push(("playStart", num(if unroll { 0.0 } else { clip.offset })));
         attrs.push(("enable", if clip.enabled { "true".to_string() } else { "false".to_string() }));
-        if let Some(loop_range) = clip.loop_range {
+        if let Some(loop_range) = clip.loop_range
+            && !unroll
+        {
             attrs.push(("loopStart", num(loop_range.start)));
             attrs.push(("loopEnd", num(loop_range.end)));
         }
@@ -660,12 +696,17 @@ impl<'a> Writer<'a> {
         if let Some(color) = clip.color {
             attrs.push(("color", color_string(color)));
         }
-        if !first && let Some(reference) = reference.as_deref() {
+        if !unroll
+            && !first
+            && let Some(reference) = reference.as_deref()
+        {
             attrs.push(("reference", reference.to_string()));
         }
         let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.xml.open("Clip", &attrs);
-        if first {
+        if unroll {
+            self.content_element(content, clip, None);
+        } else if first {
             self.written_contents.insert(clip.content);
             self.content_element(content, clip, reference.as_deref());
         }
@@ -710,8 +751,12 @@ impl<'a> Writer<'a> {
         }
         match &lane.data {
             LaneData::Notes(notes) => {
+                // The loop is unrolled for a host that does not repeat MIDI loop points; the
+                // written notes already cover the clip's whole length.
+                let played = can_unroll(content, clip).then(|| unrolled_notes(notes, clip));
+                let notes: &[Note] = played.as_deref().unwrap_or(notes);
                 self.xml.open("Notes", &attrs);
-                for note in notes.iter() {
+                for note in notes {
                     self.xml.empty(
                         "Note",
                         &[
@@ -905,6 +950,72 @@ fn num(value: f64) -> String {
 }
 
 /// A VST3 class id from the model's 32 hex digits, as the canonical 8-4-4-4-12 UUID.
+/// Whether a looped notes clip can be written as one unrolled pass. Only a loop that starts
+/// where the clip starts is unrolled; a clip that starts inside its loop keeps the loop points.
+fn can_unroll(content: &ClipContent, clip: &Clip) -> bool {
+    let Some(range) = clip.loop_range else { return false };
+    let loop_len = range.end - range.start;
+    if !(loop_len.is_finite() && loop_len > 0.0)
+        || clip.offset != range.start
+        || !(clip.length.is_finite() && clip.length > 0.0)
+    {
+        return false;
+    }
+    if !content.lanes.iter().all(|lane| matches!(lane.data, LaneData::Notes(_))) {
+        return false;
+    }
+    let notes: usize = content
+        .lanes
+        .iter()
+        .map(|lane| match &lane.data {
+            LaneData::Notes(notes) => notes.len(),
+            LaneData::Audio(_) => 0,
+        })
+        .sum();
+    let repeats = (clip.length / loop_len).ceil();
+    repeats.is_finite() && repeats > 0.0 && (repeats as usize).saturating_mul(notes) <= MAX_UNROLLED_NOTES
+}
+
+/// `notes` repeated across `clip`'s length, starting at 0, with no loop points needed. Only
+/// called for a clip [`can_unroll`] accepts.
+fn unrolled_notes(notes: &[Note], clip: &Clip) -> Vec<Note> {
+    let Some(range) = clip.loop_range else { return Vec::new() };
+    let loop_len = range.end - range.start;
+    if !(loop_len.is_finite() && loop_len > 0.0) || !(clip.length.is_finite() && clip.length > 0.0) {
+        return Vec::new();
+    }
+    let in_loop: Vec<&Note> = notes.iter().filter(|note| note.time >= range.start && note.time < range.end).collect();
+    if in_loop.is_empty() {
+        return Vec::new();
+    }
+    let repeats = (clip.length / loop_len).ceil();
+    if !repeats.is_finite() || repeats <= 0.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for pass in 0..=repeats as u64 {
+        let offset = pass as f64 * loop_len;
+        if offset >= clip.length {
+            break;
+        }
+        for note in &in_loop {
+            let start = note.time - range.start + offset;
+            if start < 0.0 || start >= clip.length {
+                continue;
+            }
+            let duration = note.duration.min(range.end - note.time).min(clip.length - start);
+            if !duration.is_finite() || duration <= 0.0 {
+                continue;
+            }
+            let mut played = **note;
+            played.time = start;
+            played.duration = duration;
+            out.push(played);
+        }
+    }
+    out
+}
+
 /// The VST3 class id as its FUID text: 32 hex digits, no dashes. Bitwig writes it this way and
 /// Cubase's plug-in cache compares the same text; the schema's canonical-UUID note is the one
 /// thing real files do not follow.

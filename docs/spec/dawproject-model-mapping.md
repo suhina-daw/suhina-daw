@@ -199,8 +199,16 @@ The writer produces one self-contained file:
 - The model's master channel as a `Track` named `Main` with a `Channel` of `role="master"`;
   other channels under their tracks, and channels without a track as bare `Channel` under
   `Structure`.
-- Content written once and then referenced by id when several clips play it; Suhina's
-  `linked` flag has no DAWproject attribute and is implied by sharing.
+- Content written once and then referenced by id when several clips play it, except a looped
+  notes clip, which gets its own; Suhina's `linked` flag has no DAWproject attribute and is
+  implied by sharing.
+- A looped notes clip is written **unrolled**: its notes repeat across the clip's length and
+  it has no `loopStart`/`loopEnd`. Cubase imports only a MIDI clip's content window and does
+  not repeat MIDI loop points, so the looped form lost most of its notes there. Reading the
+  file back gives an unlooped clip with the same notes; the loop markers are not kept.
+- The arrangement is always written. The launcher's scenes are written too by default, and
+  `WriteOptions::scenes: false` leaves them out: Cubase has no session view and imports the
+  short scene clips in place of the arrangement when they are there.
 - Every point and value at full `f64` precision.
 
 Left out, each with a warning: the loop region and loop switch, swing, the crossfader,

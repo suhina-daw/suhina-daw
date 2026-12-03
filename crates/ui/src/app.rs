@@ -54,8 +54,8 @@ use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
 use crate::app::folder_drop_dialog::FolderDropChoice;
 use crate::app::name_clash_dialog::NameClashChoice;
 use crate::app::project_dialog::{
-    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SavePrompt,
-    UnsavedChoice,
+    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SaveFormat,
+    SavePrompt, UnsavedChoice,
 };
 use crate::app::start_panel::{AudioSummary, StartChoice, StartState};
 use crate::arrangement::arrangement_view::{self, ArrangementViewState};
@@ -1401,7 +1401,7 @@ impl App {
         }
         match self.own_file(leaving.project) {
             Some(path) => {
-                if self.save_to(&path, false) {
+                if self.save_to(&path, false, false) {
                     self.leave(leaving);
                 }
             }
@@ -2344,7 +2344,7 @@ impl App {
         match self.own_file(id) {
             Some(path) if !ask => {
                 if !collect || self.collect_into(&path) {
-                    self.save_to(&path, false);
+                    self.save_to(&path, false, false);
                 }
             }
             own => {
@@ -2357,6 +2357,9 @@ impl App {
                     folder: folder.display().to_string(),
                     focus: true,
                     collect,
+                    format: SaveFormat::Suhina,
+                    scenes: false,
+                    replace: None,
                 });
             }
         }
@@ -2372,18 +2375,47 @@ impl App {
         let Some(id) = self.projects.active() else { return };
         let name = self.projects.name(id).unwrap_or("Template").to_string();
         let folder = self.templates_folder().display().to_string();
-        self.save_prompt = Some(SavePrompt { template: true, name, folder, focus: true, collect: false });
+        self.save_prompt = Some(SavePrompt {
+            template: true,
+            name,
+            folder,
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            scenes: false,
+            replace: None,
+        });
     }
 
     /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
     /// saved.
-    fn save_to(&mut self, path: &Path, template: bool) -> bool {
-        let params = json!({ "path": path.display().to_string(), "copy": template });
+    fn save_to(&mut self, path: &Path, template: bool, scenes: bool) -> bool {
+        let mut params = json!({ "path": path.display().to_string(), "copy": template });
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
+            params["scenes"] = json!(scenes);
+        }
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
                 let written = saved["path"].as_str().map_or_else(|| path.to_path_buf(), PathBuf::from);
-                let what = if template { "Saved the template" } else { "Saved" };
-                self.status = Status::Done(format!("{what} {}", written.display()));
+                // A DAWproject save is always a copy; the open project keeps its own file.
+                let what = if template {
+                    "Saved the template"
+                } else if saved["format"].as_str() == Some("dawproject") {
+                    "Saved a copy"
+                } else {
+                    "Saved"
+                };
+                // A DAWproject save reports what its format or the host cannot take, such as a
+                // device that only exists in another program; say it, as an export does.
+                let warnings: Vec<&str> = saved["warnings"]
+                    .as_array()
+                    .map(|warnings| warnings.iter().filter_map(|warning| warning.as_str()).collect())
+                    .unwrap_or_default();
+                self.status = if warnings.is_empty() {
+                    Status::Done(format!("{what} {}", written.display()))
+                } else {
+                    Status::Hint(format!("{what} {}. Warnings: {}", written.display(), warnings.join("; ")))
+                };
                 if !template {
                     self.saved_path = Some(written);
                 }
@@ -2423,7 +2455,7 @@ impl App {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
                     let collected = !prompt.collect || self.collect_into(&path);
-                    let saved = collected && self.save_to(&path, prompt.template);
+                    let saved = collected && self.save_to(&path, prompt.template, prompt.scenes);
                     if let Some(leaving) = self.save_then.take()
                         && saved
                     {

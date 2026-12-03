@@ -194,6 +194,35 @@ fn draw(
     choice
 }
 
+/// The project formats the save prompt can write. Import-only formats such as `.als` and `.flp`
+/// are not here until they have a writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SaveFormat {
+    #[default]
+    Suhina,
+    Dawproject,
+}
+
+impl SaveFormat {
+    pub const ALL: [Self; 2] = [Self::Suhina, Self::Dawproject];
+
+    /// The extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Suhina => suhina_session::PROJECT_EXTENSION,
+            Self::Dawproject => "dawproject",
+        }
+    }
+
+    /// The words in the type field.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Suhina => "Suhina project (.suhina)",
+            Self::Dawproject => "DAWproject (.dawproject)",
+        }
+    }
+}
+
 /// What the save prompt keeps between frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavePrompt {
@@ -205,6 +234,14 @@ pub struct SavePrompt {
     pub focus: bool,
     /// Collect and save: the audio from outside the folder is copied into it first.
     pub collect: bool,
+    /// The format the save writes; the name's extension follows it.
+    pub format: SaveFormat,
+    /// Write the launcher's scenes beside the arrangement. Off by default: most importing hosts
+    /// have no session view, and Cubase reads the scene clips instead of the arrangement.
+    pub scenes: bool,
+    /// Set once Save was pressed on a file that is here already: the prompt asks before it
+    /// replaces it.
+    pub replace: Option<PathBuf>,
 }
 
 /// What the user did with the save prompt.
@@ -232,19 +269,32 @@ pub fn show_save(ui: &Ui, area: Rect, prompt: &mut SavePrompt) -> Option<SaveCho
         .inner
 }
 
-/// The file a save prompt writes: the name with `.suhina` added, unless it already ends in
-/// `.suhina` or `.dawproject`, which `project.save` picks the format from.
-fn save_path(folder: &str, name: &str) -> Option<std::path::PathBuf> {
+/// The file a save prompt writes: the name with the chosen format's extension. A name that
+/// already ends in another project format's extension has it replaced, so the type field and
+/// the path always agree.
+fn save_path(folder: &str, name: &str, format: SaveFormat) -> Option<std::path::PathBuf> {
     if name.is_empty() || name.contains(['/', '\\', ':']) {
         return None;
     }
     let lower = name.to_ascii_lowercase();
-    let file = if lower.ends_with(".suhina") || lower.ends_with(".dawproject") {
+    let selected = format!(".{}", format.extension());
+    let file = if lower.ends_with(&selected) {
         name.to_string()
+    } else if let Some(suffix) = [".suhina", ".dawproject"].into_iter().find(|s| lower.ends_with(s)) {
+        format!("{}{selected}", &name[..name.len() - suffix.len()])
     } else {
-        format!("{name}.{}", suhina_session::PROJECT_EXTENSION)
+        format!("{name}{selected}")
     };
     Some(Path::new(folder).join(file))
+}
+
+/// A name whose extension names a project format follows the type field.
+fn retarget_name(name: &mut String, format: SaveFormat) {
+    let lower = name.to_ascii_lowercase();
+    let Some(suffix) = [".suhina", ".dawproject"].into_iter().find(|s| lower.ends_with(s)) else {
+        return;
+    };
+    *name = format!("{}.{}", &name[..name.len() - suffix.len()], format.extension());
 }
 
 fn draw_save(
@@ -253,13 +303,18 @@ fn draw_save(
     area: Rect,
     prompt: &mut SavePrompt,
 ) -> Option<SaveChoice> {
+    if prompt.replace.is_some() {
+        return draw_replace(ui, dialog, area, prompt);
+    }
     let mut closed: Option<SaveChoice> = None;
     let title = if prompt.template { "Save as template" } else { "Save project" };
+    let scenes_row = !prompt.template && prompt.format == SaveFormat::Dawproject;
+    let rows = if prompt.template { 2.0 } else { 3.0 + if scenes_row { 1.0 } else { 0.0 } };
     let panel = panel(
         ui,
         dialog,
         area,
-        Vec2::new(SAVE_WIDTH, 2.0 * (LINE + 4.0) + LINE + PAD + dialog::BUTTON_HEIGHT),
+        Vec2::new(SAVE_WIDTH, rows * (LINE + 4.0) + LINE + PAD + dialog::BUTTON_HEIGHT),
         title,
         &mut closed,
     );
@@ -289,10 +344,56 @@ fn draw_save(
     let focus = std::mem::take(&mut prompt.focus);
     let mut entered = field(ui, "Name", &mut prompt.name, focus);
     entered |= field(ui, "Folder", &mut prompt.folder, false);
-    let path = save_path(prompt.folder.trim(), prompt.name.trim());
+    if !prompt.template {
+        let shown = prompt.format.label();
+        let row = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
+        widgets::text_in(&painter, row, Align2::LEFT_CENTER, "Type", small.clone(), caption);
+        let field_rect = Rect::from_min_max(
+            Pos2::new(row.left() + label_width, row.top() + 1.0),
+            Pos2::new(row.left() + label_width + 220.0, row.bottom() - 1.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(field_rect), |ui| {
+            let response = widgets::combo_box(
+                ui,
+                egui::ComboBox::from_id_salt("save-format")
+                    .selected_text(egui::RichText::new(shown).font(small.clone()))
+                    .width(field_rect.width()),
+                |ui| {
+                    for format in SaveFormat::ALL {
+                        if crate::kit::menu::item(ui, format.label(), prompt.format == format).clicked() {
+                            ui.close();
+                            prompt.format = format;
+                            retarget_name(&mut prompt.name, format);
+                        }
+                    }
+                },
+            )
+            .response;
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Type {shown}")));
+        });
+        y += LINE + 4.0;
+    }
+    if scenes_row {
+        let check = Rect::from_min_size(Pos2::new(panel.left(), y + 1.0), Vec2::new(panel.width(), LINE - 2.0));
+        let label =
+            ("Include session view (scenes)", "Include session view; without it the file holds only the arrangement");
+        let response = crate::kit::widgets::check_box_named(
+            ui,
+            &painter,
+            check,
+            egui::Id::unique("save-scenes"),
+            label,
+            prompt.scenes,
+        );
+        if response.clicked() {
+            prompt.scenes = !prompt.scenes;
+        }
+        y += LINE + 4.0;
+    }
+    let path = save_path(prompt.folder.trim(), prompt.name.trim(), prompt.format);
     let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let text = match &path {
-        Some(path) if path.exists() => format!("{} is there already and will be replaced", path.display()),
+        Some(path) if path.exists() => format!("{} is here already", path.display()),
         Some(path) => path.display().to_string(),
         None => "A name without / \\ or :".to_string(),
     };
@@ -314,10 +415,65 @@ fn draw_save(
     if browse_folder {
         return Some(SaveChoice::BrowseFolder);
     }
-    match path {
-        Some(path) if saved || entered => Some(SaveChoice::Save(path)),
-        _ => None,
+    if saved || entered {
+        let path = path?;
+        if path.exists() {
+            prompt.replace = Some(path);
+            return None;
+        }
+        return Some(SaveChoice::Save(path));
     }
+    None
+}
+
+/// Asks, over the save prompt, before a file that is here already is written over.
+fn draw_replace(
+    ui: &mut Ui,
+    dialog: &crate::kit::element::Entered,
+    area: Rect,
+    prompt: &mut SavePrompt,
+) -> Option<SaveChoice> {
+    let path = prompt.replace.clone()?;
+    let mut closed: Option<SaveChoice> = None;
+    let panel = panel(
+        ui,
+        dialog,
+        area,
+        Vec2::new(SAVE_WIDTH, 2.0 * LINE + PAD + dialog::BUTTON_HEIGHT),
+        "Replace file?",
+        &mut closed,
+    );
+    let painter = ui.painter_at(area);
+    let small = theme::ui_font(theme::TEXT_SMALL);
+    let here = Rect::from_min_size(Pos2::new(panel.left(), panel.top()), Vec2::new(panel.width(), LINE));
+    widgets::text_in(
+        &painter,
+        here,
+        Align2::LEFT_CENTER,
+        &format!("{} is here already", path.display()),
+        small.clone(),
+        error_ink(),
+    );
+    let question = Rect::from_min_size(Pos2::new(panel.left(), panel.top() + LINE), Vec2::new(panel.width(), LINE));
+    widgets::text_in(&painter, question, Align2::LEFT_CENTER, "Replace it with this project?", small, hint_ink());
+    let clicked = dialog::actions(
+        ui,
+        &painter,
+        panel,
+        &[dialog::Action::new("Cancel", "Cancel replacing"), dialog::Action::new("Replace", "Replace file")],
+    );
+    if clicked == Some(1) {
+        prompt.replace = None;
+        return Some(SaveChoice::Save(path));
+    }
+    if clicked == Some(0) || ui.input(|i| i.key_pressed(Key::Escape)) {
+        prompt.replace = None;
+        return None;
+    }
+    if closed.is_some() {
+        return Some(SaveChoice::Cancel);
+    }
+    None
 }
 
 /// What the user answered when asked about a project's unsaved changes.
@@ -1031,21 +1187,53 @@ mod tests {
     }
 
     #[test]
-    fn a_save_name_keeps_a_dawproject_ending_and_gets_suhina_otherwise() {
-        assert_eq!(save_path("songs", "Night drive"), Some(Path::new("songs").join("Night drive.suhina")));
+    fn the_type_field_decides_the_save_names_extension() {
         assert_eq!(
-            save_path("songs", "Night drive.dawproject"),
+            save_path("songs", "Night drive", SaveFormat::Suhina),
+            Some(Path::new("songs").join("Night drive.suhina"))
+        );
+        assert_eq!(
+            save_path("songs", "Night drive.dawproject", SaveFormat::Suhina),
+            Some(Path::new("songs").join("Night drive.suhina"))
+        );
+        assert_eq!(
+            save_path("songs", "Night drive", SaveFormat::Dawproject),
             Some(Path::new("songs").join("Night drive.dawproject"))
         );
-        assert_eq!(save_path("songs", "Night drive.SUHINA"), Some(Path::new("songs").join("Night drive.SUHINA")));
-        assert_eq!(save_path("songs", "a/b"), None);
-        assert_eq!(save_path("songs", ""), None);
+        assert_eq!(
+            save_path("songs", "Night drive.suhina", SaveFormat::Dawproject),
+            Some(Path::new("songs").join("Night drive.dawproject"))
+        );
+        assert_eq!(
+            save_path("songs", "Night drive.SUHINA", SaveFormat::Suhina),
+            Some(Path::new("songs").join("Night drive.SUHINA"))
+        );
+        assert_eq!(
+            save_path("songs", "Night drive.dawproject", SaveFormat::Dawproject),
+            Some(Path::new("songs").join("Night drive.dawproject"))
+        );
+        assert_eq!(save_path("songs", "a/b", SaveFormat::Suhina), None);
+        assert_eq!(save_path("songs", "", SaveFormat::Suhina), None);
+        let mut name = "Night drive.dawproject".to_string();
+        retarget_name(&mut name, SaveFormat::Suhina);
+        assert_eq!(name, "Night drive.suhina");
+        let mut plain = "Night drive".to_string();
+        retarget_name(&mut plain, SaveFormat::Dawproject);
+        assert_eq!(plain, "Night drive");
     }
 
     #[test]
     fn the_save_prompt_makes_the_path_from_name_and_folder() {
-        let prompt =
-            SavePrompt { template: false, name: String::new(), folder: "songs".into(), focus: true, collect: false };
+        let prompt = SavePrompt {
+            template: false,
+            name: String::new(),
+            folder: "songs".into(),
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            scenes: false,
+            replace: None,
+        };
         let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
             |ui, (prompt, chosen): &mut (SavePrompt, Option<SaveChoice>)| {
                 let area = ui.max_rect();
@@ -1070,6 +1258,87 @@ mod tests {
         harness.get_by_label("Cancel saving").click();
         harness.run();
         assert_eq!(harness.state().1, Some(SaveChoice::Cancel));
+    }
+
+    #[test]
+    fn the_type_field_saves_a_dawproject() {
+        let prompt = SavePrompt {
+            template: false,
+            name: "Night drive".into(),
+            folder: "songs".into(),
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            scenes: false,
+            replace: None,
+        };
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, (prompt, chosen): &mut (SavePrompt, Option<SaveChoice>)| {
+                let area = ui.max_rect();
+                if let Some(choice) = show_save(ui, area, prompt) {
+                    *chosen = Some(choice);
+                }
+            },
+            (prompt, None),
+        );
+        harness.run();
+        harness.get_by_label("Type Suhina project (.suhina)").click();
+        harness.run();
+        harness.get_by_label("DAWproject (.dawproject)").click();
+        harness.run();
+        assert_eq!(harness.state().0.format, SaveFormat::Dawproject);
+        // The arrangement alone is the default; the session view is for a host that has one.
+        assert!(!harness.state().0.scenes);
+        harness.get_by_label("Include session view; without it the file holds only the arrangement").click();
+        harness.run();
+        assert!(harness.state().0.scenes);
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert_eq!(harness.state().1, Some(SaveChoice::Save(Path::new("songs").join("Night drive.dawproject"))));
+    }
+
+    #[test]
+    fn an_existing_file_asks_before_it_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("suhina-save-replace-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Night drive.suhina");
+        std::fs::write(&file, b"already here").unwrap();
+        let prompt = SavePrompt {
+            template: false,
+            name: "Night drive".into(),
+            folder: dir.display().to_string(),
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            scenes: false,
+            replace: None,
+        };
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, (prompt, chosen): &mut (SavePrompt, Option<SaveChoice>)| {
+                let area = ui.max_rect();
+                if let Some(choice) = show_save(ui, area, prompt) {
+                    *chosen = Some(choice);
+                }
+            },
+            (prompt, None),
+        );
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert_eq!(harness.state().1, None, "the file is not replaced yet");
+        assert_eq!(harness.state().0.replace.as_deref(), Some(file.as_path()));
+        // Cancelling the question goes back to the name and folder.
+        harness.get_by_label("Cancel replacing").click();
+        harness.run();
+        assert_eq!(harness.state().0.replace, None);
+        assert_eq!(harness.state().1, None);
+        harness.get_by_label("Save").click();
+        harness.run();
+        harness.get_by_label("Replace file").click();
+        harness.run();
+        assert_eq!(harness.state().1, Some(SaveChoice::Save(file.clone())));
+        let _clean = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
