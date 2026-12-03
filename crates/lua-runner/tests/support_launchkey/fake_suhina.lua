@@ -10,6 +10,7 @@ local fake = {
     commands = {},
     sends = {},
     reads = {},
+    notes = {},
     subscriptions = {},
     handlers = {},
     quit_reset = nil,
@@ -87,6 +88,9 @@ function suhina.command(id, params, gesture)
 end
 
 function suhina.read(id, params)
+    if id == "note.list" and params ~= nil then
+        return fake.notes[params.clip] or {}, nil
+    end
     local value = fake.reads[id]
     if value == nil then
         return nil, "no reading for " .. id
@@ -250,8 +254,14 @@ end
 function fake.clip(grid, track, scene, color)
     local slot = grid.tracks[track].slots[scene + 1]
     slot.clip = "Clip " .. track .. "-" .. scene
+    slot.id = track * 100 + scene + 1
     slot.color = color or "#00ff00"
     return slot
+end
+
+-- The notes of `clip`, as note.list gives them; a test sets them and delivers the state too.
+function fake.set_notes(clip, notes)
+    fake.notes[clip] = notes
 end
 
 function fake.tracks(n)
@@ -274,8 +284,9 @@ function fake.tracks(n)
     return strips
 end
 
--- A selection of `track` with a device of `count` continuous dials, ids p1..pN, at 0.5.
-function fake.selection(track, count, name)
+-- A selection of `track` with a device of `count` continuous dials, ids p1..pN, at 0.5, and
+-- optionally the selected clip `clip` (its id, length and colour).
+function fake.selection(track, count, name, clip)
     local params, dials = {}, {}
     for i = 1, count do
         params[i] = { id = "p" .. i, name = "Param " .. i, kind = "continuous", min = 0, max = 1, value = 0.5, normalized = 0.5 }
@@ -284,7 +295,22 @@ function fake.selection(track, count, name)
     return {
         track = track,
         track_name = "Track " .. track,
+        clip = clip or suhina.null,
         device = { path = 0, device_id = 7000 + track, name = name or "Device", enabled = true, params = params, dials = dials },
+    }
+end
+
+-- What project.selection gives for a clip: its id, track, kind, length, colour and slot.
+function fake.clip_selection(id, track, length, color)
+    return {
+        id = id,
+        track = track,
+        name = "Clip",
+        kind = "notes",
+        length = length or 4,
+        color = color or "#00ff00",
+        scene = 0,
+        index = suhina.null,
     }
 end
 

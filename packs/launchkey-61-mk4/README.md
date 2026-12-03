@@ -1,11 +1,11 @@
 # Launchkey 61 MK4 — Suhina's surface program
 
-The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip launcher, the
-pad bank and Scene Launch buttons, the Function button's Stop/Mute/Solo pages for the lower pad
-row, the eight faders and their buttons, the ninth fader and its button, the Track buttons and
-Shift banking, the eight encoders in Plugin, Mixer, Sends and Transport modes, the transport and
-workflow buttons, the selected track and each encoder's name and value on the screen, and
-feedback on every LED.
+The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip launcher or the
+selected clip's 16-step sequencer, the pad bank and Scene Launch buttons, the Function button's
+Stop/Mute/Solo pages for the lower pad row, the eight faders and their buttons, the ninth fader
+and its button, the Track buttons and Shift banking, the eight encoders in Plugin, Mixer, Sends
+and Transport modes, the transport and workflow buttons, the selected track and each encoder's
+name and value on the screen, and feedback on every LED.
 
 Suhina ships it: the manifest, the script, this README and `LICENSE-CC0.txt` ride inside the
 executable and unpack into the library's `Scripts/MIDI/launchkey-61-mk4/` folder, and the app
@@ -25,7 +25,8 @@ Suhina's own, written from public documentation alone — the repository's clean
   modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
   their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
   modes, the transport and workflow semantics, the pad bank buttons, Scene Launch, the Function
-  button's lower-row pages, and the encoder modes.
+  button's lower-row pages, the encoder modes, and the Shift + DAW pad Clip/Sequencer pad modes
+  with their 16-step, Pad Up/Down-paged layout.
 
 The pads' notes in DAW layout are 96–103 on the upper row and 112–119 on the lower, on MIDI
 channel 1; the encoders are CC 21–28 and the faders CC 5–13 on MIDI channel 16; the buttons,
@@ -53,6 +54,14 @@ reset and leaves DAW mode.
   a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move
   the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
   Scene Launch stops every clip.
+- **Sequencer**: Shift + the DAW pad (the bottom-left pad, pad 9) turns the 16 pads into the selected
+  clip's 16-step editor, and Shift + the DAW pad again returns to the launcher. Each pad is a
+  sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
+  Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
+  start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
+  selected track and sounds it through that track's instrument. The selected clip opens in
+  Suhina's piano roll. With no clip selected, the selected track's first clip is taken; an audio
+  clip is left alone. The screen says `Pad Mode` and `Clip` or `Sequencer`.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color.
@@ -80,7 +89,9 @@ reset and leaves DAW mode.
   through its Channel 7 report; Custom modes are left to the user.
 
 Not yet: the faders' own temporary displays (a fader's raw control name), the Transport mode's
-zoom, loop points and markers, the Custom encoder and pad modes, and aftertouch. The fader
+zoom, loop points and markers, the Custom encoder and pad modes, aftertouch, and the sequencer's
+note key from the keyboard or its per-step velocity, length and nudge (a step takes the nearest
+note's key, or C3 when the clip is empty). The fader
 buttons' Select page uses the selected white and a dim gray because the track reading carries no
 track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on

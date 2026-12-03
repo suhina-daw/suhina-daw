@@ -412,3 +412,119 @@ fn a_pad_bank_press_reports_the_window_and_an_unplug_clears_it() {
         "##,
     );
 }
+
+#[test]
+fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        local clip = fake.clip_selection(101, 1, 4, "#FF9A3C")
+        fake.state("project.selection", fake.selection(1, 8, "Utility", clip))
+        fake.set_notes(101, { { id = 1, time = 0, length = 0.25, key = 60, velocity = 100, muted = false } })
+        fake.clear()
+
+        fake.cc(6, 63, 127) -- Shift down
+        fake.note(0, 112, 127) -- the DAW pad, bottom-left
+        assert(fake.last("view.clip") ~= nil, "the selected clip opens in its editor")
+        local header = "\x00\x20\x29\x02\x14"
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00Pad Mode")), "the screen says what the pads show")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Sequencer")), "the pads are in the sequencer")
+        local notes_subscription = false
+        for _, subscription in pairs(fake.subscriptions) do
+            if subscription.id == "note.list" and subscription.params.clip == 101 then
+                notes_subscription = true
+            end
+        end
+        assert(notes_subscription, "the sequencer follows the clip's notes")
+        fake.cc(6, 63, 0) -- Shift up, leaving the sequencer's pads to press
+
+        fake.state("note.list", fake.notes[101])
+        local function rgb_pad(note, r, g, b)
+            return suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, note, r, g, b))
+        end
+        assert(fake.sent(rgb_pad(0x60, 127, 77, 30)), "a step with a note takes the clip's colour")
+        assert(not fake.sent(rgb_pad(0x61, 127, 77, 30)), "an empty step is dark")
+
+        fake.clear()
+        fake.note(0, 97, 127) -- step 2, empty
+        local added = fake.last("note.add")
+        assert(added.params.track == 1 and added.params.clip == 101, "the note goes to the selected clip")
+        assert(added.params.notes[1].time == 0.25 and added.params.notes[1].length == 0.25, "a sixteenth step")
+        assert(added.params.notes[1].key == 60, "the nearest note's key, C3 when there is none")
+        assert(added.params.replace == true, "the new step makes room")
+        local preview = fake.last("preview.noteOn")
+        assert(preview.params.track == 1 and preview.params.key == 60, "the instrument sounds the step")
+
+        fake.set_notes(101, {
+            { id = 1, time = 0, length = 0.25, key = 60, velocity = 100, muted = false },
+            { id = 2, time = 0.25, length = 0.25, key = 60, velocity = 100, muted = false },
+        })
+        fake.state("note.list", fake.notes[101])
+        fake.clear()
+        fake.note(0, 97, 127) -- step 2 again
+        local removed = fake.last("note.delete")
+        assert(removed.params.notes[1].id == 2, "a second press takes the step's note out")
+
+        fake.cc(6, 63, 127) -- Shift down
+        fake.note(0, 112, 127) -- the DAW pad again
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Clip")), "the pads go back to the launcher")
+        for _, subscription in pairs(fake.subscriptions) do
+            assert(subscription.id ~= "note.list", "the note subscription goes")
+        end
+        "##,
+    );
+}
+
+#[test]
+fn the_sequencer_takes_the_selected_tracks_first_clip_and_pages_its_steps() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#F2D541")
+        fake.state("project.launcher", grid)
+        fake.clear()
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        local picked = fake.last("clip.select")
+        assert(picked.params.track == 1 and picked.params.clip == 101, "the track's first clip is taken")
+        local clip = fake.clip_selection(101, 1, 8, "#F2D541")
+        fake.state("project.selection", fake.selection(1, 8, "Utility", clip))
+        assert(fake.last("view.clip") ~= nil, "the clip opens in its editor")
+
+        fake.set_notes(101, {})
+        fake.state("note.list", {})
+        fake.clear()
+        fake.cc(0, 107, 127) -- Pad Down pages the steps
+        assert(fake.sent_cc(0, 106) == 3, "Pad Up is not dim: another page is below")
+        fake.note(0, 96, 127)
+        local added = fake.last("note.add")
+        assert(added.params.notes[1].time == 4.0, "the second page starts at beat four")
+        "##,
+    );
+}
+
+#[test]
+fn the_sequencer_leaves_an_audio_clip_alone() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#4FC3F7")
+        fake.state("project.launcher", grid)
+        local clip = fake.clip_selection(101, 1, 4, "#4FC3F7")
+        clip.kind = "audio"
+        fake.state("project.selection", fake.selection(1, 8, "Utility", clip))
+        fake.clear()
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.note(0, 96, 127) -- a step press with no MIDI clip
+        assert(#fake.commands_of("note.add") == 0, "an audio clip takes no notes")
+        assert(#fake.commands_of("note.delete") == 0, "and none are removed")
+        "##,
+    );
+}

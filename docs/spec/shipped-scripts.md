@@ -3,7 +3,7 @@ description: How Suhina ships a surface program's script inside the app — wher
 read_when: shipped script, bundled script, Suhina scripts folder, Scripts folder, Scripts/MIDI, unpack, starter script, controller script on first launch, APC40, Launchkey
 type: spec
 status: current
-last_verified: 2026-11-30
+last_verified: 2026-12-03
 covers:
   - apps/suhina/src/pack_materialize.rs
   - crates/session/src/extensions.rs
@@ -41,7 +41,8 @@ covers:
   the DAW mode handshake and the mode messages, the 2x8 clips, the lower row's Stop/Mute/Solo
   pages, Scene Launch, the pad and track banks, the faders and their arm/select buttons, the
   Plugin/Mixer/Sends encoders, the transport and workflow buttons, the Launcher window, the
-  selected-track and per-encoder screens, and the reset. Each whole script's run through the
+  selected-track and per-encoder screens, the 16-step sequencer Shift + the DAW pad opens on the
+  selected clip, and the reset. Each whole script's run through the
   real supervisor — the APC40's mode message, clip stop, activator, solo and record arm, and
   their LEDs; the Launchkey's DAW mode, mode messages, transport, screen and reset — is covered
   in `crates/lua-runner/tests/programs.rs`.
@@ -111,7 +112,7 @@ NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launc
   Suhina drives the DAW mode handshake and mode messages, the 2x8 clips and their colors, the
   lower row's pages, Scene Launch, the pad and track banks, the faders and their buttons, the
   encoder modes, the transport and workflow buttons, the Launcher window, the selected-track and
-  per-encoder screens, and the reset.
+  per-encoder screens, the sequencer's step pads, clip choice and pages, and the reset.
 - Each whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
   pack's files: the APC40's mode message goes out when the ports open, a press of clip stop,
   activator, solo and record arm sends its command, and the trigger and state LEDs follow; the

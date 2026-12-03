@@ -59,8 +59,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.select",
+        label: "Select a clip — what the piano roll and a surface's sequencer edit — selecting its track too, or clear the clip selection with off",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            optional("off", ParamType::Bool, "true clears the clip selection; not with clip, index or scene"),
+        ],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: select_clip,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "project.selection",
-        label: "Read the selection: the selected track and the selected device, its parameters with name, range and unit — what a controller's rings draw",
+        label: "Read the selection: the selected track, the selected clip and the selected device, its parameters with name, range and unit — what a controller's rings draw",
         params: &[],
         kind: CommandKind::READ,
         run: selection,
@@ -74,7 +88,12 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
 /// generated panel's parameter list, in the panel's order, so a controller's knobs turn the
 /// sliders the window shows (#1679).
 fn selected_json(session: &mut Session) -> Value {
-    let mut value = json!({ "track": Value::Null, "track_name": Value::Null, "device": Value::Null });
+    let mut value = json!({
+        "track": Value::Null,
+        "track_name": Value::Null,
+        "clip": selected_clip_json(session),
+        "device": Value::Null,
+    });
     let Some(track) = session.selection.track() else { return value };
     value["track"] = json!(track.0);
     let name = session
@@ -90,6 +109,40 @@ fn selected_json(session: &mut Session) -> Value {
         value["device"] = entry;
     }
     value
+}
+
+/// The selected clip as a surface's sequencer needs it: its id, name, kind, length and colour,
+/// and where it sits in the Launcher or the Arrangement.
+fn selected_clip_json(session: &Session) -> Value {
+    let Some((track, id)) = session.selection.clip(&session.project) else { return Value::Null };
+    let p = &session.project;
+    let Some(clip) = p.clip(id) else { return Value::Null };
+    let content = p.content(clip.content);
+    let kind = content.map_or("none", |content| {
+        if content.lanes.iter().any(|lane| matches!(lane.data, suhina_model::LaneData::Notes(_))) {
+            "notes"
+        } else if content.lanes.iter().any(|lane| matches!(lane.data, suhina_model::LaneData::Audio(_))) {
+            "audio"
+        } else {
+            "none"
+        }
+    });
+    let color = clip.color.or_else(|| p.track(track).and_then(|track| track.color));
+    let (scene, index) = match p.clip_place(id) {
+        Some(suhina_model::ClipPlace::Slot { slot, .. }) => (json!(slot), Value::Null),
+        Some(suhina_model::ClipPlace::Lane { index, .. }) => (Value::Null, json!(index)),
+        None => (Value::Null, Value::Null),
+    };
+    json!({
+        "id": id.0,
+        "track": track.0,
+        "name": content.map(|content| content.name.as_str()),
+        "kind": kind,
+        "length": clip.length,
+        "color": color.map(|color| format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2)),
+        "scene": scene,
+        "index": index,
+    })
 }
 
 fn select_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -137,6 +190,30 @@ fn select_device_next(session: &mut Session, _: &Value) -> Result<Value, Command
 fn select_device_previous(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     session.selection.prune(&session.project);
     session.selection.step_device(&session.project, false);
+    Ok(selected_json(session))
+}
+
+fn select_clip(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    session.selection.prune(&session.project);
+    if args.flag("off")? {
+        for key in ["clip", "index", "scene"] {
+            if args.has(key) {
+                return Err(format!("give off or {key}, not both").into());
+            }
+        }
+        session.selection.clear_clip();
+        return Ok(selected_json(session));
+    }
+    let id = if let Some(named) = named_clip(&session.project, params)? {
+        named.id
+    } else {
+        let (at, _, _) = crate::notes::locate(&session.project, params)?;
+        crate::notes::clip_at(&session.project, at).map(|clip| clip.id).ok_or("the clip is missing")?
+    };
+    if !session.selection.select_clip(&session.project, id) {
+        return Err(format!("clip {id} does not exist").into());
+    }
     Ok(selected_json(session))
 }
 

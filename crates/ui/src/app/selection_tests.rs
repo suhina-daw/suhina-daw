@@ -157,3 +157,110 @@ fn an_empty_session_clears_a_removed_tracks_highlight() {
     assert!(app.arrangement.selected_tracks.is_empty());
     assert_eq!(app.selected_device, None);
 }
+
+/// A clip clicked in the Launcher is published as the session's selection, and a command that
+/// selects another clip moves the window's slot to it.
+#[test]
+fn a_clip_click_is_published_and_a_command_selects_one_in_the_window() {
+    let mut app = App::new();
+    let session = Session::new(crate::demo::demo_project());
+    let track = session.project().tracks[0].id;
+    let first = session.project().launcher.columns[0].slots[0]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's first clip"));
+    let second = session.project().launcher.columns[0].slots[1]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's second clip"));
+    app.set_session(session, &[]);
+    app.view.selected = Some(track);
+    app.view.selected_tracks = vec![track];
+    app.view.selected_slot = Some((track, 1));
+
+    // The window clicks the first slot; its pick is what the session takes.
+    let before = app.window_selection();
+    app.view.selected_slot = Some((track, 0));
+    app.publish_session_selection(before);
+    assert_eq!(app.session().and_then(Session::selected_clip), Some((track, first)));
+
+    // A command moves the selection; the window follows it to the second slot.
+    app.projects_mut().execute("clip.select", &json!({ "track": track.0, "clip": second.0 })).unwrap();
+    app.follow_session_selection();
+    assert_eq!(app.view.selected_slot, Some((track, 1)));
+    assert_eq!(app.session().and_then(Session::selected_clip), Some((track, second)));
+
+    // Clearing the clip keeps the track; the window's pick stays until the window itself
+    // changes it, as a track pick does.
+    app.projects_mut().execute("clip.select", &json!({ "off": true })).unwrap();
+    app.follow_session_selection();
+    assert_eq!(app.session().and_then(Session::selected_track), Some(track));
+    assert_eq!(app.view.selected_slot, Some((track, 1)), "the window keeps its own pick");
+}
+
+/// `view.clip` shows the selected clip's editor: the Launcher for a slot clip, with the detail
+/// area open on the piano roll.
+#[test]
+fn view_clip_opens_the_selected_clips_editor() {
+    let mut app = App::new();
+    let mut session = Session::new(crate::demo::demo_project());
+    let track = session.project().tracks[0].id;
+    let clip = session.project().launcher.columns[0].slots[0]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's first clip"));
+    session.execute("clip.select", &json!({ "track": track.0, "clip": clip.0 })).unwrap();
+    app.set_session(session, &[]);
+    app.follow_session_selection();
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+
+    app.do_action("view.clip", &mut Vec::new());
+    assert_eq!(app.shown, View::Session, "a Launcher clip opens in the Launcher");
+    assert!(app.detail_open, "the detail area opens");
+    assert_eq!(app.detail_showing, detail_view::Showing::Clip, "the clip editor shows");
+    assert!(app.piano_clip(app.shown_clip()).is_some(), "the MIDI clip has a piano roll");
+}
+
+/// `view.clip` on an arrangement clip switches to the Arrangement and picks the clip there.
+#[test]
+fn view_clip_opens_an_arrangement_clip_in_the_arrangement() {
+    let mut app = App::new();
+    let mut session = Session::new(crate::demo::demo_project());
+    let track = session.project().arrangement.lanes[0].track.unwrap_or_else(|| panic!("the demo's first lane"));
+    let clip = session.project().arrangement.lanes[0].clips[0].id;
+    session.execute("clip.select", &json!({ "clip": clip.0 })).unwrap();
+    app.set_session(session, &[]);
+    app.follow_session_selection();
+    app.shown = View::Session;
+
+    app.do_action("view.clip", &mut Vec::new());
+    assert_eq!(app.shown, View::Arrangement, "an arrangement clip opens in the Arrangement");
+    assert_eq!(app.arrangement.selected_clip(), Some((track, clip)));
+    assert!(app.detail_open, "the detail area opens");
+    assert_eq!(app.detail_showing, detail_view::Showing::Clip, "the clip editor shows");
+}
+
+/// Switching from the Launcher to the Arrangement keeps the Launcher clip selected: a view switch
+/// is not a clip pick, so it publishes nothing for the clip.
+#[test]
+fn switching_views_keeps_the_selected_clip() {
+    let mut app = App::new();
+    let mut session = Session::new(crate::demo::demo_project());
+    let track = session.project().tracks[0].id;
+    let clip = session.project().launcher.columns[0].slots[0]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's first clip"));
+    session.execute("clip.select", &json!({ "track": track.0, "clip": clip.0 })).unwrap();
+    app.set_session(session, &[]);
+    app.follow_session_selection();
+    let before = app.window_selection();
+    app.shown = View::Arrangement;
+    app.publish_session_selection(before);
+    assert_eq!(app.session().and_then(Session::selected_clip), Some((track, clip)), "the clip stays selected");
+}

@@ -1,9 +1,9 @@
 ---
-description: The selection an open project carries - the selected track and the selected device of its chain - as commands and a reading, and the window that shows it
-read_when: selected track, selected device, selection, track.select, device.select, project.selection, controller focus, mapping selected target, what the knobs control
+description: The selection an open project carries - the selected track, the selected clip and the selected device of its chain - as commands and a reading, and the window that shows it
+read_when: selected track, selected clip, selected device, selection, track.select, clip.select, device.select, project.selection, controller focus, mapping selected target, what the knobs control
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-03
 covers:
   - crates/session/src/selection.rs
   - crates/session/src/commands/selection.rs
@@ -25,15 +25,15 @@ covers:
   session's own state, the commands, the `project.selection` reading and the window are built: a
   click selects a track and picks a device, a command from the CLI, MCP or a surface program
   moves the highlight and the chain, and both read and set the same selection. The window
-  already selects: both views share one track selection (#208) and a device is picked in the
-  chain; that selection is now the session's, so commands, controllers, mappings and agents
-  point at the same one.
+  already selects: both views share one track selection (#208), a clip is selected in the
+  Launcher or the Arrangement, and a device is picked in the chain; that selection is now the
+  session's, so commands, controllers, mappings and agents point at the same one.
 
 ## What the selection is
 
-- **One per open project**: the **selected track**, and one **selected device** in that track's
-  chain. One state: a click in the window and a command set the same selection, so they cannot
-  disagree.
+- **One per open project**: the **selected track**, one **selected clip** on that track (in the
+  Launcher or the Arrangement), and one **selected device** in that track's chain. One state: a
+  click in the window and a command set the same selection, so they cannot disagree.
 - **Not an edit.** The selection records no undo step; undo and redo never move it, and it is not
   saved with the project. Its commands are project-targeted with the registry's `Change` effect:
   they change something outside the undo history — what the session points at — as the effect's
@@ -47,6 +47,9 @@ covers:
   picked in the chain.
 - **A device inside a group can be selected** by its path, with the same addressing every other
   device command uses (`"2/1/0"` — [`track.devices`](midi-mapping.md) lists the paths).
+- **A clip is held by its stable id**, found where it sits now: selecting a track clears the
+  clip when it is another track's, and an empty Launcher slot selects no clip. `clip.select`
+  takes a clip by id or by its track with a scene or arrangement index, or clears it with `off`.
 - **A presentation folder is a track** with no mixer channel or devices: it can be selected and
   stepped through, so next reaches its first child and previous returns to the folder.
 
@@ -54,7 +57,8 @@ covers:
 
 | Command | Parameters | What it does |
 |---|---|---|
-| `track.select` | `track` | Selects that track (id or name). A track that is not the selected one selects its first device (none when its chain is empty); the already-selected track changes nothing. |
+| `track.select` | `track` | Selects that track (id or name). A track that is not the selected one selects its first device (none when its chain is empty) and lets go of its clip; the already-selected track changes nothing. |
+| `clip.select` | `clip` or `track` with `scene`/`index`; `off` | Selects that clip, selecting its track too, or clears the clip with `off` and keeps the track and device. |
 | `track.selectNext`, `track.selectPrevious` | — | The next or previous track in the project's order; with nothing selected, the first (next) or last (previous) track. At either end nothing happens, and it is not an error — the mapping spec's rule for a relative target with nothing to point at. |
 | `device.select` | `device`, optional `track` | Selects a device on the selected track — or, with `track` named, that track's device, selecting the track too. Naming a device or track that does not exist is refused with its reason, like every other device command, and so is having no track selected and none named. |
 | `device.selectNext`, `device.selectPrevious` | — | The next or previous device of the branch the selected device sits in — its track's top-level chain for a device not inside a group. With no track or device selected, an empty chain, or an end reached, nothing happens and it is not an error. |
@@ -64,15 +68,19 @@ agent attached to the app may run them (the selection is project state, not sett
 
 ## A removal clears it
 
-- When the selected track or the selected device is removed, nothing is selected: the window's
-  highlight is gone and `project.selection` answers with nothing. Undoing the removal does not
-  bring the selection back — the selection is not an edit.
+- When the selected track, clip or device is removed, that part of the selection is gone: the
+  window's highlight is gone and `project.selection` answers with nothing for it. A clip moved to
+  another track leaves the clip selection too. Undoing the removal does not bring the selection
+  back — the selection is not an edit.
 
 ## The reading
 
 `project.selection` answers what is selected, for a window, a script or an agent to follow:
 
 - `track` — the selected track's id and name, or nothing.
+- `clip` — the selected clip's id, track, name, kind (`notes` or `audio`), length, colour and
+  its Launcher `scene` or Arrangement `index`; nothing without a clip. A surface's 16-step
+  sequencer reads it and opens its piano roll with `view.clip`.
 - `device` — the selected device's entry as [`track.devices`](midi-mapping.md) lists it: its
   path, kind, id and name, and its parameters. A built-in's parameters carry `name`, `group`,
   `min`, `max`, `unit` and `kind` beside `id` and `value` (`continuous`, `integer`, `toggle` or
@@ -103,7 +111,7 @@ agent attached to the app may run them (the selection is project state, not sett
   elsewhere, and releases the lock when that reading becomes nothing. A track name several tracks
   share is still refused as ambiguous, not reported as gone; only a name no track has, or an id
   with no track, is nothing.
-- With nothing selected, both are nothing and the parameters are empty.
+- With nothing selected, all three are nothing and the parameters are empty.
 
 ### A controller's dials
 
@@ -126,14 +134,17 @@ controller's ring uses the same normalized position either way
 
 ## The window follows
 
-- A command from the CLI or MCP moves the window: the track highlight and the device chain's
-  shown device follow at the next frame.
+- A command from the CLI or MCP moves the window: the track highlight, the Launcher slot or
+  Arrangement clip, and the device chain's shown device follow at the next frame. `view.clip`
+  opens the selected clip's editor, in the Launcher or the Arrangement as the clip sits.
 - A command that moves the selection while a frame is drawn — a surface program's device arrow,
   a CLI or MCP call — is the session's: the frame's end does not publish the window's older
   pick, so the next frame shows the command's selection instead of springing back to it.
-- A click that selects a track or picks a device sets the same selection — the window runs the
-  commands, as it runs every action. A device clicked on another track publishes that track and
-  that device together, not the track's first device.
+- A click that selects a track, a clip or a device sets the same selection — the window runs the
+  commands, as it runs every action. A device or clip clicked on another track publishes that
+  track and that device or clip together, not the track's first device.
+- Switching between the Launcher and the Arrangement does not clear the selected clip. A clip
+  already picked in the shown view becomes the selection, and clearing its slot clears it.
 - An empty session selection clears the window's track highlight and device pick when the track
   it showed has gone; a window pick of a track that still exists, such as a folder, is the
   frame's own and stays until it publishes.
@@ -141,7 +152,8 @@ controller's ring uses the same normalized position either way
 
 ## Testing
 
-- The commands and the reading: select, step, read back; the selected track's first device;
+- The commands and the reading: select, step, read back; the selected track's first device; a
+  clip selected by id or by track and scene, its reading, and `off` clearing it;
   the already-selected track changing nothing; the ends, the empty chain and no selected track
   doing nothing and not erroring; a named bad device or track refused with its reason; the
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
@@ -150,14 +162,14 @@ controller's ring uses the same normalized position either way
   the plug-in's.
 - A removal clearing the selection before a later read, and undo not restoring it. Stepping
   through a folder into its child and back; Main staying selected.
-- The window: a command-set selection showing (the highlight and the chain), a click changing
-  the reading, a device clicked with another track published together, and a removed track's
-  highlight gone after undo.
+- The window: a command-set selection showing (the highlight, the clip and the chain), a click
+  changing the reading, a device or clip clicked with another track published together,
+  `view.clip` opening the clip's editor, and a removed track's highlight gone after undo.
 
 ## Not yet
 
-- The arrangement view's own clip and multi-track selection as part of the focus; it keeps its
-  own for now.
+- The window's multi-clip and multi-track selections as part of the focus; they stay window
+  state.
 - Stepping into a device group's branches with the next/previous commands (a device inside one
   is selected by path).
 - Saving the selection with the project, or naming it in `project.info`.

@@ -193,3 +193,55 @@ fn the_main_channel_is_selectable() {
     let moved = run(&mut session, "track.selectNext", json!({})).unwrap();
     assert_eq!(moved["track"], session.project().tracks[0].id.0, "{moved}");
 }
+
+/// A clip is part of the selection: selecting one selects its track, reading it names where it
+/// sits, and selecting another track lets it go. `off` clears it but keeps the track.
+#[test]
+fn selecting_a_clip_reads_it_and_a_track_change_lets_it_go() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let other = session.project().tracks[1].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+
+    let picked = run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    assert_eq!(picked["track"], track.0);
+    assert_eq!(picked["clip"]["id"], clip, "{picked}");
+    assert_eq!(picked["clip"]["track"], track.0);
+    assert_eq!(picked["clip"]["kind"], "notes");
+    assert_eq!(picked["clip"]["scene"], 0, "{picked}");
+    assert_eq!(picked["clip"]["index"], Value::Null, "{picked}");
+    assert!(picked["clip"]["color"].is_string(), "{picked}");
+    assert_eq!(selection(&mut session)["clip"], picked["clip"], "the reading agrees");
+
+    // The already-selected track keeps its clip, and selecting the clip by id keeps it too.
+    let same = run(&mut session, "track.select", json!({ "track": track.0 })).unwrap();
+    assert_eq!(same["clip"]["id"], clip, "{same}");
+    let again = run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    assert_eq!(again["clip"]["id"], clip, "{again}");
+
+    // Another track lets the clip go while keeping the track.
+    let moved = run(&mut session, "track.select", json!({ "track": other.0 })).unwrap();
+    assert_eq!(moved["track"], other.0);
+    assert_eq!(moved["clip"], Value::Null, "{moved}");
+
+    // Back on the clip's track, selecting it and then clearing it with off keeps the track.
+    run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    let cleared = run(&mut session, "clip.select", json!({ "off": true })).unwrap();
+    assert_eq!(cleared["track"], track.0);
+    assert_eq!(cleared["clip"], Value::Null, "{cleared}");
+}
+
+/// Removing the selected clip clears the clip part of the selection, before a later read.
+#[test]
+fn removing_the_selected_clip_clears_it() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+    run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    run(&mut session, "clip.delete", json!({ "clip": clip })).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["track"], track.0, "the track stays selected");
+    assert_eq!(after["clip"], Value::Null, "{after}");
+}
