@@ -39,14 +39,17 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # Changes that touch only documentation, scripts/ or .github/ skip the build jobs entirely: no
-  # Rust build or test reads these files, and the docs job below, which always runs, tests the
-  # scripts. A change to this file still runs every job. main requires only the `ci` job at the
-  # end, which passes when the others passed or were skipped.
+  # Changes that touch only documentation, scripts/, .github/ or deny.toml skip the build jobs
+  # entirely: no Rust build or test reads these files, and the docs job below, which always runs,
+  # tests the scripts. The deny job runs for code, deny.toml and deny.yml alike, so a licence
+  # exception alone runs the licence check and not the builds. A change to this file still runs
+  # every job. main requires only the `ci` job at the end, which passes when the others passed or
+  # were skipped.
   changes:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      deny: ${{ steps.diff.outputs.deny }}
       pack: ${{ steps.diff.outputs.pack }}
       probe: ${{ steps.diff.outputs.probe }}
     steps:
@@ -65,20 +68,26 @@ jobs:
           PROMOTED: ${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch }}
         run: |
           if [ "$PROMOTED" = true ]; then
-            printf 'code=false\npack=false\nprobe=false\n' >> "$GITHUB_OUTPUT"
+            printf 'code=false\ndeny=false\npack=false\nprobe=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            printf 'code=true\npack=true\nprobe=true\n' >> "$GITHUB_OUTPUT"
+            printf 'code=true\ndeny=true\npack=true\nprobe=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --no-renames --name-only "$BASE" HEAD)
           code=$(printf '%s\n' "$changed" \
-            | grep -Ev '^docs/|\.md$|^LICENSE$|^NOTICE$|^scripts/|^\.github/' || true)
+            | grep -Ev '^docs/|\.md$|^LICENSE$|^NOTICE$|^scripts/|^\.github/|^deny\.toml$' || true)
           if printf '%s\n' "$changed" | grep -qx '\.github/workflows/ci\.yml'; then
             code=true
           fi
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
+          # cargo deny reads Cargo.toml and Cargo.lock (code above), deny.toml and its workflow.
+          if [ -n "$code" ] || printf '%s\n' "$changed" | grep -Eqx 'deny\.toml|\.github/workflows/deny\.yml'; then
+            echo "deny=true"
+          else
+            echo "deny=false"
+          fi >> "$GITHUB_OUTPUT"
           # The shipped pack's data audits (.config/nextest.toml › ci-pr) read the pack, the
           # presets and the two NAM devices with what they are built from; a pull request runs them
           # only when one of these changes. The merge queue and main always run them.
@@ -595,7 +604,7 @@ jobs:
   # Each keeps its file (its tests and documents read it) and its own run by hand.
   deny:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.deny == 'true'
     uses: ./.github/workflows/deny.yml
     permissions:
       contents: read
