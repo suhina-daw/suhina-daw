@@ -915,9 +915,10 @@ fn color_string(rgb: suhina_model::Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
 }
 
-/// A number as DAWproject writes it: the shortest decimal that reads back exactly.
+/// A number as DAWproject writes it: the shortest decimal that reads back exactly. A value that
+/// is not finite is written as 0, which reads back as itself rather than as a broken attribute.
 fn num(value: f64) -> String {
-    if value.is_nan() { "0".into() } else { format!("{value}") }
+    if value.is_finite() { format!("{value}") } else { "0".into() }
 }
 
 /// A VST3 class id from the model's 32 hex digits, as the canonical 8-4-4-4-12 UUID.
@@ -1060,7 +1061,8 @@ mod tests {
         assert_eq!(num(120.0), "120");
         assert_eq!(num(0.5), "0.5");
         assert_eq!(num(1.0 / 3.0).parse::<f64>().unwrap(), 1.0 / 3.0);
-        assert_eq!(num(f64::INFINITY), "inf");
+        assert_eq!(num(f64::INFINITY), "0");
+        assert_eq!(num(f64::NAN), "0");
     }
 
     #[test]

@@ -525,6 +525,32 @@ fn what_the_writer_does_not_keep_is_reported() {
 }
 
 #[test]
+fn embedded_names_that_differ_only_by_case_keep_their_own_file() {
+    let dir = folder("case");
+    let file = dir.join("Case.dawproject");
+    // Two entries whose names differ only by letter case are one file on a case-insensitive
+    // filesystem; each must keep its own bytes.
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="audio" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Clips><Clip time="0" duration="4"><Warps contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="audio/Kick.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="1"/></Warps></Clip><Clip time="4" duration="4"><Warps contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="audio/kick.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="1"/></Warps></Clip></Clips></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml), ("audio/Kick.wav", b"upper"), ("audio/kick.wav", b"lower")]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let mut read: Vec<(String, Vec<u8>)> = Vec::new();
+    for content in &import.project.contents {
+        for lane in &content.lanes {
+            if let LaneData::Audio(region) = &lane.data {
+                let path = region.absolute_file.clone().unwrap_or_else(|| panic!("{region:?} was not extracted"));
+                read.push((region.file.clone(), std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))));
+            }
+        }
+    }
+    read.sort();
+    assert_eq!(
+        read,
+        vec![("audio/Kick.wav".to_string(), b"upper".to_vec()), ("audio/kick.wav".to_string(), b"lower".to_vec())]
+    );
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn malformed_containers_are_refused_without_a_panic() {
     let dir = folder("malformed");
     let not_a_zip = dir.join("bad.dawproject");

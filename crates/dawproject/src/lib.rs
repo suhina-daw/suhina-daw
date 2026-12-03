@@ -12,9 +12,10 @@
 //! The reader maps a file onto [`suhina_model::Project`] and reports everything it could not
 //! map in [`Import::warnings`]. Embedded media is extracted into a cache folder of the system's
 //! temporary directory, keyed by the file's path, size and modification time, so opening it
-//! again reuses the extraction. The writer produces one self-contained file: audio and plug-in
-//! state are embedded, and a file that cannot be found is written as an external reference and
-//! reported in the returned warnings.
+//! again reuses the extraction; each entry gets a folder of its own, and a link in the cache is
+//! not written through. The writer produces one self-contained file: audio and plug-in state are
+//! embedded, and a file that cannot be found is written as an external reference and reported in
+//! the returned warnings.
 
 mod read;
 mod state;
@@ -176,6 +177,33 @@ fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
     (parts > 0).then_some(path)
 }
 
+/// A folder name for one entry. Two names that differ only by letter case would share one file
+/// on a case-insensitive filesystem, so each entry is extracted under a key of its own.
+fn entry_folder(name: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Whether `target` or a folder between it and `folder` is a symbolic link, which an extraction
+/// must not write through (the zip unpacker refuses links for the same reason).
+fn through_link(folder: &Path, target: &Path) -> bool {
+    let mut path = Some(target);
+    while let Some(here) = path {
+        if std::fs::symlink_metadata(here).is_ok_and(|m| m.file_type().is_symlink()) {
+            return true;
+        }
+        if here == folder {
+            break;
+        }
+        path = here.parent();
+    }
+    false
+}
+
 /// The container and the folder its embedded media go to.
 struct Container {
     archive: zip::ZipArchive<std::fs::File>,
@@ -220,10 +248,19 @@ impl Container {
     }
 
     fn extract(&mut self, name: &str) -> Option<PathBuf> {
-        let Some(target) = inside(&self.folder, name) else {
+        // Each entry gets a folder of its own, so two names that differ only by letter case do
+        // not land on one file on a case-insensitive filesystem.
+        let folder = self.folder.join(entry_folder(name));
+        let Some(target) = inside(&folder, name) else {
             self.warnings.push(format!("embedded file {name:?} leaves the package; left out"));
             return None;
         };
+        // The cache is in the temporary directory, where a link could have been planted; never
+        // write through one.
+        if through_link(&self.folder, &target) {
+            self.warnings.push(format!("embedded file {name:?} would be written through a link; left out"));
+            return None;
+        }
         let mut entry = match self.archive.by_name(name) {
             Ok(entry) => entry,
             Err(_) => {
@@ -281,5 +318,38 @@ impl Container {
         let path = Path::new(name);
         let path = if path.is_absolute() { path.to_path_buf() } else { self.base.join(path) };
         if path.exists() { Some(path.to_string_lossy().into_owned()) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_target_below_a_link_is_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-links-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        let cache = dir.join("cache");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // A target whose folders do not exist yet is written.
+        assert!(!through_link(&cache, &cache.join("song/audio.wav")));
+        // One below a link is not, and neither is one when the cache itself is a link.
+        symlink(&elsewhere, cache.join("song")).unwrap();
+        assert!(through_link(&cache, &cache.join("song/audio.wav")));
+        let linked = dir.join("linked");
+        symlink(&elsewhere, &linked).unwrap();
+        assert!(through_link(&linked, &linked.join("audio.wav")));
+        let _clean = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entries_with_case_different_names_get_different_folders() {
+        assert_eq!(entry_folder("audio/Kick.wav"), entry_folder("audio/Kick.wav"));
+        assert_ne!(entry_folder("audio/Kick.wav"), entry_folder("audio/kick.wav"));
     }
 }

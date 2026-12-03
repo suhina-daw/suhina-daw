@@ -291,10 +291,12 @@ launches. Scenes have no tempo or time signature of their own.
   media it extracts (8 GiB), like the other importers, so a hostile file cannot exhaust
   memory. Paths that would leave the extraction folder are refused.
 - Extracts embedded media into a cache folder under the system's temporary directory, keyed by
-  the file's path, size and modification time, so opening the same file again reuses it. The
-  importer returns the exact files it extracted (`Import::media`), and the session vouches for
-  those paths beyond the project folder, so `suhina-cli` and the MCP server read the audio too
-  (`docs/spec/missing-files.md` › Project file boundaries).
+  the file's path, size and modification time, so opening the same file again reuses it; each
+  entry is extracted under a folder of its own (names that differ only by letter case keep
+  separate files on a case-insensitive filesystem), and a link in the cache is not written
+  through. The importer returns the exact files it extracted (`Import::media`), and the session
+  vouches for those paths beyond the project folder, so `suhina-cli` and the MCP server read the
+  audio too (`docs/spec/missing-files.md` › Project file boundaries).
 - Writes audio and plug-in state into the container, so a written `.dawproject` is a single
   file. Audio that cannot be found is written as an external reference and reported.
 - Writes the arrangement and the launcher's scenes. A host without a session view, such as
