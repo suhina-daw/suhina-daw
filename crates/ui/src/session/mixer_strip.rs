@@ -181,6 +181,15 @@ pub enum Strip {
     Main,
 }
 
+/// Adds `section` to the rectangles where the wheel scrolls what is under it rather than the
+/// session view (`areas`), when the I/O section is lower than its rows and so scrolls itself;
+/// over a section that shows all its rows the wheel still scrolls the view.
+pub fn io_scroll_area(areas: &mut Vec<Rect>, section: Rect) {
+    if io_scroll_most(section.height()) > 0.0 {
+        areas.push(section);
+    }
+}
+
 /// Where the whole I/O section goes for the `section` a strip's layout gives it: as tall as the
 /// section, moved up by `scroll` while `section` is lower (the mixer too low for it and the
 /// fader). A wheel or a drag over the section scrolls it; `scroll` is shared by every strip, so
@@ -551,6 +560,7 @@ pub fn show(
         output_row(ui, painter, row, column, ports.groups, id, actions);
     }
     if let Some(section) = parts.io {
+        io_scroll_area(&mut state.scroll_areas, section);
         let whole = io_scroll(ui, section, id, &mut state.io_scroll);
         let painter = painter.with_clip_rect(section.intersect(painter.clip_rect()));
         crate::session::mixer_io::show_track(ui, &painter, whole, column, ports, id, actions);

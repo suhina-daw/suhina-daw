@@ -350,7 +350,7 @@ when controllers are built; keys keep working as below.
   runs (`track.setAudioInput`, one undo step); clicking the monitor button that is already on
   runs nothing.
 - **The I/O button** (*I/O*, at the right end of Main's strip top, lit while on) shows or hides
-  an I/O section on every strip, under its name, as other DAWs' mixers do. Turning it on grows
+  an I/O section on every strip, under its name. Turning it on grows
   a lower mixer to 320 (`IO_MIXER_HEIGHT`: the whole section and a fader as long as at the
   default height), over the slots if need be but never over the header, and keeps the height it
   had; turning it off puts that height back. A height dragged or double-clicked on the mixer's

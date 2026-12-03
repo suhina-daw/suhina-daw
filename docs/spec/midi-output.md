@@ -122,3 +122,8 @@ specification for the messages, and our own tests. No code was taken from elsewh
   order.
 - **Automation and CC lanes out:** a track's automation of MIDI controllers sent to the port.
 - Program changes and system exclusive out; a per-port latency offset.
+- **A clip note's own channel:** notes in a clip carry a channel in the model, but a track's
+  own clips play on channel 1 (with *All channels* too); only notes routed in keep theirs.
+- **Ports a running program claims:** a track's MIDI To does not yet leave out an output port a
+  running program (a controller's surface program) holds, so a track can be sent to a
+  controller's light port.

@@ -828,6 +828,7 @@ pub fn show(
         io_button(ui, &painter.with_clip_rect(main_mixer), row, state, mixer_height);
     }
     if let Some(section) = parts.io {
+        crate::session::mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
         let whole = crate::session::mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
         let clip = section.intersect(main_mixer);
         crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);

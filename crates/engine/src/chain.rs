@@ -1757,7 +1757,7 @@ impl Chain {
         // Identified notes reach the instrument through the MIDI effects in front of it. When
         // those change, a held note's later off would pass through effects that never saw its
         // on (a new Pitch drops it), so it is ended at the instrument at the edit instead.
-        let same_route = old.note_route() == self.note_route();
+        let same_route = old.same_note_route(self);
         // The same kinds alone is not enough: two identical devices that traded places would
         // each keep the other's running state.
         if old.ids == self.ids && old.device_ids == self.device_ids {
@@ -1784,6 +1784,17 @@ impl Chain {
         self.delay.adopt(&mut old.delay);
         self.adopt_sends(old);
         true
+    }
+
+    /// Whether an identified note passes the same devices on its way to the instrument here as
+    /// in `other` ([`Chain::note_route`]). The MIDI output's tap, which passes every note on as
+    /// it came and is made anew with each graph, does not count.
+    pub(crate) fn same_note_route(&self, other: &Chain) -> bool {
+        fn route(chain: &Chain) -> impl Iterator<Item = (DeviceId, &String)> {
+            let (devices, ids) = chain.note_route();
+            devices.iter().zip(ids).filter(|(_, id)| !crate::midi_out::is_tap_identity(id)).map(|(d, id)| (*d, id))
+        }
+        route(self).eq(route(other))
     }
 
     /// The devices an identified note passes on its way to the instrument: every slot up to and

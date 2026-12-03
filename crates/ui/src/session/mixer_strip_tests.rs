@@ -464,3 +464,14 @@ fn a_section_lower_than_its_rows_scrolls_by_what_it_hides() {
     assert_eq!(io_scroll_most(whole), 0.0);
     assert_eq!(io_scroll_most(whole - 40.0), 40.0);
 }
+
+#[test]
+fn only_a_section_that_scrolls_takes_the_wheel_from_the_view() {
+    let whole = crate::session::mixer_io::HEIGHT;
+    let mut areas = Vec::new();
+    io_scroll_area(&mut areas, Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, whole)));
+    assert!(areas.is_empty());
+    let low = Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, whole - 40.0));
+    io_scroll_area(&mut areas, low);
+    assert_eq!(areas, vec![low]);
+}

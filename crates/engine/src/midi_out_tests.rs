@@ -591,3 +591,29 @@ fn a_midi_effect_on_the_destination_keeps_two_senders_channels_apart() {
         ]
     );
 }
+
+#[test]
+fn a_sending_track_keeps_its_note_route_across_rebuilds() {
+    // Held identified notes end at an edit only when the devices before the instrument change:
+    // the tap made anew with each graph is not such a change.
+    use crate::chain::Chain;
+    use crate::chain_tests::device;
+    let mut project = project(Vec::new(), 1);
+    project.channels[0].devices.push(device("fm-synth", &[]));
+    to_port(&mut project, 1, "P", None);
+    let build = || {
+        Chain::build(
+            &project,
+            &AudioPool::new(),
+            TrackId(1),
+            crate::NO_COLUMN,
+            (1.0, 1.0),
+            SR,
+            &mut crate::Plugins::new(),
+            (&crate::DeviceAssets::new(), suhina_device_registry::factory().as_ref()),
+        )
+        .unwrap()
+    };
+    let (first, second) = (build(), build());
+    assert!(first.same_note_route(&second));
+}

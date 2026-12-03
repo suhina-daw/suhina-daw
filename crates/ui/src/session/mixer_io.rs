@@ -213,7 +213,7 @@ fn midi(
             .response
             .on_disabled_hover_text("This track sends its notes back to this one");
         }
-        // The track itself, greyed: a track cannot send to itself.
+        // The track itself, grayed: a track cannot send to itself.
         ui.add_enabled_ui(false, |ui| {
             menu::Entry::new(&column.name).value("this track").enabled(false).show(ui);
         });

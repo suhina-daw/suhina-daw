@@ -263,6 +263,11 @@ pub(crate) fn target_of(project: &Project, track: TrackId) -> Option<(OutTarget,
     }
 }
 
+/// Whether `id` is a tap's identity ([`tap_identity`]).
+pub(crate) fn is_tap_identity(id: &str) -> bool {
+    id.strip_prefix(TAP_INFO.id.as_ref()).is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// A unique identity for each tap made, so a graph swap never hands a new chain the tap (and
 /// buffer) of an old one: the chain reads the buffer it was built with.
 pub(crate) fn tap_identity() -> String {

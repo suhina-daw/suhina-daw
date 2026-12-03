@@ -59,7 +59,7 @@ pub fn midi_targets(project: &suhina_engine::model::Project, track: TrackId) -> 
         .tracks
         .iter()
         .filter(|t| t.id != track && t.content.notes && !t.folder)
-        .map(|t| (t.id, t.name.clone(), project.midi_route_cycles(track, t.id)))
+        .map(|t| (t.id, project.shown_track_name(t.id), project.midi_route_cycles(track, t.id)))
         .collect()
 }
 
@@ -79,7 +79,7 @@ pub fn midi_output_text(output: &suhina_engine::model::MidiOutput, tracks: &[(Tr
     }
 }
 
-/// The choices of a track's MIDI To: none, each other track (greyed when it would send the
+/// The choices of a track's MIDI To: none, each other track (grayed when it would send the
 /// notes back round), each output port (and the one chosen, if it is not there now); then
 /// every channel or one. A pick runs `track.setMidiOutput`.
 pub fn midi_output_choices(ui: &mut Ui, track: TrackId, to: MidiTo<'_>, actions: &mut Vec<Action>) {
