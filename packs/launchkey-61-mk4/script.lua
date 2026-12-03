@@ -130,9 +130,10 @@ local shift_down = false
 -- What each LED last had, so a refresh writes only what changed: pads by note, buttons by
 -- controller.
 local leds = {}
--- The screen's last name and value, so a refresh writes the text only when it changes; and the
--- per-encoder three-line screens by target.
+-- The screen's last name and value, so a refresh writes the text only when it changes; the
+-- selected track it last popped up for; and the per-encoder three-line screens by target.
 local screen_cache = nil
+local screen_selected_track = nil
 local screen_encoder_cache = {}
 
 -- The subscriptions, by the token each returned.
@@ -1364,9 +1365,21 @@ local function screen_encoders()
     end
 end
 
--- Writes the selected track to the stationary screen and, on a selection change, brings the
--- global temporary screen up so the new track is seen at once; a fader move only updates the
--- stationary line behind the device's own value display.
+-- The selected track's identity, for the pop-up: a track's id, "main" for the main channel,
+-- or nil when nothing is selected.
+local function selected_track_key()
+    if is_nil(selection) then
+        return nil
+    end
+    if is_nil(selection.track) then
+        return "main"
+    end
+    return tostring(selection.track)
+end
+
+-- Writes the selected track to the stationary screen and, on a track change, brings the global
+-- temporary screen up so the new track is seen at once; a parameter or fader change only updates
+-- the stationary line behind the device's own value display.
 local function screen_track(show)
     local name, value = "Suhina", "Select a track"
     if not is_nil(selection) then
@@ -1386,10 +1399,10 @@ local function screen_track(show)
         screen_cache = key
         screen_set(SCREEN_STATIONARY, 0, name)
         screen_set(SCREEN_STATIONARY, 1, value)
-        screen_set(SCREEN_GLOBAL, 0, name)
-        screen_set(SCREEN_GLOBAL, 1, value)
     end
     if show then
+        screen_set(SCREEN_GLOBAL, 0, name)
+        screen_set(SCREEN_GLOBAL, 1, value)
         screen_trigger(SCREEN_GLOBAL)
     end
 end
@@ -1414,6 +1427,7 @@ suhina.on_ports(function(inputs, outputs)
         reported_window = nil
         leds = {}
         screen_cache = nil
+        screen_selected_track = nil
         screen_encoder_cache = {}
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
@@ -1434,6 +1448,7 @@ suhina.on_ports(function(inputs, outputs)
     shift_down = false
     reported_window = nil
     screen_cache = nil
+    screen_selected_track = nil
     screen_encoder_cache = {}
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
@@ -1447,6 +1462,7 @@ suhina.on_ports(function(inputs, outputs)
     reset_pads()
     refresh()
     screen_track(true)
+    screen_selected_track = selected_track_key()
 end)
 
 suhina.on_port_message(function(bytes, port, timestamp)
@@ -1482,7 +1498,11 @@ suhina.on_state(function(token, value)
     end
     refresh()
     if kind == "selection" then
-        screen_track(true)
+        local key = selected_track_key()
+        if key ~= screen_selected_track then
+            screen_selected_track = key
+            screen_track(true)
+        end
     end
 end)
 

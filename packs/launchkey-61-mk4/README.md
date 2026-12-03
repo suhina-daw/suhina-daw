@@ -68,7 +68,7 @@ reset and leaves DAW mode.
   Transport turns the first encoder into a relative playhead scrub and the eighth into a
   relative tempo control.
 - **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
-  on the stationary two-line display; a selection change brings it up as a temporary display.
+  on the stationary two-line display; a track change brings it up as a temporary display.
   Each encoder's own three-line display shows the track's name, an abbreviated parameter name and
   the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
   its eighth encoder.

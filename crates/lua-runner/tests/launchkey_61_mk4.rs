@@ -160,6 +160,14 @@ fn the_screen_shows_the_selected_tracks_name_and_level() {
         fake.state("project.selection", { track = suhina.null, track_name = "Main", device = suhina.null })
         assert(fake.sent(sysex(header .. "\x06\x20\x00Main")), "the main name")
         assert(fake.sent(sysex(header .. "\x06\x20\x01Main output")), "the main line")
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        fake.clear()
+        local same = fake.selection(1, 8, "Utility")
+        same.device.params[1].value = 0.75
+        fake.state("project.selection", same)
+        assert(not fake.sent(sysex(header .. "\x04\x21\x7F")), "a parameter change does not pop the track screen")
+        fake.state("project.selection", fake.selection(2, 8, "Utility"))
+        assert(fake.sent(sysex(header .. "\x04\x21\x7F")), "a track change pops it")
         "##,
     );
 }
