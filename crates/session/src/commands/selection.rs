@@ -73,6 +73,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "slot.select",
+        label: "Select a clip slot in the Launcher, empty or filled (a filled slot selects its clip too), or clear the slot selection with off",
+        params: &[
+            optional("track", ParamType::Track, "the slot's track, id or name; not needed with off"),
+            optional(
+                "scene",
+                ParamType::Item,
+                "the slot's scene: its number from 0, or {\"id\": n}; not needed with off",
+            ),
+            optional("off", ParamType::Bool, "true clears the slot selection; not with track or scene"),
+        ],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: select_slot,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "project.selection",
         label: "Read the selection: the selected track, the selected clip and the selected device, its parameters with name, range and unit — what a controller's rings draw",
         params: &[],
@@ -92,6 +108,7 @@ fn selected_json(session: &mut Session) -> Value {
         "track": Value::Null,
         "track_name": Value::Null,
         "clip": selected_clip_json(session),
+        "slot": selected_slot_json(session),
         "device": Value::Null,
     });
     let Some(track) = session.selection.track() else { return value };
@@ -143,6 +160,12 @@ fn selected_clip_json(session: &Session) -> Value {
         "scene": scene,
         "index": index,
     })
+}
+
+/// The selected Launcher slot, empty or filled, with the clip it holds when it has one.
+fn selected_slot_json(session: &Session) -> Value {
+    let Some((track, scene, clip)) = session.selection.slot(&session.project) else { return Value::Null };
+    json!({ "track": track.0, "scene": scene, "clip": clip.map(|clip| clip.0) })
 }
 
 fn select_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -213,6 +236,26 @@ fn select_clip(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     };
     if !session.selection.select_clip(&session.project, id) {
         return Err(format!("clip {id} does not exist").into());
+    }
+    Ok(selected_json(session))
+}
+
+fn select_slot(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    session.selection.prune(&session.project);
+    if args.flag("off")? {
+        for key in ["track", "scene"] {
+            if args.has(key) {
+                return Err(format!("give off or {key}, not both").into());
+            }
+        }
+        session.selection.clear_slot();
+        return Ok(selected_json(session));
+    }
+    let track = track_id(&session.project, params)?;
+    let scene = opt_scene_at(&session.project, params, "scene")?.ok_or("scene is required")?;
+    if !session.selection.select_slot(&session.project, track, scene) {
+        return Err(format!("track {} has no slot {scene}", track.0).into());
     }
     Ok(selected_json(session))
 }

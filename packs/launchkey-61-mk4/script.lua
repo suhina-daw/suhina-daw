@@ -92,6 +92,10 @@ local seq = {
     token = nil,
     requested = nil,
     viewed = nil,
+    last_toggle_at = nil,
+    slot_key = nil,
+    creating = nil,
+    create_failed = nil,
     STEPS = 16,
     STEP_BEATS = 0.25,
     DEFAULT_KEY = 60,
@@ -451,6 +455,36 @@ local function queued_scene(track)
     return entry.queued.scene
 end
 
+-- The playing and queued scene of a track by its id, wherever the bank is: the sequencer's
+-- selected clip need not be in the eight-track window's first column.
+function seq.state_entry(id)
+    if id == nil or is_nil(state) or is_nil(state.tracks) then
+        return nil
+    end
+    for index = 1, #state.tracks do
+        if state.tracks[index].track == id then
+            return state.tracks[index]
+        end
+    end
+    return nil
+end
+
+function seq.playing_scene(id)
+    local entry = seq.state_entry(id)
+    if entry == nil or is_nil(entry.playing) then
+        return nil
+    end
+    return entry.playing.scene
+end
+
+function seq.queued_scene(id)
+    local entry = seq.state_entry(id)
+    if entry == nil or is_nil(entry.queued) or type(entry.queued) ~= "table" then
+        return nil
+    end
+    return entry.queued.scene
+end
+
 local function scene_playing(scene)
     local target = window_scene(scene)
     if is_nil(state) or is_nil(state.tracks) then
@@ -791,6 +825,34 @@ end
 
 -- The first clip in the Launcher's column of `track`, when it has one: what the sequencer edits
 -- when the track has no clip selected yet.
+-- The selected Launcher slot, empty or filled, as `project.selection` gives it.
+function seq.slot()
+    if is_nil(selection) or is_nil(selection.slot) then
+        return nil
+    end
+    local slot = selection.slot
+    if is_nil(slot.track) or is_nil(slot.scene) then
+        return nil
+    end
+    return slot
+end
+
+-- The clip in a Launcher slot now, after a clip.create or an edit elsewhere, when it has one.
+function seq.clip_in_slot(track, scene)
+    if is_nil(grid) then
+        return nil
+    end
+    for _, column in ipairs(grid.tracks) do
+        if column.track == track then
+            local slot = column.slots[scene + 1]
+            if slot ~= nil and not is_nil(slot.clip) and not is_nil(slot.id) then
+                return slot
+            end
+        end
+    end
+    return nil
+end
+
 function seq.first_clip(track)
     if is_nil(grid) then
         return nil
@@ -936,11 +998,13 @@ function seq.sync()
         seq.notes = nil
         seq.requested = nil
         seq.viewed = nil
+        seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
         return
     end
     local clip = seq.selected()
     if clip ~= nil and clip.kind == "notes" then
         seq.requested = nil
+        seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
         if seq.current == nil or seq.current.id ~= clip.id then
             if seq.token ~= nil then
                 suhina.unsubscribe(seq.token)
@@ -959,6 +1023,36 @@ function seq.sync()
         if seq.viewed ~= clip.id then
             seq.viewed = clip.id
             suhina.command("view.clip", {})
+        end
+        return
+    end
+    -- An empty Launcher slot is the place to write: make its clip, then select it once the
+    -- launcher update carries its id. Only a notes track gets one.
+    local slot = seq.slot()
+    if slot ~= nil and is_nil(slot.clip) then
+        local found = seq.clip_in_slot(slot.track, slot.scene)
+        if found ~= nil then
+            seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+            suhina.command("clip.select", { track = slot.track, clip = found.id })
+            return
+        end
+        local key = tostring(slot.track) .. ":" .. tostring(slot.scene)
+        if seq.slot_key ~= key then
+            seq.slot_key = key
+            seq.creating, seq.create_failed = nil, nil
+        end
+        if seq.creating ~= key and seq.create_failed ~= key then
+            local strip = strip_by_id(slot.track)
+            if strip ~= nil and not is_nil(strip.plays) and strip.plays ~= "notes" then
+                seq.create_failed = key
+                return
+            end
+            seq.creating = key
+            local ok = suhina.command("clip.create", { track = slot.track, scene = slot.scene })
+            if not ok then
+                seq.creating = nil
+                seq.create_failed = key
+            end
         end
         return
     end
@@ -982,7 +1076,20 @@ function seq.sync()
 end
 
 -- Shift + the DAW pad (the bottom-left pad, pad 9) turns the pads between the clip launcher and
--- the selected clip's step editor, as the device's own screen shows.
+-- the selected clip's step editor. The device reports the DAW pad as the pad-mode report when it
+-- is already in DAW mode, and some firmware sends the pad's own note too: either path lands here,
+-- and one press within a sixth of a second toggles once.
+function seq.toggle_mode(timestamp)
+    if timestamp ~= nil and timestamp > 0 and seq.last_toggle_at ~= nil and seq.last_toggle_at > 0
+        and timestamp >= seq.last_toggle_at and timestamp - seq.last_toggle_at < 150000 then
+        return
+    end
+    if timestamp ~= nil then
+        seq.last_toggle_at = timestamp
+    end
+    seq.set_mode(seq.mode == "sequencer" and "clip" or "sequencer")
+end
+
 function seq.set_mode(mode)
     if seq.mode == mode then
         return
@@ -1349,15 +1456,48 @@ local function function_button()
     refresh()
 end
 
+-- The selected Launcher clip while the pads are in the sequencer: Play launches it and Stop
+-- stops its track. An arrangement clip, or the clip launcher's own view, keeps the transport's
+-- Play and Stop.
+function seq.transport_clip()
+    if seq.mode ~= "sequencer" then
+        return nil
+    end
+    local clip = seq.selected()
+    if clip == nil or is_nil(clip.scene) or is_nil(clip.track) then
+        return nil
+    end
+    return clip
+end
+
+function seq.stop_clip(clip)
+    suhina.command("track.stop", { track = clip.track })
+end
+
 local function transport_button(controller)
+    local clip = seq.transport_clip()
     if controller == PLAY then
+        if clip ~= nil then
+            local playing = seq.playing_scene(clip.track)
+            local queued = seq.queued_scene(clip.track)
+            if shift_down and state ~= nil and state.running == true then
+                seq.stop_clip(clip)
+            elseif state == nil or state.running ~= true or (playing ~= clip.scene and queued ~= clip.scene) then
+                suhina.command("clip.launch", { track = clip.track, scene = clip.scene })
+            end
+            return
+        end
         if shift_down and state ~= nil and state.running == true then
             suhina.command("transport.stop")
         else
             suhina.command("transport.play")
         end
     elseif controller == STOP then
-        suhina.command("transport.stop")
+        if clip ~= nil then
+            seq.stop_clip(clip)
+        else
+            suhina.command("transport.stop")
+        end
     elseif controller == RECORD then
         local on = not (record_state ~= nil and record_state.arrangement == true)
         suhina.command("transport.record", { on = on })
@@ -1406,13 +1546,13 @@ end
 -- A pad press: the upper row always launches clips; the lower row does what its page says.
 -- While Shift is held, the DAW pad (the bottom-left one, pad 9) turns the pads between the
 -- launcher and the selected clip's step editor.
-local function pad_press(note)
+local function pad_press(note, timestamp)
     if pad_mode ~= PAD_DAW then
         return
     end
     if shift_down then
         if note == PAD_BOTTOM then
-            seq.set_mode(seq.mode == "sequencer" and "clip" or "sequencer")
+            seq.toggle_mode(timestamp)
         end
         return
     end
@@ -1461,15 +1601,18 @@ local function pad_press(note)
 end
 
 -- A Control Change from the controller.
-local function cc_received(channel, controller, value)
+local function cc_received(channel, controller, value, timestamp)
     if channel == CHANNEL_FEATURE then
         if controller == SHIFT_CC then
             shift_down = value > 0
             refresh()
         elseif controller == PAD_MODE_CC then
-            if pad_mode ~= value then
-                pad_mode = value
+            local changed = pad_mode ~= value
+            pad_mode = value
+            if changed then
                 refresh()
+            elseif value == PAD_DAW and shift_down then
+                seq.toggle_mode(timestamp)
             end
         elseif controller == ENCODER_MODE_CC then
             set_encoder_mode(value)
@@ -1810,10 +1953,10 @@ suhina.on_port_message(function(bytes, port, timestamp)
     end
     if message.kind == "note_on" then
         if message.channel == 0 and message.velocity > 0 then
-            pad_press(message.note)
+            pad_press(message.note, timestamp)
         end
     elseif message.kind == "cc" then
-        cc_received(message.channel, message.controller, message.value)
+        cc_received(message.channel, message.controller, message.value, timestamp)
     end
 end)
 

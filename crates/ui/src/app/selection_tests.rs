@@ -264,3 +264,40 @@ fn switching_views_keeps_the_selected_clip() {
     app.publish_session_selection(before);
     assert_eq!(app.session().and_then(Session::selected_clip), Some((track, clip)), "the clip stays selected");
 }
+
+/// An empty Launcher slot clicked is published as the selected slot (not a clip), and a command
+/// selecting one moves the window's slot even though there is no clip to show.
+#[test]
+fn an_empty_slot_is_published_and_followed() {
+    let mut app = App::new();
+    let session = Session::new(crate::demo::demo_project());
+    let (track, scene) = session
+        .project()
+        .launcher
+        .columns
+        .iter()
+        .find_map(|column| column.slots.iter().position(|slot| slot.clip.is_none()).map(|scene| (column.track, scene)))
+        .unwrap_or_else(|| panic!("the demo has an empty slot"));
+    let other = session
+        .project()
+        .launcher
+        .columns
+        .iter()
+        .find_map(|column| column.slots.iter().position(|slot| slot.clip.is_none()).map(|scene| (column.track, scene)))
+        .filter(|key| *key != (track, scene))
+        .unwrap_or((track, scene));
+    app.set_session(session, &[]);
+    app.view.selected = Some(track);
+    app.view.selected_tracks = vec![track];
+    app.view.selected_slot = Some((track, scene));
+
+    let before = app.window_selection();
+    app.projects_mut().execute("slot.select", &json!({ "track": track.0, "scene": scene })).unwrap();
+    app.follow_session_selection();
+    assert_eq!(app.view.selected_slot, Some((track, scene)), "the command's slot shows");
+
+    app.view.selected_slot = Some(other);
+    app.publish_session_selection(before);
+    assert_eq!(app.session().and_then(Session::selected_slot), Some(other), "the empty slot is published");
+    assert_eq!(app.session().and_then(Session::selected_clip), None, "an empty slot selects no clip");
+}

@@ -112,7 +112,7 @@ NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launc
   Suhina drives the DAW mode handshake and mode messages, the 2x8 clips and their colors, the
   lower row's pages, Scene Launch, the pad and track banks, the faders and their buttons, the
   encoder modes, the transport and workflow buttons, the Launcher window, the selected-track and
-  per-encoder screens, the sequencer's step pads, clip choice and pages, and the reset.
+  per-encoder screens, the sequencer's step pads, empty-slot clip creation, clip choice, pages and Play/Stop, and the reset.
 - Each whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
   pack's files: the APC40's mode message goes out when the ports open, a press of clip stop,
   activator, solo and record arm sends its command, and the trigger and state LEDs follow; the

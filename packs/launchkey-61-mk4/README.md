@@ -55,13 +55,19 @@ reset and leaves DAW mode.
   the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
   Scene Launch stops every clip.
 - **Sequencer**: Shift + the DAW pad (the bottom-left pad, pad 9) turns the 16 pads into the selected
-  clip's 16-step editor, and Shift + the DAW pad again returns to the launcher. Each pad is a
+  clip's 16-step editor, and each further Shift + DAW press returns to the launcher or the editor
+  again. The device reports the DAW pad on Channel 7 as its pad-mode report (CC 29, value 2) on
+  every press, and the script toggles its two pages on that report (it accepts the pad's own note
+  too, if a firmware sends it). Each pad is a
   sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
   Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
   start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
   selected track and sounds it through that track's instrument. The selected clip opens in
-  Suhina's piano roll. With no clip selected, the selected track's first clip is taken; an audio
-  clip is left alone. The screen says `Pad Mode` and `Clip` or `Sequencer`.
+  Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
+  with no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
+  is left alone. Play launches that clip and Stop stops its track, while the clip launcher's
+  Play and Stop keep their transport meaning. The screen says `Pad Mode` and `Clip` or
+  `Sequencer`.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color.
@@ -81,7 +87,8 @@ reset and leaves DAW mode.
   Each encoder's own three-line display shows the track's name, an abbreviated parameter name and
   the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
   its eighth encoder.
-- **Transport and workflow**: Play, Stop, Record and Loop act on the transport; Metronome toggles
+- **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
+  sequencer, where Play launches the selected clip and Stop stops its track; Metronome toggles
   the click; Undo and Shift + Undo run undo and redo. The Play, Stop, Record, Loop, Metronome and
   Undo lights follow the session; Capture MIDI and Quantise are left dark, as Suhina has no
   command for them yet.

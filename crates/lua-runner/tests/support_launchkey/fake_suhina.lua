@@ -275,6 +275,7 @@ function fake.tracks(n)
             mute = false,
             solo = false,
             armed = false,
+            plays = "notes",
             sends = {
                 { ["return"] = 50, name = "A-Reverb", level_db = -12 },
                 { ["return"] = 51, name = "B-Delay", level_db = -12 },
@@ -285,8 +286,8 @@ function fake.tracks(n)
 end
 
 -- A selection of `track` with a device of `count` continuous dials, ids p1..pN, at 0.5, and
--- optionally the selected clip `clip` (its id, length and colour).
-function fake.selection(track, count, name, clip)
+-- optionally the selected clip `clip` (its id, length and colour) and Launcher slot `slot`.
+function fake.selection(track, count, name, clip, slot)
     local params, dials = {}, {}
     for i = 1, count do
         params[i] = { id = "p" .. i, name = "Param " .. i, kind = "continuous", min = 0, max = 1, value = 0.5, normalized = 0.5 }
@@ -296,8 +297,14 @@ function fake.selection(track, count, name, clip)
         track = track,
         track_name = "Track " .. track,
         clip = clip or suhina.null,
+        slot = slot or suhina.null,
         device = { path = 0, device_id = 7000 + track, name = name or "Device", enabled = true, params = params, dials = dials },
     }
+end
+
+-- A selected empty Launcher slot, as project.selection gives it.
+function fake.empty_slot(track, scene)
+    return { track = track, scene = scene, clip = suhina.null }
 end
 
 -- What project.selection gives for a clip: its id, track, kind, length, colour and slot.

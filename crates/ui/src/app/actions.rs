@@ -8,8 +8,13 @@ use crate::kit::widgets::{SEND_RANGE, VOLUME_RANGE};
 
 /// What the window points at: its primary track, the device picked in the chain, and the clip the
 /// shown view holds. The window's own multi-picks are not part of it.
-pub(super) type WindowSelection =
-    (Option<TrackId>, Option<(TrackId, detail_view::DeviceAt)>, Option<(TrackId, ClipId)>, View);
+pub(super) type WindowSelection = (
+    Option<TrackId>,
+    Option<(TrackId, detail_view::DeviceAt)>,
+    Option<(TrackId, ClipId)>,
+    Option<(TrackId, usize)>,
+    View,
+);
 
 impl App {
     /// Runs a window action (`settings::keymap::actions`) on the next frame, as its key would:
@@ -1595,6 +1600,7 @@ impl App {
         };
         let device = session.selected_device_path();
         let selected_clip = session.selected_clip();
+        let selected_slot = session.selected_slot();
         let clip_place = selected_clip.and_then(|(_, clip)| session.project().clip_place(clip));
         let slot_of_clip = match clip_place {
             Some(suhina_engine::model::ClipPlace::Slot { column, slot }) => {
@@ -1624,6 +1630,11 @@ impl App {
         // The selected clip follows where the clip now sits: its Launcher slot or its
         // Arrangement lane. A window pick stays until the frame publishes it, as a track's does:
         // only a clip the session selects moves the window.
+        if let Some((slot_track, slot)) = selected_slot
+            && self.view.selected_slot != Some((slot_track, slot))
+        {
+            self.view.select_slot(slot_track, slot);
+        }
         if let Some((_, clip)) = selected_clip {
             if let Some((slot_track, slot)) = slot_of_clip
                 && self.view.selected_slot != Some((slot_track, slot))
@@ -1643,6 +1654,11 @@ impl App {
         let column = self.session()?.project().launcher.columns.iter().find(|column| column.track == track)?;
         let clip = column.slots.get(scene)?.clip.as_ref()?;
         Some((track, clip.id))
+    }
+
+    /// The Launcher slot the window points at, empty or filled, while the Launcher is shown.
+    fn window_slot(&self) -> Option<(TrackId, usize)> {
+        (self.shown == View::Session).then_some(self.view.selected_slot).flatten()
     }
 
     /// The clip the window points at: the Launcher's selected slot's clip, or the Arrangement's
@@ -1671,11 +1687,12 @@ impl App {
         if window == window_before {
             return;
         }
-        let (Some(track), _, window_clip, shown) = window else { return };
-        let shown_before = window_before.3;
+        let (Some(track), _, window_clip, window_slot, shown) = window else { return };
+        let shown_before = window_before.4;
         let Some(session) = self.session() else { return };
         let selected_track = session.selected_track();
         let selected_clip = session.selected_clip();
+        let selected_slot = session.selected_slot();
         if selected_track != Some(track) {
             self.run(&Action::new("track.select", json!({ "track": track.0 })));
         }
@@ -1687,23 +1704,33 @@ impl App {
                 self.run(&Action::new("device.select", json!({ "track": picked_track.0, "device": at.value() })));
             }
         }
-        // A clip clicked in the Launcher or the Arrangement, or its slot emptied, is published
-        // as the selection commands take it: a clip by its track and id, or off.
-        // Switching views keeps the clip selected in the other one; only a clip picked in the
-        // shown view, or a slot cleared in it, changes the session's clip.
-        if window_clip != selected_clip && (window_clip.is_some() || shown == shown_before) {
+        // A clip clicked in the Launcher or the Arrangement is published by its track and id;
+        // an empty Launcher slot by slot.select, which clears any clip and keeps the slot. A clip
+        // cleared in the shown view is published as off. Switching views keeps the selection in
+        // the other one; only a pick in the shown view changes it.
+        let empty_slot = window_slot.filter(|_| window_clip.is_none());
+        if empty_slot.is_none() && window_clip != selected_clip && (window_clip.is_some() || shown == shown_before) {
             let params = match window_clip {
                 Some((clip_track, clip)) => json!({ "track": clip_track.0, "clip": clip.0 }),
                 None => json!({ "off": true }),
             };
             self.run(&Action::new("clip.select", params));
         }
+        if shown == shown_before {
+            if let Some((slot_track, scene)) = empty_slot {
+                if selected_slot != Some((slot_track, scene)) {
+                    self.run(&Action::new("slot.select", json!({ "track": slot_track.0, "scene": scene })));
+                }
+            } else if window_slot.is_none() && selected_slot.is_some() && window_clip.is_none() {
+                self.run(&Action::new("slot.select", json!({ "off": true })));
+            }
+        }
     }
 
     /// What the window points at for the selection: its primary track, the device picked in the
     /// chain, and the clip the shown view holds. The window's own multi-picks are not part of it.
     pub(super) fn window_selection(&self) -> WindowSelection {
-        (self.selected_track(), self.selected_device.clone(), self.window_clip(), self.shown)
+        (self.selected_track(), self.selected_device.clone(), self.window_clip(), self.window_slot(), self.shown)
     }
 }
 

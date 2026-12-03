@@ -245,3 +245,31 @@ fn removing_the_selected_clip_clears_it() {
     assert_eq!(after["track"], track.0, "the track stays selected");
     assert_eq!(after["clip"], Value::Null, "{after}");
 }
+
+/// A Launcher slot is selectable while empty, so a surface can create a clip in it; once the
+/// slot holds a clip the reading carries it, and `off` clears the slot and its clip.
+#[test]
+fn an_empty_slot_is_selected_and_its_new_clip_follows() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let empty = run(&mut session, "slot.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    assert_eq!(empty["slot"], json!({ "track": track.0, "scene": 0, "clip": Value::Null }), "{empty}");
+    assert_eq!(empty["clip"], Value::Null, "{empty}");
+    assert_eq!(empty["track"], track.0);
+
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+    let filled = selection(&mut session);
+    assert_eq!(filled["slot"]["clip"], clip, "{filled}");
+    assert_eq!(filled["clip"]["id"], clip, "{filled}");
+
+    let other = session.project().tracks[1].id;
+    let moved = run(&mut session, "track.select", json!({ "track": other.0 })).unwrap();
+    assert_eq!(moved["slot"], Value::Null, "another track lets the slot go: {moved}");
+
+    run(&mut session, "slot.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let cleared = run(&mut session, "slot.select", json!({ "off": true })).unwrap();
+    assert_eq!(cleared["slot"], Value::Null, "{cleared}");
+    assert_eq!(cleared["clip"], Value::Null, "{cleared}");
+    assert_eq!(cleared["track"], track.0, "the track stays selected");
+}

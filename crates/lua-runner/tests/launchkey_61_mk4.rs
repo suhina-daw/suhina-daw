@@ -528,3 +528,94 @@ fn the_sequencer_leaves_an_audio_clip_alone() {
         "##,
     );
 }
+
+#[test]
+fn the_daw_pads_mode_report_toggles_the_sequencer_on_a_second_press() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.clear()
+        local header = "\x00\x20\x29\x02\x14"
+
+        fake.cc(6, 63, 127) -- Shift down
+        fake.cc(6, 29, 2) -- the DAW pad's mode report, already in the DAW layout
+        assert(fake.last("view.clip") ~= nil, "the selected clip opens in its editor")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Sequencer")), "the pads take the sequencer")
+
+        fake.cc(6, 29, 2) -- the DAW pad again
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Clip")), "the pads go back to the launcher")
+        fake.cc(6, 63, 0)
+        "##,
+    );
+}
+
+#[test]
+fn play_launches_the_sequencers_clip_and_stop_stops_its_track() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.clear()
+
+        fake.cc(0, 115, 127) -- Play
+        local launch = fake.last("clip.launch")
+        assert(launch.params.track == 1 and launch.params.scene == 0, "Play launches the selected clip")
+
+        fake.state("launcher.state", fake.playback(true, 120, false, { [1] = { scene = 0 } }))
+        fake.clear()
+        fake.cc(0, 115, 127) -- Play while it already plays
+        assert(#fake.commands == 0, "a second Play leaves the playing clip alone")
+
+        fake.clear()
+        fake.cc(0, 116, 127) -- Stop
+        assert(fake.last("track.stop").params.track == 1, "Stop stops the clip's track, not the whole transport")
+        "##,
+    );
+}
+
+#[test]
+fn an_empty_selected_slot_gets_a_clip_when_the_sequencer_opens() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.state("project.launcher", grid)
+        local slot = fake.empty_slot(1, 0)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, slot))
+        fake.clear()
+
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        local created = fake.last("clip.create")
+        assert(created.params.track == 1 and created.params.scene == 0, "the empty selected slot gets a clip")
+
+        -- The launcher update carries the new clip's id; the sequencer selects it and follows its notes.
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        local picked = fake.last("clip.select")
+        assert(picked.params.track == 1 and picked.params.clip == 101, "the new clip is selected")
+        slot.clip = 101
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C"), slot))
+        local notes_subscription = false
+        for _, subscription in pairs(fake.subscriptions) do
+            if subscription.id == "note.list" and subscription.params.clip == 101 then
+                notes_subscription = true
+            end
+        end
+        assert(notes_subscription, "the new clip's notes are followed")
+        assert(fake.last("view.clip") ~= nil, "the new clip opens in its editor")
+        assert(#fake.commands_of("clip.create") == 1, "the empty slot is made once")
+        "##,
+    );
+}
