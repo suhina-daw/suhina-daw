@@ -22,6 +22,7 @@ suhina-model = { path = "crates/model" }
 suhina-fs = { path = "crates/fs" }
 suhina-engine = { path = "crates/engine" }
 suhina-als = { path = "crates/als" }
+suhina-dawproject = { path = "crates/dawproject" }
 suhina-flp = { path = "crates/flp" }
 suhina-project-file = { path = "crates/project-file" }
 suhina-session = { path = "crates/session" }

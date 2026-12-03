@@ -1185,7 +1185,10 @@ impl Projects {
             .or_else(|| session.source().and_then(Path::parent).map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
         let source = session.source().map(Path::to_path_buf);
-        let trusted = self.trusted_audio_for(source.as_deref());
+        let mut trusted = self.trusted_audio_for(source.as_deref());
+        // The files an imported DAWproject package carried are the importer's own, vouched for
+        // by the exact paths it extracted (`docs/spec/missing-files.md` › Project file boundaries).
+        trusted.files.extend(session.imported_media().iter().cloned());
         let decoded = suhina_media::decode_project_audio_found(session.project(), &folder, &trusted);
         session.set_trusted(trusted);
         // With where each file was read from, which saving uses for it (#617).

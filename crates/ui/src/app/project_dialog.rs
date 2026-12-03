@@ -154,7 +154,7 @@ fn draw(
         ui,
         field,
         egui::TextEdit::singleline(&mut state.path)
-            .hint_text("Path to a .suhina, .als or .flp file, or a zip holding one")
+            .hint_text("Path to a .suhina, .als, .flp or .dawproject file, or a zip holding one")
             .font(small.clone()),
     );
     edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Project path"));
@@ -232,6 +232,21 @@ pub fn show_save(ui: &Ui, area: Rect, prompt: &mut SavePrompt) -> Option<SaveCho
         .inner
 }
 
+/// The file a save prompt writes: the name with `.suhina` added, unless it already ends in
+/// `.suhina` or `.dawproject`, which `project.save` picks the format from.
+fn save_path(folder: &str, name: &str) -> Option<std::path::PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let file = if lower.ends_with(".suhina") || lower.ends_with(".dawproject") {
+        name.to_string()
+    } else {
+        format!("{name}.{}", suhina_session::PROJECT_EXTENSION)
+    };
+    Some(Path::new(folder).join(file))
+}
+
 fn draw_save(
     ui: &mut Ui,
     dialog: &crate::kit::element::Entered,
@@ -274,9 +289,7 @@ fn draw_save(
     let focus = std::mem::take(&mut prompt.focus);
     let mut entered = field(ui, "Name", &mut prompt.name, focus);
     entered |= field(ui, "Folder", &mut prompt.folder, false);
-    let name = prompt.name.trim();
-    let path = (!name.is_empty() && !name.contains(['/', '\\', ':']))
-        .then(|| Path::new(prompt.folder.trim()).join(format!("{name}.{}", suhina_session::PROJECT_EXTENSION)));
+    let path = save_path(prompt.folder.trim(), prompt.name.trim());
     let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let text = match &path {
         Some(path) if path.exists() => format!("{} is there already and will be replaced", path.display()),
@@ -918,6 +931,7 @@ pub(crate) fn kind(path: &Path) -> String {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("als") => "Live Set".into(),
         Some("flp") => "FLP project".into(),
+        Some("dawproject") => "DAWproject".into(),
         _ => "Suhina project".into(),
     }
 }
@@ -1014,6 +1028,18 @@ mod tests {
         harness.key_press(Key::Escape);
         harness.run();
         assert_eq!(harness.state().1, Some(Choice::Close));
+    }
+
+    #[test]
+    fn a_save_name_keeps_a_dawproject_ending_and_gets_suhina_otherwise() {
+        assert_eq!(save_path("songs", "Night drive"), Some(Path::new("songs").join("Night drive.suhina")));
+        assert_eq!(
+            save_path("songs", "Night drive.dawproject"),
+            Some(Path::new("songs").join("Night drive.dawproject"))
+        );
+        assert_eq!(save_path("songs", "Night drive.SUHINA"), Some(Path::new("songs").join("Night drive.SUHINA")));
+        assert_eq!(save_path("songs", "a/b"), None);
+        assert_eq!(save_path("songs", ""), None);
     }
 
     #[test]

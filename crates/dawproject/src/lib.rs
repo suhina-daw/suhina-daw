@@ -1,0 +1,285 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reads and writes DAWproject (`.dawproject`) files.
+//!
+//! DAWproject is a vendor-neutral interchange format for DAW projects: a ZIP container holding
+//! `project.xml`, optional `metadata.xml`, and the audio and plug-in state the XML names. The
+//! format is version 1.0 and stable; the container is described in
+//! `docs/spec/dawproject-format.md`, and how its elements map onto the model in
+//! `docs/spec/dawproject-model-mapping.md`.
+//!
+//! The reader maps a file onto [`suhina_model::Project`] and reports everything it could not
+//! map in [`Import::warnings`]. Embedded media is extracted into a cache folder of the system's
+//! temporary directory, keyed by the file's path, size and modification time, so opening it
+//! again reuses the extraction. The writer produces one self-contained file: audio and plug-in
+//! state are embedded, and a file that cannot be found is written as an external reference and
+//! reported in the returned warnings.
+
+mod read;
+mod state;
+mod write;
+
+use std::fmt;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use suhina_model::{Project, ValidationError};
+
+pub use read::read_file;
+pub use write::write_file;
+
+/// The file extension, without the dot.
+pub const EXTENSION: &str = "dawproject";
+
+/// A larger container than this is refused before it is opened.
+const MAX_CONTAINER: u64 = 8 * 1024 * 1024 * 1024;
+/// At most this many entries in the container.
+const MAX_ENTRIES: usize = 10_000;
+/// The largest decompressed `project.xml`; the format is text, and a song is far smaller.
+const MAX_XML: usize = 512 * 1024 * 1024;
+/// At most this many bytes of embedded media are extracted, all files together.
+const MAX_MEDIA: u64 = 8 * 1024 * 1024 * 1024;
+/// The largest single media file the reader extracts.
+const MAX_MEDIA_FILE: u64 = 2 * 1024 * 1024 * 1024;
+
+/// A project read from a DAWproject file, with notes about everything that was not imported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub project: Project,
+    pub warnings: Vec<String>,
+    /// The media files extracted from the package, which the caller may trust to be read
+    /// (`docs/spec/missing-files.md` › Project file boundaries).
+    pub media: Vec<PathBuf>,
+}
+
+/// Why a DAWproject file could not be read or written.
+#[derive(Debug)]
+pub enum DawProjectError {
+    Io(std::io::Error),
+    TooLarge,
+    NotAZip(String),
+    MissingProject,
+    NotUtf8,
+    Xml(roxmltree::Error),
+    UnsupportedVersion(String),
+    Invalid(Vec<ValidationError>),
+    /// An entry of the container could not be read or extracted.
+    Package(String),
+    /// The container could not be written.
+    Zip(String),
+}
+
+impl fmt::Display for DawProjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "could not read or write the DAWproject file: {e}"),
+            Self::TooLarge => write!(f, "the DAWproject file is larger than {} GiB", MAX_CONTAINER >> 30),
+            Self::NotAZip(why) => write!(f, "the file is not a readable zip container ({why})"),
+            Self::MissingProject => write!(f, "the container holds no project.xml"),
+            Self::NotUtf8 => write!(f, "project.xml is not valid UTF-8"),
+            Self::Xml(e) => write!(f, "project.xml is not valid XML: {e}"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "DAWproject version {version} is not read; this crate reads 1.0")
+            }
+            Self::Invalid(errors) => {
+                write!(f, "the imported project is inconsistent:")?;
+                for e in errors {
+                    write!(f, " {e};")?;
+                }
+                Ok(())
+            }
+            Self::Package(why) => write!(f, "an entry of the DAWproject container could not be read: {why}"),
+            Self::Zip(why) => write!(f, "could not write the DAWproject container: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for DawProjectError {}
+
+impl From<std::io::Error> for DawProjectError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Opens the container, refusing one over the size cap or with too many entries.
+fn open_container(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, DawProjectError> {
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    if size > MAX_CONTAINER {
+        return Err(DawProjectError::TooLarge);
+    }
+    let archive = zip::ZipArchive::new(file).map_err(|e| DawProjectError::NotAZip(e.to_string()))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(DawProjectError::NotAZip(format!("more than {MAX_ENTRIES} entries")));
+    }
+    Ok(archive)
+}
+
+/// One entry of the container, read to its end but no further than `max` bytes.
+fn entry_bytes(archive: &mut zip::ZipArchive<std::fs::File>, name: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let mut entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
+    if entry.size() > max {
+        return Err(format!("{name}: larger than {} MiB", max >> 20));
+    }
+    let mut bytes = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
+    (&mut entry).take(max + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
+    if bytes.len() as u64 > max {
+        return Err(format!("{name}: larger than {} MiB", max >> 20));
+    }
+    Ok(Some(bytes))
+}
+
+/// The folder embedded media of `path` is extracted into: a cache folder under the system's
+/// temporary directory, named from the file's path, size and modification time.
+fn media_folder(path: &Path) -> PathBuf {
+    let meta = std::fs::metadata(path).ok();
+    let mut key = path.to_string_lossy().into_owned();
+    if let Some(meta) = meta {
+        key.push_str(&format!(
+            "\0{}\0{}",
+            meta.len(),
+            meta.modified()
+                .map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
+                .unwrap_or(0)
+        ));
+    }
+    // FNV-1a: a short, stable name; this is a cache key, not a security boundary.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    std::env::temp_dir().join("suhina-dawproject").join(format!("{hash:016x}"))
+}
+
+/// `name` as a path inside `folder`, or `None` when it names a root, a parent or nothing.
+fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
+    let name = name.replace('\\', "/");
+    let mut path = folder.to_path_buf();
+    let mut parts = 0;
+    for part in Path::new(&name).components() {
+        match part {
+            Component::Normal(part) => {
+                path.push(part);
+                parts += 1;
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (parts > 0).then_some(path)
+}
+
+/// The container and the folder its embedded media go to.
+struct Container {
+    archive: zip::ZipArchive<std::fs::File>,
+    folder: PathBuf,
+    /// The folder the `.dawproject` file is in, for external references.
+    base: PathBuf,
+    /// The media extracted so far, by path inside the container, and the bytes they took.
+    extracted: std::collections::HashMap<String, Option<PathBuf>>,
+    /// The files extracted, in the order they were first asked for.
+    extracted_files: Vec<PathBuf>,
+    unpacked: u64,
+    warnings: Vec<String>,
+}
+
+impl Container {
+    fn new(path: &Path, archive: zip::ZipArchive<std::fs::File>) -> Self {
+        Self {
+            archive,
+            folder: media_folder(path),
+            base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            extracted: std::collections::HashMap::new(),
+            extracted_files: Vec::new(),
+            unpacked: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn entry(&mut self, name: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+        entry_bytes(&mut self.archive, name, max)
+    }
+
+    /// Extracts the embedded file `name` into the cache folder and returns where it landed.
+    /// Every failure is a warning, because the rest of the project still opens.
+    fn media(&mut self, name: &str) -> Option<PathBuf> {
+        let name = name.replace('\\', "/");
+        if let Some(found) = self.extracted.get(&name) {
+            return found.clone();
+        }
+        let found = self.extract(&name);
+        self.extracted.insert(name, found.clone());
+        found
+    }
+
+    fn extract(&mut self, name: &str) -> Option<PathBuf> {
+        let Some(target) = inside(&self.folder, name) else {
+            self.warnings.push(format!("embedded file {name:?} leaves the package; left out"));
+            return None;
+        };
+        let mut entry = match self.archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(_) => {
+                self.warnings.push(format!("embedded file {name:?} is missing from the package"));
+                return None;
+            }
+        };
+        if entry.is_dir() || entry.is_symlink() {
+            self.warnings.push(format!("embedded file {name:?} is not a regular file; left out"));
+            return None;
+        }
+        let size = entry.size();
+        if size > MAX_MEDIA_FILE {
+            self.warnings.push(format!("embedded file {name:?} is larger than {} GiB; left out", MAX_MEDIA_FILE >> 30));
+            return None;
+        }
+        let left = MAX_MEDIA.saturating_sub(self.unpacked);
+        if size > left {
+            self.warnings
+                .push("the package's embedded media is larger than the 8 GiB the importer extracts; left out".into());
+            return None;
+        }
+        if let Some(parent) = target.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            self.warnings.push(format!("could not make {}: {e}", parent.display()));
+            return None;
+        }
+        let mut file = match std::fs::File::create(&target) {
+            Ok(file) => file,
+            Err(e) => {
+                self.warnings.push(format!("could not write {}: {e}", target.display()));
+                return None;
+            }
+        };
+        // The stated size is not trusted: the copy is capped by the budget that is left.
+        let copied = std::io::copy(&mut (&mut entry).take(left.saturating_add(1)), &mut file).ok();
+        match copied {
+            Some(copied) if copied <= left => {
+                self.unpacked += copied;
+                self.extracted_files.push(target.clone());
+                Some(target)
+            }
+            _ => {
+                drop(file);
+                let _ = std::fs::remove_file(&target);
+                self.warnings.push(format!("embedded file {name:?} could not be read; left out"));
+                None
+            }
+        }
+    }
+
+    /// The absolute path an external reference names, or `None` when it is not usable.
+    fn external(&self, name: &str) -> Option<String> {
+        let path = Path::new(name);
+        let path = if path.is_absolute() { path.to_path_buf() } else { self.base.join(path) };
+        if path.exists() { Some(path.to_string_lossy().into_owned()) } else { None }
+    }
+}

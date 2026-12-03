@@ -5599,6 +5599,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-dawproject"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "roxmltree",
+ "suhina-fs",
+ "suhina-model",
+ "suhina-plugins",
+ "zip",
+]
+
+[[package]]
 name = "suhina-device-api"
 version = "0.0.1"
 
@@ -6010,6 +6022,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "suhina-als",
+ "suhina-dawproject",
  "suhina-device-api",
  "suhina-device-fm-synth",
  "suhina-device-registry",
