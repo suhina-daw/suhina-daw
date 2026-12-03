@@ -253,6 +253,11 @@ ungroups a group of one branch. The context menu of a device has **Group**, and 
 out of a group moves it. Right-clicking a parameter of a device inside a group offers **Map to
 macro ▸ Macro 1 … 8** of the group that holds the device; a mapped parameter shows a dot on its
 control, its own drags send nothing, and its right-click offers **Unmap from** its macro instead.
+In the parameter list a mapped parameter is drawn disabled at its macro's value. A control that
+moves two parameters (an X/Y pad) names each in its menu, so each is mapped and unmapped on its
+own; one that moves a mapped parameter with others (an EQ band's frequency and gain on the
+curve) moves the others alone. A nested group's Mix, Gain and macro knobs take the same menu,
+for the macros of the group around it.
 A macro knob is dragged up and down (finer with Shift) and goes back to 0 on a double-click; a
 macro that maps nothing is drawn dim. The visual design is settled with the UI issue, against the design brief.
 

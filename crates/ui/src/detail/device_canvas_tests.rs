@@ -3276,3 +3276,151 @@ fn the_eqs_canvas_grows_with_its_room() {
     assert!(!follows_room(&strip));
     assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
 }
+
+/// An X/Y control with only its Y mapped to a macro (`macro_map`): its menu names each axis, so Y
+/// can be unmapped and X mapped on its own, and a drag sends X alone.
+#[test]
+fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![
+        GraphParameter { name: "Cutoff".into(), ..parameter("a", false) },
+        GraphParameter { name: "Resonance".into(), ..parameter("b", false) },
+    ];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "b".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 3,
+            name: "Macro 3".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    // A drag moves X; Y follows its macro and sends nothing.
+    let centre = harness.get_by_label("XY").rect().center();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(10.0, -10.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(10.0, -10.0));
+    harness.run();
+    let set: Vec<&str> = harness
+        .state()
+        .iter()
+        .filter(|a| a.id == "device.setParam")
+        .filter_map(|a| a.params["param"].as_str())
+        .collect();
+    assert!(!set.is_empty() && set.iter().all(|p| *p == "a"), "{set:?}");
+    harness.state_mut().clear();
+    // The menu has an entry for each axis.
+    harness.get_by_label("XY").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map Cutoff to macro").is_some());
+    harness.get_by_label("Unmap Resonance from Macro 3").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "b");
+    assert_eq!(unmap[0].params["macro"], 3);
+}
+
+/// The EQ's curve with a band's frequency mapped to a macro (`macro_map`): dragging the band moves
+/// its gain alone, so the edit is not refused whole at the mapped frequency.
+#[test]
+fn a_band_with_its_frequency_mapped_drags_its_gain_alone() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(suhina_device_eq::panel::layout().ui.expect("the compact panel"));
+    let parameters: Vec<GraphParameter> = suhina_device_sdk::builtin::parameters(&suhina_device_eq::INFO)
+        .iter()
+        .map(|p| GraphParameter::new(p, p.default))
+        .collect();
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "a1Frequency".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 1,
+            name: "Macro 1".into(),
+        }],
+    };
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size + Vec2::splat(20.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(3);
+    let band = harness.get_by_label_contains("Band 1: ").rect().center();
+    harness.drag_at(band);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(band + Vec2::new(5.0, -5.0) * step as f32);
+        harness.run();
+    }
+    harness.drop_at(band + Vec2::new(20.0, -20.0));
+    harness.run();
+    let named = |a: &Action| -> Vec<String> {
+        match a.id {
+            "device.setParam" => vec![a.params["param"].as_str().unwrap_or_default().to_owned()],
+            "device.setParams" => a.params["ids"]
+                .as_array()
+                .map(|ids| ids.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    };
+    let sent: Vec<String> = harness.state().iter().flat_map(named).collect();
+    assert!(sent.iter().any(|p| p == "a1Gain"), "the gain follows the drag: {sent:?}");
+    assert!(!sent.iter().any(|p| p == "a1Frequency"), "the mapped frequency is left out: {sent:?}");
+}

@@ -90,6 +90,10 @@ pub(super) fn parameter_cell(
         }
     });
     let mut value = parameter.value;
+    // A parameter a macro maps follows the macro (`macro_map`): its control is drawn disabled,
+    // showing the macro's value, and takes no drag or typing of its own.
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
+    let mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
     let response = (parameter.min < parameter.max).then(|| {
         let builder = egui::UiBuilder::new()
             .max_rect(slider_rect)
@@ -124,14 +128,29 @@ pub(super) fn parameter_cell(
             ui.push_id((&parameter.id, at, track.0), |ui| {
                 let previous = value;
                 let typed_at = value_place.map(|(rect, _)| rect);
-                let mut response = parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value);
+                let mut response = ui
+                    .add_enabled_ui(!mapped, |ui| {
+                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value)
+                    })
+                    .inner;
                 if response.double_clicked() {
                     value = parameter.default;
                 }
                 if value != previous {
                     response.mark_changed();
                 }
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &parameter.name));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !mapped, &parameter.name));
+                if mapped {
+                    // A disabled control takes no clicks: this one takes the right-click that
+                    // unmaps it.
+                    let menu = ui.interact(
+                        slider_rect,
+                        egui::Id::unique(("macro-menu", track.0, at, &parameter.id)),
+                        egui::Sense::click(),
+                    );
+                    let tip = targets.as_ref().and_then(|t| t.mapping(&parameter.id)).map(|m| m.name.clone());
+                    return menu.on_hover_text(format!("Follows {}; right-click to unmap it", tip.unwrap_or_default()));
+                }
                 response.on_hover_text(&style.tooltip)
             })
             .inner
@@ -146,13 +165,11 @@ pub(super) fn parameter_cell(
     }
     // A parameter a macro maps follows the macro (`macro_map`): marked, its own moves send
     // nothing, and its right-click unmaps it; any other's offers Map to macro.
-    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
-    let mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
     if let (Some(targets), Some(response)) = (&targets, &response) {
         if mapped {
             crate::detail::macro_map::mark(painter, slider_rect, crate::detail::device_canvas::colors().accent);
         }
-        crate::detail::macro_map::menu(response, track, targets, &parameter.id, actions);
+        crate::detail::macro_map::menu(response, track, targets, &[(&parameter.id, &parameter.name)], actions);
     }
     if !mapped && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
         // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
