@@ -785,17 +785,14 @@ impl<'a> Writer<'a> {
         self.xml.close("Audio");
         let markers = &clip.audio.warp_markers;
         if markers.is_empty() {
+            // DAWproject maps audio onto the timeline through warps; an unwarped clip gets the
+            // proportion the tempo gives it as a straight two-point warp.
             self.xml.empty("Warp", &[("time", "0"), ("contentTime", "0")]);
             self.xml.empty("Warp", &[("time", &num(content_length)), ("contentTime", &num(duration))]);
         } else {
             for marker in markers {
                 self.xml.empty("Warp", &[("time", &num(marker.time)), ("contentTime", &num(marker.audio_time))]);
             }
-        }
-        if !clip.audio.warped {
-            // DAWproject maps audio onto the timeline through its warps; a clip Suhina plays
-            // unwarped is written with the proportion the tempo gives it.
-            let _ = clip;
         }
     }
 

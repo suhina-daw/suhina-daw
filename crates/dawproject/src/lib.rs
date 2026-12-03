@@ -189,7 +189,8 @@ fn entry_folder(name: &str) -> String {
 }
 
 /// Whether `target` or a folder between it and `folder` is a symbolic link, which an extraction
-/// must not write through (the zip unpacker refuses links for the same reason).
+/// must not write through (the zip unpacker refuses links for the same reason). `folder` itself
+/// counts too.
 fn through_link(folder: &Path, target: &Path) -> bool {
     let mut path = Some(target);
     while let Some(here) = path {
@@ -256,8 +257,10 @@ impl Container {
             return None;
         };
         // The cache is in the temporary directory, where a link could have been planted; never
-        // write through one.
-        if through_link(&self.folder, &target) {
+        // write through one. The walk stops at the folder Suhina creates itself: above it, the
+        // system's temporary directory can legitimately be a link (macOS `/tmp`).
+        let root = self.folder.parent().unwrap_or(&self.folder);
+        if through_link(root, &target) {
             self.warnings.push(format!("embedded file {name:?} would be written through a link; left out"));
             return None;
         }
@@ -332,18 +335,30 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = std::env::temp_dir().join(format!("suhina-dawproject-links-{}", std::process::id()));
         let _fresh = std::fs::remove_dir_all(&dir);
-        let cache = dir.join("cache");
         let elsewhere = dir.join("elsewhere");
-        std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(&elsewhere).unwrap();
-        // A target whose folders do not exist yet is written.
-        assert!(!through_link(&cache, &cache.join("song/audio.wav")));
-        // One below a link is not, and neither is one when the cache itself is a link.
-        symlink(&elsewhere, cache.join("song")).unwrap();
-        assert!(through_link(&cache, &cache.join("song/audio.wav")));
-        let linked = dir.join("linked");
-        symlink(&elsewhere, &linked).unwrap();
-        assert!(through_link(&linked, &linked.join("audio.wav")));
+        // The folder Suhina creates in the temporary directory, and one entry's cache folder.
+        let root = dir.join("suhina-dawproject");
+        let cache = root.join("0f0f0f0f0f0f0f0f");
+        let target = cache.join("audio.wav");
+        std::fs::create_dir_all(&cache).unwrap();
+        // A target whose folders are real is written.
+        assert!(!through_link(&root, &target));
+        // A link at the entry's folder is not.
+        std::fs::remove_dir_all(&cache).unwrap();
+        symlink(&elsewhere, &cache).unwrap();
+        assert!(through_link(&root, &target));
+        // Neither is one when the cache folder itself is a link, as it could be planted before
+        // the first import.
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        symlink(&elsewhere, &root).unwrap();
+        assert!(through_link(&root, &target));
+        // Nor one when the file has been replaced by a link.
+        let plain = dir.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        symlink(&elsewhere, plain.join("audio.wav")).unwrap();
+        assert!(through_link(&dir, &plain.join("audio.wav")));
         let _clean = std::fs::remove_dir_all(&dir);
     }
 
