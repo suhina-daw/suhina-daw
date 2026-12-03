@@ -3,7 +3,7 @@ description: An opt-in laboratory for a single effect chain switching between li
 read_when: render path prototype, switching paths, render ahead, draining, catching up, phase 3, 1508
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-04
 covers:
   - crates/engine/src/render_path_probe.rs
   - crates/engine/src/render_path_probe_tests.rs
