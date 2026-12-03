@@ -1021,6 +1021,13 @@ pub(crate) fn folder_tracks(session: &mut Session, params: &Value) -> Result<Val
 /// Removes a track, its channel, its lanes and slots, and every reference to them.
 pub(crate) fn remove_track(p: &mut Project, track: TrackId, channel: ChannelId) {
     p.tracks.retain(|t| t.id != track);
+    // A MIDI output to the track goes with it, so a track added later under the same id is not
+    // sent notes by accident (`docs/spec/midi-output.md`); undo brings both back.
+    for t in &mut p.tracks {
+        if t.midi_output.target == suhina_model::MidiTarget::Track(track) {
+            t.midi_output.target = suhina_model::MidiTarget::Nothing;
+        }
+    }
     p.channels.retain(|c| c.id != channel);
     for c in &mut p.channels {
         if c.output == Some(channel) {

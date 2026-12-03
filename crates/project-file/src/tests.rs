@@ -1099,6 +1099,16 @@ fn a_malformed_midi_output_is_refused() {
     assert!(from_json(&to_json(&project)).is_err(), "a loop between two tracks was read");
 }
 
+/// A MIDI output to a track the file does not hold is read as no output, so a track added later
+/// under that id is not sent notes by accident (docs/spec/midi-output.md).
+#[test]
+fn a_midi_output_to_a_missing_track_reads_as_none() {
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": 4_000 }, "channel": 5 });
+    let read = from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone());
+    assert_eq!(read, Ok(MidiOutput { target: MidiTarget::Nothing, channel: Some(5) }));
+}
+
 #[test]
 fn numbers_that_are_not_finite_are_written_as_zero() {
     let mut project = everything();

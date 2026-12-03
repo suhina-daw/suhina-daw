@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use suhina_model::{
-    ArrangementLane, Channel, ChannelId, ChannelRole, ClipContent, ClipId, ContentId, LaneId, LauncherColumn, Project,
-    Slot, TakeLane, Track, TrackId,
+    ArrangementLane, Channel, ChannelId, ChannelRole, ClipContent, ClipId, ContentId, LaneId, LauncherColumn,
+    MidiTarget, Project, Slot, TakeLane, Track, TrackId,
 };
 
 use crate::CommandError;
@@ -165,11 +165,22 @@ pub(crate) fn paste(
                 ..c.clone()
             }
         });
+        // A MIDI output to a track copied with it goes to that track's copy; one to a track
+        // left behind stays, while that track is there (`docs/spec/midi-output.md`).
+        let mut midi_output = copied.track.midi_output.clone();
+        if let MidiTarget::Track(to) = midi_output.target {
+            midi_output.target = match tracks.get(&to) {
+                Some(&copy) => MidiTarget::Track(copy),
+                None if p.track(to).is_some() => MidiTarget::Track(to),
+                None => MidiTarget::Nothing,
+            };
+        }
         let track = Track {
             id,
             name: name.clone(),
             channel: channel.as_ref().map(|c| c.id),
             parent: inner.or(parent),
+            midi_output,
             ..copied.track.clone()
         };
         if inner.is_none() {

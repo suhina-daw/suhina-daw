@@ -52,6 +52,13 @@ specification for the messages, and our own tests. No code was taken from elsewh
   already sent still go, so nothing hangs. Only the track's own mute counts: a solo on another
   track (the destination, say) leaves what a track sends alone, since the track sounds nothing
   itself when it has no instrument.
+- **A deleted destination:** deleting the track a route goes to sets the sender's *To* to *No
+  output* (its channel stays); undo brings both back. A track added later, which may get the
+  deleted track's id, is never sent notes by accident, and a project file whose route names a
+  track it does not hold reads that route as *No output*.
+- **Copies:** copied or cut and pasted together, or duplicated together, a sender's copy sends to
+  its destination's copy. A sender copied without its destination sends where the original
+  does, while that track is there.
 - **No loops:** a track cannot send to itself, and a track whose own MIDI To leads back to this
   one (A to B to A, or through more tracks) is grayed out in the chooser and refused by
   `track.setMidiOutput`. A project file with such a loop is refused when it is opened.
@@ -99,7 +106,9 @@ specification for the messages, and our own tests. No code was taken from elsewh
 ## Commands
 
 - `track.setMidiOutput` `{ track, to?, channel? }`: `to` is `"none"`, a port's name, or
-  `"track:<id>"`; `channel` 1 to 16 or 0 for every channel. A part left out stays.
+  `"track:<id>"`; `"port:<name>"` names a port exactly as written, also a port called `none`,
+  one whose name starts with `track:` or has spaces at its ends. `channel` 1 to 16 or 0 for
+  every channel. A part left out stays.
 - `midi.inputs` also lists the output ports there are (`outputs`: `name`, `id`, `sent` when a
   track sends to it, `open`).
 - `project.tracks` shows each track's `midi_output`: `{ "to": "none" | port | { "track": id },

@@ -302,7 +302,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "to",
                 ParamType::Text,
-                "\"none\", a port's name, or \"track:<id>\" for another track; left out keeps it",
+                "\"none\", a port's name (\"port:<name>\" for any name, also \"none\" or one starting with \"track:\"), or \"track:<id>\" for another track; left out keeps it",
             ),
             optional("channel", ParamType::Integer, "1 to 16, or 0 for every channel; left out keeps the channel"),
         ],
@@ -1198,8 +1198,13 @@ fn set_midi_output(session: &mut Session, params: &Value) -> Result<Value, Comma
     let id = track_id(&session.project, params)?;
     let target = match Args::new(params).value("to") {
         None => None,
+        // `port:` names a port exactly as written, also one called like a keyword.
+        Some(Value::String(s)) if s.starts_with("port:") => match s.strip_prefix("port:") {
+            Some(name) if !name.trim().is_empty() => Some(MidiTarget::Port(name.to_string())),
+            _ => return Err("port:<name> needs a port's name".into()),
+        },
         Some(Value::String(s)) => Some(match s.trim() {
-            "" => return Err("to must be \"none\", a port's name or \"track:<id>\"".into()),
+            "" => return Err("to must be \"none\", a port's name, \"port:<name>\" or \"track:<id>\"".into()),
             "none" => MidiTarget::Nothing,
             text => match text.strip_prefix("track:") {
                 Some(n) => {

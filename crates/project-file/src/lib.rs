@@ -1116,11 +1116,21 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
             }
         }
     };
-    let tracks = list(p, "tracks", "project")?
+    let mut tracks: Vec<Track> = list(p, "tracks", "project")?
         .iter()
         .enumerate()
         .map(|(i, v)| read_track(v, &format!("project.tracks[{i}]")))
         .collect::<Result<_, _>>()?;
+    // A MIDI output to a track the file does not hold goes nowhere: it never reaches a track
+    // added later under that id (`docs/spec/midi-output.md`).
+    let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+    for track in &mut tracks {
+        if let MidiTarget::Track(to) = track.midi_output.target
+            && !ids.contains(&to)
+        {
+            track.midi_output.target = MidiTarget::Nothing;
+        }
+    }
     let channels = list(p, "channels", "project")?
         .iter()
         .enumerate()
