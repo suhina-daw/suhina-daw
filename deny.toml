@@ -40,8 +40,8 @@ confidence-threshold = 0.93
 # Licences outside rule 10's list, each GPLv3-compatible, each for named crates only.
 exceptions = [
     # Unicode License v3: a permissive licence for Unicode data tables, GPL-compatible. The ICU4X
-    # crates (pulled in through url/idna), unicode-ident and unicode-properties (whose other part is MIT OR Apache-2.0)
-    # carry it.
+    # crates (pulled in through url/idna), unicode-ident, unicode-normalization and unicode-properties
+    # (whose other part is MIT OR Apache-2.0) carry it.
     { crate = "icu_collections", allow = ["Unicode-3.0"] },
     { crate = "icu_locale_core", allow = ["Unicode-3.0"] },
     { crate = "icu_normalizer", allow = ["Unicode-3.0"] },
@@ -53,6 +53,7 @@ exceptions = [
     { crate = "potential_utf", allow = ["Unicode-3.0"] },
     { crate = "tinystr", allow = ["Unicode-3.0"] },
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+    { crate = "unicode-normalization", allow = ["Unicode-3.0"] },
     { crate = "unicode-properties", allow = ["Unicode-3.0"] },
     { crate = "writeable", allow = ["Unicode-3.0"] },
     { crate = "yoke", allow = ["Unicode-3.0"] },
@@ -68,9 +69,10 @@ exceptions = [
     # Windows and macOS dependency of the desktop app (#865).
     { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
     # Boost Software License 1.0: permissive, GPL-compatible (FSF). The Windows clipboard, used by
-    # egui through arboard.
+    # egui through arboard, and the hash notify 9 uses for its file watcher.
     { crate = "clipboard-win", allow = ["BSL-1.0"] },
     { crate = "error-code", allow = ["BSL-1.0"] },
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
     # CC0-1.0: a public-domain dedication, GPL-compatible. The file watcher behind the library
     # (Cargo.toml says so next to notify-debouncer-full).
     { crate = "notify", allow = ["CC0-1.0"] },
