@@ -2726,6 +2726,49 @@ fn a_chain_scroll_bar_with_no_travel_keeps_the_chain_where_it_is() {
     assert_eq!(offset(&harness), 0.0, "a thumb that fills the bar leaves the scroll alone");
 }
 
+/// A press on the chain's scroll bar does not pick the device panel it lies over: the bar is the
+/// view's, not the panel's. A press on the panel just above the bar still picks that device.
+#[test]
+fn a_press_on_the_chain_scroll_bar_picks_no_device() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Bar {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let first = chain.devices[0].at.clone();
+    let detail = Detail::Devices(chain);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui_state(
+            move |ui, pressed: &mut Option<(TrackId, DeviceAt)>| {
+                *pressed = show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new()).pressed;
+            },
+            None,
+        );
+    harness.run_steps(3);
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let panel = harness.get_by_label("Device Bar 0").rect();
+    let x = panel.left() + 20.0;
+    // Just above the bar, inside the first panel, the press picks that device.
+    let at_panel = egui::pos2(x, bar.top() - 2.0);
+    harness.hover_at(at_panel);
+    harness.step();
+    harness.drag_at(at_panel);
+    harness.step();
+    assert_eq!(*harness.state(), Some((TrackId(1), first)), "a press on the panel picks it");
+    harness.drop_at(at_panel);
+    harness.run();
+    // The bar lies over the panels' bottom edge: a press there is the bar's, not a panel's.
+    let at_bar = egui::pos2(x, bar.center().y);
+    harness.hover_at(at_bar);
+    harness.step();
+    harness.drag_at(at_bar);
+    harness.step();
+    assert_eq!(*harness.state(), None, "a press on the bar picks no device");
+    harness.drop_at(at_bar);
+    harness.run();
+}
+
 /// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
 /// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
 /// or one wider than the area, brings its left edge to the start.

@@ -529,7 +529,8 @@ orientations. Constrained views scroll the contents. Custom controls use the sam
 undo history and smoothing as stock controls.
 
 A chain wider than the area has a scroll bar along its bottom, over the panels: drag its thumb, click
-its track to bring the thumb there, or turn the wheel sideways (Shift and the wheel).
+its track to bring the thumb there, or turn the wheel sideways (Shift and the wheel). A press on the
+bar scrolls the chain, and does not pick the device panel under it.
 
 ## Shortcuts (to observe and list)
 
