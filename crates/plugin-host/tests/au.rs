@@ -19,7 +19,7 @@ fn host() -> PathBuf {
 #[test]
 fn the_registry_scan_finds_the_system_audio_units() {
     let mut catalog = Catalog::new();
-    let report = catalog.scan_folders(&host(), &[], Duration::from_secs(30));
+    let report = catalog.scan_audio_units(&host(), Duration::from_secs(30));
     assert!(report.read.iter().any(|path| path.to_string_lossy().starts_with("au:")), "{report:?}");
     assert!(
         catalog.plugins().any(|plugin| plugin.format() == "au" && plugin.id == "aufx/lpas/appl"),
