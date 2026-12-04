@@ -1388,6 +1388,7 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   an offline render repeats and matches playback (ADR 0037). The velocity lane shows the range as
   a fainter bar, Ctrl+drag on a stem sets it, Alt+Shift+Up and Down step it, the clip panel shows
   it beside the velocities, and `note.setVelocityRange` sets it; project files are version 13.
+  Notes imported from a `.als` file keep their range (#1387).
 
 - Selected tracks and clips share one selection color, the theme's `selection.background`, in
   the Arrangement and the Launcher: a selected header and clip are filled with it, their own

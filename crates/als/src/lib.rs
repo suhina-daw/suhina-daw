@@ -1066,6 +1066,11 @@ impl Reader {
                 };
                 let velocity = event.attribute("Velocity").and_then(parse_number).unwrap_or(100.0);
                 let release = event.attribute("OffVelocity").and_then(parse_number).unwrap_or(64.0);
+                // Whole steps within ±127, 0 when missing (docs/spec/als-format.md › Notes).
+                let range = event
+                    .attribute("VelocityDeviation")
+                    .and_then(parse_number)
+                    .map_or(0, |r| r.round().clamp(-127.0, 127.0) as i8);
                 notes.push(Note {
                     time,
                     duration: duration.max(0.0),
@@ -1074,7 +1079,7 @@ impl Reader {
                     release_velocity: (release / 127.0).clamp(0.0, 1.0) as f32,
                     channel: 0,
                     muted,
-                    velocity_range: 0,
+                    velocity_range: range,
                 });
             }
         }

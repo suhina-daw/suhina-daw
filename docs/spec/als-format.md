@@ -1,6 +1,6 @@
 ---
 description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
-read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
+read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
 type: spec
 status: current
 last_verified: 2026-12-04
@@ -14,6 +14,7 @@ covers:
   - crates/als/tests/corpus.rs
   - crates/als/tests/automation.rs
   - crates/als/tests/corpus_automation.rs
+  - crates/als/tests/corpus_velocity.rs
 ---
 
 # Live Set (`.als`) format
@@ -171,6 +172,7 @@ number) and its notes in `Notes/MidiNoteEvent`:
 | `Duration` | Length in beats |
 | `Velocity` | 0–127, **a decimal**: dragging gave `64.251297` |
 | `OffVelocity` | Release velocity, 0–127 |
+| `VelocityDeviation` | The note's velocity range, a whole number −127 … 127; `0` = none (series 14) |
 | `NoteId` | Per-clip note id |
 | `IsEnabled` | Present as `false` on a deactivated note (file `59`); absent otherwise |
 
@@ -180,6 +182,23 @@ time, length, key and velocity, and the importer does not play it
 importer dropped such notes, so a deactivated note in a set came in as a hole in the clip. File
 `59` is the corpus file for it; a Suhina project saved with muted notes writes `"muted": true` on
 those notes ([project files](../decisions/0010-project-files.md)).
+
+**Velocity range** (corpus series 14, files 1000–1008): Live's note panel field *Velocity Range*
+is stored as `VelocityDeviation`. A note without a range holds `0`; a range typed as −40 is
+`-40` and reaches below the note's velocity, +20 is `20` and reaches above, and the field takes
+−127 and 127 unclamped while `Velocity` stays as it was. What a note plays, recorded on a second
+track: with velocity 100 and −40, sixteen notes came in at 60.56 … 96.65; with +20, at
+101.25 … 119.03. The played velocities are decimals spread over the range, not whole steps.
+Where the range reaches past the lowest velocity (velocity 20, −40) the notes came in at
+1.64 … 19.64 and none at 1: Live seems to shrink the range to what can be played
+(1 … 20) rather than clamp, which would put about half of them at 1. The top end was not
+recorded.
+
+The importer reads `VelocityDeviation` into `Note::velocity_range` one to one, rounded to a
+whole step and kept within −127 … 127; a missing or unreadable value is `0` (no range). Suhina
+rolls the range in whole steps and clamps the played velocity to 1 … 127
+([ADR 0037](../decisions/0037-rolled-note-values.md)), so a note whose range reaches past the edge
+plays the edge more often than in Live; the importer keeps the stored range as it is.
 
 Live names MIDI note 60 "C3" (so 64 is E3, 67 is G3). Notes drawn without changing anything got
 velocity 100 in one clip and 98 in another.
@@ -713,7 +732,7 @@ These change without any musical edit:
 
 ## Open questions (next corpus files)
 
-- Note probability and velocity deviation; MIDI CC and pitch-bend envelopes.
+- Note probability; MIDI CC and pitch-bend envelopes.
 - Audio clip fades: where a set stores an arrangement clip's fade-in and fade-out, their unit
   and curve. The model has them (`Clip::fade_in`, `Clip::fade_out`, in beats, and their shapes
   and curves `Clip::fade_in_curve`, `Clip::fade_out_curve`); the importer leaves them at 0
