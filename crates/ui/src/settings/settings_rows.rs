@@ -145,6 +145,18 @@ pub(crate) static ROWS: &[Entry] = &[
         &["backup_clean_up"],
         |cx, r| cx.on_off(r, |s| &mut s.backup_clean_up),
     ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Space for frozen tracks",
+        "How much room the sound files of frozen tracks may take before the longest unused ones are deleted",
+        &["freeze_space"],
+        |cx, r| {
+            cx.choose(r, &[("2 GB", 2u32), ("5 GB", 5), ("10 GB", 10), ("20 GB", 20), ("No limit", 0)], |s| {
+                &mut s.freeze_space
+            });
+        },
+    ),
     block(
         Page::Audio,
         "Status",

@@ -338,6 +338,7 @@ pub(super) const FIELDS: &[Field] = &[
         read: |s, v| suhina_session::backup::Interval::parse(v).map(|i| s.backup = i).is_some(),
     },
     switch!("backup_clean_up", backup_clean_up),
+    number!("freeze_space", freeze_space, u32, only |gb: &u32| FREEZE_SPACES.contains(gb)),
 ];
 
 /// The settings `Settings::to_text` writes after the view's.

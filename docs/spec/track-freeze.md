@@ -165,8 +165,14 @@ is derived data and never lives in the project or beside its samples
 - An audio file counts as it was when Suhina first took a key with it: it is decoded once, so a
   change on disk while the project is open is neither heard nor in the key until it is opened again.
 - A file that cannot be read whole is rendered again.
-- A file no frozen track names is removed by the cache's cleanup; how large the cache may grow
-  is open question 2.
+- **The cleanup** keeps the files within *Space for frozen tracks* (Settings › Projects and backups;
+  5 GB by default, about 70 three-minute tracks at 48 kHz). The files that were not read or
+  written for the longest go first, never one a frozen track of an open project plays, also when
+  those alone take more. The app does it when it starts, after a file was written and when the
+  setting changes, once it is known which files the open projects use. With *No limit*, and in the
+  CLI and the MCP server without the app, nothing is removed. A file that went is rendered again
+  when it is needed. Unfinished files of a Suhina that was ended go after a day; other files in the
+  folder are left alone.
 
 ## A frozen track in the app
 
@@ -235,9 +241,9 @@ is heard, and needs neither the time nor the plug-ins.
 
 Built so far: the render, its cache, the `frozen` flag in the project (version 20),
 `track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
-frozen, the player, unloading the plug-ins, the lock, what the app shows and exports. The files are rendered
+frozen, the player, unloading the plug-ins, the lock, what the app shows, exports and the cleanup. The files are rendered
 for the project that plays, in the app and wherever else it has an audio output and a settings
-folder. Not yet: the cleanup. An audio file changed on disk after the project was opened and before its
+folder. An audio file changed on disk after the project was opened and before its
 track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until
 the track is unfrozen and changed.
@@ -246,9 +252,7 @@ the track is unfrozen and changed.
 
 1. **Launcher clips.** Rendering each launcher clip of the track to a file of its own would let
    a frozen track launch clips too. Proposed for later: this spec freezes the arrangement only.
-2. **Cache size.** A three-minute stereo track is about 70 MB at 48 kHz in 32-bit float. A limit
-   (oldest file removed first, never one an open project's frozen track uses) and a setting for
-   it may be needed.
+2. **Cache size.** Settled: a limit with a setting (› The cache).
 3. **Studio mode.** Settled in [#1771](https://github.com/suhina-daw/suhina-daw/pull/1771):
    freeze does not wait for [#1509](https://github.com/suhina-daw/suhina-daw/issues/1509). The
    player is a node of its own at the cut before the fader

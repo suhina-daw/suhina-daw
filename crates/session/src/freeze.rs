@@ -87,6 +87,8 @@ pub(crate) struct Freezes {
     stamps: Stamps,
     /// The settings folder the cache is in.
     pub(crate) folder: Option<PathBuf>,
+    /// A file was written since [`Session::take_freeze_written`].
+    written: bool,
 }
 
 /// Each decoded file's stamp ([`Freezes::stamps`]).
@@ -230,8 +232,8 @@ impl Session {
         }
         if !self.project.tracks.iter().any(|t| t.frozen) {
             // The sounds of tracks whose plug-ins still load play on; the others went with the edit.
-            let Freezes { playing, unsent, replaced, folder, .. } = std::mem::take(&mut self.freezes);
-            self.freezes = Freezes { playing, unsent, replaced, folder, ..Freezes::default() };
+            let Freezes { playing, unsent, replaced, folder, written, .. } = std::mem::take(&mut self.freezes);
+            self.freezes = Freezes { playing, unsent, replaced, folder, written, ..Freezes::default() };
             return notices;
         }
         let now = Taken {
@@ -260,6 +262,18 @@ impl Session {
             }
         }
         notices
+    }
+
+    /// Whether a file was written into the cache since this was last asked.
+    pub(crate) fn take_freeze_written(&mut self) -> bool {
+        std::mem::take(&mut self.freezes.written)
+    }
+
+    /// The keys of the files this project's frozen tracks play; `None` while one is not known,
+    /// as before its first look.
+    pub(crate) fn freeze_keys(&self) -> Option<Vec<String>> {
+        let key = |track| self.freezes.tracks.iter().find(|f| f.track == track).map(|f| f.key.clone());
+        self.project.tracks.iter().filter(|t| t.frozen).map(|t| key(t.id)).collect()
     }
 
     /// Whether some frozen track has yet to be rendered.
@@ -461,7 +475,8 @@ impl Session {
         let job = self.freezes.job.take()?;
         match result {
             Ok(made) => {
-                if let Some((audio, _)) = made {
+                if let Some((audio, rendered)) = made {
+                    self.freezes.written |= rendered;
                     let audio = Arc::new(audio);
                     let same = self.freezes.tracks.iter_mut().filter(|t| t.key == job.key);
                     same.for_each(|t| t.file = File::Loaded(Arc::clone(&audio)));

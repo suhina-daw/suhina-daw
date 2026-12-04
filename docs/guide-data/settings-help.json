@@ -179,6 +179,40 @@
       "docs/spec/backups.md"
     ]
   },
+  "Projects/Frozen tracks/freeze_space": {
+    "sourceFingerprint": "2fd74a78e850fb983ee59f67cbb04fc2c756b64a36afa5774e7541a55509f2bc",
+    "summary": "Limit how much disk space the sound files of frozen tracks take.",
+    "description": "A frozen track plays a sound file that Suhina keeps in a cache shared by all projects. When the files take more than this, Suhina deletes the ones that have gone unused the longest. It never deletes a file a project you have open uses, so the files can take more than the limit while you work.\n\nNothing is lost when a file is deleted: the project keeps the track, its clips and its devices, and Suhina renders the file again the next time you open that project.",
+    "options": [
+      {
+        "name": "2 GB",
+        "description": "Keep few files, for a small disk."
+      },
+      {
+        "name": "5 GB",
+        "description": "Keep up to 5 GB. This is the default."
+      },
+      {
+        "name": "10 GB",
+        "description": "Keep the files of more or longer projects."
+      },
+      {
+        "name": "20 GB",
+        "description": "Keep the files of many large projects."
+      },
+      {
+        "name": "No limit",
+        "description": "Never delete the files automatically."
+      }
+    ],
+    "whenToChange": "Raise it when projects with frozen tracks often have to render them again after opening. Lower it when disk space is short.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/session/src/freeze_cache.rs",
+      "docs/spec/track-freeze.md"
+    ]
+  },
   "Audio/Status/Audio status": {
     "sourceFingerprint": "eb0a60ba1e649ad33f5e2e0229c3ca47bdb5303128d92eac8de6603b6a1659c0",
     "summary": "Inspect the audio device actually running and its timing reports.",

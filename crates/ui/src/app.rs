@@ -1717,6 +1717,7 @@ impl App {
             self.render_threads_applied = Some(settings.render_threads);
         }
         self.projects.set_backup_settings(settings.backup, settings.backup_clean_up);
+        self.projects.set_freeze_limit(settings.freeze_limit());
         self.projects.set_implicit_tones(settings.implicit_tones);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);

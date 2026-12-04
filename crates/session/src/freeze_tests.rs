@@ -379,3 +379,33 @@ fn the_setting_for_tones_keeps_a_file_from_an_export_only_without_an_instrument(
         assert_eq!(heard, !instrument, "instrument: {instrument}");
     }
 }
+
+/// The open projects' cleanup waits for a limit and until it is known which files are used, and
+/// runs once for each reason.
+#[test]
+fn the_cleanup_keeps_what_the_open_projects_use() {
+    let folder = Folder::new("cleanup");
+    let mut projects = crate::Projects::new();
+    let (session, track) = session();
+    let id = projects.add(session, None).unwrap();
+    let clean = |projects: &mut crate::Projects| projects.freeze_cleanup(&folder.0).map(|clean| clean());
+    assert_eq!(clean(&mut projects), None, "no limit is set");
+    projects.set_freeze_limit(Some(0));
+    assert_eq!(clean(&mut projects), Some(0), "no files yet");
+    assert_eq!(clean(&mut projects), None, "once");
+
+    run(projects.get_mut(id).unwrap(), "track.freeze", track);
+    assert_eq!(finish(projects.get_mut(id).unwrap(), &folder), (1, vec![]));
+    assert_eq!(clean(&mut projects), Some(0), "a file was written, and it is used");
+    assert_eq!((clean(&mut projects), folder.files()), (None, 1));
+
+    // Another project whose frozen track was not looked at yet: its file is not known.
+    let (mut other, track) = self::session();
+    run(&mut other, "track.freeze", track);
+    let other = projects.add(other, None).unwrap();
+    projects.set_freeze_limit(Some(1));
+    assert_eq!(clean(&mut projects), None);
+    run(projects.get_mut(other).unwrap(), "track.unfreeze", track);
+    run(projects.get_mut(id).unwrap(), "track.unfreeze", track);
+    assert_eq!((clean(&mut projects), folder.files()), (Some(1), 0), "put off, not dropped");
+}

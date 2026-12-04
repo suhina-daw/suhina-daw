@@ -413,6 +413,9 @@ impl Descriptions {
 /// otherwise the threads (`audio.setRenderThreads`).
 pub const RENDER_THREAD_CHOICES: [u32; 5] = [1, 0, 2, 4, 8];
 
+/// The choices of Settings › Projects and backups › Space for frozen tracks, in GB; 0 is no limit.
+pub const FREEZE_SPACES: [u32; 5] = [2, 5, 10, 20, 0];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// User-owned PNG beneath translucent surfaces; never captures the desktop.
@@ -574,6 +577,9 @@ pub struct Settings {
     /// (`docs/spec/backups.md`).
     pub backup: suhina_session::backup::Interval,
     pub backup_clean_up: bool,
+    /// The most room the files of frozen tracks take, in GB ([`FREEZE_SPACES`]); 0 is no limit
+    /// (`docs/spec/track-freeze.md` › The cache).
+    pub freeze_space: u32,
     /// Agents may connect over MCP and work on the open projects (ADR 0028); off until the person
     /// turns it on.
     pub agents: bool,
@@ -657,6 +663,7 @@ impl Default for Settings {
             zoom: ZOOM,
             backup: suhina_session::backup::Interval::default(),
             backup_clean_up: true,
+            freeze_space: 5,
             agents: false,
             mcp_project_folder: true,
             mcp_write_folders: Vec::new(),
@@ -675,6 +682,11 @@ const MAX_DEVICE_NAME: usize = 1024;
 const MAX_DEVICE_INPUTS_LINE: usize = 262_144;
 
 impl Settings {
+    /// The most bytes the files of frozen tracks may take; `None` is no limit.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        (self.freeze_space > 0).then(|| u64::from(self.freeze_space).saturating_mul(1_000_000_000))
+    }
+
     pub(crate) fn remember_output(&mut self, choice: &suhina_session::OutputChoice, default_host: Option<&str>) {
         let Some(host) = choice.host.as_deref().or(default_host) else { return };
         let key = host.trim().to_lowercase();

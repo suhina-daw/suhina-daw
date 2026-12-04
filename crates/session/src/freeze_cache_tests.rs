@@ -6,7 +6,7 @@ use suhina_model::{
     LaneData, Project, Track, TrackId,
 };
 
-use super::{Source, create, key, path, stamp_of};
+use super::{Source, clean, create, key, path, stamp_of};
 
 /// Track 1 plays `vocal.wav` through channel 1; track 2 (channel 2) plays nothing.
 fn project() -> Project {
@@ -141,4 +141,58 @@ fn a_render_is_written_whole_where_its_key_names_it() {
 #[test]
 fn a_missing_file_has_no_stamp() {
     assert_eq!(stamp_of(&std::env::temp_dir().join("suhina-freeze-cache-never-written.wav")), None);
+}
+
+/// The cache goes down to its limit, the longest unused first, and keeps what is in use and what
+/// is not its own.
+#[test]
+fn the_cleanup_removes_the_longest_unused_files_down_to_the_limit() {
+    use std::collections::HashSet;
+    use std::time::{Duration, SystemTime};
+    let settings = temp_folder("clean");
+    let folder = settings.join("freeze");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let put = |name: &str, hours: u64| {
+        std::fs::write(folder.join(name), [0u8; 100]).unwrap();
+        let file = std::fs::File::options().write(true).open(folder.join(name)).unwrap();
+        file.set_modified(now - Duration::from_secs(hours * 3600)).unwrap();
+    };
+    let name = |digit: &str| digit.repeat(64);
+    for (digit, hours) in [("a", 50), ("b", 40), ("c", 30), ("d", 20)] {
+        put(&format!("{}.wav", name(digit)), hours);
+    }
+    put("notes.txt", 999);
+    put("my mix.wav", 999);
+    let (old, new) = (format!(".{}.wav.suhina-part-1-0", name("e")), format!(".{}.wav.suhina-part-2-0", name("f")));
+    put(&old, 25);
+    put(&new, 1);
+    let there = |name: &str| folder.join(name).exists();
+    let files = || ["a", "b", "c", "d"].map(|digit| there(&format!("{}.wav", name(digit))));
+
+    let in_use = HashSet::from([name("a")]);
+    assert_eq!(clean(&settings, 400, &in_use, now), 1, "the abandoned one alone");
+    assert!(!there(&old) && there(&new));
+    assert_eq!(files(), [true; 4]);
+    assert_eq!(clean(&settings, 250, &in_use, now), 2);
+    assert_eq!(files(), [true, false, false, true], "the oldest is in use");
+    assert_eq!(clean(&settings, 0, &in_use, now), 1);
+    assert_eq!(files(), [true, false, false, false], "above the limit, but in use");
+    assert!(there("notes.txt") && there("my mix.wav") && there(&new));
+    assert_eq!(clean(&settings.join("none"), 0, &in_use, now), 0);
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+#[test]
+fn reading_a_file_counts_as_using_it() {
+    let settings = temp_folder("used");
+    let mut file = create(&settings, "abc", 48_000).unwrap();
+    file.write(&[0.5; 64]).unwrap();
+    file.finish().unwrap();
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let written = path(&settings, "abc");
+    std::fs::File::options().write(true).open(&written).unwrap().set_modified(long_ago).unwrap();
+    assert!(super::load(&settings, "abc", 48_000, &|| false).unwrap().is_some());
+    assert!(std::fs::metadata(&written).unwrap().modified().unwrap() > long_ago);
+    let _ = std::fs::remove_dir_all(&settings);
 }

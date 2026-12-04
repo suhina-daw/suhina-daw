@@ -221,9 +221,21 @@ fn settings_survive_a_round_trip() {
         auto_arm: true,
         implicit_tones: true,
         render_threads: 4,
+        freeze_space: 10,
     };
     assert_eq!(Settings::from_text(&settings.to_text()), (settings, Vec::new()));
     assert_eq!(Settings::from_text(&Settings::default().to_text()).0, Settings::default());
+}
+
+#[test]
+fn the_space_for_frozen_tracks_is_one_of_the_choices_and_zero_is_no_limit() {
+    assert_eq!(Settings::default().freeze_limit(), Some(5_000_000_000));
+    let (settings, warnings) = Settings::from_text("freeze_space = 0\n");
+    assert_eq!((settings.freeze_limit(), warnings.len()), (None, 0));
+    for text in ["3", "-1", "lots"] {
+        let (settings, warnings) = Settings::from_text(&format!("freeze_space = {text}\n"));
+        assert_eq!((settings.freeze_space, warnings.len()), (5, 1), "{text}");
+    }
 }
 
 #[test]

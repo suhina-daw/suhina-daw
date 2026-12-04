@@ -7,7 +7,9 @@
 //! changed one does not. The render is derived data: never in the project, never beside its
 //! samples (ADR 0026 › 5).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use suhina_media::write::FloatWavWriter;
 use suhina_model::{LaneData, Project, TrackId, walk_devices};
@@ -125,7 +127,57 @@ pub(crate) fn load(
     if rate != sample_rate {
         return Err(format!("the file is at {rate} Hz, not {sample_rate}"));
     }
+    used(&path(settings, key));
     Ok(whole.then_some(audio))
+}
+
+/// Notes that the file at `path` was used now, for [`clean`]. One that cannot be written keeps its
+/// time and may go sooner.
+fn used(path: &Path) {
+    let file = std::fs::File::options().write(true).open(path);
+    let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+/// How old an unfinished file is that no render writes any more: one of a Suhina that was ended.
+const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes the files that were not used for the longest until the cache takes at most `limit`
+/// bytes, never one whose key is in `in_use`, and the unfinished files nothing writes any more
+/// (`now` is the time they are old at). Anything else in the folder is left alone. Returns how
+/// many files it removed.
+pub(crate) fn clean(settings: &Path, limit: u64, in_use: &HashSet<String>, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(settings.join(FOLDER)) else { return 0 };
+    let (mut total, mut removed, mut unused) = (0u64, 0, Vec::new());
+    for entry in entries.flatten() {
+        // Of the entry itself: a link is no file of the cache.
+        let Some(meta) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
+        let (name, modified) = (entry.file_name(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+        let Some(name) = name.to_str() else { continue };
+        let is_key = |key: &str| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some(key) = name.strip_suffix(".wav").filter(|key| is_key(key)) {
+            total = total.saturating_add(meta.len());
+            if !in_use.contains(key) {
+                unused.push((modified, entry.path(), meta.len()));
+            }
+        } else if name.starts_with('.')
+            && name.contains(".wav.suhina-part-")
+            && now.duration_since(modified).is_ok_and(|age| age > ABANDONED)
+        {
+            removed += usize::from(std::fs::remove_file(entry.path()).is_ok());
+        }
+    }
+    unused.sort();
+    for (_, path, size) in unused {
+        if total <= limit {
+            break;
+        }
+        // One that cannot be removed still takes its room.
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(size);
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// The stamp of the file at `path` ([`Stamp`]).
