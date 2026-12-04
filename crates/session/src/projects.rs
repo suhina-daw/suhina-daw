@@ -514,6 +514,8 @@ impl Projects {
         if wanted != self.devices.midi.track_out.wanted() {
             notices = self.devices.midi.sync_track_outputs(&wanted);
         }
+        // The writing thread opens the ports: a port it could not open is said once it tried.
+        notices.extend(self.devices.midi.track_out.take_notices());
         if self.devices.midi.system.is_some()
             && (self.devices.midi.synced_epoch != self.extensions.claims_epoch
                 || self.devices.midi.checked.is_none_or(|t| t.elapsed() >= crate::midi::MIDI_RESCAN))

@@ -9,8 +9,10 @@
 //! sound of the block rather than as early as the engine renders ahead.
 //!
 //! The thread starts with the first port a track sends to, and sleeps without waking while no
-//! port is wanted. It takes the shared lock only to move messages and look up ports: ports are
-//! opened, written and closed with the lock released, so a slow driver never holds up `sync`.
+//! port is wanted. It also opens and closes the ports: `sync` only leaves it a [`Plan`], so the
+//! UI thread that calls it never waits for a driver, not even for a port the thread is blocked
+//! writing to. The thread takes the shared lock only to move messages, look up ports and take
+//! the plan: ports are opened, written and closed with the lock released.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +39,23 @@ struct Shared {
     /// A track sends to a port: the thread looks at the queue every [`TICK`]; else it sleeps
     /// until told.
     active: bool,
+    /// The ports to open and close, left by [`TrackOutputs::sync`] for the thread.
+    plan: Option<Plan>,
+    /// The thread is carrying out a plan it took.
+    carrying: bool,
+    /// What the user should hear about from the last plans: a port that could not be opened.
+    notices: Vec<String>,
+    /// Ports that could not be opened, said once each.
+    failed: Vec<String>,
+}
+
+/// Which ports should be open, for the thread to carry out: [`TrackOutputs::sync`]'s arguments.
+struct Plan {
+    system: Option<Arc<dyn MidiSystem>>,
+    wanted: Vec<String>,
+    available: Vec<String>,
+    /// Ports that re-enumerated since the plan before was carried out: reopened even when open.
+    renumbered: Vec<String>,
 }
 
 /// An open port. Its own lock lets the thread write it while `sync` closes another one.
@@ -65,8 +84,6 @@ pub(crate) struct TrackOutputs {
     started: bool,
     /// The ports the project's tracks send to, as last synced.
     wanted: Vec<String>,
-    /// Ports that could not be opened, said once each.
-    failed: Vec<String>,
 }
 
 impl Default for TrackOutputs {
@@ -76,7 +93,6 @@ impl Default for TrackOutputs {
             stop: Arc::new(AtomicBool::new(false)),
             started: false,
             wanted: Vec::new(),
-            failed: Vec::new(),
         }
     }
 }
@@ -119,10 +135,12 @@ impl TrackOutputs {
         self.started
     }
 
-    /// Opens the ports in `wanted` that `available` lists and are not open, and closes the ones
-    /// no track sends to any more or that are gone (each with an all-notes-off first), or that
-    /// re-enumerated (`renumbered`: its connection died with the device). Returns what the
-    /// user should hear about: a port that could not be opened, once.
+    /// Has the writing thread open the ports in `wanted` that `available` lists and are not
+    /// open, and close the ones no track sends to any more or that are gone (each with an
+    /// all-notes-off first), or that re-enumerated (`renumbered`: its connection died with the
+    /// device). Returns what the user should hear about from the plans the thread carried out
+    /// so far: a port that could not be opened, once. Never calls the driver itself, so a
+    /// driver blocked in a write never holds up the UI thread.
     pub(crate) fn sync(
         &mut self,
         system: Option<&Arc<dyn MidiSystem>>,
@@ -131,59 +149,50 @@ impl TrackOutputs {
         renumbered: &[String],
     ) -> Vec<String> {
         self.wanted = wanted.to_vec();
-        let mut notices = Vec::new();
-        // What closes and what is to open are decided under the lock; the ports are closed and
-        // opened with it released.
-        let (gone, missing) = {
-            let mut shared = lock(&self.shared.shared);
-            let gone: Vec<u64> = shared
-                .ports
-                .iter()
-                .filter(|(_, p)| {
-                    !wanted.contains(&p.name) || !available.contains(&p.name) || renumbered.contains(&p.name)
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            let gone: Vec<Arc<Port>> = gone.iter().filter_map(|id| shared.ports.remove(id)).collect();
-            let missing: Vec<String> = wanted
-                .iter()
-                .filter(|n| available.contains(n) && !shared.ports.contains_key(&port_id(n)))
-                .cloned()
-                .collect();
-            (gone, missing)
-        };
-        for port in gone {
-            all_notes_off(&port);
-        }
-        let mut opened = Vec::new();
-        if let Some(system) = system {
-            for name in missing {
-                match system.open_output(&name) {
-                    Ok(out) => {
-                        self.failed.retain(|f| *f != name);
-                        opened.push(Arc::new(Port { name, out: Mutex::new(out) }));
-                    }
-                    Err(e) if !self.failed.contains(&name) => {
-                        notices.push(format!("MIDI output {name} could not be opened: {e}"));
-                        self.failed.push(name);
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
         let active = !self.wanted.is_empty();
-        {
+        let notices = {
             let mut shared = lock(&self.shared.shared);
-            for port in opened {
-                shared.ports.insert(port_id(&port.name), port);
+            // Ports are opened only by the thread: before it starts none is open, so a plan
+            // with nothing wanted has nothing to do.
+            if self.started || active {
+                let mut renumbered = renumbered.to_vec();
+                if let Some(earlier) = shared.plan.take() {
+                    for name in earlier.renumbered {
+                        if !renumbered.contains(&name) {
+                            renumbered.push(name);
+                        }
+                    }
+                }
+                shared.plan = Some(Plan {
+                    system: system.cloned(),
+                    wanted: wanted.to_vec(),
+                    available: available.to_vec(),
+                    renumbered,
+                });
             }
             shared.active = active;
             self.shared.wake.notify_all();
-        }
+            std::mem::take(&mut shared.notices)
+        };
         if active {
             self.start();
         }
         notices
+    }
+
+    /// What the user should hear about from the plans the thread carried out since the last
+    /// call: a port that could not be opened, once.
+    pub(crate) fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.shared.shared).notices)
+    }
+
+    /// Waits until the thread has carried out the last plan: the signal tests wait on.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        let mut shared = lock(&self.shared.shared);
+        while shared.plan.is_some() || shared.carrying {
+            shared = self.shared.wake.wait(shared).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// The ports the tracks send to, as last synced.
@@ -213,6 +222,10 @@ fn write_loop(gate: &Gate, stop: &AtomicBool) {
     let mut sending: Vec<(Arc<Port>, MidiOutMessage)> = Vec::with_capacity(WAITING);
     let mut guard = lock(&gate.shared);
     while !stop.load(Ordering::Relaxed) {
+        if let Some(plan) = guard.plan.take() {
+            guard = carry_out(gate, guard, plan);
+            continue;
+        }
         if !guard.active && waiting.is_empty() {
             // Nothing to send to: dropped messages of a queue no port reads cannot pile up.
             if let Some(receiver) = guard.receiver.as_mut() {
@@ -245,6 +258,54 @@ fn write_loop(gate: &Gate, stop: &AtomicBool) {
             guard = gate.wake.wait_timeout(guard, next).map_or_else(|e| e.into_inner().0, |(g, _)| g);
         }
     }
+}
+
+/// Carries out `plan` on the writing thread: closes the ports it no longer wants (each with an
+/// all-notes-off first) and opens the missing ones, with the lock released, then tells whoever
+/// waits for it (`TrackOutputs::settle` in tests).
+fn carry_out<'a>(gate: &'a Gate, mut guard: MutexGuard<'a, Shared>, plan: Plan) -> MutexGuard<'a, Shared> {
+    let Plan { system, wanted, available, renumbered } = plan;
+    let gone: Vec<u64> = guard
+        .ports
+        .iter()
+        .filter(|(_, p)| !wanted.contains(&p.name) || !available.contains(&p.name) || renumbered.contains(&p.name))
+        .map(|(id, _)| *id)
+        .collect();
+    let gone: Vec<Arc<Port>> = gone.iter().filter_map(|id| guard.ports.remove(id)).collect();
+    let missing: Vec<String> =
+        wanted.iter().filter(|n| available.contains(n) && !guard.ports.contains_key(&port_id(n))).cloned().collect();
+    let mut failed = guard.failed.clone();
+    guard.carrying = true;
+    drop(guard);
+    for port in gone {
+        all_notes_off(&port);
+    }
+    let mut opened = Vec::new();
+    let mut notices = Vec::new();
+    if let Some(system) = system {
+        for name in missing {
+            match system.open_output(&name) {
+                Ok(out) => {
+                    failed.retain(|f| *f != name);
+                    opened.push(Arc::new(Port { name, out: Mutex::new(out) }));
+                }
+                Err(e) if !failed.contains(&name) => {
+                    notices.push(format!("MIDI output {name} could not be opened: {e}"));
+                    failed.push(name);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let mut guard = lock(&gate.shared);
+    for port in opened {
+        guard.ports.insert(port_id(&port.name), port);
+    }
+    guard.failed = failed;
+    guard.notices.extend(notices);
+    guard.carrying = false;
+    gate.wake.notify_all();
+    guard
 }
 
 /// Adds `message` to `waiting`, or drops it when [`WAITING`] messages wait already: a message
@@ -282,15 +343,21 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         written: Written,
+        callers: Callers,
     }
 
     struct FakeOut {
         name: String,
         written: Written,
+        callers: Callers,
     }
+
+    /// The threads that called the fake driver.
+    type Callers = Arc<Mutex<Vec<std::thread::ThreadId>>>;
 
     impl MidiOut for FakeOut {
         fn send(&self, bytes: &[u8]) -> Result<(), String> {
+            self.callers.lock().unwrap().push(std::thread::current().id());
             self.written.lock().unwrap().push((self.name.clone(), bytes.to_vec()));
             Ok(())
         }
@@ -306,7 +373,12 @@ mod tests {
         }
 
         fn open_output(&self, name: &str) -> Result<Box<dyn MidiOut>, String> {
-            Ok(Box::new(FakeOut { name: name.into(), written: Arc::clone(&self.written) }))
+            self.callers.lock().unwrap().push(std::thread::current().id());
+            Ok(Box::new(FakeOut {
+                name: name.into(),
+                written: Arc::clone(&self.written),
+                callers: Arc::clone(&self.callers),
+            }))
         }
     }
 
@@ -314,6 +386,7 @@ mod tests {
     fn the_ports_tracks_send_to_are_opened_and_closed_with_all_notes_off() {
         let fake = Fake::default();
         let written = Arc::clone(&fake.written);
+        let callers = Arc::clone(&fake.callers);
         let system: Arc<dyn MidiSystem> = Arc::new(fake);
         let mut outputs = TrackOutputs::default();
         let available = vec!["Synth".to_string(), "Other".to_string()];
@@ -326,25 +399,35 @@ mod tests {
         )
         .unwrap();
         outputs.connect(renderer.midi_out_receiver());
-        outputs.sync(Some(&system), &[], &available, &[]);
+        let sync = |outputs: &mut TrackOutputs, wanted: &[&str], available: &[String], renumbered: &[&str]| {
+            let owned = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>();
+            outputs.sync(Some(&system), &owned(wanted), available, &owned(renumbered));
+            outputs.settle();
+        };
+        sync(&mut outputs, &[], &available, &[]);
         assert!(!outputs.is_started());
         // A port that is not there is not opened, and one plugged in later is.
-        outputs.sync(Some(&system), &["Gone".into()], &available, &[]);
+        sync(&mut outputs, &["Gone"], &available, &[]);
         assert!(!outputs.is_open("Gone"));
-        outputs.sync(Some(&system), &["Synth".into()], &available, &[]);
+        sync(&mut outputs, &["Synth"], &available, &[]);
         assert!(outputs.is_open("Synth") && !outputs.is_open("Other"));
         // No track sends to it any more: closed, every channel told all notes off.
-        outputs.sync(Some(&system), &[], &available, &[]);
+        sync(&mut outputs, &[], &available, &[]);
         assert!(!outputs.is_open("Synth"));
         let offs: Vec<_> = written.lock().unwrap().clone();
         assert_eq!(offs.len(), 16);
         assert!(offs.iter().all(|(port, bytes)| port == "Synth" && bytes[1] == 123));
         // Unplugged, then back: closed, then opened again.
-        outputs.sync(Some(&system), &["Synth".into()], &available, &[]);
-        outputs.sync(Some(&system), &["Synth".into()], &[], &[]);
+        sync(&mut outputs, &["Synth"], &available, &[]);
+        sync(&mut outputs, &["Synth"], &[], &[]);
         assert!(!outputs.is_open("Synth"));
-        outputs.sync(Some(&system), &["Synth".into()], &available, &["Synth".into()]);
+        sync(&mut outputs, &["Synth"], &available, &["Synth"]);
         assert!(outputs.is_open("Synth"));
+        // The driver was opened and written only by the writing thread, never by the one that
+        // syncs: that one cannot wait for a port the thread is blocked writing to.
+        let callers = callers.lock().unwrap().clone();
+        assert!(!callers.is_empty());
+        assert!(callers.iter().all(|id| *id != std::thread::current().id()), "the syncing thread called the driver");
     }
 
     #[test]

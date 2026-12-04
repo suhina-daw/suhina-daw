@@ -114,7 +114,10 @@ fn an_output_that_could_not_be_opened_is_not_listed_open() {
     let system: Arc<dyn MidiSystem> = Arc::new(Refusing);
     let mut midi = MidiInputs { system: Some(Arc::clone(&system)), ..MidiInputs::default() };
     midi.last_outputs = vec!["Synth".into()];
-    let notices = midi.sync_track_outputs(&["Synth".into()]);
+    // The writing thread opens the port; what it could not open is said once it tried.
+    let mut notices = midi.sync_track_outputs(&["Synth".into()]);
+    midi.track_out.settle();
+    notices.extend(midi.track_out.take_notices());
     assert_eq!(notices.len(), 1, "{notices:?}");
     let listed = midi.describe_outputs();
     assert_eq!(listed[0]["sent"], serde_json::json!(true));
