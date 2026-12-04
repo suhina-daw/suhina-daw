@@ -414,8 +414,8 @@ fn a_nam_devices_panel_shows_its_controls_and_files() {
     }
     // A knob is a control one can see and turn: its cell is a dial's movements wide — the ring
     // 42, its label and its value bands clear of it — and high, not the squeezed ring the
-    // first panels drew (a tester's screenshot). The buttons and the Volume slider are their
-    // own shapes — they get no floor. The amp's knobs sit on its artwork's plate, their
+    // first panels drew (a tester's screenshot). The buttons and the Volume lane are their own
+    // shapes — they get no floor. Both NAM panels' knobs sit on their artwork's plate, their
     // captions over them: a face of 28 and the value under it, the cell 60 wide and 52 high.
     for label in [
         "Amp Modeler: gain",
@@ -424,21 +424,21 @@ fn a_nam_devices_panel_shows_its_controls_and_files() {
         "Amp Modeler: treble",
         "Amp Modeler: delay",
         "Amp Modeler: volume",
+        "Cab Loader: bass",
+        "Cab Loader: mid",
+        "Cab Loader: treble",
+        "Cab Loader: mid freq",
+        "Cab Loader: delay",
     ] {
         let rect = harness.get_by_label(label).rect();
         assert!(rect.width() >= 58.0 && rect.height() >= 50.0, "{label} {rect:?} is too small to read");
-        assert_eq!(rect.top(), top("Amp Modeler: gain"), "{label} is not on the amp's knob row");
+        assert_eq!(rect.top(), top("Amp Modeler: gain"), "{label} is not on the panels' knob row");
     }
-    let knobs: Vec<(&str, egui::Rect)> =
-        ["Cab Loader: bass", "Cab Loader: mid", "Cab Loader: treble", "Cab Loader: mid freq", "Cab Loader: delay"]
-            .into_iter()
-            .map(|label| (label, harness.get_by_label(label).rect()))
-            .collect();
-    for (label, rect) in knobs {
-        // 84 high: the label (24), the ring (42) and the value band (16) one under another;
-        // the note's fault line stays out of the cells under the row.
-        assert!(rect.width() >= 60.0 && rect.height() >= 80.0, "{label} {rect:?} is too small to read");
-    }
+    // The Volume lane is a fader, not a knob: its rail is the cell a drag moves, so it is
+    // shorter than a knob's cell; its readout sits under it at a knob's value level.
+    let volume = harness.get_by_label("Cab Loader: volume").rect();
+    assert!(volume.width() >= 58.0, "the Volume lane {volume:?} is too narrow");
+    assert_eq!(volume.top(), top("Amp Modeler: gain"), "the Volume lane is not on the panels' knob row");
     // The rows they sit on: Mid Freq shares the buttons' row, and each panel's knobs one row.
     assert_eq!(top("Amp Modeler: mid freq"), top("Amp Modeler: eq"), "Mid Freq is not on the buttons' row");
     let row = top("Cab Loader: bass");
