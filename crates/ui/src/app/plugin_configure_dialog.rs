@@ -236,8 +236,12 @@ fn wrapped(painter: &egui::Painter, left: f32, top: f32, width: f32, text: &str,
     top + height
 }
 
-/// The parameter's value as its row and detail panel write it.
+/// The parameter's value as its row and detail panel write it: the plug-in's own text for the
+/// value it listed or was asked about, else the number with its unit.
 fn value_text(parameter: &GraphParameter) -> String {
+    if !parameter.text.trim().is_empty() {
+        return parameter.text.clone();
+    }
     if matches!(parameter.control, ParameterControl::Choice | ParameterControl::Radio) {
         return parameter.ui.options.get(parameter.value as usize).cloned().unwrap_or_default();
     }

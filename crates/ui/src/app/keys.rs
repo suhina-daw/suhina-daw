@@ -127,6 +127,11 @@ impl App {
             || (self.settings_open && self.page.capture.is_some())
             || widgets::value_active(ui.ctx())
         {
+            // The Configure dialog leaves the computer keyboard's held notes no release event to
+            // read; end them here instead of letting them sound on.
+            if self.plugin_configure.is_some() {
+                self.release_typing_keys();
+            }
             return;
         }
         // With the computer keyboard on, its keys play notes and run no shortcut (#944).

@@ -737,7 +737,59 @@ fn automation_replaces_a_plug_ins_listed_text_with_the_value_it_plays() {
     let graph = chain.devices[0].graph.as_ref().unwrap();
     let shown: Vec<_> = graph.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
     assert_eq!(shown, [(0.75, ""), (1.0, "")]);
+    let plugin = chain.devices[0].plugin.as_ref().unwrap();
+    let catalog: Vec<_> = plugin.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
+    assert_eq!(catalog, [(0.75, ""), (1.0, "")], "the Configure copy follows automation too");
     assert_eq!(value_text(&graph.parameters[0], 0.75), "0.75");
+}
+
+/// The Configure catalog follows an automated parameter the generated panel leaves out too.
+#[test]
+fn automation_updates_a_hidden_parameters_configure_copy() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    project.channels[0].devices[0].automation = vec![AutomationLane {
+        param: "1".into(),
+        points: vec![AutomationPoint { beat: 0.0, value: 0.8, curve: Default::default() }].into(),
+        enabled: true,
+    }];
+    let mut detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    detail.follow_automation(&project, 4.0);
+    let Detail::Devices(chain) = detail else { panic!() };
+    assert!(chain.devices[0].graph.as_ref().unwrap().parameters.iter().all(|p| p.id != "1"));
+    let hidden = chain.devices[0].plugin.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
+    assert_eq!(hidden.value, 0.8, "the hidden parameter's Configure row shows the played value");
+}
+
+/// Hiding the first 4096 parameters does not hide the 4097th: the catalog is as large as the
+/// plug-in protocol allows, and the panel's own cap applies after the hidden ids are removed.
+#[test]
+fn the_parameter_catalog_covers_the_protocol_limit_before_the_panel_cap() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = (1..=4096).collect();
+    let list: Vec<suhina_plugins::ParamInfo> =
+        (1..=4097).map(|id| param(id, &format!("Parameter {id}"), 0, 0.0)).collect();
+    let report = PluginReport { params: Some(list.into()), ..report(PluginStatus::Running, false) };
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    assert_eq!(device.plugin.as_ref().unwrap().parameters.len(), 4097);
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["4097"]);
 }
 
 /// A plug-in parameter whose played value is the one the panel already shows, without a text

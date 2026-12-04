@@ -209,3 +209,14 @@ fn a_control_word_draws_a_parameter_as_a_knob() {
         Some(json!({ "track": track.0, "device": 0, "param": "1", "control": "knob" }))
     );
 }
+
+#[test]
+fn a_parameters_value_prefers_the_plugins_text() {
+    let (_, device) = device(Vec::new());
+    let plugin = device.plugin.as_ref().expect("the plug-in");
+    let mut parameter = plugin.parameters[0].clone();
+    parameter.value = 0.5;
+    assert_eq!(value_text(&parameter), "0.50", "no text: the number");
+    parameter.text = "-3.2 dB".into();
+    assert_eq!(value_text(&parameter), "-3.2 dB", "the plug-in's text for the value");
+}

@@ -648,6 +648,12 @@ impl Detail {
                             .graph
                             .as_ref()
                             .and_then(|g| g.parameters.iter().find(|p| p.id == lane.param))
+                            .or_else(|| {
+                                device_box
+                                    .plugin
+                                    .as_ref()
+                                    .and_then(|plugin| plugin.parameters.iter().find(|p| p.id == lane.param))
+                            })
                             .map(|p| {
                                 let mut sd =
                                     suhina_device_sdk::Parameter::new(&p.id, &p.name, (p.min, p.max), p.default);
@@ -712,36 +718,58 @@ fn show_value(
     let mut ask = None;
     if let Some(graph) = device_box.graph.as_mut() {
         for parameter in graph.parameters.iter_mut().filter(|p| p.id == param) {
-            let mut value = value.clamp(parameter.min, parameter.max);
-            // A plug-in's parameter listed with steps plays on its nearest step, as the lane
-            // shows it; the plug-in names that step.
-            let step = parameter.ui.step;
-            if texts.is_some() && step > 0.0 && step.is_finite() {
-                value = (parameter.min + ((value - parameter.min) / step).round() * step)
-                    .clamp(parameter.min, parameter.max);
+            if let Some(wanted) = update_parameter(parameter, value, texts) {
+                ask = ask.or(Some(wanted));
             }
-            // A plug-in's listed text is for the value it listed, not the one played: the one
-            // played takes the plug-in's text for it, once the plug-in has given it. A value
-            // that did not move but has no text yet (the project keeps one the plug-in did not
-            // list) is looked up too; a listed text for the same value stays.
-            if value != parameter.value || (texts.is_some() && parameter.text.is_empty()) {
-                let id = suhina_engine::param_id(&parameter.id);
-                let known = texts.zip(id).map(|(texts, id)| {
-                    texts.lock().map(|kept| kept.get(&(id, value.to_bits())).cloned()).unwrap_or_default()
-                });
-                match known {
-                    // Asked before: its text, or the number when it gave none.
-                    Some(Some(text)) => parameter.text = if text.trim().is_empty() { String::new() } else { text },
-                    Some(None) => {
-                        parameter.text.clear();
-                        ask = Some(value);
-                    }
-                    None => parameter.text.clear(),
-                }
-            }
-            parameter.value = value;
         }
     }
+    // Configure lists the full catalog, hidden parameters included, while the generated panel
+    // holds the filtered copy: both follow the value automation plays.
+    if let Some(plugin) = device_box.plugin.as_mut() {
+        for parameter in plugin.parameters.iter_mut().filter(|p| p.id == param) {
+            if let Some(wanted) = update_parameter(parameter, value, texts) {
+                ask = ask.or(Some(wanted));
+            }
+        }
+    }
+    ask
+}
+
+/// Shows `value` on `parameter`, whose text may come from `texts`; gives back the value whose
+/// text the plug-in is still to be asked about.
+fn update_parameter(
+    parameter: &mut GraphParameter,
+    value: f64,
+    texts: Option<&suhina_session::ParamTexts>,
+) -> Option<f64> {
+    let mut value = value.clamp(parameter.min, parameter.max);
+    // A plug-in's parameter listed with steps plays on its nearest step, as the lane shows it;
+    // the plug-in names that step.
+    let step = parameter.ui.step;
+    if texts.is_some() && step > 0.0 && step.is_finite() {
+        value = (parameter.min + ((value - parameter.min) / step).round() * step).clamp(parameter.min, parameter.max);
+    }
+    let mut ask = None;
+    // A plug-in's listed text is for the value it listed, not the one played: the one played
+    // takes the plug-in's text for it, once the plug-in has given it. A value that did not move
+    // but has no text yet (the project keeps one the plug-in did not list) is looked up too; a
+    // listed text for the same value stays.
+    if value != parameter.value || (texts.is_some() && parameter.text.is_empty()) {
+        let id = suhina_engine::param_id(&parameter.id);
+        let known = texts
+            .zip(id)
+            .map(|(texts, id)| texts.lock().map(|kept| kept.get(&(id, value.to_bits())).cloned()).unwrap_or_default());
+        match known {
+            // Asked before: its text, or the number when it gave none.
+            Some(Some(text)) => parameter.text = if text.trim().is_empty() { String::new() } else { text },
+            Some(None) => {
+                parameter.text.clear();
+                ask = Some(value);
+            }
+            None => parameter.text.clear(),
+        }
+    }
+    parameter.value = value;
     ask
 }
 
@@ -1062,7 +1090,7 @@ pub(super) fn device_box(
 fn plugin_parameters(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> Vec<GraphParameter> {
     list.iter()
         .filter(|p| !p.hidden && !p.read_only && p.min < p.max)
-        .take(suhina_engine::model::MAX_HIDDEN_PARAMS)
+        .take(suhina_plugins::protocol::MAX_PARAMS)
         .map(|p| {
             let id = p.id.to_string();
             // The last value wins, as the engine reads a duplicate parameter id.

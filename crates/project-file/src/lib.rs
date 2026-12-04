@@ -1349,7 +1349,7 @@ fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec
     if listed.len() > max {
         return Err(format!("{at}.{key}: at most {max} parameters").into());
     }
-    listed
+    let mut ids: Vec<u32> = listed
         .iter()
         .enumerate()
         .map(|(i, v)| {
@@ -1357,7 +1357,10 @@ fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| ProjectFileError(format!("{at}.{key}[{i}]: expected a parameter id")))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.

@@ -2011,6 +2011,14 @@ fn a_devices_hidden_plugin_parameters_round_trip_and_are_checked() {
     assert_eq!(at, &json!([2, 94]));
     assert_eq!(file.pointer("/project/channels/1/devices/1/knob_params"), Some(&json!([3])));
     assert_eq!(from_json(&written).map(renumbered), Ok(renumbered(project.clone())));
+    // A hand-written file may list them in any order with duplicates; the reader keeps each once,
+    // in order, as the writer does.
+    let mut shuffled: Value = serde_json::from_str(&written).unwrap();
+    *shuffled.pointer_mut("/project/channels/1/devices/1/hidden_params").unwrap() = json!([94, 2, 94]);
+    *shuffled.pointer_mut("/project/channels/1/devices/1/knob_params").unwrap() = json!([3, 1, 3]);
+    let read = from_json(&shuffled.to_string()).unwrap();
+    assert_eq!(read.channels[1].devices[1].hidden_params, [2, 94]);
+    assert_eq!(read.channels[1].devices[1].knob_params, [1, 3]);
     for (key, bad) in [
         ("hidden_params", json!([2, -1])),
         ("hidden_params", json!([2, 1.5])),
