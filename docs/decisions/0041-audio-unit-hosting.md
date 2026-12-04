@@ -3,7 +3,7 @@ description: Host AUv2 and AUv3 plug-ins on macOS out of process, with objc2-aud
 read_when: Audio Unit, AU, AUv2, AUv3, AudioToolbox, objc2-audio-toolbox, rack, coreaudio-rs, AU hosting, AU scanning, AU editor, AUv3 async
 type: decision
 status: accepted
-built: no
+built: partly
 last_verified: 2026-12-04
 covers:
   - crates/plugin-host/src/lib.rs

@@ -1,6 +1,6 @@
 ---
-description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge
+description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Units, AUv2
 type: spec
 status: current
 last_verified: 2026-12-03
@@ -429,6 +429,13 @@ controller built into the host, plays the part of `test:clap`; `test:vst3-gate` 
 the SDK writes them (`moduleinfo.json`, the model): on Windows the first three fields of the
 COM GUID layout are turned back into numbers, so the text matches across scanning, the
 module's own description and imported projects.
+
+Audio Units are the macOS format ([ADR 0041](../decisions/0041-audio-unit-hosting.md)). The
+host loads an AUv2 named `au:<type>/<subtype>/<manufacturer>`, finds it through
+`AudioComponentFindNext`, renders it through the same planar link with an input render
+callback, and reads its latency, parameters and state from its AudioToolbox properties. The
+scanner, the plug-in manager, the browser, the engine's catalog, notes, editors and AUv3 are
+not built yet.
 
 ## VST2 projects
 
