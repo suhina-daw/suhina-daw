@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{Encoding, RefEncode, sel};
 use objc2_app_kit::NSView;
 use objc2_audio_toolbox::{
     AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterFormatValue, AUParameterListenerRef,
@@ -70,6 +71,22 @@ const MAX_STATE: usize = 256 * 1024 * 1024;
 const MAX_NAME: usize = 256;
 /// How often an open editor's parameters are read for changes its listener did not report.
 const PARAMETER_POLL: Duration = Duration::from_millis(50);
+
+/// The Objective-C `ComponentInstanceRecord` behind the `AudioComponentInstance` typedef.
+/// `objc2-audio-toolbox` names the same pointer `OpaqueAudioComponentInstance`, whose type code
+/// differs; an Audio Unit's view factory checks the type code of the instance it is sent, so the
+/// pointer takes this type for that call.
+#[repr(C)]
+struct ComponentInstanceRecord {
+    _private: [u8; 0],
+}
+
+// SAFETY: a pointer to an opaque structure; it is only passed back to the view factory, never
+// read or written through this type.
+unsafe impl RefEncode for ComponentInstanceRecord {
+    const ENCODING_REF: Encoding =
+        Encoding::Pointer(&Encoding::Struct("ComponentInstanceRecord", &[Encoding::Array(1, &Encoding::LongLong)]));
+}
 
 /// The song's transport as an Audio Unit reads it through `kAudioUnitProperty_HostCallbacks`:
 /// filled from the block's events on the audio thread and read by the unit during its render.
@@ -1312,9 +1329,24 @@ impl AuEditor {
         let factory: Retained<AnyObject> =
             unsafe { Retained::from_raw(allocated) }.ok_or("the editor's factory did not allocate")?;
         let preferred = NSSize::new(720.0, 480.0);
-        // SAFETY: a live factory and unit; the method returns an autoreleased view, retained
-        // here for as long as the window shows it.
-        let view: *mut NSView = unsafe { msg_send![&*factory, uiViewForAudioUnit: unit.raw, withSize: preferred] };
+        let selector = sel!(uiViewForAudioUnit:withSize:);
+        // Apple's factories take the binding's `OpaqueAudioComponentInstance`; some other AUs
+        // (Arturia's, for one) take the C `ComponentInstanceRecord` the typedef names.
+        let record = class.verify_sel::<(*mut ComponentInstanceRecord, NSSize), *mut NSView>(selector).is_ok();
+        let view: *mut NSView = if record {
+            // SAFETY: a live factory and unit; the method returns an autoreleased view, retained
+            // here for as long as the window shows it.
+            unsafe {
+                msg_send![
+                    &*factory,
+                    uiViewForAudioUnit: unit.raw.cast::<ComponentInstanceRecord>(),
+                    withSize: preferred
+                ]
+            }
+        } else {
+            // SAFETY: as above, for a factory that takes the binding's opaque instance type.
+            unsafe { msg_send![&*factory, uiViewForAudioUnit: unit.raw, withSize: preferred] }
+        };
         // SAFETY: the factory returned a view with a +0 autoreleased reference; `retain` takes
         // the +1 this editor holds.
         let view = unsafe { Retained::retain(view) }.ok_or("the plug-in's editor made no view")?;

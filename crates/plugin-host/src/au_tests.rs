@@ -308,3 +308,9 @@ fn an_automated_parameter_is_not_reported_back() {
     assert!(unit.poll_parameter_changes().is_empty(), "the poll does not echo automation");
     assert!((unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}")) - target).abs() < 1e-6);
 }
+
+/// The view factory's `AudioComponentInstance` argument checks this type code.
+#[test]
+fn the_view_factory_instance_has_the_component_instance_record_type() {
+    assert!(ComponentInstanceRecord::ENCODING_REF.equivalent_to_str("^{ComponentInstanceRecord=[1q]}"));
+}
