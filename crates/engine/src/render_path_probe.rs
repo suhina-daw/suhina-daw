@@ -84,7 +84,8 @@ impl std::error::Error for ProbeError {}
 pub struct Probe {
     chain: Chain,
     songs: SongHistory,
-    /// The positions played, for the mixer's automation, which runs at play time.
+    /// The song as each block starts at the play cursor. [`Probe::songs`] runs ahead with the
+    /// rendered blocks, so the mixer's automation cannot read it.
     played_songs: SongHistory,
     sample_rate: u32,
     tempo: f64,
@@ -229,8 +230,7 @@ impl Probe {
         }
         self.head = (self.head + 1) % (self.target_blocks + 1);
         self.queued -= 1;
-        let played = self.song_at(self.played);
-        self.played_songs.record(played, self.block_frames);
+        self.played_songs.record(self.song(self.played), self.block_frames);
         self.chain.automate_mix(&self.played_songs, self.block_frames);
         self.chain.plan_mix(self.block_frames);
         self.chain.keep_post(self.block_frames);
@@ -246,8 +246,8 @@ impl Probe {
         Ok(self.status())
     }
 
-    /// The song's position at rame, playing at the probe's tempo.
-    fn song_at(&self, frame: u64) -> SongPosition {
+    /// The song as the block at `frame` starts, at the probe's constant tempo.
+    fn song(&self, frame: u64) -> SongPosition {
         let beat = frame as f64 * self.tempo / (60.0 * f64::from(self.sample_rate));
         SongPosition {
             playing: true,
@@ -264,8 +264,8 @@ impl Probe {
         let frames = self.block_frames;
         self.chain.begin(frames, None);
         source(self.rendered, self.chain.input(frames));
-        let song = self.song_at(self.rendered);
-        let context = ProcessContext { tempo: self.tempo, beat: song.beat, playing: true };
+        let song = self.song(self.rendered);
+        let context = ProcessContext { tempo: song.tempo, beat: song.beat, playing: true };
         self.songs.record(song, frames);
         self.chain.transport(&self.songs);
         self.chain.automate(&self.songs, frames);

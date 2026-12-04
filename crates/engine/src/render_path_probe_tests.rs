@@ -40,19 +40,21 @@ fn constant(_: u64, out: &mut [f32]) {
 /// The ordinary synchronous chain is the oracle, not a second probe with another setting.
 fn ordinary(chain: &mut Chain, songs: &mut SongHistory, at: u64, out: &mut [f32]) {
     let frames = out.len() / 2;
+    let beat = at as f64 * 120.0 / (60.0 * f64::from(RATE));
+    songs.record(
+        SongPosition {
+            playing: true,
+            position: at,
+            tempo: 120.0,
+            beat,
+            bar: (beat / 4.0) as u32,
+            bar_start: (beat / 4.0).floor() * 4.0,
+            ..SongPosition::default()
+        },
+        frames,
+    );
     chain.begin(frames, None);
     signal(at, chain.input(frames));
-    let beat = at as f64 / 4000.0;
-    let song = SongPosition {
-        playing: true,
-        position: at,
-        tempo: 120.0,
-        beat,
-        bar: (beat / 4.0) as u32,
-        bar_start: (beat / 4.0).floor() * 4.0,
-        ..SongPosition::default()
-    };
-    songs.record(song, frames);
     chain.automate_mix(songs, frames);
     chain.complete(frames, &ProcessContext { tempo: 120.0, beat: at as f64 / 4000.0, playing: true });
     out.fill(0.0);
@@ -66,9 +68,9 @@ fn switching_preserves_every_sample_of_the_ordinary_stateful_chain() {
             let mut probe = probe(frames, lead, &["utility", "delay", "reverb"]);
             let mut renderer = renderer(&["utility", "delay", "reverb"]);
             let mut plain = renderer.graph.chains.remove(0);
-            let mut songs = SongHistory::new(RATE);
             let mut actual = vec![0.0; frames * 2];
             let mut expected = actual.clone();
+            let mut songs = SongHistory::new(RATE);
             // Enough blocks to fill and drain even a one-frame, 200 ms queue.
             let run = probe.target_blocks + 8;
             for block in 0..run * 4 {
@@ -128,10 +130,10 @@ fn a_mixer_lane_follows_the_play_cursor_while_ahead() {
         let mut probe = Probe::new(build(), TrackId(1), Config { block_frames: 64, lead_ms: lead }).unwrap();
         let mut renderer = build();
         let mut plain = renderer.graph.chains.remove(0);
-        let mut songs = SongHistory::new(RATE);
         assert!(probe.chain.mix.is_some() && plain.mix.is_some(), "the lane is built");
         let mut actual = [0.0; 128];
         let mut expected = actual;
+        let mut songs = SongHistory::new(RATE);
         let mut ahead_blocks = 0;
         for block in 0..400 {
             if block == 2 || block == 160 {
@@ -272,10 +274,10 @@ fn plugin_state_and_compensation_do_not_move_at_a_switch() {
     let mut probe = Probe::new(delayed_renderer(), TrackId(1), Config { block_frames: 31, lead_ms: 50 }).unwrap();
     let mut renderer = delayed_renderer();
     let mut plain = renderer.graph.chains.remove(0);
-    let mut songs = SongHistory::new(RATE);
     assert_eq!(probe.latency(), (17, 26));
     let mut a = [0.0; 62];
     let mut b = a;
+    let mut songs = SongHistory::new(RATE);
     for block in 0..120 {
         if block == 3 || block == 70 {
             probe.set_path(Path::Ahead).unwrap();
