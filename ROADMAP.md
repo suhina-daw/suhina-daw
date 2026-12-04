@@ -452,6 +452,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   in as none, with a warning
 - anything not understood yet is skipped with a warning; the project still opens
 
+- arrangement automation: the envelopes of tracks and the main track on volume, pan and track
+  on/off, on the parameters of the format's own devices Suhina has a counterpart for, and on a
+  rack's first eight macros come in as lanes, with their curves and jumps; a send's, a device
+  switch's and a plug-in parameter's envelopes are named in a warning (format spec › Automation)
+
 ### M2 Playing
 - `suhina-cli play` plays a set, or one launcher scene, on the default output or the one chosen
   (`--host`, `--device`, `--buffer`, `--exclusive`; WASAPI exclusive, ASIO with the `asio`
