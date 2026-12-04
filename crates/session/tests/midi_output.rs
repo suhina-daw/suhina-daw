@@ -80,6 +80,14 @@ fn redo_brings_a_changed_output_back() {
     assert_eq!(output_of(&mut projects, ids[0]), json!({ "to": "none", "channel": null }));
     run(&mut projects, "edit.redo", json!({})).unwrap();
     assert_eq!(output_of(&mut projects, ids[0]), json!({ "to": "Synth", "channel": 9 }));
+
+    // A track destination comes back too, with the channel the route kept.
+    let to_track = format!("track:{}", ids[1]);
+    run(&mut projects, "track.setMidiOutput", json!({ "track": ids[0], "to": to_track })).unwrap();
+    run(&mut projects, "edit.undo", json!({})).unwrap();
+    assert_eq!(output_of(&mut projects, ids[0]), json!({ "to": "Synth", "channel": 9 }));
+    run(&mut projects, "edit.redo", json!({})).unwrap();
+    assert_eq!(output_of(&mut projects, ids[0]), json!({ "to": { "track": ids[1] }, "channel": 9 }));
 }
 
 #[test]
