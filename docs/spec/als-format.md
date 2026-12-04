@@ -283,7 +283,7 @@ Every `AudioClip` stores the settings of all modes, whatever its mode, next to `
 | `TransientResolution` | Beats › Preserve | `0`–`6`: the menu's position: 1 Bar, 1/2 Bar, 1/4 Bar, 1/8 Bar, 1/16 Bar, 1/32 Bar, Transients (files `907`, `908`) | `6` | `slice`: `2`–`5` are 1/4–1/32, `6` transients. `0` and `1` (1 Bar, 1/2 Bar) have no slice of that length in Suhina: 1/4, with a warning |
 | `TransientLoopMode` | Beats › loop icon | `0` off, `1` loop forward, `2` back and forth (`909`, `910`) | `2` | `tail`: off, loop, back and forth |
 | `TransientEnvelope` | Beats › Envelope | `0`–`100`, as shown (`911`) | `100` | `envelope`, percent |
-| `GranularityTones` | Tones › Grain Size | `12`–`100`, as shown (`912`) | `30` | `grain`, ms |
+| `GranularityTones` | Tones › Grain Size | `12`–`100`, as shown (`912`) | `30` | `grain`, ms **(hypothesis)** |
 | `GranularityTexture` | Texture › Grain Size | `2`–`263`, as shown (`913`) | `65` | `grain`, ms |
 | `FluctuationTexture` | Texture › Flux | `0`–`100`, as shown (`913`) | `25` | `scatter`, percent |
 | `ComplexProFormants` | Complex Pro › Formants | as shown | `100` | none |
@@ -295,9 +295,9 @@ half grain, 32.5 ms apart at Grain Size 65 and 100 ms apart at 200: grains of th
 milliseconds, a new one every half grain, as Suhina's grain stretch
 (`crates/stretch/src/grains.rs`) builds them. Flux 100 at Grain Size 200 spread the repeats by
 about one grain each way, as Suhina's scatter at 100 % moves a grain's start by up to one grain
-either way; the points between are taken as linear. Tones' repeats were uneven (30 and 60 ms
-apart at 30 and 100), as grains lined up with the sound's pitch are, so its Grain Size is taken
-as milliseconds like Texture's, not measured.
+either way; the points between are taken as linear **(hypothesis)**. Tones' repeats were uneven
+(30 and 60 ms apart at 30 and 100), as grains lined up with the sound's pitch are, so they did not
+measure its Grain Size: it is taken as milliseconds like Texture's **(hypothesis)**.
 
 The importer reads the settings of the clip's own mode only, so a clip keeps Suhina's defaults for
 the others; a Tones clip's grain comes from `GranularityTones`, a Texture clip's from
