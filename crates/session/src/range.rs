@@ -680,7 +680,7 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
         if *track == *from_track {
             continue;
         }
-        add_editor_like(session, *from_track, *device, *track)?;
+        add_editor_like(&mut session.project, *from_track, *device, *track)?;
         session.plugins.carry(
             *key,
             *track,
@@ -702,12 +702,17 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
     Ok(json!({ "clips": clips, "edits_carried": carried }))
 }
 
-/// Puts on `to`'s channel, first, the plug-in that edits clips on `from` (device `device`)
-/// when `to` has no such plug-in yet: a clip moved there with its edits kept is edited there by
-/// the same plug-in (ADR 0033 step 6). It starts without the other's state; the edits come by
-/// the carry.
-fn add_editor_like(session: &mut Session, from: TrackId, device: usize, to: TrackId) -> Result<(), CommandError> {
-    let p = &mut session.project;
+/// Puts on `to`'s channel, first, the plug-in that edits clips on `from` (device `device`) as its
+/// clip host, when `to` has no clip host of that plug-in yet: a clip moved there with its edits
+/// kept is edited there by the same plug-in (ADR 0033 step 6). An insert of the same plug-in on
+/// `to` is not one: a plug-in in a chain is an insert and edits no clip (ADR 0033, amendment). It
+/// starts without the other's state; the edits come by the carry.
+fn add_editor_like(
+    p: &mut suhina_model::Project,
+    from: TrackId,
+    device: usize,
+    to: TrackId,
+) -> Result<(), CommandError> {
     let channel_of = |p: &suhina_model::Project, track: TrackId| p.track(track)?.channel;
     let source = channel_of(p, from)
         .and_then(|c| p.channel(c))
@@ -716,9 +721,15 @@ fn add_editor_like(session: &mut Session, from: TrackId, device: usize, to: Trac
         .ok_or("the plug-in that edits the clip is missing")?;
     let target = channel_of(p, to).ok_or("the track has no channel")?;
     let channel = p.channel_mut(target).ok_or("the track has no channel")?;
-    if channel.devices.iter().any(|d| d.kind == source.1) {
+    if channel.devices.iter().any(|d| d.clip_host && d.kind == source.1) {
         return Ok(());
     }
-    channel.devices.insert(0, suhina_model::Device::new(source.0, source.1));
+    let mut host = suhina_model::Device::new(source.0, source.1);
+    host.clip_host = true;
+    channel.devices.insert(0, host);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "range_tests.rs"]
+mod tests;

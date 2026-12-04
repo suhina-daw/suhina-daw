@@ -9,6 +9,7 @@
 //! (see `devices.rs`). Anything else is skipped or kept as a placeholder and reported in
 //! [`Import::warnings`], so a project still opens with everything else intact.
 
+mod automation;
 mod devices;
 mod expression;
 mod scale;
@@ -29,7 +30,7 @@ use suhina_model::{
 
 /// Upper bound for the decompressed XML, so a malicious file cannot exhaust memory.
 const MAX_XML_BYTES: u64 = 512 * 1024 * 1024;
-/// Live stores a send turned all the way down ("-inf" in the UI) as -70 dB.
+/// Live stores a send or a volume turned all the way down ("-inf" in the UI) as -70 dB.
 const SEND_OFF: f64 = 0.000_316_3;
 
 /// A project read from a Live Set, with notes about everything that was not imported.
@@ -133,6 +134,8 @@ struct Reader {
     contents: Vec<ClipContent>,
     /// Project tempo, for converting unwarped audio clips from seconds to beats.
     tempo_bpm: f64,
+    /// The envelopes of the track being read that have not become a lane yet.
+    envelopes: automation::Envelopes,
 }
 
 impl Reader {
@@ -182,8 +185,11 @@ impl Reader {
         for entry in &entries {
             let parent = self.parent(entry, &entries);
             let parent_channel = parent.and_then(|p| entries.iter().find(|e| e.track == p)).map(|e| e.channel);
+            let who = format!("track {}", entry.name);
+            self.read_envelopes(entry.node, &who);
             let mut channel = self.channel(entry, &returns, parent_channel);
             channel.devices = self.devices(entry.node, &entry.name);
+            self.unread_envelopes(entry.node, &who);
             channels.push(channel);
             tracks.push(Track {
                 folder: false,
@@ -366,11 +372,23 @@ impl Reader {
         let mixer = path(live_set, &["MainTrack", "DeviceChain", "Mixer"])
             .or_else(|| path(live_set, &["MasterTrack", "DeviceChain", "Mixer"]));
         let mut channel = empty_channel(id, "Main", ChannelRole::Master);
+        let main = child(live_set, "MainTrack").or_else(|| child(live_set, "MasterTrack"));
+        let who = "the main track";
+        if let Some(main) = main {
+            self.read_envelopes(main, who);
+            // The tempo and time signature are the transport's (`Reader::transport`).
+            for name in ["Tempo", "TimeSignature"] {
+                if let Some(id) = mixer.and_then(|m| child(m, name)).and_then(automation::target_id) {
+                    self.envelopes.remove(id);
+                }
+            }
+        }
         if let Some(mixer) = mixer {
             self.mixer(mixer, &mut channel, "Main");
         }
-        if let Some(main) = child(live_set, "MainTrack").or_else(|| child(live_set, "MasterTrack")) {
+        if let Some(main) = main {
             channel.devices = self.devices(main, "Main");
+            self.unread_envelopes(main, who);
         }
         channel
     }
@@ -424,6 +442,9 @@ impl Reader {
         if let Some(on) = boolean(mixer, &["Speaker", "Manual"]) {
             channel.mute = !on;
         }
+        let who =
+            if channel.role == ChannelRole::Master { "the main track".to_string() } else { format!("track {name}") };
+        self.mixer_lanes(mixer, channel, &who);
     }
 
     fn parent(&mut self, entry: &TrackEntry, entries: &[TrackEntry]) -> Option<TrackId> {
@@ -553,7 +574,7 @@ impl Reader {
 
         if let Some((id, name, params)) = devices::builtin(node, &mut |w| self.warn(format!("track {track_name}: {w}")))
         {
-            return Some(Device {
+            let mut device = Device {
                 instrument: false,
                 inputs: Vec::new(),
                 id: suhina_model::DeviceId::NONE,
@@ -565,7 +586,9 @@ impl Reader {
                 automation: Vec::new(),
                 clip_host: false,
                 extensions,
-            });
+            };
+            self.device_lanes(node, &mut device, &format!("track {track_name}"));
+            return Some(device);
         }
         if (node.has_tag_name("AudioEffectGroupDevice") || node.has_tag_name("InstrumentGroupDevice"))
             && let Some(group) = self.rack(node, track_name, depth, room)
@@ -582,6 +605,7 @@ impl Reader {
                         .push(DeviceParam::new(format!("macro.{}", index + 1), (position / 127.0).clamp(0.0, 1.0)));
                 }
             }
+            self.macro_lanes(node, &mut device, &format!("track {track_name}"));
             return Some(device);
         }
         // Live's Simpler and a Sampler with one sample play in Suhina's sampler, with their

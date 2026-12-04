@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge
 type: spec
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -606,7 +606,7 @@ same protocol over the same shared memory, whose words are fixed-width (`u32` at
 - **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
   their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
   which binds no document. States read and write the same in both hosts
-  (`ara_state.rs`). An editor embedded in Suhina's window gets the window's handle, which
+  (`suhina_plugins::protocol::wrap_ara_state`). An editor embedded in Suhina's window gets the window's handle, which
   Windows keeps to 32 significant bits, so embedding works across the two.
 
 ## Editors
