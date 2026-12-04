@@ -1601,6 +1601,134 @@ fn the_randomizer_refuses_what_it_cannot_do() {
     assert!(run(&mut session, "device.randomize", json!({ "track": 1, "device": 0, "amount": 2 })).is_err());
 }
 
+/// `device.setPluginParamShown`: a plug-in parameter leaves its generated panel and comes back,
+/// one undo step, keeping the device's values and automation; `device.showAllPluginParams` shows
+/// every one again.
+#[test]
+fn plug_in_parameters_are_hidden_and_shown_in_its_panel() {
+    let mut project = project_built();
+    let mut verb = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
+    verb.params.push(DeviceParam::new("3", 0.5));
+    verb.automation.push(AutomationLane::new("3"));
+    project.channels[0].devices.push(verb);
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let hide = |session: &mut Session, param: &str| {
+        run(
+            session,
+            "device.setPluginParamShown",
+            json!({ "track": "Keys", "device": 0, "param": param, "shown": false }),
+        )
+    };
+    hide(&mut session, "3").unwrap();
+    hide(&mut session, "1").unwrap();
+    assert_eq!(hidden(&session), [1, 3], "in id order");
+    let verb = &session.project().channels[0].devices[0];
+    assert!(verb.params.contains(&DeviceParam::new("3", 0.5)), "a hidden parameter keeps its value");
+    assert!(verb.automation.iter().any(|lane| lane.param == "3"), "and its automation");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [3], "one undo step each");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [1, 3]);
+    run(
+        &mut session,
+        "device.setPluginParamShown",
+        json!({ "track": "Keys", "device": 0, "param": "3", "shown": true }),
+    )
+    .unwrap();
+    assert_eq!(hidden(&session), [1], "shown again");
+    let out = run(&mut session, "device.showAllPluginParams", json!({ "track": "Keys", "device": 0 })).unwrap();
+    assert_eq!(out["shown"], 1);
+    assert!(hidden(&session).is_empty());
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "param": "1" }),
+        json!({ "track": "Keys", "device": 0, "param": "x", "shown": false }),
+        json!({ "track": "Keys", "device": 0, "param": "99999999999", "shown": false }),
+        json!({ "track": "Keys", "device": 1, "param": "1", "shown": false }),
+        json!({ "track": "Keys", "device": 9, "param": "1", "shown": false }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamShown", bad.clone()).is_err(), "{bad}");
+    }
+    assert!(run(&mut session, "device.showAllPluginParams", json!({ "track": "Keys", "device": 1 })).is_err());
+}
+
+/// `device.setPluginParamsShown`: several plug-in parameters leave the generated panel or come
+/// back as one undo step.
+#[test]
+fn plug_in_parameters_are_hidden_and_shown_in_bulk() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let out = run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": "Keys", "device": 0, "params": ["4", "1", "1"], "shown": false }),
+    )
+    .unwrap();
+    assert_eq!(out["params"], json!([1, 4]), "each once, in id order");
+    assert_eq!(hidden(&session), [1, 4]);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(hidden(&session).is_empty(), "one undo step for the lot");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [1, 4]);
+    run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": "Keys", "device": 0, "params": ["1", "4"], "shown": true }),
+    )
+    .unwrap();
+    assert!(hidden(&session).is_empty(), "shown again together");
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "params": [], "shown": false }),
+        json!({ "track": "Keys", "device": 0, "params": ["x"], "shown": false }),
+        json!({ "track": "Keys", "device": 0, "params": ["1"] }),
+        json!({ "track": "Keys", "device": 1, "params": ["1"], "shown": false }),
+        json!({ "track": "Keys", "device": 9, "params": ["1"], "shown": false }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamsShown", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// `device.setPluginParamControl`: a plug-in parameter is drawn as a knob or a slider again, one
+/// undo step, and a built-in or an unknown control is refused.
+#[test]
+fn plug_in_parameters_are_drawn_as_knobs_or_sliders() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let knobs = |s: &Session| s.project().channels[0].devices[0].knob_params.clone();
+    let set = |session: &mut Session, param: &str, control: &str| {
+        run(
+            session,
+            "device.setPluginParamControl",
+            json!({ "track": "Keys", "device": 0, "param": param, "control": control }),
+        )
+    };
+    let out = set(&mut session, "2", "knob").unwrap();
+    assert_eq!((out["control"].clone(), knobs(&session)), (json!("knob"), vec![2]));
+    set(&mut session, "1", "knob").unwrap();
+    assert_eq!(knobs(&session), [1, 2], "in id order");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(knobs(&session), [2], "one undo step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(knobs(&session), [1, 2]);
+    set(&mut session, "2", "slider").unwrap();
+    assert_eq!(knobs(&session), [1], "a slider again");
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "param": "1" }),
+        json!({ "track": "Keys", "device": 0, "param": "x", "control": "knob" }),
+        json!({ "track": "Keys", "device": 0, "param": "1", "control": "dial" }),
+        json!({ "track": "Keys", "device": 1, "param": "1", "control": "knob" }),
+        json!({ "track": "Keys", "device": 9, "param": "1", "control": "knob" }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamControl", bad.clone()).is_err(), "{bad}");
+    }
+}
+
 /// `device.setCollapsed` (#1082): a device folds to a strip and opens again, kept by its id in the
 /// project's `collapsed_devices`, one undo step that leaves the device as it was; malformed
 /// requests are refused.

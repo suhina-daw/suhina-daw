@@ -71,6 +71,11 @@ impl App {
         self.carry = None;
         self.switch_hover = None;
         self.device_carry = None;
+        // The Configure dialog is for a device of the project being left, not one at the same
+        // address in the project becoming active.
+        crate::detail::detail_view::close_configure(ctx);
+        self.plugin_configure = None;
+        self.plugin_configure_project = None;
         ctx.data_mut(|d| d.remove::<(TrackId, usize)>(egui::Id::unique(crate::interaction::drop::DEVICE_CARRY)));
         self.arrangement.cancel_gesture();
         // The audio editor's marker drag and its zoom belong to a clip of the project being left;

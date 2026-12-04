@@ -18,7 +18,8 @@ impl App {
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
             || self.missing.open
-            || !self.agent_asks.is_empty();
+            || !self.agent_asks.is_empty()
+            || self.plugin_configure.is_some();
         let session_view = self.shown == View::Session && !self.sample_map.view.large;
         // A clicked slot or button keeps the focus; only a text field takes the keys away.
         let focused = session_view
@@ -121,10 +122,16 @@ impl App {
         // project meanwhile would leave that edit naming what is gone.
         if ui.ctx().egui_wants_keyboard_input()
             || self.color_window_owns_keyboard(ui.ctx())
+            || self.plugin_configure.is_some()
             || self.dialog_holds_actions()
             || (self.settings_open && self.page.capture.is_some())
             || widgets::value_active(ui.ctx())
         {
+            // The Configure dialog leaves the computer keyboard's held notes no release event to
+            // read; end them here instead of letting them sound on.
+            if self.plugin_configure.is_some() {
+                self.release_typing_keys();
+            }
             return;
         }
         // With the computer keyboard on, its keys play notes and run no shortcut (#944).

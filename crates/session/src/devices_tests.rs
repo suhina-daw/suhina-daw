@@ -77,6 +77,34 @@ fn a_plugins_generated_panel_gives_its_sliders_to_the_knobs() {
     assert_eq!(dials, json!([2, 3, 7]));
 }
 
+/// A parameter the project leaves out of a plug-in's panel is out of the reading a controller
+/// follows too, and out of its dials.
+#[test]
+fn a_project_hidden_plugin_parameter_leaves_the_readings_panel() {
+    let mut project = project();
+    project.channels[0].devices[0].hidden_params = vec![2];
+    let param = |id: u32, name: &str, steps: u32| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let list = vec![param(1, "Bypass", 1), param(2, "Cutoff", 0), param(3, "Drive", 0)];
+    let (params, dials) = plugin_panel_params(&project.channels[0].devices[0], &list);
+    let ids: Vec<u64> = params.as_array().unwrap().iter().filter_map(|p| p["id"].as_u64()).collect();
+    assert_eq!(ids, [1, 3], "Cutoff is left out");
+    assert_eq!(dials, json!([3]), "and is no dial either");
+}
+
 #[test]
 fn setting_a_duplicate_plugin_parameter_updates_the_value_that_plays() {
     let mut project = project();
