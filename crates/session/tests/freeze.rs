@@ -236,3 +236,41 @@ fn a_linked_copy_on_another_track_does_not_change_a_frozen_tracks_clip() {
     run(&mut session, "track.unfreeze", json!({ "track": 1 })).unwrap();
     run(&mut session, "note.add", add).unwrap();
 }
+
+#[test]
+fn several_tracks_freeze_and_unfreeze_in_one_step_or_not_at_all() {
+    let mut session = demo(false).unwrap();
+    let both = |s: &Session| [frozen(s, TrackId(1)), frozen(s, TrackId(2))];
+    let answer = run(&mut session, "track.freeze", json!({ "tracks": [1, 2] })).unwrap();
+    assert_eq!(answer, json!({ "tracks": [1, 2], "frozen": true }));
+    assert_eq!(both(&session), [true, true]);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(both(&session), [false, false], "one undo step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    run(&mut session, "track.unfreeze", json!({ "tracks": [1, 2] })).unwrap();
+    assert_eq!(both(&session), [false, false]);
+
+    run(&mut session, "track.setArm", json!({ "track": 2, "armed": true })).unwrap();
+    let error = run(&mut session, "track.freeze", json!({ "tracks": [1, 2] })).unwrap_err();
+    assert!(error.contains("armed"), "{error}");
+    assert_eq!(both(&session), [false, false], "one that cannot be frozen keeps them all live");
+    for id in ["track.freeze", "track.unfreeze"] {
+        for params in [json!({ "track": 1, "tracks": [2] }), json!({ "tracks": [1, 9999] }), json!({ "tracks": 1.5 })] {
+            assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params}");
+        }
+    }
+}
+
+#[test]
+fn what_the_lock_refuses_names_the_frozen_track() {
+    let mut session = demo(true).unwrap();
+    for (id, params) in [
+        ("device.add", json!({ "track": 1, "id": "utility" })),
+        ("clip.launch", json!({ "track": 1, "scene": 0 })),
+        ("track.setArm", json!({ "track": 1, "armed": true })),
+        ("device.openEditor", json!({ "track": 1, "device": 0 })),
+    ] {
+        assert_eq!(session.execute(id, &params).unwrap_err().frozen_track(), Some(TrackId(1)), "{id}");
+    }
+    assert_eq!(session.execute("track.freeze", &json!({ "track": 9999 })).unwrap_err().frozen_track(), None);
+}

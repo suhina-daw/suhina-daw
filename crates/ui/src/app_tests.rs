@@ -2365,3 +2365,139 @@ fn the_pick_goes_beside_the_removed_devices() {
     assert_eq!(beside_removed(&hosted, &[2]), Some(1));
     assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
 }
+
+/// The demo with a device on Bass, its whole window drawn.
+fn freeze_window() -> egui_kittest::Harness<'static, App> {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.run(&Action::new("device.add", json!({"track": "Bass", "id": "utility"})));
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness
+}
+
+fn is_frozen(app: &App, name: &str) -> bool {
+    app.session().is_some_and(|s| s.project().tracks.iter().any(|t| t.name == name && t.frozen))
+}
+
+#[test]
+fn a_tracks_menu_freezes_it_and_its_header_says_so() {
+    use egui_kittest::kittest::Queryable;
+    for view in ["Arrangement view", "Launcher view"] {
+        let mut harness = freeze_window();
+        harness.get_by_label(view).click();
+        harness.run();
+        assert!(harness.query_by_label_contains("Bass: Waiting to freeze").is_none());
+        harness.get_by_label("Track Bass").click_secondary();
+        harness.run();
+        harness.get_by_label("Freeze").click();
+        harness.run();
+        assert!(is_frozen(harness.state(), "Bass"), "{view}");
+        // No audio output renders it here.
+        harness.get_by_label_contains("Bass: Waiting to freeze");
+        harness.get_by_label("Track Bass").click_secondary();
+        harness.run();
+        harness.get_by_label("Unfreeze").click();
+        harness.run();
+        assert!(!is_frozen(harness.state(), "Bass"), "{view}");
+        assert!(harness.query_by_label_contains("Bass: Waiting to freeze").is_none());
+    }
+}
+
+#[test]
+fn freeze_in_the_menu_takes_every_selected_track() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let ids = ["Drums", "Bass"]
+        .map(|name| harness.state().session().unwrap().project().tracks.iter().find(|t| t.name == name).unwrap().id);
+    harness.state_mut().select_tracks(ids.to_vec());
+    harness.run();
+    harness.get_by_label("Track Bass").click_secondary();
+    harness.run();
+    harness.get_by_label("Freeze selected tracks").click();
+    harness.run();
+    assert!(is_frozen(harness.state(), "Drums") && is_frozen(harness.state(), "Bass"));
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    assert!(!is_frozen(harness.state(), "Drums") && !is_frozen(harness.state(), "Bass"), "one undo step");
+}
+
+#[test]
+fn an_edit_of_a_frozen_track_asks_to_unfreeze_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    let before = harness.state().session().unwrap().project().clone();
+    let devices = |app: &App| {
+        let project = app.session().unwrap().project();
+        let track = project.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        project.channel_of_track(track).unwrap().devices.len()
+    };
+    let count = devices(harness.state());
+    let add = Action::new("device.add", json!({"track": "Bass", "id": "utility"}));
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.get_by_label("Keep the track frozen").click();
+    harness.run();
+    assert!(harness.state().unfreeze.is_none());
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().unfreeze.is_none(), "Escape cancels");
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.get_by_label("Unfreeze the track").click();
+    harness.run();
+    assert!(!is_frozen(harness.state(), "Bass"));
+    assert_eq!(devices(harness.state()), count + 1, "the edit is made once it is unfrozen");
+
+    // A drag's value is not set on its own afterwards.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    let mut live = harness.state().session().unwrap().project().clone();
+    live.tracks.iter_mut().for_each(|t| t.frozen = false);
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    let drag = json!({"track": "Bass", "device": count - 1, "param": "gain", "value": -9.0, "gesture": "drag"});
+    harness.state_mut().run(&Action::new("device.setParam", drag));
+    harness.run();
+    harness.get_by_label("Unfreeze the track").click();
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &live);
+}
+
+#[test]
+fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    let bass = harness.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    harness.state_mut().show_devices_of(bass);
+    harness.run();
+    let before = harness.state().session().unwrap().project().clone();
+    let cover = harness.get_by_label("Bass is frozen").rect();
+    // Anywhere on the panels: the cover takes the click, and nothing is asked.
+    for x in (0..40).map(|i| cover.left() + 6.0 + i as f32 * 12.0).filter(|x| *x < cover.center().x - 60.0) {
+        let at = egui::Pos2::new(x, cover.top() + 12.0);
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        harness.run();
+    }
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+    assert!(harness.state().unfreeze.is_none());
+    harness.get_by_label("Unfreeze Bass").click();
+    harness.run();
+    assert!(!is_frozen(harness.state(), "Bass"));
+    assert!(harness.query_by_label("Bass is frozen").is_none());
+}

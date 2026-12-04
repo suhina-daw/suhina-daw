@@ -43,18 +43,17 @@ pub(crate) fn refuse(project: &Project, track: TrackId, what: &str) -> Result<()
     }
 }
 
-/// Refuses to launch a clip of `track` when it is frozen: its file holds the arrangement only.
-pub(crate) fn refuse_launch(project: &Project, track: TrackId) -> Result<(), CommandError> {
+/// Refuses what needs `track` unfrozen: "launch its clips", since its file holds the arrangement
+/// only, or "record on it".
+pub(crate) fn refuse_to(project: &Project, track: TrackId, action: &str) -> Result<(), CommandError> {
     match project.track(track) {
-        Some(track) if track.frozen => {
-            Err(CommandError::new(format!("track {:?} is frozen: unfreeze it to launch its clips", track.name)))
-        }
+        Some(track) if track.frozen => Err(CommandError::frozen(track, action)),
         _ => Ok(()),
     }
 }
 
 fn error(track: &Track, what: &str) -> CommandError {
-    CommandError::new(format!("track {:?} is frozen: unfreeze it to change its {what}", track.name))
+    CommandError::frozen(track, &format!("change its {what}"))
 }
 
 fn devices(project: &Project, track: TrackId) -> &[Device] {

@@ -2030,7 +2030,7 @@ fn launch_clip(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         return Ok(ended);
     }
     if let Some(column) = session.project().launcher.columns.get(column) {
-        crate::freeze_lock::refuse_launch(session.project(), column.track)?;
+        crate::freeze_lock::refuse_to(session.project(), column.track, "launch its clips")?;
     }
     let slot = session.project().launcher.columns.get(column).and_then(|c| c.slots.get(scene));
     let queued = match slot {

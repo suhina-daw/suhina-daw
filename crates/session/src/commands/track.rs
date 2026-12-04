@@ -325,7 +325,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "track.freeze",
         label: "Freeze a track: its clips and devices before the fader play from a render kept outside the project, so its plug-ins can be unloaded; its fader, pan, mute, solo and sends stay live. Not for a group, return, Main, folder or armed track",
-        params: &[TRACK],
+        params: &[
+            optional("track", ParamType::Track, "the track: id or name, from project.tracks"),
+            optional("tracks", ParamType::Tracks, "several tracks (ids or names) as one undo step, instead of track"),
+        ],
         kind: CommandKind::EDIT,
         run: freeze,
         policy: Policy::DEFAULT,
@@ -333,7 +336,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "track.unfreeze",
         label: "Unfreeze a track: its devices run again, with the states the project holds",
-        params: &[TRACK],
+        params: &[
+            optional("track", ParamType::Track, "the track: id or name, from project.tracks"),
+            optional("tracks", ParamType::Tracks, "several tracks (ids or names) as one undo step, instead of track"),
+        ],
         kind: CommandKind::EDIT,
         run: unfreeze,
         policy: Policy::DEFAULT,
@@ -1248,19 +1254,58 @@ fn set_arm(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         Some(v) => v.as_bool().ok_or("exclusive must be true or false")?,
     };
     let track = track_id(&session.project, params)?;
-    if armed && session.project.track(track).is_some_and(|t| t.frozen) {
-        return Err("the track is frozen: unfreeze it to record".into());
+    if armed {
+        crate::freeze_lock::refuse_to(&session.project, track, "record on it")?;
     }
     session.set_armed(track, armed, exclusive);
     let tracks: Vec<u32> = session.armed().iter().map(|t| t.0).collect();
     Ok(json!({ "armed": armed, "armed_tracks": tracks, "playing": session.player().is_some() }))
 }
 
-/// `track.freeze` (`docs/spec/track-freeze.md` › Commands): a track with a channel of its own
-/// that is not a group, return, Main or folder, and is not armed. Freezing a frozen track changes
+/// The tracks `track.freeze` and `track.unfreeze` act on, and how their result names them.
+fn freeze_targets(session: &Session, params: &Value, frozen: bool) -> Result<(Vec<TrackId>, Value), CommandError> {
+    let args = Args::new(params);
+    match (args.has("track"), args.has("tracks")) {
+        (true, true) => Err("give track or tracks, not both".into()),
+        (false, false) => Err("give track (one track) or tracks (a list)".into()),
+        (true, false) => {
+            let track = track_id(&session.project, params)?;
+            Ok((vec![track], json!({ "track": track.0, "frozen": frozen })))
+        }
+        (false, true) => {
+            let tracks = track_list(&session.project, params)?;
+            let ids: Vec<u32> = tracks.iter().map(|t| t.0).collect();
+            Ok((tracks, json!({ "tracks": ids, "frozen": frozen })))
+        }
+    }
+}
+
+/// `track.freeze` (`docs/spec/track-freeze.md` › Commands): tracks with a channel of their own
+/// that are not a group, return, Main or folder, and are not armed. Freezing a frozen track changes
 /// nothing.
 fn freeze(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let track = track_id(&session.project, params)?;
+    let (tracks, result) = freeze_targets(session, params, true)?;
+    for &track in &tracks {
+        can_freeze(session, track)?;
+    }
+    // The render and, later, the plug-ins' next start take their states from the project, so
+    // what their editors changed since the last save goes into it.
+    let heard = session.project_as_heard_on(&tracks);
+    for &track in &tracks {
+        let Some(t) = session.project.track_mut(track).filter(|t| !t.frozen) else { continue };
+        t.frozen = true;
+        let heard = t.channel.and_then(|id| heard.channel(id).cloned());
+        if let Some(heard) = heard
+            && let Some(own) = session.project.channel_mut(heard.id)
+        {
+            own.devices = heard.devices;
+        }
+    }
+    Ok(result)
+}
+
+/// Why `track` cannot be frozen now, if it cannot.
+fn can_freeze(session: &Session, track: TrackId) -> Result<(), CommandError> {
     let p = &session.project;
     let t = p.track(track).ok_or("no such track")?;
     let role = t.channel.and_then(|c| p.channel(c)).map(|c| c.role);
@@ -1276,29 +1321,19 @@ fn freeze(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
     if session.live.recording.records_on(track) {
         return Err("the track is recording: freeze it once its take has ended".into());
     }
-    // The render and, later, the plug-ins' next start take their states from the project, so
-    // what their editors changed since the last save goes into it.
-    let channel = t.channel;
-    if !t.frozen
-        && let Some(heard) = channel.and_then(|id| session.project_as_heard_on(&[track]).channel(id).cloned())
-        && let Some(own) = session.project.channel_mut(heard.id)
-    {
-        own.devices = heard.devices;
-    }
-    if let Some(t) = session.project.track_mut(track) {
-        t.frozen = true;
-    }
-    Ok(json!({ "track": track.0, "frozen": true }))
+    Ok(())
 }
 
-/// `track.unfreeze`: the track's devices run again. Unfreezing a track that is not frozen changes
+/// `track.unfreeze`: the tracks' devices run again. Unfreezing a track that is not frozen changes
 /// nothing.
 fn unfreeze(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let track = track_id(&session.project, params)?;
-    if let Some(t) = session.project.track_mut(track) {
-        t.frozen = false;
+    let (tracks, result) = freeze_targets(session, params, false)?;
+    for track in tracks {
+        if let Some(t) = session.project.track_mut(track) {
+            t.frozen = false;
+        }
     }
-    Ok(json!({ "track": track.0, "frozen": false }))
+    Ok(result)
 }
 
 fn stop_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

@@ -169,11 +169,20 @@ is derived data and never lives in the project or beside its samples
 
 ## A frozen track in the app
 
-- Its devices are shown greyed and its clips locked: what the lock refuses asks *Unfreeze the
-  track?* first.
+- **Freeze** or **Unfreeze** is in the track's right-click menu. In the arrangement, on one of
+  several selected tracks, it takes every selected one that can be frozen and is in the same state,
+  as one undo step (**Freeze selected tracks**).
+- The track's header has a mark in both views: a snowflake once its file plays, a ring that fills
+  while it renders, an exclamation mark when it could not be rendered. Its hover text says which,
+  how far, and why not.
+- Each of its clips is under a veil, in the arrangement and in the launcher.
+- Its devices are under a veil that takes every click and drag, with *Bass is frozen* and an
+  **Unfreeze** button on it. A chain without devices has none.
+- What the lock refuses asks *Unfreeze the track?* **Unfreeze** unfreezes the track and makes the
+  change, as two undo steps; **Cancel** and Escape keep it frozen. A drag is asked about once it is
+  let go, and is not made again: the value refused was one of many.
 - Fader, pan, mute, solo, sends and the crossfader assign work as on any track.
-- The track's header shows that it is frozen, and its right-click menu has **Freeze** or
-  **Unfreeze**.
+- A theme styles the mark and the veils as the element `frozen`.
 
 ## Unfreezing
 
@@ -187,9 +196,10 @@ already.
 
 | Command | Params | Does |
 |---|---|---|
-| `track.freeze` | `track`: a track id or name | Renders the track and freezes it; refused for a group, return, Main or folder, and for an armed track |
-| `track.unfreeze` | `track`: a track id or name | Loads the track's devices again and plays it live |
+| `track.freeze` | `track`: a track id or name, or `tracks`: a list of them | Renders the track and freezes it; refused for a group, return, Main or folder, and for an armed track |
+| `track.unfreeze` | `track`: a track id or name, or `tracks`: a list of them | Loads the track's devices again and plays it live |
 
+Several tracks are one undo step, and none is frozen when one of them cannot be.
 Both are undoable: undoing a freeze unfreezes, undoing an unfreeze freezes again from the cache.
 The CLI and MCP dispatch the same commands (AGENTS.md rule 6). An offline render of a project
 (`suhina-cli render`, the export) plays a frozen track's file when its key matches, and renders
@@ -211,10 +221,9 @@ the track live otherwise.
 
 Built so far: the render, its cache, the `frozen` flag in the project (version 20),
 `track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
-frozen, the player, unloading the plug-ins and the lock. The files are rendered
+frozen, the player, unloading the plug-ins, the lock and what the app shows. The files are rendered
 for the project that plays, in the app and wherever else it has an audio output and a settings
-folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file; the cleanup and everything in the
-app. An audio file changed on disk after the project was opened and before its
+folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file; the cleanup. An audio file changed on disk after the project was opened and before its
 track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until
 the track is unfrozen and changed.

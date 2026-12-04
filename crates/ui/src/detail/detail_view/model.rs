@@ -528,6 +528,8 @@ pub struct Chain {
     pub nam: crate::detail::device_widgets::Lists,
     /// The devices folded to a strip (#1082), by id: the project's `collapsed_devices`.
     pub collapsed: Vec<suhina_engine::model::DeviceId>,
+    /// The track is frozen: its devices are shown under a veil that takes every click.
+    pub frozen: bool,
 }
 
 /// What the detail area shows: a selected clip comes with its track's chain, since that chain
@@ -877,7 +879,8 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
-    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone() }
+    let frozen = project.track(id).is_some_and(|t| t.frozen);
+    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone(), frozen }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a

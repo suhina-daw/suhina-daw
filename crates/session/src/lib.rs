@@ -171,11 +171,12 @@ const MAX_UNDO: usize = 256;
 pub struct CommandError {
     message: String,
     group_processing: Vec<TrackId>,
+    frozen: Option<TrackId>,
 }
 
 impl CommandError {
     fn new(message: String) -> Self {
-        Self { message, group_processing: Vec::new() }
+        Self { message, group_processing: Vec::new(), frozen: None }
     }
 
     /// Groups whose processing this failed edit would remove. The project is unchanged;
@@ -192,6 +193,20 @@ impl CommandError {
                 "removing these groups would remove their processing or routing: {ids:?}; confirm with removeGroupProcessing: {ids:?}, or cancel"
             ),
             group_processing: groups,
+            frozen: None,
+        }
+    }
+
+    /// The frozen track that kept the command from running (`docs/spec/track-freeze.md` › The
+    /// lock): a desktop can ask the person, unfreeze it and run the command again.
+    pub fn frozen_track(&self) -> Option<TrackId> {
+        self.frozen
+    }
+
+    fn frozen(track: &suhina_model::Track, action: &str) -> Self {
+        Self {
+            frozen: Some(track.id),
+            ..Self::new(format!("track {:?} is frozen: unfreeze it to {action}", track.name))
         }
     }
 

@@ -37,6 +37,7 @@ pub mod start_panel;
 mod tabs;
 mod themed_toolbar;
 mod typing_keys;
+mod unfreeze_dialog;
 mod window_layout;
 
 use crate::kit::native_css::Region;
@@ -452,6 +453,11 @@ pub struct App {
     /// A failed edit waiting for consent to remove group processing. Bound to its project.
     group_removal: Option<(ProjectId, Action, Vec<String>)>,
     group_removal_remember: bool,
+    /// An action a frozen track's lock refused, waiting for Unfreeze or Cancel, with the track and
+    /// its name. Bound to its project.
+    unfreeze: Option<(ProjectId, Action, TrackId, String)>,
+    /// That question is on screen, so a drag under way is one inside it.
+    unfreeze_shown: bool,
     /// Samples going into a browser folder that has files of the same names, waiting for Keep
     /// both, Skip or Cancel: the files, the folder, whether they are copied, and the taken names.
     name_clash: Option<(Vec<PathBuf>, PathBuf, bool, Vec<String>)>,
@@ -845,6 +851,8 @@ impl App {
             folder_drop_remember: false,
             group_removal: None,
             group_removal_remember: false,
+            unfreeze: None,
+            unfreeze_shown: false,
             save_then: None,
             quit_confirmed: false,
             quit_now: false,
@@ -2462,6 +2470,7 @@ impl App {
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.name_clash.is_some();
         if !other_dialog && let Some(offer) = self.recovery.first().cloned() {
             let written = suhina_session::backup::date_time(offer.written);
@@ -2744,6 +2753,28 @@ impl App {
                 }
             } else {
                 self.group_removal_remember = false;
+            }
+        }
+        // A drag that was refused is let go first: the dialog would not take the pointer from it.
+        if (self.unfreeze_shown || ui.ctx().dragged_id().is_none())
+            && let Some((project, action, track, name)) = self.unfreeze.take()
+        {
+            self.unfreeze_shown = false;
+            if self.projects.active() == Some(project) {
+                match unfreeze_dialog::show(ui, window, &name) {
+                    Some(unfreeze_dialog::Choice::Unfreeze) => {
+                        self.run(&Action::new("track.unfreeze", json!({ "track": track.0 })));
+                        // A drag is not made again: the value refused was one of many.
+                        if action.params.get("gesture").is_none() {
+                            self.run(&action);
+                        }
+                    }
+                    Some(unfreeze_dialog::Choice::Cancel) => {}
+                    None => {
+                        self.unfreeze = Some((project, action, track, name));
+                        self.unfreeze_shown = true;
+                    }
+                }
             }
         }
         if let Some(leaving) = self.unsaved_prompt.take() {
@@ -3378,6 +3409,13 @@ impl App {
                     self.group_removal_remember = false;
                 }
             }
+            Err(e) if let (Some(track), Some(project)) = (e.frozen_track(), active_project) => {
+                // A drag is refused in every frame: that is one question.
+                if self.unfreeze.is_none() {
+                    let name = session.project().shown_track_name(track);
+                    self.unfreeze = Some((project, action.clone(), track, name));
+                }
+            }
             // Recording and consolidating audio write files next to the project: an unsaved one
             // is saved first, so the next try works (#682, #704).
             Err(e) if e.message().to_owned().starts_with("save the project first") => {
@@ -3652,6 +3690,7 @@ impl App {
             grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
+                column.frozen = s.freeze_state(column.track);
                 column.recording = s.recording_slot(column.track);
             }
             grid
@@ -4210,6 +4249,9 @@ impl App {
                             timeline.follow_automation(session.project());
                             timeline.follow_drag(self.arrangement.automation.dragged.as_ref());
                             self.frame_trace.mark("lane values");
+                            for lane in &mut timeline.lanes {
+                                lane.frozen = session.freeze_state(lane.track);
+                            }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();
                             // What ARA plug-ins found in the audio clips, as it is now (#720).

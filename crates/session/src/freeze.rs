@@ -242,6 +242,14 @@ impl Session {
         notices
     }
 
+    /// Whether some frozen track has yet to be rendered.
+    pub fn freezing(&self) -> bool {
+        let waits = |t: &suhina_model::Track| {
+            matches!(self.freeze_state(t.id), Some(FreezeState::Waiting | FreezeState::Rendering(_)))
+        };
+        self.project.tracks.iter().any(waits)
+    }
+
     /// How far `track`'s render is; `None` when it is not frozen.
     pub fn freeze_state(&self, track: TrackId) -> Option<FreezeState> {
         if !self.project.track(track)?.frozen {
