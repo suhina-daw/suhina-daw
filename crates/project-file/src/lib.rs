@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 17;
+pub const VERSION: u64 = 18;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -386,6 +386,10 @@ fn track_value(t: &Track) -> Value {
         // Only a presentation folder says so (#1416).
         if t.folder {
             map.insert("folder".into(), json!(true));
+        }
+        // Version 18: only a frozen track says so (`docs/spec/track-freeze.md`).
+        if t.frozen {
+            map.insert("frozen".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -1382,6 +1386,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             },
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
+        frozen: flag(t, "frozen", false, at)?,
         extensions,
     })
 }

@@ -187,6 +187,7 @@ impl Reader {
             tracks.push(Track {
                 folder: false,
                 crossfade_assign: Default::default(),
+                frozen: false,
                 id: entry.track,
                 name: entry.name.clone(),
                 color: None,

@@ -779,6 +779,7 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                         suhina_model::CrossfadeAssign::Off => "off",
                     },
                     "armed": session.is_armed(t.id),
+                    "frozen": t.frozen,
                     "midi_input": midi_input_json(&t.midi_input),
                     "audio_input": audio_input_json(&t.audio_input),
                     "devices": channel.map(|c| c.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()),
@@ -959,6 +960,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
     let group = Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id,
         name,
         color: None,

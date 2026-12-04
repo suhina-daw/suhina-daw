@@ -210,6 +210,9 @@ pub struct Track {
     /// Which side of the mixer's crossfader this track is on: A, B, or off (heard on both).
     /// A group's assign governs its children until it is off (`docs/spec/crossfader.md`).
     pub crossfade_assign: CrossfadeAssign,
+    /// Frozen: its chain before the fader plays from a render kept outside the project instead of
+    /// running its devices (`docs/spec/track-freeze.md`). The project records only this flag.
+    pub frozen: bool,
     pub extensions: Extensions,
 }
 

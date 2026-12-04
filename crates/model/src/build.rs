@@ -51,6 +51,7 @@ impl Track {
             audio_input: AudioInput::default(),
             folder: false,
             crossfade_assign: crate::CrossfadeAssign::default(),
+            frozen: false,
             extensions: Extensions::default(),
         }
     }
