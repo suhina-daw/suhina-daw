@@ -498,10 +498,11 @@ in step. Top to bottom:
      steppers at the right; labels "Cab Loader: cab file", "…previous file", "…next file".
 2. **The buttons' row** — **Phase** and **HP**, lit in the theme's accent when on.
 3. **The knobs** — on the plate, one row, left to right: **Delay**; **Bass / Mid / Treble**;
-   **Mid Freq**; and a vertical **Volume** lane at the right, a handle a drag moves and a click
-   jumps, the value under. Each knob has its name over it and its value under it; a drag up or
-   down turns it, a double click returns to the default, arrow keys step when it has focus.
-   Labels name the device: "Cab Loader: delay" … "Cab Loader: volume".
+   **Mid Freq**; and a vertical **Volume** lane at the right, whose handle a drag moves and a
+   click jumps, its centre meeting the pointer to the lane's ends; the value under. Each knob
+   has its name over it and its value under it; a drag up or down turns it, a double click
+   returns to the default, arrow keys step when it has focus. Labels name the device:
+   "Cab Loader: delay" … "Cab Loader: volume".
 4. **A note row** on the frame under the plate, as the Amp Modeler's.
 
 The rows use the Amp Modeler's slots: the pack and file dropdowns and their steppers at the top,

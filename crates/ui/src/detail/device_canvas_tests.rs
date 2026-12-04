@@ -3131,6 +3131,87 @@ fn the_amp_modelers_accent_is_the_themes() {
     assert!(filled(&shapes, blue), "the knob's value arc is the theme's accent");
 }
 
+/// A click maps the Cab Loader's Volume lane cell to the value, so the handle's centre must come
+/// to the pointer at both ends, not stop four points short of them (a review's finding: the
+/// handle travelled 26 of the cell's 34 points).
+#[test]
+fn the_cab_loaders_volume_handle_meets_a_click_at_the_lanes_ends() {
+    let panel = suhina_device_registry::panel("nam-cab-loader").unwrap();
+    let canvas = Arc::new(panel.ui.clone().expect("the cab loader has a canvas"));
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let lane = canvas.controls.iter().find(|c| c.id == "volume").expect("the cab loader's Volume lane");
+    let [left, top, width, height] = lane.bounds;
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &[("accent".to_owned(), blue)].into());
+    let render = |events: Vec<egui::Event>, parameters: &[GraphParameter], actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let mut actions = Vec::new();
+    for (end, click_y) in [("top", top + 0.5), ("bottom", top + height - 0.5)] {
+        let pointer = Pos2::new(left + width / 2.0, click_y);
+        actions.clear();
+        render(vec![egui::Event::PointerMoved(pointer)], &parameters, &mut actions);
+        render(press(pointer, true), &parameters, &mut actions);
+        render(press(pointer, false), &parameters, &mut actions);
+        let value = actions
+            .iter()
+            .filter(|action| action.params["param"] == "volume")
+            .filter_map(|action| action.params["value"].as_f64())
+            .next_back()
+            .unwrap_or_else(|| panic!("the {end} click changes the Volume"));
+        parameters.iter_mut().find(|p| p.id == "volume").unwrap().value = value;
+        let shapes = render(Vec::new(), &parameters, &mut actions);
+        let handle = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == blue
+                        && (rect.rect.width() - 18.0).abs() < 0.5
+                        && (rect.rect.height() - 8.0).abs() < 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {end} click draws the Volume handle"));
+        assert!(
+            (handle.center().y - click_y).abs() < 0.01,
+            "the {end} click at {click_y} leaves the handle's centre at {}",
+            handle.center().y
+        );
+        assert!(
+            (handle.center().x - pointer.x).abs() < 0.01,
+            "the handle is not on the pointer's column: {} at {}",
+            handle.center().x,
+            pointer.x
+        );
+    }
+}
+
 /// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives
 /// one, rather than the ink worked out from the face (#1500).
 #[test]
