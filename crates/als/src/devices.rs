@@ -53,17 +53,17 @@ fn probed(node: Node, name: &str) -> Option<Stored> {
     (path(node, &[name, "Manual"])?.id() == id).then_some(stored)
 }
 
+/// A Suhina parameter an envelope drives: its id, and its value for each of the envelope's.
+pub(crate) type Driven = (String, Vec<Option<f64>>);
+
 /// What the built-in device at `device` makes of each value in `values` stored in its
-/// automatable parameter whose `Manual` element is `manual`: the Suhina parameter's id and one
-/// value per stored value, converted exactly as the device's own value is
-/// (`docs/spec/als-format.md` › Automation › Suhina), and the warnings converting them gave
-/// (once each). `None` when the device has no counterpart or the parameter drives none of its
-/// counterpart's parameters.
-pub(crate) fn automated(
-    device: Node,
-    manual: Node,
-    values: &[Stored],
-) -> Option<(String, Vec<Option<f64>>, Vec<String>)> {
+/// automatable parameter whose `Manual` element is `manual`: each Suhina parameter it drives, in
+/// the device's order, with one value per stored value (`None` where that one gives it none),
+/// converted exactly as the device's own value is (`docs/spec/als-format.md` › Automation ›
+/// Suhina), and the warnings converting them gave (once each). Most drive one; an EQ's filter type
+/// drives the band's Type and a cut's Slope. `None` when the device has no counterpart or the
+/// parameter drives none of its counterpart's parameters.
+pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(Vec<Driven>, Vec<String>)> {
     let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
         PROBE.with(|p| p.set(Some((manual.id(), stored))));
         let params = builtin(device, warn).map(|(_, _, params)| params);
@@ -72,36 +72,37 @@ pub(crate) fn automated(
     };
     // The fixed test values are not the file's: what they warn about is nobody's concern.
     let read = |stored: Stored| convert(stored, &mut |_| {});
-    // Which parameter this one drives is the one that changes between fixed test values, never
+    // The parameters this one drives are those that change between fixed test values, never
     // the envelope's own: those can all convert alike (a constant envelope at a limit).
     let probes: &[Stored] = match values.first()? {
         Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
         Stored::Number(_) => &PROBE_NUMBERS,
     };
-    let differs =
-        |p: &DeviceParam, other: &[DeviceParam]| other.iter().find(|q| q.id == p.id).is_none_or(|q| q.value != p.value);
-    let base = read(*probes.first()?)?;
-    let id = probes.iter().skip(1).find_map(|probe| {
-        let other = read(*probe)?;
-        base.iter()
-            .find(|p| differs(p, &other))
-            .or_else(|| other.iter().find(|p| differs(p, &base)))
-            .map(|p| p.id.clone())
-    })?;
-    let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
+    let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| read(*probe)).collect();
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let mut driven: Vec<Driven> = Vec::new();
+    for param in readings.iter().flatten() {
+        let moves = || readings.iter().any(|reading| find(reading, &param.id) != Some(param.value));
+        if !driven.iter().any(|(id, _)| *id == param.id) && moves() {
+            driven.push((param.id.clone(), Vec::with_capacity(values.len())));
+        }
+    }
+    if driven.is_empty() {
+        return None;
+    }
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();
-    let converted = values
-        .iter()
-        .map(|v| {
-            lookup(convert(*v, &mut |w| {
-                if seen.insert(w.clone()) {
-                    warnings.push(w);
-                }
-            }))
-        })
-        .collect();
-    Some((id, converted, warnings))
+    for value in values {
+        let params = convert(*value, &mut |w| {
+            if seen.insert(w.clone()) {
+                warnings.push(w);
+            }
+        });
+        for (id, converted) in &mut driven {
+            converted.push(params.as_deref().and_then(|params| find(params, id)));
+        }
+    }
+    Some((driven, warnings))
 }
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default

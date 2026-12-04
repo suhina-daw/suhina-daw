@@ -21,7 +21,7 @@ covers:
   in [`als-format.md`](als-format.md) (*Tempo and time-signature changes*).
 - **Observed with:** nothing yet. The reading of a Live Set's tempo and time-signature envelopes is
   written from the envelope structure the corpus showed for their default events; corpus file
-  [`311-tempo.als`](als-corpus.md#arrangement-automation-300314) is the check for the tempo, and
+  [`311-tempo.als`](als-corpus.md#arrangement-automation-300315) is the check for the tempo, and
   a time-signature change has no corpus file yet.
 - **Status:** first version, implemented in `crates/model/src/tempo.rs` (the conversion), the
   engine, the project file, the commands and the Arrangement's bar ruler (issue #402); the time
