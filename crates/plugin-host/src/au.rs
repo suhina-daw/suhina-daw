@@ -41,9 +41,9 @@ use objc2_audio_toolbox::{
     HostCallbackInfo, MusicDeviceMIDIEvent, kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitManufacturer_Apple,
     kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI, kAudioUnitProperty_HostCallbacks,
     kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
-    kAudioUnitProperty_ParameterList, kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
-    kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect,
-    kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
+    kAudioUnitProperty_ParameterList, kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
+    kAudioUnitType_Effect, kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags, SMPTETime,
@@ -51,7 +51,7 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::{
-    CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings,
+    CFArray, CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
 use suhina_ipc::{Event, EventKind, Served};
@@ -567,6 +567,31 @@ impl Unit {
             .ok_or_else(|| format!("the Audio Unit {} has no parameter {id}", self.name))
     }
 
+    /// The names of an indexed parameter's values, when the unit gives them. A continuous
+    /// parameter may have display strings ([`AudioUnitParameterOptions::Flag_ValuesHaveStrings`])
+    /// without being a list of choices.
+    fn value_strings(&self, id: AudioUnitParameterID) -> Option<CFRetained<CFArray>> {
+        let mut strings: *mut CFArray = null_mut();
+        let mut size = u32::try_from(size_of::<*mut CFArray>()).ok()?;
+        // SAFETY: a live unit; the out-pointer is this function's own and receives the array
+        // the unit returns with a reference this function releases after counting it.
+        let status = unsafe {
+            AudioUnitGetProperty(
+                self.raw,
+                kAudioUnitProperty_ParameterValueStrings,
+                kAudioUnitScope_Global,
+                id,
+                NonNull::from(&mut strings).cast(),
+                NonNull::from(&mut size),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        // SAFETY: a successful get gave a +1 reference to the array.
+        Some(unsafe { CFRetained::from_raw(NonNull::new(strings)?) })
+    }
+
     fn parameter_value(&self, id: AudioUnitParameterID) -> Result<f32, String> {
         let mut value = 0.0f32;
         // SAFETY: a live unit and this function's own output.
@@ -616,6 +641,11 @@ impl Unit {
             c_text(&info.name)
         };
         let name = if name.is_empty() { format!("Parameter {id}") } else { name };
+        // Only the unit's own list of value names says an index parameter is discrete. A flag
+        // that a parameter has display strings does not: a gain may show "-inf dB" at its
+        // minimum and still be continuous. Without a list of choices the parameter is a slider.
+        let choices = self.value_strings(id).map_or(0, |strings| usize::try_from(strings.count()).unwrap_or(0));
+        let (steps, list) = value_steps(choices, info.minValue, info.maxValue);
         Ok(ParamInfo {
             id,
             name,
@@ -625,8 +655,8 @@ impl Unit {
             default: f64::from(info.defaultValue),
             value: f64::from(value),
             text: self.format_value(id, value),
-            steps: if flags.contains(AudioUnitParameterOptions::Flag_ValuesHaveStrings) { 1 } else { 0 },
-            list: flags.contains(AudioUnitParameterOptions::Flag_ValuesHaveStrings),
+            steps,
+            list,
             automatable: flags.contains(AudioUnitParameterOptions::Flag_IsWritable),
             read_only: !flags.contains(AudioUnitParameterOptions::Flag_IsWritable),
             hidden: false,
@@ -1841,6 +1871,14 @@ fn component_version(component: AudioComponent) -> String {
         return String::new();
     }
     format!("{}.{}.{}", (version >> 16) & 0xFFFF, (version >> 8) & 0xFF, version & 0xFF)
+}
+
+/// The steps and list flag of a parameter whose unit gave `choices` value names: a list only
+/// when the count matches the parameter's whole-number range (a 0..1 switch has 2 names).
+fn value_steps(choices: usize, min: f32, max: f32) -> (u32, bool) {
+    let span = f64::from(max) - f64::from(min);
+    let listed = choices > 1 && span.is_finite() && (choices as f64 - (span.round() + 1.0)).abs() <= 0.5;
+    if listed { (u32::try_from(choices - 1).unwrap_or(u32::MAX), true) } else { (0, false) }
 }
 
 fn set_property<T>(unit: AudioUnit, id: u32, scope: u32, element: u32, value: &T) -> bool {

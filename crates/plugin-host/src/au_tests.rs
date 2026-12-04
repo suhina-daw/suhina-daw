@@ -34,6 +34,7 @@ fn a_system_audio_unit_renders_and_lists_its_parameters() {
     let params = unit.params();
     assert!(!params.is_empty());
     assert!(params.iter().all(|param| param.max >= param.min));
+    assert!(params.iter().all(|param| param.steps == 0 && !param.list), "AULowpass's parameters are continuous");
 
     let mut block = AuBlock::new(&unit, context_pointer, 2);
     let input = [0.25f32; 128];
@@ -313,4 +314,13 @@ fn an_automated_parameter_is_not_reported_back() {
 #[test]
 fn the_view_factory_instance_has_the_component_instance_record_type() {
     assert!(ComponentInstanceRecord::ENCODING_REF.equivalent_to_str("^{ComponentInstanceRecord=[1q]}"));
+}
+
+#[test]
+fn only_a_matching_value_name_list_steps_a_parameter() {
+    assert_eq!(value_steps(2, 0.0, 1.0), (1, true), "a two-value 0..1 parameter is a switch");
+    assert_eq!(value_steps(4, 0.0, 3.0), (3, true), "four values over 0..3");
+    assert_eq!(value_steps(0, 0.0, 1.0), (0, false), "no names: a slider");
+    assert_eq!(value_steps(100, 0.0, 1.0), (0, false), "display strings are not a list of choices");
+    assert_eq!(value_steps(2, 0.0, 10.0), (0, false), "the names do not match the range");
 }
