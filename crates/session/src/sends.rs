@@ -181,6 +181,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
         channel: Some(channel),
         parent: None,
         extensions: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     });

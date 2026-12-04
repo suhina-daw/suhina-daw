@@ -74,6 +74,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
             channel: Some(channel),
             parent: None,
             extensions: Extensions::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             midi_input: Default::default(),
         }],

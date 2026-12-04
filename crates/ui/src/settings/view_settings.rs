@@ -186,6 +186,11 @@ pub struct ViewSettings {
     /// The strips' fader height the divider under their device lists sets, in points; 0 is
     /// automatic.
     pub strip_fader: u32,
+    /// The mixer strips show their I/O sections (the I/O button over Main's strip).
+    pub mixer_io: bool,
+    /// The mixer's height from before the I/O button grew it, to go back to when the I/O
+    /// sections are hidden again; 0 is none (the button did not change the height).
+    pub mixer_io_restore: u32,
     pub detail_layout: DetailLayout,
     /// A double-click on an empty slot or an empty spot of a lane makes an empty clip of the track's kind.
     pub double_click_clip: bool,
@@ -331,6 +336,8 @@ impl Default for ViewSettings {
             header_color_strength: 82,
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
+            mixer_io: false,
+            mixer_io_restore: 0,
             detail_layout: DetailLayout::Beside,
             double_click_clip: true,
             automation_click_anywhere: false,
@@ -393,10 +400,12 @@ impl ViewSettings {
     /// The lines this module adds to the settings file.
     pub fn to_text(&self) -> String {
         format!(
-            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
+            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
             if self.device_list_vertical { "vertical" } else { "horizontal" },
             self.mixer_height,
             self.strip_fader,
+            if self.mixer_io { "on" } else { "off" },
+            self.mixer_io_restore,
             self.detail_layout.param(),
             if self.double_click_clip { "on" } else { "off" },
             if self.menu_name_field { "on" } else { "off" },
@@ -579,6 +588,12 @@ selection_custom_color = {}
             },
             ("session_strip_fader", fader) => match fader.parse::<u32>() {
                 Ok(fader) => self.strip_fader = fader.min(MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("session_mixer_io", "on" | "off") => self.mixer_io = value == "on",
+            ("session_mixer_io_restore", height) => match height.parse::<u32>() {
+                Ok(0) => self.mixer_io_restore = 0,
+                Ok(height) => self.mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
             ("detail_layout", "beside") => self.detail_layout = DetailLayout::Beside,

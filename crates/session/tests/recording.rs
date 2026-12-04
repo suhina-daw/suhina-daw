@@ -29,6 +29,7 @@ fn track(id: u32, name: &str, audio_input: InputChannels) -> Track {
         channel: Some(ChannelId(id)),
         parent: None,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: AudioInput { channels: audio_input, monitor: Monitor::Off },
         extensions: Extensions::default(),
     }

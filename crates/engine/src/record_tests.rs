@@ -225,6 +225,7 @@ fn input_track() -> Project {
             channel: Some(ChannelId(1)),
             parent: None,
             midi_input: MidiInput::default(),
+            midi_output: Default::default(),
             audio_input: AudioInput { channels: InputChannels::Mono(1), monitor: Monitor::Off },
             extensions: Extensions::default(),
         }],

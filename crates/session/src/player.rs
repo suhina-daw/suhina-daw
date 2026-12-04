@@ -418,6 +418,12 @@ impl Player {
         self.live_input.take().or_else(|| self.controller.take_live_input())
     }
 
+    /// The reading end of the engine's MIDI output queue (`docs/spec/midi-output.md`); `None`
+    /// once taken.
+    pub fn take_midi_out(&mut self) -> Option<suhina_engine::MidiOutReceiver> {
+        self.controller.take_midi_out()
+    }
+
     pub(crate) fn retain_live_input(&mut self, sender: suhina_engine::LiveSender) {
         self.live_input = Some(sender);
     }

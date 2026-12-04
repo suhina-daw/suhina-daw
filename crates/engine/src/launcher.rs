@@ -578,6 +578,8 @@ pub struct Controller {
     live: Option<crate::live::LiveSender>,
     /// The recording rings' reading end, until taken (`docs/spec/recording.md`).
     recorder: Option<crate::record::RecordReceiver>,
+    /// The MIDI output queue's reading end, until taken (`docs/spec/midi-output.md`).
+    midi_out: Option<crate::MidiOutReceiver>,
 }
 
 impl Controller {
@@ -591,6 +593,12 @@ impl Controller {
     /// back on; `None` once taken.
     pub fn take_live_input(&mut self) -> Option<crate::live::LiveSender> {
         self.live.take()
+    }
+
+    /// The reading end of the renderer's MIDI output queue (`docs/spec/midi-output.md`), for
+    /// the thread that writes the ports; `None` once taken.
+    pub fn take_midi_out(&mut self) -> Option<crate::MidiOutReceiver> {
+        self.midi_out.take()
     }
 
     /// Queues a command for the start of the next audio block. Fails only if the queue is full,
@@ -1256,7 +1264,9 @@ fn plan_clip(
 
 impl Renderer {
     /// A controller for sending launch commands from another thread. The renderer applies them
-    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue.
+    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue,
+    /// and the MIDI output queue too: the receiver an earlier controller handed out
+    /// ([`Controller::take_midi_out`]) gets nothing more and reports itself abandoned.
     pub fn controller(&mut self) -> Controller {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         self.graph.launcher.control = Some(consumer);
@@ -1271,6 +1281,7 @@ impl Renderer {
             meter_monitor: Arc::clone(&self.meters.monitor),
             live: Some(self.live.sender()),
             recorder: Some(self.recorder.receiver()),
+            midi_out: Some(self.midi_out_receiver()),
         }
     }
 

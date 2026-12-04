@@ -8,6 +8,7 @@ covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
   - crates/ui/src/session/mixer_strip.rs
+  - crates/ui/src/session/mixer_io.rs
   - crates/ui/src/settings/view_settings.rs
   - crates/ui/tests/mixer_strip.rs
   - crates/ui/src/interaction/color_picker.rs
@@ -348,9 +349,32 @@ when controllers are built; keys keep working as below.
   ([components](../design/components.md) › Height steps). A pick is the same command the menu
   runs (`track.setAudioInput`, one undo step); clicking the monitor button that is already on
   runs nothing.
-- MIDI tracks: "MIDI From" (source, channel), monitoring (In / Auto / Off), "MIDI To" or "Audio
-  To" once an instrument is on the track — planned with the I/O section.
-- Return tracks: "Audio To".
+- **The I/O button** (*I/O*, at the right end of Main's strip top, lit while on) shows or hides
+  an I/O section on every strip, under its name. Turning it on grows
+  a lower mixer to 320 (`IO_MIXER_HEIGHT`: the whole section and a fader as long as at the
+  default height), over the slots if need be but never over the header, and keeps the height it
+  had; turning it off puts that height back. A height dragged or double-clicked on the mixer's
+  top line while it shows stays when it is turned off. A mixer still too low for the whole
+  section (a small window) shows it from the name row's height up (`IO_AT`); the section then
+  scrolls (wheel or drag over it, every strip together) and the fader shrinks. The section takes
+  the audio block's place while it shows. Settings keeps it on or off, and the height to go back
+  to (`session_mixer_io`, `session_mixer_io_restore`). Every chooser in
+  it is a drop-down whose list opens under the field; a tap opens it. Captions in capitals, top to bottom:
+  - MIDI tracks: **MIDI From**: the port (*All ins*, each input port, a chosen port that is not
+    there as *(not connected)*, *No input*), and under it the channel (*All channels*, Ch 1–16);
+    **Monitor** In / Auto / Off (the track's MIDI monitoring, `track.setMidiInput`); **MIDI To**:
+    *No output*, then *Tracks* (every other track that plays notes; one whose own MIDI To leads
+    back here grayed; the track itself grayed, *this track*), then *Ports* (the output ports),
+    and under it the channel. Picks run `track.setMidiInput` and `track.setMidiOutput`
+    ([MIDI output](midi-output.md)), one undo step each. Another track as a MIDI source is not
+    in the model yet.
+  - Audio tracks: **Audio From** (the same source list as the block above), under it *Mono* or
+    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main* or a
+    group, `track.setOutput`), the field under it empty.
+  - Group and return tracks: **Audio To** only.
+  - Main: **Out**, the audio device it plays out of, read-only (Settings › Audio chooses it).
+- MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
+  the Arrangement header's I/O row.
 - Main: cue out and main out. A click on Main's header or strip selects it, and the detail area
   shows its devices; a device or plug-in dropped on its column goes onto it (`device.add`,
   `device.addPlugin` with `track: "main"`), as on a track's. Its devices run over the whole mix

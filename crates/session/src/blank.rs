@@ -54,6 +54,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -73,6 +74,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             channel: Some(id),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });

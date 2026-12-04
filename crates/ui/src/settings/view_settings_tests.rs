@@ -30,6 +30,8 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         header_color_strength: 75,
         mixer_height: 300,
         strip_fader: 90,
+        mixer_io: true,
+        mixer_io_restore: 166,
         detail_layout: DetailLayout::FullWidth,
         double_click_clip: false,
         automation_click_anywhere: true,

@@ -25,6 +25,7 @@ fn every_row_of_a_track_menu_reaches_its_edge() {
                 into: &[],
                 out: None,
                 midi: Some((&input, &ports)),
+                midi_out: None,
                 audio: None,
                 tracks_copied: false,
                 key_readers: &[],
@@ -147,4 +148,29 @@ fn the_signature_in_effect_does_what_its_place_needs() {
         signature_choice(1, four, SameSignature::FollowMap, json!(3), json!(4)).map(|a| a.id),
         Some("transport.setTimeSignature")
     );
+}
+
+/// MIDI To names each track as its header shows it: a numbered name with its number.
+#[test]
+fn midi_destinations_are_named_as_their_headers_show_them() {
+    let mut project = suhina_engine::model::Project::default();
+    let track = |id: u32, name: &str| suhina_engine::model::Track {
+        folder: false,
+        crossfade_assign: Default::default(),
+        id: TrackId(id),
+        name: name.into(),
+        color: None,
+        content: suhina_engine::model::ContentKinds { notes: true, audio: false },
+        channel: None,
+        parent: None,
+        midi_input: Default::default(),
+        midi_output: Default::default(),
+        audio_input: Default::default(),
+        extensions: Default::default(),
+    };
+    project.tracks = vec![track(1, "Lead"), track(2, "# MIDI")];
+    let targets = midi_targets(&project, TrackId(1));
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].1, project.shown_track_name(TrackId(2)));
+    assert_ne!(targets[0].1, "# MIDI");
 }

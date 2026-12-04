@@ -261,7 +261,7 @@ fn with_no_rule_the_strip_lays_out_as_suhina_s_own_layout_did() {
             (true, true, true, true),
         ] {
             for fader in [0.0, 90.0] {
-                let shared = Shared { reserve_input: reserve, fader };
+                let shared = Shared { reserve_input: reserve, fader, io: false };
                 let kind = Strip::Track { armable };
                 for height in turning_heights(width, |rect| native(rect, sends, input, shared, false, armable)) {
                     let rect = Rect::from_min_size(Pos2::new(13.0, 7.0), Vec2::new(width, height));

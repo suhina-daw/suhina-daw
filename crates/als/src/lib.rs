@@ -200,6 +200,7 @@ impl Reader {
                 channel: Some(entry.channel),
                 parent,
                 midi_input: Default::default(),
+                midi_output: Default::default(),
                 audio_input: Default::default(),
                 extensions: Extensions::default(),
             });
