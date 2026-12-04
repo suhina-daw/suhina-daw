@@ -448,6 +448,19 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   track's instrument and goes first; an effect group goes anywhere an effect can. Automation of a
   device inside a group is refused until the engine plays it.
 
+- **Macros.** A device group's eight macros are its parameters `macro.1` … `macro.8` (0 to 1),
+  set with `device.setParam` on the group ([spec](spec/device-groups.md) › Macros). `macro.map
+  {track, device, macro, target, param, min?, max?}` maps a parameter of a device inside the group
+  to macro 1 … 8: `device` is the group's path, `target` the device's path relative to the group
+  (`"0/1"`: branch 0, device 1) or `{"id": n}`, `param` its id as `device.setParam` takes it (a
+  nested group's `macro.N` too, or a running plug-in's number), and `min`/`max` the part of its
+  0..1 travel the macro sweeps (`min > max` inverts it). The parameter is set for the macro's value
+  at once and follows it from then on; `device.setParam` on it is refused with a message that names
+  the macro, and a second mapping of it is refused. `macro.unmap {track, device, macro, target,
+  param}` frees it with its current value, `macro.rename {track, device, macro, name}` renames a
+  macro, and `macro.list {track, device}` reads each macro's name, value and mappings with the
+  targets' names and current values. Each edit is one undo step.
+
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo
   step), `automation.copy`, `automation.paste`, `automation.duplicate`, `automation.deleteRange`
