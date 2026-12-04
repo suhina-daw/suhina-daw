@@ -74,6 +74,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 objc2 = "0.6"  # MIT OR Apache-2.0 OR Zlib
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSText", "NSView", "NSWindow", "NSWorkspace"] }  # MIT OR Apache-2.0 OR Zlib
 objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop", "NSString"] }  # MIT OR Apache-2.0 OR Zlib
+# Audio Units (ADR 0041): the public AudioToolbox APIs, no hosting crate.
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "objc2-core-audio-types", "objc2-core-foundation"] }  # Zlib OR Apache-2.0 OR MIT
+objc2-core-audio-types = { version = "0.3", features = ["std"] }  # Zlib OR Apache-2.0 OR MIT
+objc2-core-foundation = { version = "0.3", features = ["std", "CFData", "CFError", "CFPropertyList", "CFString"] }  # Zlib OR Apache-2.0 OR MIT
 
 # The workspace lints, except that this crate may use `unsafe` to load plug-ins (ADR 0006). It
 # cannot inherit them with `workspace = true` and change one, so they are repeated here; keep

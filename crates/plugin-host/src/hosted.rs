@@ -387,6 +387,43 @@ impl AraHost for vst3::Vst3Plugin {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl HostedPlugin for crate::au::AuPlugin {
+    fn latency(&self) -> u32 {
+        crate::au::AuPlugin::latency(self)
+    }
+    fn latency_changed(&mut self) -> Option<u32> {
+        crate::au::AuPlugin::latency_changed(self)
+    }
+    fn reset_audio(&mut self) -> Result<u32, String> {
+        crate::au::AuPlugin::reset_audio(self)
+    }
+    fn reconfigure(&mut self, sample_rate: f64) -> Result<u32, String> {
+        crate::au::AuPlugin::reconfigure(self, sample_rate)
+    }
+    fn params(&mut self) -> Result<Vec<ParamInfo>, String> {
+        crate::au::AuPlugin::params(self)
+    }
+    fn set_param(&mut self, id: u32, value: f64) -> Result<ParamInfo, String> {
+        crate::au::AuPlugin::set_param(self, id, value)
+    }
+    fn param_texts(&mut self, id: u32, values: &[f64]) -> Vec<String> {
+        crate::au::AuPlugin::param_texts(self, id, values)
+    }
+    fn state(&mut self) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        crate::au::AuPlugin::state(self)
+    }
+    fn set_state(&mut self, data: &[u8], controller: Option<&[u8]>) -> Result<(), String> {
+        crate::au::AuPlugin::set_state(self, data, controller)
+    }
+    fn tick(&mut self) -> Vec<(u32, f64)> {
+        crate::au::AuPlugin::tick(self)
+    }
+    fn unload(self: Box<Self>) {
+        crate::au::AuPlugin::unload(self);
+    }
+}
+
 /// A test processor served on an audio thread of its own; `reported` is the latency the
 /// engine was last told.
 pub(crate) struct TestPlugin {

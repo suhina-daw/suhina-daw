@@ -64,6 +64,8 @@ mod ara;
 #[cfg_attr(target_arch = "aarch64", path = "ara_sys/arm.rs")]
 #[cfg_attr(not(target_arch = "aarch64"), path = "ara_sys/x86.rs")]
 mod ara_sys;
+#[cfg(target_os = "macos")]
+mod au;
 mod audio;
 mod clap;
 mod denormals;
@@ -339,6 +341,13 @@ fn start(
     ara: Option<suhina_plugins::protocol::AraDocument>,
 ) -> Result<Loaded, String> {
     let served = Served::open(link).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if plugin.starts_with("au:") {
+        if ara.is_some() {
+            return Err("only a VST3 plug-in can be bound to an ARA document".into());
+        }
+        return au::AuPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
+    }
     if plugin.starts_with("clap:")
         || plugin == "test:clap"
         || plugin == "test:clap-mix"
