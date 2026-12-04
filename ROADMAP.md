@@ -457,6 +457,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   rack's first eight macros come in as lanes, with their curves and jumps; a send's, a device
   switch's and a plug-in parameter's envelopes are named in a warning (format spec › Automation)
 
+- an audio clip's warp mode: each of the format's six modes comes in as Suhina's stretch mode for
+  the same purpose, on clips and on a sampler's sample; a clip also takes the settings of its mode
+  (slices, tail and envelope; grain; grain and scatter), and a setting Suhina's mode has not is
+  named in a warning (format spec › Warp modes)
+
 ### M2 Playing
 - `suhina-cli play` plays a set, or one launcher scene, on the default output or the one chosen
   (`--host`, `--device`, `--buffer`, `--exclusive`; WASAPI exclusive, ASIO with the `asio`
