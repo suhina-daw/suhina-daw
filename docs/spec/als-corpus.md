@@ -593,6 +593,75 @@ loop lists the structure as a hypothesis.
 `corpus/als/README.md`, as in the Log section at the end, plus the loop start and length the
 transport bar showed for each file.
 
+## Series 13: warp modes
+
+Shows the code Live stores for each warp mode and where it keeps each mode's settings, and
+measures with bounces what the settings without a unit (Grain Size, Flux) mean. Findings:
+`als-format.md` › Warp modes.
+
+### Setup
+
+1. Open `300-base.als` (series 7: the test signal at bar 1, warp off, 120 bpm) and Save As
+   `corpus/warp/900-base.als`, then File › Collect All and Save. Live makes
+   `corpus/warp/900-base Project/`; save the whole series there. Check the folder in every Save As
+   dialog: Live offers the folder of the set that is open.
+2. Note which warp mode Live's preferences give new clips (factory setting: Beats).
+
+### Modes (900–906)
+
+Each file is the previous one plus one edit.
+
+| # | File name | Edit |
+|---|---|---|
+| 900 | `900-base.als` | No edit. |
+| 901 | `901-warp-on.als` | Open the clip, turn Warp on. Log the mode and Seg. BPM Live shows. |
+| 902 | `902-beats.als` | Mode: Beats. |
+| 903 | `903-tones.als` | Mode: Tones. |
+| 904 | `904-texture.als` | Mode: Texture. |
+| 905 | `905-repitch.als` | Mode: Re-Pitch. |
+| 906 | `906-complex-pro.als` | Mode: Complex Pro. |
+
+### Settings (907–913)
+
+Each file starts from the mode's file, not from the previous one. Before typing a value, drag the
+control to both ends and log them; then type the value and check Live shows it before saving.
+
+| # | File name | From | Edit |
+|---|---|---|---|
+| 907 | `907-beats-preserve-16th.als` | 902 | Preserve: 1/16 Bar. |
+| 908 | `908-beats-preserve-bar.als` | 902 | Preserve: 1 Bar. |
+| 909 | `909-beats-loop-off.als` | 902 | Loop mode: the first icon (off). |
+| 910 | `910-beats-loop-forward.als` | 902 | Loop mode: the second icon (forward). |
+| 911 | `911-beats-envelope-50.als` | 902 | Envelope: `50`. |
+| 912 | `912-tones-grain-100.als` | 903 | Grain Size: `100`. |
+| 913 | `913-texture-grain-100-flux-50.als` | 904 | Grain Size: `100`, Flux: `50`. |
+
+### Grain bounces (920–925)
+
+1. Write a click train: 48 kHz, 24-bit stereo, 8 s, a click of 4 samples at −6 dBFS at 0.25 s and
+   every second after it, silence between, saved as `corpus/warp/click-train.wav`.
+2. File › New Live Set, one audio track, tempo `60`. Drag the click train to `1.1.1`, open the
+   clip, Warp on, Seg. BPM `120`: the clip plays twice as long and ends at `5.1.1`. Save As
+   `920-click-base.als` and Collect All and Save.
+3. Each later file is the previous one plus the edit; bounce each to `corpus/warp/bounces/` under
+   its name (Master, `1.1.1`, length `4.0.0`, WAV 48 kHz 24-bit, as in series 6).
+
+| # | File name | Edit |
+|---|---|---|
+| 921 | `921-click-tones-30.als` | Mode: Tones (Grain Size 30). |
+| 922 | `922-click-tones-100.als` | Grain Size: `100`. |
+| 923 | `923-click-texture-65-flux-0.als` | Mode: Texture (Grain Size 65), Flux: `0`. |
+| 924 | `924-click-texture-200-flux-0.als` | Grain Size: `200`. |
+| 925 | `925-click-texture-200-flux-100.als` | Flux: `100`. |
+
+In a bounce, each grain that covers a click plays it again: the gaps between the repeats show the
+grain's length, and their spread the flux.
+
+### Log
+
+`corpus/warp/README.md`, as in series 6, with what Live showed, the ends of each control, the
+diff of each file and the click repeats of each bounce.
+
 ## Tips from the first run
 
 - Live's default new set already has two MIDI tracks, two audio tracks, two returns and eight

@@ -2929,6 +2929,11 @@ fn a_themes_knob_artwork_never_replaces_a_dials_own_face() {
 /// under a theme whose button artwork is solid red: whether the red artwork was painted, and
 /// whether any shape was filled with `fill`.
 fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
+    button_drawn_with(style, on, fill, &[])
+}
+
+/// [`button_drawn`] with the theme's color variables (`accent`, `text-primary` …) set.
+fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&str, Color32)]) -> (bool, bool) {
     let canvas = Arc::new(DeviceUi {
         size: [40.0, 20.0],
         style: style.map(str::to_owned),
@@ -2952,6 +2957,7 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         ..Default::default()
     });
     let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &colors.iter().map(|(name, color)| ((*name).to_owned(), *color)).collect());
     let mut toggle = parameter("on", false);
     toggle.value = if on { 1.0 } else { 0.0 };
     let parameters = [toggle];
@@ -2969,16 +2975,22 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         )
     });
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
     let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
         egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
     });
     output.textures_delta.clear();
-    let filled = output.shapes.iter().any(|shape| match &shape.shape {
+    (artwork, filled(&output.shapes, fill))
+}
+
+/// Whether a shape was painted in `fill`.
+fn filled(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> bool {
+    shapes.iter().any(|shape| match &shape.shape {
         egui::Shape::Rect(rect) => rect.fill == fill,
-        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == fill),
+        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == fill),
+        egui::Shape::Path(path) => matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color == fill),
         _ => false,
-    });
-    (artwork, filled)
+    })
 }
 
 /// A button's label has its capitals centered in the button, whatever the font's line height,
@@ -3088,13 +3100,116 @@ fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
     assert_eq!(caption(Some("device-control { font-size: 9px; }")), Some(9.0), "the panel's own size");
 }
 
-/// The Amp Modeler's own sheet parses whole: every declaration is one the engine takes.
+/// The NAM panels' own sheets parse whole: every declaration is one the engine takes.
 #[test]
-fn the_amp_modelers_sheet_parses_without_notices() {
+fn the_nam_panels_sheets_parse_without_notices() {
+    for id in ["nam-amp-modeler", "nam-cab-loader"] {
+        let panel = suhina_device_registry::panel(id).unwrap();
+        let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet");
+        let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
+        assert!(sheet.notices.is_empty(), "{id}: {:?}", sheet.notices);
+    }
+}
+
+/// The Amp Modeler's black head and cream labels stay; its lit buttons and knobs' arcs take the
+/// theme's accent, so a blue theme gets blue there, not the device's old orange.
+#[test]
+fn the_amp_modelers_accent_is_the_themes() {
     let panel = suhina_device_registry::panel("nam-amp-modeler").unwrap();
     let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the amp's sheet");
-    let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
-    assert!(sheet.notices.is_empty(), "{:?}", sheet.notices);
+    assert!(!style.to_ascii_lowercase().contains("#ff7840"), "the old orange is gone");
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    assert_eq!(
+        button_drawn_with(Some(style), true, blue, &[("accent", blue)]),
+        (false, true),
+        "an on button is filled with the theme's accent"
+    );
+    let mut canvas = (*image_dial_canvas()).clone();
+    canvas.style = Some(style.to_owned());
+    let canvas = Arc::new(canvas);
+    let (shapes, _) = drawn_with(&canvas, crate::kit::skin::Skin::default(), &[("accent", blue)], Color32::TRANSPARENT);
+    assert!(filled(&shapes, blue), "the knob's value arc is the theme's accent");
+}
+
+/// A click maps the Cab Loader's Volume lane cell to the value, so the handle's centre must come
+/// to the pointer at both ends, not stop four points short of them (a review's finding: the
+/// handle travelled 26 of the cell's 34 points).
+#[test]
+fn the_cab_loaders_volume_handle_meets_a_click_at_the_lanes_ends() {
+    let panel = suhina_device_registry::panel("nam-cab-loader").unwrap();
+    let canvas = Arc::new(panel.ui.clone().expect("the cab loader has a canvas"));
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let lane = canvas.controls.iter().find(|c| c.id == "volume").expect("the cab loader's Volume lane");
+    let [left, top, width, height] = lane.bounds;
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &[("accent".to_owned(), blue)].into());
+    let render = |events: Vec<egui::Event>, parameters: &[GraphParameter], actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let mut actions = Vec::new();
+    for (end, click_y) in [("top", top + 0.5), ("bottom", top + height - 0.5)] {
+        let pointer = Pos2::new(left + width / 2.0, click_y);
+        actions.clear();
+        render(vec![egui::Event::PointerMoved(pointer)], &parameters, &mut actions);
+        render(press(pointer, true), &parameters, &mut actions);
+        render(press(pointer, false), &parameters, &mut actions);
+        let value = actions
+            .iter()
+            .filter(|action| action.params["param"] == "volume")
+            .filter_map(|action| action.params["value"].as_f64())
+            .next_back()
+            .unwrap_or_else(|| panic!("the {end} click changes the Volume"));
+        parameters.iter_mut().find(|p| p.id == "volume").unwrap().value = value;
+        let shapes = render(Vec::new(), &parameters, &mut actions);
+        let handle = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == blue
+                        && (rect.rect.width() - 18.0).abs() < 0.5
+                        && (rect.rect.height() - 8.0).abs() < 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {end} click draws the Volume handle"));
+        assert!(
+            (handle.center().y - click_y).abs() < 0.01,
+            "the {end} click at {click_y} leaves the handle's centre at {}",
+            handle.center().y
+        );
+        assert!(
+            (handle.center().x - pointer.x).abs() < 0.01,
+            "the handle is not on the pointer's column: {} at {}",
+            handle.center().x,
+            pointer.x
+        );
+    }
 }
 
 /// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives

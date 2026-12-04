@@ -24,8 +24,9 @@ use suhina_model::{
     ClipId, ContentId, ContentKinds, ContentLane, Device, DeviceGroup, DeviceKind, DeviceParam, Extension, Extensions,
     LaneData, LaneId, Launcher, LauncherColumn, LoopRange, MACROS, MAX_BRANCHES, MAX_CHANGE_BEAT, MAX_DENOMINATOR,
     MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_GROUP_DEPTH, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Marker, Note,
-    Project, Scene, SceneId, Send, Slot, StretchMode, TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId,
-    Transport, ValidationError, WarpMarker, max_clip_gain, valid_bpm,
+    Project, Scene, SceneId, Send, SliceAt, SliceTail, Slot, StretchMode, TempoPoint, TimeSignature,
+    TimeSignatureChange, Track, TrackId, Transport, ValidationError, WarpMarker, WarpSettings, max_clip_gain,
+    valid_bpm,
 };
 
 /// Upper bound for the decompressed XML, so a malicious file cannot exhaust memory.
@@ -949,16 +950,19 @@ impl Reader {
 
         let coarse = number(clip, &["PitchCoarse"]).unwrap_or(0.0);
         let fine = number(clip, &["PitchFine"]).unwrap_or(0.0);
-        let stretch = match value(clip, &["WarpMode"]) {
-            // Observed: Live showed "Complex" for a clip saved with WarpMode 4 (docs/spec/als-format.md).
-            Some("4") | None => StretchMode::Smooth,
-            Some(code) => {
+        let code = value(clip, &["WarpMode"]);
+        let stretch = match code.map(stretch_mode) {
+            Some(Some(mode)) => mode,
+            None => StretchMode::Smooth,
+            Some(None) => {
+                let code = code.unwrap_or_default();
                 self.warn(format!(
                     "track {track}: audio clip {clip_name:?} uses warp mode {code}, not mapped yet; using Smooth"
                 ));
                 StretchMode::Smooth
             }
         };
+        let warp = self.warp_settings(clip, stretch, clip_name, track);
         let region = AudioRegion {
             file: file.to_string(),
             absolute_file: absolute.map(str::to_string),
@@ -975,9 +979,69 @@ impl Reader {
             // hair over the model's +24 dB, which the project file would then refuse to open.
             gain: number(clip, &["SampleVolume"]).filter(|g| *g >= 0.0).map_or(1.0, |g| g.min(max_clip_gain())),
             transpose: coarse + fine / 100.0,
+            warp,
             ..ClipAudio::default()
         };
         Some((region, state))
+    }
+
+    /// The settings of the clip's own warp mode (docs/spec/als-format.md › Warp modes); the other
+    /// modes' settings keep Suhina's defaults.
+    fn warp_settings(&mut self, clip: Node, stretch: StretchMode, clip_name: &str, track: &str) -> WarpSettings {
+        let mut warp = WarpSettings::default();
+        match stretch {
+            StretchMode::Rhythmic => {
+                // Both are a menu's position, stored as a whole number.
+                match value(clip, &["TransientResolution"]).map(str::trim) {
+                    Some(r @ ("0" | "1")) => {
+                        let shown = if r == "0" { "1 bar" } else { "1/2 bar" };
+                        self.warn(format!(
+                            "track {track}: audio clip {clip_name:?} slices every {shown}, which Suhina has not; using 1/4"
+                        ));
+                        warp.slice = SliceAt::Quarter;
+                    }
+                    Some("2") => warp.slice = SliceAt::Quarter,
+                    Some("3") => warp.slice = SliceAt::Eighth,
+                    Some("4") => warp.slice = SliceAt::Sixteenth,
+                    Some("5") => warp.slice = SliceAt::ThirtySecond,
+                    _ => {}
+                }
+                match value(clip, &["TransientLoopMode"]).map(str::trim) {
+                    Some("0") => warp.tail = SliceTail::Off,
+                    Some("1") => warp.tail = SliceTail::Loop,
+                    Some("2") => warp.tail = SliceTail::BackAndForth,
+                    _ => {}
+                }
+                if let Some(e) = number(clip, &["TransientEnvelope"]) {
+                    warp.envelope = e;
+                }
+            }
+            StretchMode::Tonal => {
+                if let Some(g) = number(clip, &["GranularityTones"]) {
+                    warp.grain = g;
+                }
+            }
+            StretchMode::Texture => {
+                if let Some(g) = number(clip, &["GranularityTexture"]) {
+                    warp.grain = g;
+                }
+                if let Some(f) = number(clip, &["FluctuationTexture"]) {
+                    warp.scatter = f;
+                }
+            }
+            StretchMode::HighQuality => {
+                let formants = number(clip, &["ComplexProFormants"]).is_some_and(|f| f != 100.0);
+                let envelope = number(clip, &["ComplexProEnvelope"]).is_some_and(|e| e != 128.0);
+                if formants || envelope {
+                    self.warn(format!(
+                        "track {track}: audio clip {clip_name:?} sets the formants or envelope of its warp mode, \
+                         which Suhina's High quality mode has not; playing without them"
+                    ));
+                }
+            }
+            StretchMode::Repitch | StretchMode::Smooth => {}
+        }
+        warp.held()
     }
 
     fn notes(&mut self, clip: Node, clip_name: &str, track: &str) -> Vec<Note> {
@@ -1141,6 +1205,20 @@ fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'inp
 
 pub(crate) fn path<'a, 'input>(node: Node<'a, 'input>, names: &[&str]) -> Option<Node<'a, 'input>> {
     names.iter().try_fold(node, |n, name| child(n, name))
+}
+
+/// Suhina's stretch mode for a `.als` warp mode code (docs/spec/als-format.md › Warp modes);
+/// `None` for a code the corpus has not shown.
+pub(crate) fn stretch_mode(code: &str) -> Option<StretchMode> {
+    match code.trim() {
+        "0" => Some(StretchMode::Rhythmic),
+        "1" => Some(StretchMode::Tonal),
+        "2" => Some(StretchMode::Texture),
+        "3" => Some(StretchMode::Repitch),
+        "4" => Some(StretchMode::Smooth),
+        "6" => Some(StretchMode::HighQuality),
+        _ => None,
+    }
 }
 
 /// The `Value` attribute of the element at `names` below `node`.
