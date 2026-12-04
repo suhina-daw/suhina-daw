@@ -3,7 +3,7 @@ description: The layout of Suhina's own project file (.suhina), field by field, 
 read_when: .suhina layout, markers in the file, project file fields, clip id, lane id, scene id, next_id, file without ids, writing a project file by hand or from an agent, format version, version history, newer file refused, base64 state, muted note, note flags, velocity range, clip scale, default_scale, scale root and mode
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - crates/project-file/src/lib.rs
   - crates/model/src/ids.rs
@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 16 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 18 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -103,6 +103,8 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 15 | A track's `folder` and a device's `instrument`, written only when true (#1416): a presentation folder, and a device that is an instrument whatever its plug-in is now. A file before it said them with the `suhina/folder` (data `[1]`), `suhina/instrument` and `suhina/missing-instrument` extensions; they are read into the fields and dropped | #1446 |
 | 16 | The stretch modes' settings: a clip audio's `warp_settings` `{ slice, tail, envelope, grain, scatter }` ([clip panel](clip-panel.md) › Warp mode settings); an earlier file has none, every clip at the defaults | — |
 | 17 | The mixer's `crossfader` and a track's `crossfade_assign` ([crossfader](crossfader.md)); an earlier file is centered with every track off | #1678 |
+| 18 | The project's `collapsed_devices`: the devices folded to a strip in their chain ([device chains](device-chains.md) › Folding a device); an earlier file has none, every device open | #1082 |
+| 19 | The built-in EQ's cut slopes: a band's `a<n>Slope`, and its types Low Cut, Low Shelf, Bell, Notch, High Shelf, High Cut, Tilt Shelf, Flat Tilt; an earlier file's EQ types (Low Cut 48 and 12, High Cut 12 and 48 among them) and their lanes move onto these and the cuts' Slope ([EQ](eq.md) › Projects saved before the cut slopes) | #1745 |
 
 ## Parts
 
@@ -127,6 +129,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | scene | `id`; `name`; `tempo_bpm` or `null`; `time_signature` `[numerator, denominator]` (left out when the scene has none; the numerator a whole number from 1 to 255, the denominator 1, 2, 4, 8 or 16) |
 | launcher column | `track`; `slots` `[{ clip, has_stop }]`, one per scene |
 | controller mapping | in the project's `controller_mappings` (from version 9), left out when empty: `source` (`key:<name>` or `note:<channel 1-16>:<note 0-127>`) and `target`, `{ "command", "track", "scene" }`: `clip.launch` with `track` and `scene`, `scene.launch` with `scene`, or `track.stop` with `track`, the scene from 0. A source appears once. The track and scene need not exist: a mapping whose target is gone is kept. A mapping that does not read refuses the file, as every part does. See [MIDI mapping › Launch keys](midi-mapping.md#launch-keys) |
+| collapsed devices | the project's `collapsed_devices` (from version 18), left out when empty: the ids of the devices folded to a strip in their chain, whole numbers in order, each once (at most 65 536). An id whose device is gone is kept, unused. Anything but a whole number refuses the file, naming its place |
 | lane layout | in the project's `lane_layouts` (from version 11), left out when empty: per channel `{ channel, lanes, groups }`. `lanes` lists the lanes mounted under the track's top lane, top to bottom, each `{ device?, param }`: `device` is the device's id (left out for the channel's own `volume`, `pan` or `mute`) and `param` the parameter's id as its automation lane names it. `groups` lists groups of those lanes, each `{ name, lanes, folded?, device? }`: its lanes are in `lanes` and in no other group, `folded` (default false) and `device`, the device a group was made for. At most 1024 lanes and 256 groups a channel, a name of 1 to 128 characters, no lane twice. A lane whose device or channel is gone is kept. A layout that does not read refuses the file |
 | launch mapping | before version 9, in the launcher's `mappings`: `source`, `target` (`slot`, `scene` or `stop`), `track` (slot, stop) and `scene` (slot, scene; from 0 from version 8, from 1 before). Read into `controller_mappings` (`slot` → `clip.launch`, `scene` → `scene.launch`, `stop` → `track.stop`) and never written; a version 9 file's launcher `mappings` is not read |
 

@@ -243,10 +243,9 @@ fn malformed_events_are_left_out() {
     assert!(warnings.iter().any(|w| w.contains("1 points of the volume lane")), "{warnings:?}");
 }
 
-/// An imported volume lane plays: a held note fades from 0 dB to the bottom of the fader, which
-/// is silence, over its first bar.
-#[test]
-fn an_imported_volume_lane_plays_in_an_offline_render() {
+/// A MIDI track that holds one note for eight beats, with `devices` in its chain, a volume (52180),
+/// a pan (52174) and `envelopes`.
+fn held_note(devices: &str, envelopes: &str) -> String {
     let note = r#"<MidiNoteEvent Time="0" Duration="8" Velocity="100" OffVelocity="64" NoteId="1"/>"#;
     let clip = format!(
         r#"<MidiClip Id="0" Time="0"><CurrentStart Value="0"/><CurrentEnd Value="8"/>
@@ -255,30 +254,74 @@ fn an_imported_volume_lane_plays_in_an_offline_render() {
              <Notes><KeyTracks><KeyTrack Id="0"><Notes>{note}</Notes><MidiKey Value="60"/></KeyTrack></KeyTracks></Notes>
            </MidiClip>"#
     );
-    let xml = |envelopes: &str| {
-        format!(
-            r#"<Ableton><LiveSet><Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Keys"/></Name>
-                 <AutomationEnvelopes><Envelopes>{envelopes}</Envelopes></AutomationEnvelopes>
-                 <DeviceChain><Mixer>{}</Mixer><DeviceChain><Devices/></DeviceChain>
-                   <MainSequencer><ClipTimeable><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></ClipTimeable></MainSequencer>
-                 </DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>"#,
-            param("Volume", "1", 52180)
-        )
-    };
-    let render = |xml: &str| {
-        let (p, _) = import(xml);
-        suhina_engine::render_offline(&p, 48_000, 512, suhina_device_registry::factory())
-            .unwrap_or_else(|e| panic!("{e:?}"))
-    };
-    let fading = render(&xml(&envelope(52180, &[float("0", "1"), float("4", "0.0003162277571")].concat())));
-    let steady = render(&xml(""));
-    // At 120 bpm a beat is 24 000 frames, 48 000 samples of interleaved stereo.
-    let level =
-        |out: &[f32], beat: usize| out.iter().skip(beat * 48_000).take(48_000).fold(0.0f32, |m, s| m.max(s.abs()));
+    format!(
+        r#"<Ableton><LiveSet><Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Keys"/></Name>
+             <AutomationEnvelopes><Envelopes>{envelopes}</Envelopes></AutomationEnvelopes>
+             <DeviceChain><Mixer>{}{}</Mixer><DeviceChain><Devices>{devices}</Devices></DeviceChain>
+               <MainSequencer><ClipTimeable><ArrangerAutomation><Events>{clip}</Events></ArrangerAutomation></ClipTimeable></MainSequencer>
+             </DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>"#,
+        param("Pan", "0", 52174),
+        param("Volume", "1", 52180)
+    )
+}
+
+/// The set `xml` rendered offline at 48 kHz, as interleaved stereo.
+fn render(xml: &str) -> Vec<f32> {
+    let (p, _) = import(xml);
+    suhina_engine::render_offline(&p, 48_000, 512, suhina_device_registry::factory())
+        .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The peak of `beat` on the left and the right. At 120 bpm a beat is 24 000 frames.
+fn peaks(out: &[f32], beat: usize) -> [f32; 2] {
+    let side =
+        |c: usize| out.iter().skip(beat * 48_000 + c).step_by(2).take(24_000).fold(0.0f32, |m, s| m.max(s.abs()));
+    [side(0), side(1)]
+}
+
+/// An imported volume lane plays: a held note fades from 0 dB to the bottom of the fader, which
+/// is silence, over its first bar.
+#[test]
+fn an_imported_volume_lane_plays_in_an_offline_render() {
+    let fade = envelope(52180, &[float("0", "1"), float("4", "0.0003162277571")].concat());
+    let fading = render(&held_note("", &fade));
+    let steady = render(&held_note("", ""));
+    let level = |out: &[f32], beat: usize| peaks(out, beat).into_iter().fold(0.0, f32::max);
     assert!(level(&steady, 5) > 0.01, "the note still sounds without the lane");
     assert!(level(&fading, 0) > 0.5 * level(&steady, 0), "the start is near 0 dB");
     assert!(level(&fading, 2) < 0.5 * level(&steady, 2), "half-way down the fader is quieter");
     assert_eq!(level(&fading, 5), 0.0, "the bottom of the fader is silence");
+}
+
+/// An imported pan lane plays: a held note moves from hard left to hard right over its first bar.
+#[test]
+fn an_imported_pan_lane_plays_in_an_offline_render() {
+    let panned = render(&held_note("", &envelope(52174, &[float("0", "-1"), float("4", "1")].concat())));
+    let [left, right] = peaks(&panned, 0);
+    assert!(left > 0.01 && left > 2.0 * right, "the start is on the left: {left} {right}");
+    let [left, right] = peaks(&panned, 5);
+    assert!(right > 0.01 && left < 1e-4 * right, "the end is hard right: {left} {right}");
+}
+
+/// An imported device lane plays: a Utility's gain falls from 0 dB to -12 dB over the first bar
+/// and stays there.
+#[test]
+fn an_imported_device_lane_plays_in_an_offline_render() {
+    let utility = format!(
+        r#"<StereoGain Id="0"><On><Manual Value="true"/></On><UserName Value=""/>{}</StereoGain>"#,
+        param("Gain", "1", 52244)
+    );
+    let fading =
+        render(&held_note(&utility, &envelope(52244, &[float("0", "1"), float("4", "0.2511886358")].concat())));
+    let steady = render(&held_note(&utility, ""));
+    let ratio = |beat: usize| {
+        let (fading, steady) = (peaks(&fading, beat)[0], peaks(&steady, beat)[0]);
+        assert!(steady > 0.01, "the note still sounds without the lane");
+        fading / steady
+    };
+    assert!(ratio(0) > 0.7, "the start is near 0 dB: {}", ratio(0));
+    assert!((0.26..0.7).contains(&ratio(2)), "half-way is in between: {}", ratio(2));
+    assert!((ratio(5) - 0.2512).abs() < 0.002, "the end is at -12 dB: {}", ratio(5));
 }
 
 /// Which parameter an envelope drives does not depend on its values: one that stays at a limit

@@ -3,7 +3,7 @@ description: The NAM Amp Modeler and NAM Cab Loader devices: what a .nam model f
 read_when: NAM, Neural Amp Modeler, nam, amp modeler, cab loader, neural amp, .nam file, impulse response, IR, cab, model file, device.setNamFile, nam models folder, IR folder
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - devices/nam-amp-modeler/**
   - devices/nam-cab-loader/**
@@ -111,7 +111,7 @@ EQ and delay still work.
   Switching it off mid-stream hands the right instance the left one's state, so the model
   carries on without a jump; switching it on runs the left instance for both again.
 - **No bypass of its own** (decided 2026-10-18, #645): a device has one on/off state, the
-  header's square and the 0 key (`device.setEnabled`), which turns the whole device off.
+  header's power symbol and the 0 key (`device.setEnabled`), which turns the whole device off.
 - **Latency:** the model adds none. The device reports its 512-frame chunk in `latency()`, plus
   the resamplers' holdback when they run (about a millisecond), so the engine's compensation
   keeps parallel chains in phase. The **Delay** knob's frames are not reported.
@@ -240,8 +240,9 @@ Projects folder row (a field on the right, the default shown when the setting is
   *old* defaults `Suhina/NAM models` and `Suhina/IRs` move into these folders at start — a
   pack carried whole, a name moved only where it is missing, a moved-empty old folder
   removed, leftovers kept, and the move told in the start-up warnings. An old folder a
-  setting names stays as it is: the panels list from it, and a move would empty and remove a
-  folder the lists go on reading.
+  setting names, or one holding a folder a setting names (`NAM models/My captures`), stays as
+  it is: the panels list from it, and a move would empty and remove a folder the lists go on
+  reading. A setting typed relative is read from the working folder, as the panels read it.
 - The pick bridge gets two fields (`PickField::NamModelsFolder`, `PickField::IrFolder`) so the
   system dialog opens for them like for the Projects folder (macOS waits on the main thread, as
   those already do).
@@ -348,14 +349,19 @@ Everything the user does is one of the existing device commands plus one new `Ed
     disk (and its unpacked copy) is not there; a file outside the library — its absolute path,
     recorded when it is all there is. A relative text the pack stands in for stores as the
     relative text it was read by, so a caller that hands it back keeps the same reference
-    ([ADR 0036] › 7). One undo step, as `device.setParam` takes.
+    ([ADR 0036] › 7), but only when the pack carries that name and the text names no file from
+    the working folder: a file of the user's own in a folder shaped like the pack's place is
+    stored by its absolute path. One undo step, as `device.setParam` takes.
 - `device.savePreset{track, device, name}` — the device's values, and the file it selects, into
   the library's `Presets/<device id>/<name>.<device id>.preset.suhina`
   ([ADR 0036] › 5, [ADR 0014]'s format with its `file` field). A same-name preset is replaced.
   A state the library's move carried — the file in the library now, the state still naming the
   old folder — saves by the file's library-relative place ([ADR 0014] › Amendment); a file
   outside the library is refused. Not a project change: no undo step, nothing to save; the
-  panel's menu runs it.
+  panel's menu runs it. A preset's file is read only where the preset names it: one that names
+  a file in an old default folder that is no longer there (a file the move kept there because
+  the library held its name) is reported missing when the preset is added, never read through
+  the old-folder mapping, which would run the library's other file of that name.
 
 The session keeps the parsed models and decoded IRs keyed by path — the same road the decoded
 audio files take ([ADR 0011](../decisions/0011-preview-and-added-audio.md); the session fills a
@@ -408,7 +414,7 @@ Both panels are `devices/<name>/panel.json` layouts ([ADR 0021] › Amendment: d
 the device-SDK's UI system draws them from the layouts and the device's parameters — the host's
 `DeviceFiles` and `DeviceNote` widgets for the body's state, its `Dial` dials and `Button`
 toggles for the parameters, a drawn control for the Mid Freq ([sdk-custom-ui.md](sdk-custom-ui.md)
-› Reusable functional widgets). The existing header (the square on/off switch, the name,
+› Reusable functional widgets). The existing header (the power symbol that switches it on and off, the name,
 "Suhina") is unchanged and is the only on/off switch. Everything interactive is `device.*`
 commands; labels are as a user reads them, and the tests find the panels by them. Each canvas
 is 428 × 168: the panel the chain row draws is 440 points wide (the canvas plus its padding) and

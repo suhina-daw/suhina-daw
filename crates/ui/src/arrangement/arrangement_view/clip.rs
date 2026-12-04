@@ -109,6 +109,15 @@ pub(super) fn fade_length(raw: f64, edge: FadeEdge, clip: &ClipBox, other: f64, 
     if snapped.is_finite() { snapped.clamp(0.0, room) } else { 0.0 }
 }
 
+/// The gain a clip's fades give the waveform's column at `x`, measured from the clip's true
+/// `ends` on screen (`clip_ends`), `per_point` beats to a point: zoomed far in, the drawn body is
+/// cut within its reach of the view, and a fade measured from the cut would start again there.
+pub(super) fn column_fade(x: f32, ends: egui::Rangef, per_point: f64, shown: &Shown) -> f32 {
+    let length = (f64::from(ends.max) - f64::from(ends.min) + 1.0) * per_point;
+    let from_edge = (f64::from(x) - f64::from(ends.min)) * per_point;
+    fade_gain(from_edge + per_point / 2.0, length, shown)
+}
+
 /// The gain a clip's fades give `beats` into a clip `length` beats long, each fade following its
 /// shape and curve, 0 … 1 (`docs/spec/arrangement-editing.md` › Fades).
 pub(super) fn fade_gain(beats: f64, length: f64, shown: &Shown) -> f32 {
@@ -146,12 +155,31 @@ pub(super) const FADE_LINE_POINTS: usize = 256;
 /// at the top, following `curve`, from `from` to `to` (left to right; `to` is the silent end for
 /// a fade-out). Sampled every 2 points, at most [`FADE_LINE_POINTS`].
 pub(super) fn fade_line(rect: Rect, edge: FadeEdge, from: f32, to: f32, curve: FadeCurve) -> Vec<Pos2> {
+    fade_line_within(rect, edge, from, to, curve, egui::Rangef::EVERYTHING)
+}
+
+/// The part of [`fade_line`] inside `within` (the view, say), its shape still worked out over the
+/// whole fade from `from` to `to`: a fade far wider than the view is drawn at its full detail
+/// where it shows, and nothing of it where it does not.
+pub(super) fn fade_line_within(
+    rect: Rect,
+    edge: FadeEdge,
+    from: f32,
+    to: f32,
+    curve: FadeCurve,
+    within: egui::Rangef,
+) -> Vec<Pos2> {
     let (top, bottom) = (rect.top() + 2.0, rect.bottom());
     let width = (to - from).max(0.0);
-    let steps = ((width / 2.0).ceil() as usize).clamp(1, FADE_LINE_POINTS - 1);
+    let (left, right) = (from.max(within.min), to.min(within.max));
+    if right < left {
+        return Vec::new();
+    }
+    let shown = right - left;
+    let steps = ((shown / 2.0).ceil() as usize).clamp(1, FADE_LINE_POINTS - 1);
     (0..=steps)
         .map(|i| {
-            let x = from + width * i as f32 / steps as f32;
+            let x = left + shown * i as f32 / steps as f32;
             let along = if width > 0.0 { f64::from((x - from) / width) } else { 1.0 };
             let t = if edge == FadeEdge::In { along } else { 1.0 - along };
             Pos2::new(x, bottom - curve.gain(t) as f32 * (bottom - top))
@@ -169,12 +197,21 @@ pub(super) fn curve_handle(rect: Rect, edge: FadeEdge, fade: f32, curve: FadeCur
     Pos2::new(x, bottom - curve.gain(0.5) as f32 * (bottom - top))
 }
 
-/// The part of a lane a clip in sub-row `row` of `rows` is drawn in.
+/// The least height a stacked clip's row is drawn and hit at: on a lane too low for every row,
+/// the rows overlap rather than shrink to nothing, so no clip ever leaves the lane.
+pub(super) const LEAST_SUB_ROW: f32 = 2.0;
+
+/// The part of a lane a clip in sub-row `row` of `rows` is drawn in: a share of the lane, at
+/// least [`LEAST_SUB_ROW`] tall and inside the lane.
 pub(super) fn sub_row(lane_time: Rect, row: usize, rows: usize) -> Rect {
     let rows = rows.max(1) as f32;
     let height = lane_time.height() / rows;
+    let least = LEAST_SUB_ROW.min(lane_time.height().max(0.0));
     let top = lane_time.top() + height * row as f32;
-    Rect::from_x_y_ranges(lane_time.x_range(), egui::Rangef::new(top.round(), (top + height).round() - 1.0))
+    let last_top = (lane_time.bottom() - least).max(lane_time.top());
+    let shown_top = top.round().clamp(lane_time.top(), last_top);
+    let bottom = ((top + height).round() - 1.0).max(shown_top + least);
+    Rect::from_x_y_ranges(lane_time.x_range(), egui::Rangef::new(shown_top, bottom))
 }
 
 pub(super) fn clip_rect(lane_time: Rect, start: f64, length: f64, x_of: &dyn Fn(f64) -> f32) -> Rect {
@@ -189,6 +226,20 @@ pub(super) fn clip_rect(lane_time: Rect, start: f64, length: f64, x_of: &dyn Fn(
 
 /// How far past a lane's sides a clip's drawn body reaches (`clip_rect`).
 const CLIP_REACH: f32 = 4000.0;
+
+/// A clip's true ends on screen, as `clip_rect` rounds them but not held within its reach:
+/// its fades and their handles are placed from these, so a fade whose clip starts (or ends)
+/// far out of sight is still drawn where it is, not from where the drawn body was cut.
+pub(super) fn clip_ends(start: f64, length: f64, x_of: &dyn Fn(f64) -> f32) -> egui::Rangef {
+    let left = x_of(start).round();
+    let right = (x_of(start + length).round() - 1.0).max(left + 1.0);
+    egui::Rangef::new(left, right)
+}
+
+/// The clip `rect` with its true `ends` across: where its fades are measured from.
+pub(super) fn fade_space(rect: Rect, ends: egui::Rangef) -> Rect {
+    Rect::from_x_y_ranges(ends, rect.y_range())
+}
 
 /// One arrangement clip: draws it and moves it when dragged, along its lane or onto another.
 /// Returns the clip and its start when it is being dragged onto another lane, to be drawn there.
@@ -597,6 +648,7 @@ pub(super) fn clip_box<'a>(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             rect,
+            clip_ends(start, clip.length, x_of),
             lane,
             clip,
             shown,
@@ -839,6 +891,8 @@ pub(super) fn clip_box<'a>(
     let mut handles = Vec::new();
     let mut curves = Vec::new();
     let rect = clip_rect(space, live_start, live_length, x_of);
+    // Where the fades and their handles are measured from: the clip's true ends.
+    let faded = fade_space(rect, clip_ends(live_start, live_length, x_of));
     let selected = state.is_selected(key);
     // A clip picked by a click in its body (the insert marker set there) looks as one not
     // picked, as the play start is what the click chose; picked whole, it is lit.
@@ -872,7 +926,7 @@ pub(super) fn clip_box<'a>(
                 FadeEdge::In => (clip.fade_in, shown.fade_in, shown.fade_out),
                 FadeEdge::Out => (clip.fade_out, shown.fade_out, shown.fade_in),
             };
-            let handle = fade_handle(rect, edge, now as f32 * state.beat_width);
+            let handle = fade_handle(faded, edge, now as f32 * state.beat_width);
             let hit = handle.expand((FADE_HANDLE_HIT - FADE_HANDLE) / 2.0).intersect(row.clip);
             if hit.width() <= 0.0 || hit.height() <= 0.0 {
                 continue;
@@ -979,7 +1033,7 @@ pub(super) fn clip_box<'a>(
                 continue;
             }
             let current_curve = shown.curve(edge);
-            let center = curve_handle(rect, edge, fade_width, current_curve);
+            let center = curve_handle(faded, edge, fade_width, current_curve);
             let hit = Rect::from_center_size(center, Vec2::splat(FADE_HANDLE_HIT)).intersect(row.clip);
             if hit.width() <= 0.0 || hit.height() <= 0.0 {
                 continue;
@@ -1063,7 +1117,7 @@ pub(super) fn clip_box<'a>(
     }
     // Where the fade-in handle takes the pointer: the Edit gain envelope button gives it way.
     let fade_in_hit = (!crossfades_at(timeline, clip.id, FadeEdge::In)).then(|| {
-        fade_handle(rect, FadeEdge::In, shown.fade_in as f32 * state.beat_width)
+        fade_handle(faded, FadeEdge::In, shown.fade_in as f32 * state.beat_width)
             .expand((FADE_HANDLE_HIT - FADE_HANDLE) / 2.0)
     });
 
@@ -1073,6 +1127,7 @@ pub(super) fn clip_box<'a>(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             clip_rect(space, start, clip.length, x_of),
+            clip_ends(start, clip.length, x_of),
             lane,
             clip,
             shown,
@@ -1128,6 +1183,10 @@ pub(super) fn clip_box<'a>(
                 }
                 None => (clip_rect(space, start, clip.length, x_of), row.clip),
             };
+            let ends = match extent {
+                Some((from, to)) => clip_ends(from, to - from, x_of),
+                None => clip_ends(start, clip.length, x_of),
+            };
             // The envelope goes with the waveform: counted from the clip's own start, over the
             // span drawn now.
             envelope_place = Some(crate::arrangement::envelope::Place {
@@ -1166,6 +1225,7 @@ pub(super) fn clip_box<'a>(
                     paint_clip(
                         &painter.with_clip_rect(clip_area),
                         rect,
+                        ends,
                         lane,
                         clip,
                         shown,
@@ -1181,6 +1241,7 @@ pub(super) fn clip_box<'a>(
                 None => paint_clip(
                     &painter.with_clip_rect(clip_area),
                     rect,
+                    ends,
                     lane,
                     clip,
                     shown,
@@ -1300,11 +1361,11 @@ pub(super) fn clip_box<'a>(
     }
     for (edge, hover) in handles {
         let length = if edge == FadeEdge::In { shown.fade_in } else { shown.fade_out };
-        paint_fade_handle(&handle_painter, fade_handle(rect, edge, length as f32 * state.beat_width), hover);
+        paint_fade_handle(&handle_painter, fade_handle(faded, edge, length as f32 * state.beat_width), hover);
     }
     for (edge, hover) in curves {
         let length = if edge == FadeEdge::In { shown.fade_in } else { shown.fade_out };
-        let center = curve_handle(rect, edge, length as f32 * state.beat_width, shown.curve(edge));
+        let center = curve_handle(faded, edge, length as f32 * state.beat_width, shown.curve(edge));
         let (rest, hot) = crate::kit::element::CLIP_FADE_HANDLE.attribute("kind", "curve").hover_ends(hover);
         let fill = motion::mix(rest.background(), hot.background(), hover);
         handle_painter.circle(center, CURVE_HANDLE / 2.0, fill, theme::hairline(super::window_surface()));
@@ -1392,8 +1453,19 @@ pub(super) fn saturated(color: Color32) -> Color32 {
     hsva.into()
 }
 
-/// A clip as a Shift-click's rectangle finds it: its key, the row its lane is drawn in, and
-/// its span in beats.
+/// The row a clip is in for a Shift-click's rectangle: its lane's place in the view, then its own
+/// row in the lane's stack (overlapping clips each on a row of their own), so a rectangle between
+/// two clips of a stack's lower row takes that row only, and one across lanes takes the rows
+/// between them as they are drawn.
+pub(crate) fn spot_row(lane: usize, stacked: usize) -> usize {
+    lane.saturating_mul(STACK_ROWS).saturating_add(stacked.min(STACK_ROWS - 1))
+}
+
+/// More rows than a lane's stack has.
+const STACK_ROWS: usize = 1024;
+
+/// A clip as a Shift-click's rectangle finds it: its key, its row ([`spot_row`]), and its span
+/// in beats.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ClipSpot {
     pub(super) key: (TrackId, ClipId),
@@ -1465,6 +1537,7 @@ fn clip_parts(look: &super::state::ClipLook, track: TrackId, kind: super::state:
 pub(super) fn paint_clip(
     painter: &egui::Painter,
     rect: Rect,
+    ends: egui::Rangef,
     lane: &Lane,
     clip: &ClipBox,
     shown: Shown,
@@ -1667,7 +1740,16 @@ pub(super) fn paint_clip(
         let name_rect =
             Rect::from_min_max(Pos2::new(left, rect.top() + 3.0), Pos2::new(rect.right() - 5.0, bar.bottom() - 3.0));
         let font = theme::ui_font(look.font_size);
-        widgets::text_in(painter, name_rect, Align2::LEFT_CENTER, &clip.name, font, text_color);
+        // The name in its bar is where a rename in place types on it (Ctrl+R), over the strip noted
+        // above: the field lies on the name, and the name is left out while it is typed on.
+        let name_key = Id::unique((crate::app::NAME_RECT_CLIP, u64::from(clip.id.0)));
+        if !crate::app::renaming(painter.ctx(), name_key) {
+            widgets::text_in(painter, name_rect, Align2::LEFT_CENTER, &clip.name, font, text_color);
+        }
+        let pass = painter.ctx().cumulative_pass_nr();
+        let spot =
+            crate::app::NameSpot { rect: name_rect, pass, fill: look.fill, text: text_color, size: look.font_size };
+        crate::app::note_name_spot(painter.ctx(), name_key, spot, true);
     }
     let marks = wave_area(rect);
     let has_name = bar.is_some();
@@ -1694,9 +1776,10 @@ pub(super) fn paint_clip(
         let count = (to - from).max(0.0) as usize;
         // The file stays where it plays in the song while an edge is dragged: `start` is the
         // clip's start, which the left edge (`rect`) has moved away from, so a trim only takes
-        // away what it covers. The fades go by the edges.
+        // away what it covers. The fades go by the edges: the clip's true ones (`ends`), not the
+        // drawn body's, which zoomed far in is cut within its reach of the view, so a fade wider
+        // than the reach would start again where the body was cut.
         let anchor = x_of(start);
-        let length = f64::from(rect.width() / beat_width);
         // Through the gain envelope as well, a point being dragged where it is now, so the
         // waveform shows what is heard while it is edited.
         let envelope = crate::arrangement::envelope::points_now(painter.ctx(), clip.id, &view.envelope);
@@ -1705,9 +1788,8 @@ pub(super) fn paint_clip(
             .map(|i| {
                 let x = from + i as f32;
                 let elapsed = f64::from(x - anchor) * per_point;
-                let from_edge = f64::from(x - rect.left()) * per_point;
                 let gain = gain
-                    * fade_gain(from_edge + per_point / 2.0, length, &shown)
+                    * column_fade(x, ends, per_point, &shown)
                     * crate::arrangement::envelope::gain_at(&envelope, &mapping, elapsed + per_point / 2.0);
                 let (a, b) = (view.seconds(elapsed), view.seconds(elapsed + per_point));
                 waveform::Column { x: x + 0.5, from: a.min(b), to: a.max(b), gain }
@@ -1744,13 +1826,23 @@ pub(super) fn paint_clip(
         content_hidden = pitch_rows_crowded(keys.len(), marks.height());
         let note_ink = content_ink;
         if !content_hidden {
+            // Cut to the clip's edges as drawn: the passes before its start (a looping clip's,
+            // there for a drag of its left edge) show only once that edge has gone back over them.
+            let right = x_of(start + span_end);
             for note in clip.notes.iter().filter(in_view) {
                 let x = x_of(start + note.start);
-                let right = x_of(start + span_end);
-                let width = (note.length as f32 * beat_width - 1.0).max(1.0).min(right - x);
+                let end = (x + (note.length as f32 * beat_width - 1.0).max(1.0)).min(right);
+                let left = x.max(rect.left());
+                if end <= left {
+                    continue;
+                }
                 let row = keys.binary_search(&note.key).unwrap_or(0) as f32;
                 let y = marks.bottom() - (row + 0.5) / rows * marks.height();
-                painter.rect_filled(Rect::from_min_size(Pos2::new(x, y - 1.0), Vec2::new(width, 2.0)), 0.0, note_ink);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(left, y - 1.0), Vec2::new(end - left, 2.0)),
+                    0.0,
+                    note_ink,
+                );
             }
         }
     }
@@ -1798,7 +1890,15 @@ pub(super) fn paint_clip(
     let span = f64::from((rect.right() - x_of(start)) / beat_width);
     let preview_seams = (span > clip.length + 1e-6)
         .then(|| crate::arrangement::timeline::loop_seams_for_span(clip.loop_range, clip.offset, span));
-    let seams = preview_seams.as_deref().unwrap_or(&clip.seams);
+    // The left edge dragged back over earlier passes: their seams too, before the start.
+    let before = f64::from((x_of(start) - rect.left()) / beat_width);
+    let earlier = if before > 1e-6 {
+        crate::arrangement::timeline::loop_seams_before(clip.loop_range, clip.offset, before)
+    } else {
+        Vec::new()
+    };
+    let seams: Vec<f64> =
+        earlier.into_iter().chain(preview_seams.as_deref().unwrap_or(&clip.seams).iter().copied()).collect();
     let pass_width = clip.loop_range.map_or(0.0, |range| (range.end - range.start) as f32 * beat_width);
     for seam in seams {
         let x = x_of(start + seam).round() + 0.5;
@@ -1822,13 +1922,22 @@ pub(super) fn paint_clip(
     // the top, following its shape and curve.
     if clip.audio {
         let fade_stroke = theme::hairline(parts.fade.own_color_or(dim(Color32::TRANSPARENT)));
+        // Measured from the clip's true ends: the drawn body is cut within reach of the view, and
+        // a fade measured from its cut end showed in the middle of a clip zoomed far in.
+        let within = view_rect(painter).x_range().intersection(rect.x_range());
         if shown.fade_in > 0.0 {
-            let end = (rect.left() + shown.fade_in as f32 * beat_width).min(rect.right());
-            painter.line(fade_line(rect, FadeEdge::In, rect.left(), end, shown.fade_in_curve), fade_stroke);
+            let end = (ends.min + shown.fade_in as f32 * beat_width).min(ends.max);
+            let line = fade_line_within(rect, FadeEdge::In, ends.min, end, shown.fade_in_curve, within);
+            if line.len() > 1 {
+                painter.line(line, fade_stroke);
+            }
         }
         if shown.fade_out > 0.0 {
-            let from = (rect.right() - shown.fade_out as f32 * beat_width).max(rect.left());
-            painter.line(fade_line(rect, FadeEdge::Out, from, rect.right(), shown.fade_out_curve), fade_stroke);
+            let from = (ends.max - shown.fade_out as f32 * beat_width).max(ends.min);
+            let line = fade_line_within(rect, FadeEdge::Out, from, ends.max, shown.fade_out_curve, within);
+            if line.len() > 1 {
+                painter.line(line, fade_stroke);
+            }
         }
     }
     if selected {
@@ -2211,15 +2320,22 @@ pub(super) fn take_lanes(
         // The take's header, `take-header` with the take's `[color]`, `[selected]` while picked.
         let take_header =
             crate::kit::element::TAKE_HEADER.color(swatch).attr(crate::kit::element::Selected, picked).enter();
-        let shade = take_header.background_or(motion::mix(super::window_surface(), swatch, 0.35));
+        // Picked, it is filled with the one selection color a selected track's header has
+        // (Settings › Appearance › Selection color, else the theme's); its color stays in its strip.
+        let shade = match crate::kit::selection::fill(&take_header).filter(|_| picked) {
+            Some(fill) => fill,
+            None => take_header.background_or(motion::mix(super::window_surface(), swatch, 0.35)),
+        };
         painter.rect_filled(whole_header, 0.0, super::window_surface());
         painter.rect_filled(header, 0.0, shade);
         let strip = Rect::from_min_size(header.min, Vec2::new(4.0, header.height()));
         painter.rect_filled(strip, 0.0, swatch);
         state.take_headers.push(header.intersect(at.visible));
         if picked {
-            let outline = take_header.border_or(take_sel.color());
-            painter.rect_stroke(header, 0.0, Stroke::new(1.5, outline), StrokeKind::Inside);
+            // `take-header[selected]`'s border color, else a shade of the take's own, as a
+            // selected track's header has.
+            let outline = take_header.border_or(motion::mix(take_header.border(), swatch, 0.5));
+            painter.rect_stroke(header, 0.0, Stroke::new(1.0, outline), StrokeKind::Inside);
         }
         // The name's ink, and its buttons' where no rule of theirs sets one: the header's text
         // color, read while it is in scope.
@@ -2341,14 +2457,26 @@ pub(super) fn take_lanes(
             small,
             ink,
         );
+        // A picked lane is tinted as a selected track's lane is, `track-lane[selected]`'s
+        // background, under its pieces.
+        if picked {
+            let lane_el = crate::kit::element::TRACK_LANE.attr(crate::kit::element::Selected, true).enter();
+            if let Some(style) = lane_el.style()
+                && style.background.a() > 0
+            {
+                painter.rect_filled(row.intersect(at.visible), 0.0, style.background);
+            }
+        }
         // Each piece in its color, a dark shade of it where the comp does not use it and lit where
         // it does (#989): a take keeps its hue either way.
         for clip in &take.clips {
             let lit = Lane { mute: false, color: clip.color, ..lane.clone() };
             let rect = clip_rect(row, clip.start, clip.length, x_of);
+            let ends = clip_ends(clip.start, clip.length, x_of);
             paint_clip(
                 painter,
                 rect,
+                ends,
                 &lit,
                 clip,
                 Shown::of(clip),
@@ -2368,6 +2496,7 @@ pub(super) fn take_lanes(
                     paint_clip(
                         &used,
                         rect,
+                        ends,
                         &lit,
                         clip,
                         Shown::of(clip),
@@ -2408,16 +2537,27 @@ pub(super) fn take_lanes(
                 painter.rect_stroke(rect, 0.0, Stroke::new(1.5, take_sel.color()), StrokeKind::Inside);
             }
         }
-        // Ctrl and a click picks a piece, or takes it out of what is picked, so Delete deletes
-        // them; a click without Ctrl lets go of them all (#989).
+        // A click picks the piece under it, the only one picked, so Delete deletes it; Ctrl and a
+        // click adds a piece or takes it out of what is picked (#989), and Shift and a click
+        // picks every piece from the last one picked to it, as a clip's does: the lanes between
+        // them by the time from the earlier start to the later end. A click between pieces lets
+        // go of them all. Either way the take lanes have the selection: the clips and the time
+        // selection let go, as a click on a clip lets go of the time selection.
         if body.clicked()
             && let Some(pointer) = body.interact_pointer_pos()
         {
             state.take_area = None;
-            if ctrl {
-                let beat = f64::from((pointer.x - at.time.min + scroll_x) / beat_width);
-                if let Some(piece) = take.clips.iter().position(|c| (c.start..c.start + c.length).contains(&beat)) {
-                    let key = (lane.track, take.number, piece);
+            let shift = ui.input(|i| i.modifiers.shift);
+            let beat = f64::from((pointer.x - at.time.min + scroll_x) / beat_width);
+            let under = take.clips.iter().position(|c| (c.start..c.start + c.length).contains(&beat));
+            let anchor = state.take_selected.last().copied().filter(|(t, ..)| *t == lane.track);
+            match under.map(|piece| (lane.track, take.number, piece)) {
+                Some(key) if shift && anchor.is_some() => {
+                    let picked = anchor.map(|from| pieces_between(timeline, from, key)).unwrap_or_default();
+                    state.take_selected = picked;
+                    state.take_piece = Some(key);
+                }
+                Some(key) if ctrl => {
                     if let Some(i) = state.take_selected.iter().position(|k| *k == key) {
                         state.take_selected.remove(i);
                     } else {
@@ -2425,9 +2565,16 @@ pub(super) fn take_lanes(
                     }
                     state.take_piece = Some(key);
                 }
-            } else {
-                state.take_selected.clear();
+                Some(key) => {
+                    state.take_selected = vec![key];
+                    state.take_piece = Some(key);
+                }
+                None if ctrl => {}
+                None => state.take_selected.clear(),
             }
+            state.take_lanes_picked.clear();
+            state.clear_selected_clip();
+            state.time_selection = None;
         }
         if !ctrl
             && state.gesture.take().is_none()
@@ -2595,11 +2742,7 @@ pub(super) fn take_lanes(
         let covered = rows.get(first.min(last)..=first.max(last)).unwrap_or_default();
         let to = beat_of(pointer.x);
         let (start, end) = (from.min(to), from.max(to));
-        for (_, row) in covered {
-            let lit = Rect::from_x_y_ranges(egui::Rangef::new(x_of(start), x_of(end)), row.y_range());
-            painter.rect_filled(lit, 0.0, take_sel.background_or(take_sel.color().gamma_multiply(0.25)));
-            painter.rect_stroke(lit, 0.0, Stroke::new(1.0, take_sel.color()), StrokeKind::Inside);
-        }
+        paint_take_area(painter, covered, x_of(start), x_of(end), &take_sel);
         if !down {
             state.gesture.end_take_area(|_| true);
             if end - start > 1e-6 {
@@ -2621,11 +2764,8 @@ pub(super) fn take_lanes(
     }
     // The area painted, lit on the lanes it covers.
     if let Some(area) = state.take_area.as_ref().filter(|a| a.track == lane.track) {
-        for (_, row) in rows.iter().filter(|(n, _)| area.takes.contains(n)) {
-            let lit = Rect::from_x_y_ranges(egui::Rangef::new(x_of(area.start), x_of(area.end)), row.y_range());
-            painter.rect_filled(lit, 0.0, take_sel.background_or(take_sel.color().gamma_multiply(0.25)));
-            painter.rect_stroke(lit, 0.0, Stroke::new(1.0, take_sel.color()), StrokeKind::Inside);
-        }
+        let covered: Vec<(usize, Rect)> = rows.iter().filter(|(n, _)| area.takes.contains(n)).copied().collect();
+        paint_take_area(painter, &covered, x_of(area.start), x_of(area.end), &take_sel);
     }
     // Pieces being moved, shown where they would land: on the grid, Alt for no grid, and as many
     // lanes up or down as the pointer is from the lane the drag began on.
@@ -2665,11 +2805,63 @@ pub(super) fn take_lanes(
                     params["lanesBy"] = json!(lanes_by);
                 }
                 actions.push(Action::new("take.movePieces", params));
-                // Their numbers in their takes change with the move.
+                // Their numbers in their takes change with the move: the window picks them again
+                // where the move's answer says they landed.
                 state.clear_take_selection();
             }
         }
     }
+}
+
+/// The take pieces a Shift-click on `to` picks after `from` (each a track, a take's number and a
+/// piece's place in it): those on the lanes from `from`'s to `to`'s that touch the time from the
+/// earlier start of the two to the later end, as Shift picks clips. `from` is last, so the next
+/// Shift-click goes on from it.
+pub(super) fn pieces_between(
+    timeline: &Timeline,
+    from: (TrackId, usize, usize),
+    to: (TrackId, usize, usize),
+) -> Vec<(TrackId, usize, usize)> {
+    let takes: Vec<_> = timeline.takes.iter().filter(|t| t.track == from.0).collect();
+    let row = |number: usize| takes.iter().position(|t| t.number == number);
+    let span = |(_, number, piece): (TrackId, usize, usize)| {
+        let clip = takes.iter().find(|t| t.number == number)?.clips.get(piece)?;
+        Some((clip.start, clip.start + clip.length))
+    };
+    let (Some(a), Some(b), Some(first), Some(second)) = (row(from.1), row(to.1), span(from), span(to)) else {
+        return vec![to];
+    };
+    let (start, end) = (first.0.min(second.0), first.1.max(second.1));
+    let mut picked: Vec<(TrackId, usize, usize)> = takes
+        .get(a.min(b)..=a.max(b))
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|t| t.clips.iter().enumerate().map(move |(p, c)| (t.number, p, c)))
+        .filter(|(_, _, c)| c.start < end - 1e-9 && c.start + c.length > start + 1e-9)
+        .map(|(n, p, _)| (from.0, n, p))
+        .filter(|key| *key != from)
+        .collect();
+    if !picked.contains(&to) && to != from {
+        picked.push(to);
+    }
+    picked.push(from);
+    picked
+}
+
+/// An area across take lanes (`rows`, one after another) from `left` to `right`: one box over
+/// them all, the lines between them included, in `time-selection[kind="take"]`'s background with
+/// its outer edges in its color, as a range across automation lanes is drawn (#1322).
+fn paint_take_area(
+    painter: &egui::Painter,
+    rows: &[(usize, Rect)],
+    left: f32,
+    right: f32,
+    look: &crate::kit::element::Look,
+) {
+    let (Some((_, first)), Some((_, last))) = (rows.first(), rows.last()) else { return };
+    let area = Rect::from_x_y_ranges(egui::Rangef::new(left.min(right), left.max(right)), first.top()..=last.bottom());
+    painter.rect_filled(area, 0.0, look.background_or(look.color().gamma_multiply(0.15)));
+    painter.rect_stroke(area, 0.0, theme::hairline(look.color()), StrokeKind::Inside);
 }
 
 /// How far a take lane's header is set in from its track's.
@@ -2915,7 +3107,8 @@ pub(super) fn paint_live_take(
         linked: false,
         material: 0,
     };
-    paint_clip(painter, rect, lane, &clip, Shown::of(&clip), take.start, x_of, beat_width, timeline, false, look);
+    let ends = clip_ends(take.start, length, x_of);
+    paint_clip(painter, rect, ends, lane, &clip, Shown::of(&clip), take.start, x_of, beat_width, timeline, false, look);
     // An audio take's waveform so far: a line per peak, about the middle of the clip.
     if take.audio && !take.peaks.is_empty() && take.peaks_end > take.start {
         let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 14.0), rect.max);

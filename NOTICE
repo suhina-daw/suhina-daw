@@ -61,3 +61,9 @@ Other bundled material is listed per file (author, source, license) in ATTRIBUTI
 - The cosine tension branch in crates/model/src/lib.rs adapts os-model's
   fade_curve from the same pinned source, Copyright (C) 2026 ItsAlphaNeon,
   GPL-3.0-or-later, with Suhina's normalized curve mapping.
+
+- Eight constants of the spectral dynamics in crates/dsp/src/spectral_dynamics.rs
+  (in snippet tags) are resonance-suppressor's tuning constants, rounded, from
+  src/dsp/Suppressor.h of https://github.com/saltyeg/resonance-suppressor at
+  commit db2fc4ac0de1e363938c1317f57282760985800d, Copyright (C) 2026 Michael
+  Chen, AGPL-3.0-only (crates/dsp/LICENSE-AGPL-3.0.txt).

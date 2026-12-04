@@ -119,24 +119,30 @@ use suhina_theme_render::{Subject, scenes};
 /// items and the looks read under it) and the window's 3 controls. The earlier 476 was the other
 /// systems' 463 plus a 13-identity Windows difference and nothing for the window's egui controls;
 /// a Windows run now measures 478, and the see-through theme's color change 479.
+///
+/// The Launcher's + Scene under Stop all (`scene[kind="add"]`, a button that adds a scene after
+/// the last one) raised the Launcher by 1 node and 2 identities, and the styles worked out after
+/// a theme or color change by 2 (486 and 465; 501 and 480 on Windows). On Windows, where the
+/// application bar leaves the main area its own height, its row also stays in sight under the
+/// expanded FM synth: 1 node and 1 identity more there (761 and 740), none on the other systems.
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 485,
-            identities: 463,
+            nodes: 486,
+            identities: 465,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 463,
+            theme_change_fresh: 465,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 464,
+            color_change_fresh: 466,
         },
     ),
     (
@@ -166,37 +172,37 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 500,
-            identities: 478,
+            nodes: 501,
+            identities: 480,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 478,
+            theme_change_fresh: 480,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 479,
+            color_change_fresh: 481,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 760,
-            identities: 739,
+            nodes: 761,
+            identities: 740,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 739,
+            theme_change_fresh: 740,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 740,
+            color_change_fresh: 741,
         },
     ),
 ];

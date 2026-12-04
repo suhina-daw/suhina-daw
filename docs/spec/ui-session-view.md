@@ -3,7 +3,7 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-11-30
+last_verified: 2026-12-02
 covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
@@ -174,7 +174,7 @@ without launching it. A selected clip shows in the detail area. Launching a clip
 control also selects it, unless the user turns that off (a launch setting, on by default); with it
 off, launching leaves the selection and the detail area as they were. With a clip selected, Enter
 launches it and the arrow keys move the selection to the slot above, below, or in the next track.
-Shift-click and Ctrl-click add clips to the selection **(not built)**.
+Shift-click and Ctrl-click add clips to the selection.
 
 **Suhina:** the launch control is the slot's mark and the padding around it (the first 18 px);
 the name selects. Selecting a clip selects its track too, and selecting a track by its header ends
@@ -186,7 +186,25 @@ Settings › Launcher and mixer › **Select on launch** (On by default, saved a
 `selection.down`, `selection.left` and `selection.right` (all rebindable,
 [shortcuts](../shortcuts.md)); left and right move to the next track with clip slots (groups and
 return tracks are skipped) and keep the scene, up and down stay in the track. They act in the
-Launcher view only, and only while a clip slot is selected. Multiple selection is not built.
+Launcher view only, and only while a clip slot is selected.
+
+**Several slots** (#1317). Ctrl-click (Cmd) adds a slot to the selection or takes it out,
+Shift-click selects the rectangle from the slot clicked before it to the clicked one, across the
+tracks as the view shows them and down the scenes, and a drag that starts on an empty slot draws
+such a rectangle. Its columns, and the places a block moves or pastes by, are the tracks' columns
+the view shows: a group's own column is never in it, nor a track folded away in a group (the
+commands take the view's order as `columns`). Empty slots inside it are part of it, so the block keeps its shape; Escape lets
+go of them. The selected slots are drawn as the one selected slot is, and the detail area shows
+the slot clicked last. A press on one of them keeps them all, so a drag from a selected clip
+carries the whole block, drawn while carried as shadows (each clip faded in its color, with its name) in the slots it would land in: dropped, it moves so the clip carried lands where it was dropped, the
+others keeping their places, and replaces the clips there; with Ctrl (Cmd) held it is copied
+(`clip.moveSlot` with `slots`, and `copy`, one undo step). A block that would go past the last
+track or scene, or put a clip on a track that cannot play it, is refused with a message and
+nothing moves. Ctrl+C copies the selected slots' clips with their places in the block
+(`clip.copy` with `slots`), Ctrl+V pastes the block with its top-left on the selected slot,
+replacing the clips it covers (`clip.paste`), Ctrl+X copies and deletes them, Ctrl+D copies the
+block right below itself, and Delete deletes them (`clip.delete` with `slots`), each in one undo
+step.
 
 **Suhina:** a clip's launch control launches when the mouse button goes down on it, not when the
 click ends, and going up is the release a clip in gate or repeat mode listens for
@@ -206,7 +224,10 @@ sample lands on its slot. Double-clicking a clip opens it. Dropping a file or cl
 the clip there; on an empty audio track the track takes the clip's name **(observed in the corpus)**.
 
 Below the last scene each track has a **stop all clips** button for that track, and the main
-column has **stop all clips** for the whole set.
+column has **stop all clips** for the whole set, and under it **+ Scene**, which adds an empty
+scene after the last one (`scene.insert`): the way to a first scene too, when a project has none
+(an imported one) and so no scene's menu to insert one from. The new row gives every track an
+empty slot, a track that had no column in the launcher included.
 
 **Suhina:** a click on a track's slot also selects it (a group's slots only launch; with
 **Select on launch** off, a click on an occupied slot's launch control launches without selecting),

@@ -3121,3 +3121,158 @@ fn a_dials_pointer_line_takes_the_themes_knob_pointer_color() {
     });
     assert_eq!(line, Some(Color32::from_rgb(0x12, 0xAB, 0x34)), "the panel's pointer color");
 }
+
+/// A dial on a parameter in semitones steps one semitone with an arrow key and an octave with
+/// Shift, whole or not (a Sampler's pitch is continuous, a Pitch effect's whole).
+#[test]
+fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            id: "pitch".into(),
+            name: "Pitch".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 60.0],
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 0,
+                format: Default::default(),
+                image: None,
+                readout: None,
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("pitch")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let pitch = GraphParameter {
+        unit: "st".into(),
+        min: -48.0,
+        max: 48.0,
+        value: 0.0,
+        default: 0.0,
+        ..parameter("pitch", false)
+    };
+    let center = Pos2::new(30.0, 30.0);
+    for (shift, wanted) in [(false, 1.0), (true, 12.0)] {
+        let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        let mut events: Vec<(Vec<egui::Event>, egui::Modifiers)> =
+            click_to_focus(center).into_iter().map(|e| (e, egui::Modifiers::NONE)).collect();
+        events.push((
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        ));
+        let ctx = egui::Context::default();
+        let at = crate::detail::detail_view::DeviceAt::at(0);
+        let mut actions = Vec::new();
+        for (mut events, modifiers) in events {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(72.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(60.0)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    std::slice::from_ref(&pitch),
+                    TrackId(1),
+                    &at,
+                    &mut actions,
+                )
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(last_value(&actions), Some(wanted), "Shift {shift}");
+    }
+}
+
+/// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
+/// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
+/// whole button takes it.
+#[test]
+fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
+    let control = |widget: Widget| CustomControl {
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 60.0, 80.0],
+        widget: Some(widget),
+        visible_when: None,
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("pitch")),
+        drawing: Vec::new(),
+    };
+    let dial = control(Widget::Dial {
+        label: "Pitch".into(),
+        decimals: 0,
+        format: Default::default(),
+        image: None,
+        readout: None,
+    });
+    let parameters = [parameter("pitch", false)];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(60.0, 80.0));
+    let drawings = dial.drawings_with_palette(&widget_palette());
+    let Some(line) = readout_line(&dial, &drawings, bounds, &values) else {
+        panic!("a dial has a readout");
+    };
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()), "as wide as the dial");
+    // The SDK puts a dial's readout 16 units above its bottom, under the dial.
+    assert!((line.top() - (bounds.bottom() - 16.0)).abs() < 0.01, "{line:?}");
+    assert!(line.bottom() <= bounds.bottom(), "{line:?}");
+    let button = control(Widget::Button { label: "On".into(), off_label: None, indicator: false });
+    let drawings = button.drawings_with_palette(&widget_palette());
+    assert_eq!(readout_line(&button, &drawings, bounds, &values), None, "a button is its own text");
+}
+
+/// A number typed into a control is read in the unit its value shows in: 50 on a percentage is
+/// 50 %, 30 on a balance 30 to one side, 250 on seconds shown as milliseconds 250 ms (#1745: a
+/// typed Scale of 50 set 200 %).
+#[test]
+fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
+    use suhina_device_sdk::ui::TextFormat;
+    assert_eq!(typed_in_shown_unit(50.0, TextFormat::Percent, 1.0), 0.5);
+    assert_eq!(typed_in_shown_unit(-30.0, TextFormat::Balance, 0.0), -0.3);
+    assert_eq!(typed_in_shown_unit(250.0, TextFormat::Seconds, 0.1), 0.25);
+    assert_eq!(typed_in_shown_unit(2.0, TextFormat::Seconds, 1.5), 2.0, "shown in seconds, typed in seconds");
+    assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
+    assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
+}
+
+/// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
+/// and a shorter one keeps its own height and scrolls (#1745).
+#[test]
+fn the_eqs_canvas_grows_with_its_room() {
+    let canvas = suhina_device_eq::panel::layout().ui.expect("the compact panel");
+    assert!(follows_room(&canvas));
+    assert_eq!(fitted_size(&canvas, 300.0), Vec2::new(canvas.size[0], 300.0));
+    assert_eq!(fitted_size(&canvas, 120.0).y, canvas.size[1], "shorter: its own height");
+    let curve = canvas.controls.iter().find(|c| matches!(c.widget, Some(Widget::EqCurve))).map(|c| c.bounds);
+    let grown = canvas
+        .controls
+        .iter()
+        .find(|c| matches!(c.widget, Some(Widget::EqCurve)))
+        .map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(grown.map(|b| b[3]), curve.map(|b| b[3] + 300.0 - canvas.size[1]), "the display grows");
+    let scale =
+        canvas.controls.iter().find(|c| c.id == "scale").map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(scale, canvas.controls.iter().find(|c| c.id == "scale").map(|c| c.bounds), "Scale stays");
+    // The strip is scaled to its rect instead; growing it too would scale the growth again.
+    let strip = suhina_device_eq::panel::layout().expanded.expect("the strip");
+    assert!(!follows_room(&strip));
+    assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
+}
