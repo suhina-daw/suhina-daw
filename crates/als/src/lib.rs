@@ -610,9 +610,10 @@ impl Reader {
         }
         // Live's Simpler and a Sampler with one sample play in Suhina's sampler, with their
         // sample file (docs/spec/als-format.md › Simpler and Sampler).
-        if node.has_tag_name("OriginalSimpler") || node.has_tag_name("MultiSampler") {
+        if devices::plays_in_sampler(node) {
             let mut notes = Vec::new();
-            let import = devices::sampler(node, &mut |w| notes.push(w));
+            let filter_moves = devices::sampler_filter_moves(node, |element| self.is_automated(element));
+            let import = devices::sampler(node, filter_moves, &mut |w| notes.push(w));
             for note in notes {
                 self.warn(format!("track {track_name}: {note}"));
             }
@@ -638,6 +639,7 @@ impl Reader {
                 if !import.slices.is_empty() && device.set_sample_slices(&import.slices).is_err() {
                     self.warn(format!("track {track_name}: sampler slices not read; left automatic"));
                 }
+                self.device_lanes(node, &mut device, &format!("track {track_name}"));
                 return Some(device);
             }
         }
@@ -722,7 +724,7 @@ impl Reader {
                 return None;
             }
         };
-        Some(Device {
+        let mut device = Device {
             instrument: false,
             inputs: Vec::new(),
             id: suhina_model::DeviceId::NONE,
@@ -734,7 +736,9 @@ impl Reader {
             automation: Vec::new(),
             clip_host: false,
             extensions,
-        })
+        };
+        self.plugin_lanes(node, &mut device, &format!("track {track_name}"));
+        Some(device)
     }
 
     /// Decodes a hex-encoded state blob such as a plug-in's `Buffer` or `ProcessorState`.
