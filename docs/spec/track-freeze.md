@@ -13,6 +13,7 @@ covers:
   - crates/session/src/freeze.rs
   - crates/session/src/freeze_tests.rs
   - crates/session/src/freeze_cache.rs
+  - crates/session/src/freeze_lock.rs
   - crates/session/src/freeze_cache_tests.rs
 ---
 
@@ -35,8 +36,7 @@ loss. It is not a bounce (ADR 0016 item 12), which makes a new clip. Issue
   live and keep their automation, since they come after the cut
   ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 6 cuts at the same place).
 - **The arrangement**, from the project's start to its end plus the tail (below). Launcher clips
-  on a frozen track are not rendered; launching one is refused with *Unfreeze the track to launch
-  its clips* (open question 1).
+  on a frozen track are not rendered and do not launch (The lock, below; open question 1).
 
 ## The render
 
@@ -92,14 +92,38 @@ compensation delay, cue, meters.
 - **A new graph while playing** goes on in the file where the old one was. One that changes from
   the live chain to the file fills the delays after the player with what the file held just before,
   so there is no gap.
-- **The launcher and recording.** Where a launched clip or a take replaces the arrangement on the
-  track, the file is silent. The track's audio input is not monitored.
+- **The launcher.** None of the track's clips launches. A scene leaves the track as it is, its stop
+  buttons too, so the file plays on. A track frozen while a launched clip plays goes back to its
+  arrangement. The track's audio input is not monitored.
 - **Sidechains.** A key that listens to the track after its devices or after its fader hears the
   file. One that listens **before its devices** needs the track's clips, which the file does not
   hold, so the track stays live for as long as a track that plays live listens there.
 - **Memory.** The file is decoded whole, off the audio thread: 4 bytes a sample and channel, about
   23 MB a minute at 48 kHz, less its silent stretches, which take none. Reading it from disk as it
   plays would need no memory for the length; it is left for when large projects need it.
+
+## The lock
+
+What is in the file cannot be changed while the track is frozen. The commands refuse it, so the
+window, the CLI and MCP are held to the same.
+
+- **Locked**: the track's devices with their values, states, order and automation; its clips in the
+  arrangement and the launcher with their notes, audio and envelopes; its takes. The error names the
+  track: *track "Bass" is frozen: unfreeze it to change its clips*.
+- An edit that reaches the track by another way is refused as a whole: time inserted or deleted
+  across all tracks, a scene deleted that holds one of its clips, a linked clip on another track, a
+  clip moved onto the track.
+- **Not locked**: what comes after the file (fader, pan, mute, solo, sends, crossfader, output and
+  their lanes), names of the track and its clips, colors, the track's place and group, and deleting
+  or duplicating the track. A scene without a clip of the track can be inserted, moved and deleted.
+- **The whole project's edits** go through and the track is rendered again: the tempo, the swing,
+  time signatures, and files found again or collected. So does an edit on another track that plays
+  into this one or that one of its devices listens to.
+- Undo and redo are not held by the lock: a step back over a tempo edit changes it back, and a step
+  back over the freeze unfreezes.
+- Launching one of its clips, arming it and opening a plug-in's editor are refused, and editors that
+  are open when it is frozen are closed, also while the file still renders. A track whose take has
+  not ended cannot be frozen.
 
 ## The plug-ins
 
@@ -145,8 +169,8 @@ is derived data and never lives in the project or beside its samples
 
 ## A frozen track in the app
 
-- Its devices are shown greyed and its clips locked: editing a clip or a device, arming the track
-  or launching one of its clips asks *Unfreeze the track?* first.
+- Its devices are shown greyed and its clips locked: what the lock refuses asks *Unfreeze the
+  track?* first.
 - Fader, pan, mute, solo, sends and the crossfader assign work as on any track.
 - The track's header shows that it is frozen, and its right-click menu has **Freeze** or
   **Unfreeze**.
@@ -177,6 +201,8 @@ the track live otherwise.
   a test plug-in's hosts unloaded.
 - Unfreeze restores the devices and their states exactly; undo and redo cover freeze and
   unfreeze.
+- Each kind of edit of a frozen track's clips and devices is refused, changes nothing and makes no
+  undo step, and goes through once it is unfrozen.
 - Save and reopen keep the track frozen; a missing file and a changed key render again.
 - The fader, pan, mute and send levels of a frozen track still change its output.
 - All by rendering a fixed number of frames offline, never by waiting (AGENTS.md rule 7).
@@ -185,10 +211,9 @@ the track live otherwise.
 
 Built so far: the render, its cache, the `frozen` flag in the project (version 20),
 `track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
-frozen, the player and unloading the plug-ins; a frozen track cannot be armed. The files are rendered
+frozen, the player, unloading the plug-ins and the lock. The files are rendered
 for the project that plays, in the app and wherever else it has an audio output and a settings
-folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file;
-launching one of its clips is not refused (nothing is heard); the cleanup and everything in the
+folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file; the cleanup and everything in the
 app. An audio file changed on disk after the project was opened and before its
 track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until

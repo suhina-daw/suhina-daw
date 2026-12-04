@@ -281,7 +281,7 @@ fn a_key_hears_a_frozen_track_after_its_devices_and_keeps_it_live_before_them() 
 }
 
 #[test]
-fn a_launched_clip_takes_the_files_place_as_it_takes_the_arrangements() {
+fn no_clip_of_a_frozen_track_launches_and_a_scene_leaves_its_file_playing() {
     let one = self::project(vec![note(0.0, 4.0, 69)], 4.0, vec![device("utility", &[])]);
     let (project, frozen) = numbered(&one, 4 * BEAT);
     let mut renderer = build(&project, &frozen, RenderOptions::PLAYING);
@@ -290,11 +290,31 @@ fn a_launched_clip_takes_the_files_place_as_it_takes_the_arrangements() {
     send(LaunchCommand::SetQuantization(crate::Quantization::None));
     blocks(&mut renderer, 1, 512);
     send(LaunchCommand::LaunchClip { column: 0, slot: 0 });
+    let out = blocks(&mut renderer, 1, 512);
+    assert_eq!(out[1022], number(512 * 2 - 1));
+    send(LaunchCommand::LaunchScene { scene: 0 });
+    let out = blocks(&mut renderer, 1, 512);
+    assert_eq!(out[1022], number(512 * 3 - 1));
+    // With no clip launched there is nothing to stop.
+    send(LaunchCommand::StopColumn { column: 0 });
+    let out = blocks(&mut renderer, 1, 512);
+    assert_eq!(out[1022], number(512 * 4 - 1));
+}
+
+#[test]
+fn a_track_frozen_while_its_launched_clip_plays_goes_back_to_its_arrangement() {
+    let live = self::project(vec![note(0.0, 4.0, 69)], 4.0, vec![device("utility", &[])]);
+    let (project, frozen) = numbered(&live, 4 * BEAT);
+    let mut renderer = build(&live, &FrozenTracks::default(), RenderOptions::PLAYING);
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::SetQuantization(crate::Quantization::None)).unwrap_or_else(|e| panic!("{e}"));
+    blocks(&mut renderer, 1, 512);
+    controller.send(LaunchCommand::LaunchClip { column: 0, slot: 0 }).unwrap_or_else(|e| panic!("{e}"));
+    blocks(&mut renderer, 1, 512);
+    controller.set_frozen(frozen);
+    controller.update(&project).unwrap_or_else(|e| panic!("{e}"));
     let out = blocks(&mut renderer, 2, 512);
-    assert_eq!(peak(&out[1024..]), 0.0, "the devices that would play it do not run");
-    send(LaunchCommand::BackToArrangement);
-    let out = blocks(&mut renderer, 2, 512);
-    assert_eq!(out[2046], number(512 * 5 - 1));
+    assert_eq!(out[2046], number(512 * 4 - 1));
 }
 
 #[test]

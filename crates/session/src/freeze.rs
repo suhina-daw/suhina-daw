@@ -309,6 +309,11 @@ impl Session {
         };
         let waiting = self.project.tracks.iter().filter(|t| t.frozen && waits(t.id)).map(|t| t.id).collect();
         self.plugins.rest(resting, waiting);
+        // Also the ones that still run while the file renders are not to be touched.
+        let frozen: Vec<TrackId> = self.project.tracks.iter().filter(|t| t.frozen).map(|t| t.id).collect();
+        if !frozen.is_empty() {
+            self.plugins.close_editors(&self.project, &frozen);
+        }
     }
 
     /// Has the unfrozen tracks whose plug-ins run again play them instead of their files. Returns

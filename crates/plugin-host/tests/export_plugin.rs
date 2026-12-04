@@ -707,7 +707,16 @@ fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
     };
     is_expected(played_peak(&mut session, &mut renderer), "live");
 
+    let editor_open = |s: &mut Session| s.plugin_report(track, 0).is_some_and(|r| r.editor_open);
+    if editors {
+        session.execute("device.openEditor", &device).unwrap();
+        assert!(editor_open(&mut session));
+    }
     session.execute("track.freeze", &json!({ "track": 1 })).unwrap();
+    // Its editor closes before the file is there, and does not open again.
+    session.sync_plugins();
+    assert!(!editor_open(&mut session));
+    assert!(session.execute("device.openEditor", &device).is_err());
     until(&mut session, &mut renderer, "the file", ready);
     until(&mut session, &mut renderer, "the plug-in going", |s| s.plugin_report(track, 0).is_none());
     is_expected(played_peak(&mut session, &mut renderer), "frozen");

@@ -232,7 +232,7 @@ fn the_engine_plays_the_file_until_what_it_holds_is_edited() {
 }
 
 #[test]
-fn a_device_knob_turned_on_a_frozen_track_goes_to_a_new_graph_and_not_to_its_file() {
+fn a_refused_edit_of_a_frozen_track_keeps_its_file_playing() {
     let folder = Folder::new("knob");
     let (mut session, track, mut renderer) = playing();
     let add = json!({ "track": track.0, "id": "utility" });
@@ -242,11 +242,12 @@ fn a_device_knob_turned_on_a_frozen_track_goes_to_a_new_graph_and_not_to_its_fil
     let before = heard(&mut session, &mut renderer);
     let devices = session.project().channel_of_track(track).map_or(0, |c| c.devices.len());
     let silent = json!({ "track": track.0, "device": devices - 1, "param": "gain", "value": -60.0 });
-    session.execute("device.setParam", &silent).unwrap_or_else(|e| panic!("{e}"));
-    assert!(!plays_file(&session, track));
+    assert!(session.execute("device.setParam", &silent).is_err());
+    assert!(plays_file(&session, track));
+    assert_eq!(look(&mut session, &folder), Vec::<String>::new());
     let after = heard(&mut session, &mut renderer);
     let off = before.iter().zip(&after).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()));
-    assert!(off > 0.01, "the knob is heard: {off}");
+    assert!(off < 1e-4, "{off}");
 }
 
 #[test]

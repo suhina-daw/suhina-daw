@@ -203,7 +203,7 @@ impl FrozenPlayer {
 
     /// Prepares a block of `frames` frames from arrangement frame `time`, `None` while the
     /// transport stands; `heard` says for a frame of the block whether the arrangement is heard on
-    /// the track or a launched clip replaced it. Never allocates.
+    /// the track. Never allocates.
     pub(crate) fn play(&mut self, time: Option<u64>, frames: usize, heard: impl Fn(usize) -> bool) {
         for (frame, out) in self.block.as_chunks_mut::<2>().0.iter_mut().enumerate().take(frames) {
             let now = time.map(|t| t.saturating_add(frame as u64)).filter(|_| heard(frame));

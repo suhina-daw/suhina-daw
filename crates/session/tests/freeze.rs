@@ -115,3 +115,124 @@ fn malformed_parameters_are_refused() {
     }
     assert!(session.project().tracks.iter().all(|t| !t.frozen));
 }
+
+/// The demo project with a device on track 1, which is frozen when `frozen` says so.
+fn demo(frozen: bool) -> Result<Session, String> {
+    let mut session = Session::new(suhina_session::demo_project());
+    for track in [1, 2] {
+        run(&mut session, "device.add", json!({ "track": track, "id": "utility" }))?;
+    }
+    if frozen {
+        run(&mut session, "track.freeze", json!({ "track": 1 }))?;
+    }
+    Ok(session)
+}
+
+#[test]
+fn the_clips_and_devices_of_a_frozen_track_cannot_be_changed() {
+    let note = json!([{ "time": 1.0, "length": 1.0, "key": 61 }]);
+    let last = demo(false).unwrap().project().channel_of_track(TrackId(1)).unwrap().devices.len() - 1;
+    let edits = [
+        ("devices", "device.setParam", json!({ "track": 1, "device": last, "param": "gain", "value": -9.0 })),
+        ("devices", "device.add", json!({ "track": 1, "id": "utility" })),
+        ("devices", "device.remove", json!({ "track": 1, "device": last })),
+        ("devices", "device.setEnabled", json!({ "track": 1, "device": last, "enabled": false })),
+        ("clips", "note.add", json!({ "track": 1, "index": 0, "notes": note })),
+        ("clips", "clip.move", json!({ "track": 1, "index": 0, "start": 64.0 })),
+        ("clips", "clip.move", json!({ "track": 1, "index": 0, "start": 64.0, "toTrack": 2 })),
+        ("clips", "clip.move", json!({ "track": 2, "index": 0, "start": 64.0, "toTrack": 1 })),
+        ("clips", "clip.create", json!({ "track": 1, "start": 200.0 })),
+        ("clips", "clip.delete", json!({ "clips": [{ "track": 1, "index": 0 }] })),
+        // Ones that name no clip or device of the track.
+        ("clips", "range.insertTime", json!({ "start": 0.0, "end": 4.0 })),
+        ("clips", "scene.delete", json!({ "scene": 0 })),
+    ];
+    for (what, id, params) in edits {
+        let mut live = demo(false).unwrap();
+        run(&mut live, id, params.clone()).unwrap_or_else(|e| panic!("{id} {params} on a live track: {e}"));
+
+        let mut session = demo(true).unwrap();
+        let before = session.project().clone();
+        let error = run(&mut session, id, params.clone()).unwrap_err();
+        assert!(error.contains("is frozen") && error.contains(what), "{id} {params}: {error}");
+        assert_eq!(*session.project(), before, "{id} {params} changed something");
+        // No undo step either: the last one is the freeze.
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert!(!frozen(&session, TrackId(1)), "{id}");
+
+        run(&mut session, "edit.redo", json!({})).unwrap();
+        run(&mut session, "track.unfreeze", json!({ "track": 1 })).unwrap();
+        run(&mut session, id, params).unwrap_or_else(|e| panic!("{id} once unfrozen: {e}"));
+    }
+}
+
+#[test]
+fn the_rest_of_a_frozen_track_and_the_other_tracks_can_be_changed() {
+    let mut session = demo(true).unwrap();
+    let note = json!([{ "time": 1.0, "length": 1.0, "key": 61 }]);
+    for (id, params) in [
+        ("track.setVolume", json!({ "tracks": [1], "db": -3.0 })),
+        ("track.rename", json!({ "track": 1, "name": "Done" })),
+        ("track.setColor", json!({ "track": 1, "color": "#336699" })),
+        ("clip.setColor", json!({ "track": 1, "color": "#112233" })),
+        ("transport.setTempo", json!({ "bpm": 97.0 })),
+        ("scene.insert", json!({ "scene": 0 })),
+        ("note.add", json!({ "track": 2, "index": 0, "notes": note })),
+        ("device.setParam", json!({ "track": 2, "device": 0, "param": "gain", "value": -9.0 })),
+        ("track.duplicate", json!({ "tracks": [1] })),
+        ("track.delete", json!({ "track": 1 })),
+    ] {
+        let before = session.project().clone();
+        run(&mut session, id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_ne!(*session.project(), before, "{id} changed nothing");
+    }
+}
+
+#[test]
+fn a_drag_begun_on_another_device_does_not_reach_a_frozen_one() {
+    let mut session = demo(true).unwrap();
+    let knob = |track: u32, device: usize, value: f64| json!({ "track": track, "device": device, "param": "gain", "value": value, "gesture": "drag" });
+    let last = |s: &Session, track| s.project().channel_of_track(TrackId(track)).unwrap().devices.len() - 1;
+    let (one, two) = (last(&session, 1), last(&session, 2));
+    run(&mut session, "device.setParam", knob(2, two, -3.0)).unwrap();
+    let before = session.project().clone();
+    let error = run(&mut session, "device.setParam", knob(1, one, -9.0)).unwrap_err();
+    assert!(error.contains("is frozen"), "{error}");
+    assert_eq!(*session.project(), before);
+    run(&mut session, "device.setParam", knob(2, two, -6.0)).unwrap();
+}
+
+#[test]
+fn a_clip_of_a_frozen_track_is_not_launched() {
+    let mut session = demo(true).unwrap();
+    let error = run(&mut session, "clip.launch", json!({ "track": 1, "scene": 0 })).unwrap_err();
+    assert!(error.contains("unfreeze it to launch"), "{error}");
+    let error = run(&mut session, "device.openEditor", json!({ "track": 1, "device": 0 })).unwrap_err();
+    assert!(error.contains("is frozen"), "{error}");
+}
+
+#[test]
+fn a_linked_copy_on_another_track_does_not_change_a_frozen_tracks_clip() {
+    let mut session = demo(false).unwrap();
+    run(&mut session, "clip.duplicate", json!({ "clips": [{ "track": 1, "index": 0 }], "linked": true })).unwrap();
+    let copies: Vec<(usize, f64)> = {
+        let p = session.project();
+        let clips = &p.arrangement.lanes.iter().find(|l| l.track == Some(TrackId(1))).unwrap().clips;
+        let content = clips[0].content;
+        clips.iter().enumerate().filter(|(_, c)| c.content == content).map(|(i, c)| (i, c.start)).collect()
+    };
+    let &(copy, start) = copies.last().unwrap();
+    assert!(copies.len() > 1 && copy > 0, "{copies:?}");
+    run(&mut session, "clip.move", json!({ "track": 1, "index": copy, "start": start, "toTrack": 2 })).unwrap();
+    let on_two = session.project().arrangement.lanes.iter().find(|l| l.track == Some(TrackId(2))).unwrap();
+    let index = on_two.clips.iter().position(|c| c.start == start).unwrap();
+    let add = json!({ "track": 2, "index": index, "notes": [{ "time": 1.0, "length": 1.0, "key": 61 }] });
+
+    run(&mut session, "track.freeze", json!({ "track": 1 })).unwrap();
+    let before = session.project().clone();
+    let error = run(&mut session, "note.add", add.clone()).unwrap_err();
+    assert!(error.contains("is frozen"), "{error}");
+    assert_eq!(*session.project(), before);
+    run(&mut session, "track.unfreeze", json!({ "track": 1 })).unwrap();
+    run(&mut session, "note.add", add).unwrap();
+}

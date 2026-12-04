@@ -62,6 +62,9 @@ impl Session {
             CommandKind::EDIT
                 if prepared.joins && prepared.target.is_none() && crate::devices::VALUE_EDITS.contains(&spec.id) =>
             {
+                // The drag's first call may have been on another track's device.
+                let track = commands::track_or_main_id(&self.project, params)?;
+                crate::freeze_lock::refuse(&self.project, track, "devices")?;
                 let kept = crate::devices::values_of(self, params)?;
                 match (spec.run)(self, params) {
                     Ok(value) => {
@@ -194,8 +197,9 @@ impl Session {
     fn apply(&mut self, prepared: &Prepared, params: &Value, before: &Project) -> Result<Value, CommandError> {
         // A plug-in an earlier build took for an ARA one is no longer its chain's clip host, in
         // this edit's undo step, before the edit sees the chain (#1673).
-        if prepared.spec.id.starts_with("device.") {
-            crate::clip_ara::drop_false_hosts(self);
+        let mut mended = None;
+        if prepared.spec.id.starts_with("device.") && crate::clip_ara::drop_false_hosts(self) {
+            mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
         if prepared.spec.id.starts_with("device.") {
@@ -212,6 +216,7 @@ impl Session {
         if prepared.spec.id.starts_with("device.") {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }
+        crate::freeze_lock::check(prepared.spec.id, mended.as_ref().unwrap_or(before), &self.project)?;
         self.keep_track_colors(before);
         if matches!(prepared.spec.id, "clip.create" | "clip.addFiles") {
             self.color_new_clips(before);

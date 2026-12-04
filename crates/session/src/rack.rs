@@ -1782,6 +1782,22 @@ impl Rack {
         self.frozen = (resting, waiting);
     }
 
+    /// Closes the open editors of `tracks`' plug-ins. One that is opening now is closed at a later
+    /// call, once it is open.
+    pub(crate) fn close_editors(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {
+        if !self.instances.values().any(|i| i.editor_open) {
+            return;
+        }
+        for device in plugin_devices(project) {
+            if device.track.is_some_and(|t| tracks.contains(&t))
+                && self.instances.get(&device.key).is_some_and(|i| i.editor_open && i.control.is_some())
+            {
+                // One that does not close goes with its plug-in, once the file plays.
+                let _ = self.close_editor(device.key);
+            }
+        }
+    }
+
     /// The engine's next graph leaves out `tracks`' devices, so the processors of their plug-ins
     /// go with the one before it.
     pub(crate) fn leave(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {

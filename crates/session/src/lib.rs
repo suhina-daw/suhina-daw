@@ -55,6 +55,7 @@ mod files;
 mod follow;
 mod freeze;
 mod freeze_cache;
+mod freeze_lock;
 mod history;
 mod lane_layout;
 mod launch;
@@ -1315,6 +1316,7 @@ impl Session {
         });
         let Ok(param) = usize::try_from(id) else { return false };
         if hosted
+            && crate::freeze_lock::refuse(&self.project, track, "devices").is_ok()
             && value.is_finite()
             && let Some(player) = self.sync.player.as_mut()
         {

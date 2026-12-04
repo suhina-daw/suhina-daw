@@ -1273,6 +1273,9 @@ fn freeze(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
     if session.is_armed(track) {
         return Err("the track is armed: disarm it to freeze it".into());
     }
+    if session.live.recording.records_on(track) {
+        return Err("the track is recording: freeze it once its take has ended".into());
+    }
     // The render and, later, the plug-ins' next start take their states from the project, so
     // what their editors changed since the last save goes into it.
     let channel = t.channel;
