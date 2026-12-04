@@ -706,6 +706,8 @@ impl App {
             }
         }
         self.expanded_panel = detail_view::expanded_device(ui.ctx(), &shown);
+        self.plugin_configure = self.projects.active().and_then(|_| detail_view::configure_device(ui.ctx(), &shown));
+        self.plugin_configure_project = self.plugin_configure.as_ref().and(self.projects.active());
         if let Some(session) = self.session() {
             for channel in session.project().channels.iter().filter(|channel| {
                 session

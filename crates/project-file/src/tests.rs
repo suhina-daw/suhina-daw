@@ -1556,6 +1556,10 @@ fn every_feature() -> Project {
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
+    // Version 20: plug-in parameters left out of its generated panel, and one drawn as a knob.
+    // The channel's second device is its VST3 "Verb", not the device group on channel 1.
+    project.channels[1].devices[1].hidden_params = vec![2, 94];
+    project.channels[1].devices[1].knob_params = vec![3];
     project
 }
 
@@ -1650,6 +1654,14 @@ fn a_file_of_every_version_reads() {
         if version < 19 {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
+        if version < 20 {
+            // Plug-in parameters left out of a panel, and those drawn as knobs, came with
+            // version 20.
+            for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
+                device.hidden_params.clear();
+                device.knob_params.clear();
+            }
         }
         if version < 16 {
             // The stretch modes' settings came with version 16.
@@ -1986,6 +1998,39 @@ fn a_notes_velocity_range_round_trips_and_is_checked() {
     assert_eq!(from_json(&to_json(&project)).map(renumbered), Ok(renumbered(project)));
     let bad = written.replace("\"velocity_range\": 20", "\"velocity_range\": 128");
     assert!(from_json(&bad).is_err());
+}
+
+/// A plug-in's hidden parameters and its knobs are written only when it has some, read back as
+/// they were, and a value that is not a parameter id refuses the file (version 20).
+#[test]
+fn a_devices_hidden_plugin_parameters_round_trip_and_are_checked() {
+    let mut project = every_feature();
+    let written = to_json(&project);
+    let mut file: Value = serde_json::from_str(&written).unwrap();
+    let at = file.pointer_mut("/project/channels/1/devices/1/hidden_params").expect("the plugged-in device");
+    assert_eq!(at, &json!([2, 94]));
+    assert_eq!(file.pointer("/project/channels/1/devices/1/knob_params"), Some(&json!([3])));
+    assert_eq!(from_json(&written).map(renumbered), Ok(renumbered(project.clone())));
+    for (key, bad) in [
+        ("hidden_params", json!([2, -1])),
+        ("hidden_params", json!([2, 1.5])),
+        ("hidden_params", json!([2, "3"])),
+        ("hidden_params", json!("3")),
+        ("knob_params", json!([3, -1])),
+        ("knob_params", json!([3, 1.5])),
+    ] {
+        let mut file: Value = serde_json::from_str(&written).unwrap();
+        *file.pointer_mut(&format!("/project/channels/1/devices/1/{key}")).unwrap() = bad.clone();
+        assert!(from_json(&file.to_string()).is_err(), "{key} {bad} was read");
+    }
+    project.channels[1].devices[1].hidden_params.clear();
+    project.channels[1].devices[1].knob_params.clear();
+    let file: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    assert!(file.pointer("/project/channels/1/devices/1/hidden_params").is_none(), "left out when none is hidden");
+    assert!(
+        file.pointer("/project/channels/1/devices/1/knob_params").is_none(),
+        "left out when none is drawn as a knob"
+    );
 }
 
 /// A file before version 15 said a folder and an instrument role with `suhina/*` extensions

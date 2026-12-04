@@ -666,6 +666,54 @@ fn a_running_plug_in_shows_the_parameters_it_lists_as_a_generated_list() {
     assert_eq!(graph(PluginStatus::Crashed("gone".into())), None);
 }
 
+/// A plug-in parameter the project draws as a knob uses the generated panel's native knob.
+#[test]
+fn a_plugin_parameter_drawn_as_a_knob_uses_the_native_knob() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].knob_params = vec![1];
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let controls: Vec<_> = graph.parameters.iter().map(|p| (p.id.as_str(), p.control)).collect();
+    assert_eq!(
+        controls,
+        [("1", suhina_device_sdk::ParameterControl::Knob), ("2", suhina_device_sdk::ParameterControl::Toggle)],
+        "Mix is a knob, the bypass switch stays a switch"
+    );
+}
+
+/// A parameter the project leaves out of a plug-in's panel is not in its generated list, while
+/// Configure still lists it to show again.
+#[test]
+fn a_projects_hidden_plug_in_parameter_leaves_the_generated_list() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["2"], "Mix is left out, Bypass stays");
+    let plugin = device.plugin.as_ref().unwrap();
+    assert_eq!(plugin.hidden, [1]);
+    let all: Vec<_> = plugin.parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(all, ["1", "2"], "Configure still offers the hidden one");
+    assert!(plugin.can_configure());
+}
+
 /// While automation plays, a plug-in's list shows the automated value, kept in range, and
 /// drops the text the plug-in gave for the value it listed.
 #[test]
@@ -868,6 +916,75 @@ fn a_plug_ins_generated_list_sets_its_parameters_by_id() {
         assert_eq!((&set[0].params["param"], &set[0].params["value"]), (&json!("2"), &json!(1.0)));
         assert!(harness.query_by_label("Open editor Verb").is_some(), "the editor button stays");
     }
+}
+
+/// A running plug-in's Configure button opens its parameter dialog for that device.
+#[test]
+fn a_plug_ins_configure_button_opens_its_dialog() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let (at, id) = chain.devices.iter().find(|d| d.name == "Verb").map(|d| (d.at.clone(), d.id)).expect("the plug-in");
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 260.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), Some((TrackId(1), at.clone(), id)));
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), None, "a second click closes the dialog");
+}
+
+/// A device that moves into the configured device's place is not taken for it: the dialog closes
+/// rather than changing the next plug-in's parameters.
+#[test]
+fn a_configured_device_is_not_a_different_one_moved_into_its_place() {
+    let mut project = with_plugin();
+    for name in ["Delay", "Chorus"] {
+        project.channels[0].devices.push(Device::new(name, DeviceKind::Vst3 { id: name.into() }));
+    }
+    project.assign_ids().unwrap();
+    let build = |project: &Project| {
+        let Detail::Devices(chain) = build_with(
+            project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(listing(PluginStatus::Running)),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain
+    };
+    let chain = build(&project);
+    let target = chain.devices[1].clone();
+    let ctx = egui::Context::default();
+    open_configure(&ctx, TrackId(1), target.at.clone(), target.id);
+    // Removing the device above moves the target up; another plug-in takes its old place.
+    project.channels[0].devices.remove(0);
+    let chain = build(&project);
+    assert_eq!(chain.devices[1].name, "Chorus", "the next plug-in took the old place");
+    assert!(
+        configure_device(&ctx, &Detail::Devices(chain)).is_none(),
+        "the dialog closes instead of configuring the plug-in that moved into the place"
+    );
+    assert_eq!(configured(&ctx), None, "and its target is cleared");
 }
 
 /// A plug-in's button is painted in its panel's scope, in a row and stacked: a panel that hides

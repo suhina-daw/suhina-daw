@@ -28,15 +28,6 @@ pub fn close_expanded(ctx: &egui::Context) {
 /// The open expanded panel's device in what the detail area shows, with its track. A panel
 /// whose device is no longer shown (another track selected, the device removed) closes.
 pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId, DeviceBox)> {
-    /// The device at `at` among `devices` or inside their groups' branches.
-    fn find<'a>(devices: &'a [DeviceBox], at: &DeviceAt) -> Option<&'a DeviceBox> {
-        devices.iter().find_map(|device| {
-            if &device.at == at {
-                return Some(device);
-            }
-            device.group.as_ref()?.branches.iter().find_map(|branch| find(&branch.devices, at))
-        })
-    }
     let (track, at) = expanded(ctx)?;
     let chain = match detail {
         Detail::Devices(chain) | Detail::Clip(_, chain) => Some(chain),
@@ -44,7 +35,7 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
     };
     let found = chain
         .filter(|chain| chain.track == track)
-        .and_then(|chain| find(&chain.devices, &at))
+        .and_then(|chain| find_device(&chain.devices, &at))
         .filter(|device| device.graph.as_ref().is_some_and(|g| g.expanded.is_some()));
     if found.is_none() {
         close_expanded(ctx);

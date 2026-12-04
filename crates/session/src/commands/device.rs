@@ -482,6 +482,53 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.setPluginParamShown",
+        label: "Show or hide one parameter of a plug-in device's generated panel; a hidden parameter keeps its value and automation, and the choice is saved with the project",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("param", ParamType::Text, "the plug-in parameter's id, from device.pluginParams"),
+            param("shown", ParamType::Bool, "false leaves it out of the device's panel, true shows it again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_param_shown,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.setPluginParamsShown",
+        label: "Show or hide several parameters of a plug-in device's generated panel at once, as one undo step; hidden parameters keep their values and automation",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("params", ParamType::Texts, "plug-in parameter ids, from device.pluginParams; at most 4096"),
+            param("shown", ParamType::Bool, "false leaves them out of the device's panel, true shows them again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_params_shown,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.setPluginParamControl",
+        label: "Draw one parameter of a plug-in device's generated panel as a knob or a slider; the choice is saved with the project and changes only how the panel looks",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("param", ParamType::Text, "the plug-in parameter's id, from device.pluginParams"),
+            param("control", ParamType::Text, "knob or slider"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_param_control,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.showAllPluginParams",
+        label: "Show every parameter of a plug-in device's generated panel again",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::EDIT,
+        run: devices::show_all_plugin_params,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
         id: "device.addPlugin",
         label: "Add an installed plug-in to a track; an instrument goes right after the MIDI effects and plays the track's notes, an effect goes last unless a position is given. It starts while the project plays",
         params: &[
