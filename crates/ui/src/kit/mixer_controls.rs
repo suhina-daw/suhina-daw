@@ -365,14 +365,18 @@ pub fn frozen_mark(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("{name}: {says}")));
     response.on_hover_text(says);
     let ink = super::element::FROZEN.attribute("kind", "mark").look().own_color_or(ink);
-    let (center, radius) = (rect.center(), 5.0);
+    let (center, radius) = (rect.center(), 6.0);
     let stroke = egui::Stroke::new(1.2, ink);
     let at = |turn: f32, radius: f32| center + Vec2::angled(turn * std::f32::consts::TAU) * radius;
     match state {
         FreezeState::Ready => {
             for arm in 0..6 {
                 let turn = arm as f32 / 6.0 + 0.25;
-                painter.line_segment([center, at(turn, radius)], stroke);
+                painter.line_segment([center, at(turn, 8.0)], stroke);
+                // Two branches near each arm's end: without them it reads as an asterisk.
+                for side in [-0.09, 0.09] {
+                    painter.line_segment([at(turn, 4.2), at(turn + side, 7.4)], stroke);
+                }
             }
         }
         FreezeState::Waiting | FreezeState::Rendering(_) => {
