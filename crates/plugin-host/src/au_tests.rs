@@ -70,3 +70,21 @@ fn a_system_audio_unit_publishes_its_cocoa_editor() {
     assert!(path.ends_with("CoreAudioAUUI.bundle"), "{path}");
     assert!(!class.is_empty(), "its view factory has a name");
 }
+
+#[test]
+fn a_parameter_event_reaches_the_audio_unit_at_its_frame() {
+    let context = Box::new(RenderContext::new(2));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let id = *unit.parameter_ids.first().unwrap_or_else(|| panic!("AULowpass has no parameters"));
+    let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    let target = f64::from(info.maxValue);
+    let mut block = AuBlock::new(&unit, context_pointer, 2);
+    let input = [0.25f32; 128];
+    let mut output = [0.0f32; 128];
+    let event = Event { frame: 0, note: -1, kind: EventKind::Param { id, value: target as f32 } };
+    block.process(&input, &[event], &mut output);
+    let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    assert!((f64::from(after) - target).abs() < 1e-6, "the parameter moved to {after}, not {target}");
+}

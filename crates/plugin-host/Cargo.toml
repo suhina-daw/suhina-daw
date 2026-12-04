@@ -75,7 +75,7 @@ objc2 = "0.6"  # MIT OR Apache-2.0 OR Zlib
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSText", "NSView", "NSWindow", "NSWorkspace"] }  # MIT OR Apache-2.0 OR Zlib
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSDate", "NSRunLoop", "NSString", "NSURL"] }  # MIT OR Apache-2.0 OR Zlib
 # Audio Units (ADR 0041): the public AudioToolbox APIs, no hosting crate.
-objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "objc2-core-audio-types", "objc2-core-foundation"] }  # Zlib OR Apache-2.0 OR MIT
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "MusicDevice", "objc2-core-audio-types", "objc2-core-foundation"] }  # Zlib OR Apache-2.0 OR MIT
 objc2-core-audio-types = { version = "0.3", features = ["std"] }  # Zlib OR Apache-2.0 OR MIT
 objc2-core-foundation = { version = "0.3", features = ["std", "CFData", "CFError", "CFPropertyList", "CFString", "CFURL"] }  # Zlib OR Apache-2.0 OR MIT
 

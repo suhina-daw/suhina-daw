@@ -35,11 +35,11 @@ use objc2_audio_toolbox::{
     AudioUnitCocoaViewInfo, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitInitialize,
     AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitRender,
     AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
-    kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI, kAudioUnitProperty_Latency,
-    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_ParameterList,
-    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global,
-    kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect, kAudioUnitType_MusicDevice,
-    kAudioUnitType_MusicEffect,
+    MusicDeviceMIDIEvent, kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
+    kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
+    kAudioUnitProperty_ParameterList, kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
+    kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect,
+    kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags, SMPTETime,
@@ -50,7 +50,7 @@ use objc2_core_foundation::{
     CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
-use suhina_ipc::{Event, Served};
+use suhina_ipc::{Event, EventKind, Served};
 use suhina_plugins::ParamInfo;
 use suhina_plugins::scan::PluginInfo;
 
@@ -108,6 +108,8 @@ struct Unit {
     max_frames: usize,
     input_channels: usize,
     output_channels: usize,
+    /// Its component is a music device: notes and controllers go to it.
+    instrument: bool,
     latency: u32,
     parameter_ids: Vec<AudioUnitParameterID>,
     name: String,
@@ -139,6 +141,7 @@ impl Unit {
             max_frames,
             input_channels: 0,
             output_channels: 0,
+            instrument: description.componentType == kAudioUnitType_MusicDevice,
             latency: 0,
             parameter_ids: Vec::new(),
             name: component_name(component).unwrap_or_else(|| spec.to_string()),
@@ -498,6 +501,7 @@ impl Drop for Unit {
 pub(crate) struct AuBlock {
     unit: AudioUnit,
     context: *mut RenderContext,
+    instrument: bool,
     output_channels: usize,
     max_frames: usize,
     link_channels: usize,
@@ -517,6 +521,7 @@ impl AuBlock {
         Self {
             unit: unit.raw,
             context,
+            instrument: unit.instrument,
             output_channels: unit.output_channels,
             max_frames: unit.max_frames,
             link_channels,
@@ -566,11 +571,82 @@ impl AuBlock {
 }
 
 impl crate::audio::Block for AuBlock {
-    fn process(&mut self, input: &[f32], _events: &[Event], output: &mut [f32]) {
+    fn process(&mut self, input: &[f32], events: &[Event], output: &mut [f32]) {
         let frames = input.len().checked_div(self.link_channels).unwrap_or(0).min(self.max_frames);
         if frames == 0 || self.output_channels == 0 || self.context.is_null() {
             output.fill(0.0);
             return;
+        }
+        for event in events {
+            let frame = event.frame.min(frames as u32);
+            match event.kind {
+                // Automation reaches the unit at its frame, before the block's audio.
+                EventKind::Param { id, value } => {
+                    if value.is_finite() {
+                        // SAFETY: a live unit; the value is finite and the offset is inside
+                        // this block.
+                        let _ =
+                            unsafe { AudioUnitSetParameter(self.unit, id, kAudioUnitScope_Global, 0, value, frame) };
+                    }
+                }
+                EventKind::NoteOn { channel, key, velocity } if self.instrument => {
+                    // SAFETY: a live music device; the status, data and offset are this
+                    // block's own.
+                    let _ = unsafe {
+                        MusicDeviceMIDIEvent(
+                            self.unit,
+                            0x90 | u32::from(channel & 0x0f),
+                            u32::from(key),
+                            midi_byte(velocity),
+                            frame,
+                        )
+                    };
+                }
+                EventKind::NoteOff { channel, key, velocity } if self.instrument => {
+                    // SAFETY: as above.
+                    let _ = unsafe {
+                        MusicDeviceMIDIEvent(
+                            self.unit,
+                            0x80 | u32::from(channel & 0x0f),
+                            u32::from(key),
+                            midi_byte(velocity),
+                            frame,
+                        )
+                    };
+                }
+                EventKind::Controller { channel, number, value } if self.instrument => {
+                    // SAFETY: as above.
+                    let _ = unsafe {
+                        MusicDeviceMIDIEvent(
+                            self.unit,
+                            0xb0 | u32::from(channel & 0x0f),
+                            u32::from(number),
+                            midi_byte(value),
+                            frame,
+                        )
+                    };
+                }
+                EventKind::PitchBend { channel, value } if self.instrument => {
+                    let bend = (8192.0 + value.clamp(-1.0, 1.0) * 8191.0).round().clamp(0.0, 16383.0) as u32;
+                    // SAFETY: as above, one MIDI message.
+                    let _ = unsafe {
+                        MusicDeviceMIDIEvent(
+                            self.unit,
+                            0xe0 | u32::from(channel & 0x0f),
+                            bend & 0x7f,
+                            (bend >> 7) & 0x7f,
+                            frame,
+                        )
+                    };
+                }
+                EventKind::Pressure { channel, value } if self.instrument => {
+                    // SAFETY: as above.
+                    let _ = unsafe {
+                        MusicDeviceMIDIEvent(self.unit, 0xd0 | u32::from(channel & 0x0f), midi_byte(value), 0, frame)
+                    };
+                }
+                _ => {}
+            }
         }
         // SAFETY: the context belongs to the plugin that owns this block, and the audio thread
         // is the only writer while the block runs. The render callback reads these values on
@@ -1042,6 +1118,11 @@ fn cf_text(text: &CFString) -> String {
     let written =
         unsafe { text.c_string(buffer.as_mut_ptr(), buffer.len() as isize, CFStringBuiltInEncodings::EncodingUTF8.0) };
     if written { c_text(&buffer) } else { String::new() }
+}
+
+/// A 0 to 1 value as a 7-bit MIDI byte; a value that is no number is 0.
+fn midi_byte(value: f32) -> u32 {
+    if value.is_finite() { (value.clamp(0.0, 1.0) * 127.0).round() as u32 } else { 0 }
 }
 
 /// A NUL-terminated C string as UTF-8, up to its first NUL.
