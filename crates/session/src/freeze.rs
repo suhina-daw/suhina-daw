@@ -84,10 +84,29 @@ pub(crate) struct Freezes {
     replaced: Vec<TrackId>,
     /// Each decoded file's stamp, taken when it was first asked for, with the audio it is of: a
     /// file changed on disk afterwards is not what is rendered.
-    stamps: HashMap<String, (Weak<AudioData>, Stamp)>,
+    stamps: Stamps,
+    /// The settings folder the cache is in.
+    pub(crate) folder: Option<PathBuf>,
 }
 
+/// Each decoded file's stamp ([`Freezes::stamps`]).
+pub(crate) type Stamps = HashMap<String, (Weak<AudioData>, Stamp)>;
+
 impl Freezes {
+    /// The sounds the player's graphs are built with.
+    pub(crate) fn playing(&self) -> &FrozenTracks {
+        &self.playing
+    }
+
+    /// Takes the stamps out, for [`Session::freeze_stamp`]; [`Freezes::put_stamps`] puts them back.
+    pub(crate) fn take_stamps(&mut self) -> Stamps {
+        std::mem::take(&mut self.stamps)
+    }
+
+    pub(crate) fn put_stamps(&mut self, stamps: Stamps) {
+        self.stamps = stamps;
+    }
+
     /// A new player has none of the sounds.
     pub(crate) fn resend(&mut self) {
         self.unsent = !self.playing.is_empty();
@@ -198,6 +217,7 @@ impl Session {
     /// for a render; call it often, as the window does every frame. Returns what the user should
     /// hear about.
     pub fn sync_freezes(&mut self, settings: &Path, sample_rate: u32) -> Vec<String> {
+        self.set_freeze_folder(settings);
         let mut notices = Vec::new();
         if let Some(job) = &self.freezes.job {
             match job.done.try_recv() {
@@ -210,8 +230,8 @@ impl Session {
         }
         if !self.project.tracks.iter().any(|t| t.frozen) {
             // The sounds of tracks whose plug-ins still load play on; the others went with the edit.
-            let Freezes { playing, unsent, replaced, .. } = std::mem::take(&mut self.freezes);
-            self.freezes = Freezes { playing, unsent, replaced, ..Freezes::default() };
+            let Freezes { playing, unsent, replaced, folder, .. } = std::mem::take(&mut self.freezes);
+            self.freezes = Freezes { playing, unsent, replaced, folder, ..Freezes::default() };
             return notices;
         }
         let now = Taken {
@@ -394,7 +414,7 @@ impl Session {
     }
 
     /// The stamp of the file `source` is played from.
-    fn freeze_stamp(&self, source: Source<'_>, stamps: &mut HashMap<String, (Weak<AudioData>, Stamp)>) -> Stamp {
+    pub(crate) fn freeze_stamp(&self, source: Source<'_>, stamps: &mut Stamps) -> Stamp {
         let (file, absolute) = match source {
             Source::Device(path) => return freeze_cache::stamp_of(&self.resolve_device_file(path)?),
             Source::Audio { file, absolute } => (file, absolute),

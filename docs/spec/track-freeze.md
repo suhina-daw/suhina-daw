@@ -14,6 +14,7 @@ covers:
   - crates/session/src/freeze_tests.rs
   - crates/session/src/freeze_cache.rs
   - crates/session/src/freeze_lock.rs
+  - crates/session/src/freeze_render.rs
   - crates/session/src/freeze_cache_tests.rs
 ---
 
@@ -201,9 +202,22 @@ already.
 
 Several tracks are one undo step, and none is frozen when one of them cannot be.
 Both are undoable: undoing a freeze unfreezes, undoing an unfreeze freezes again from the cache.
-The CLI and MCP dispatch the same commands (AGENTS.md rule 6). An offline render of a project
-(`suhina-cli render`, the export) plays a frozen track's file when its key matches, and renders
-the track live otherwise.
+The CLI and MCP dispatch the same commands (AGENTS.md rule 6).
+
+## Exports
+
+An offline render (`project.export`, `suhina-cli render`, MCP's `project_render`) plays a frozen
+track's file in place of its clips and devices, and starts none of its plug-ins: it sounds as what
+is heard, and needs neither the time nor the plug-ins.
+
+- The file is the one in memory or the one in the cache under the key of what is rendered, at the
+  render's sample rate. Without one (an export at another sample rate than the output's, a tempo
+  changed a moment ago, a file that cannot be read) the track renders live, as if it were not
+  frozen. An export makes no file for the cache.
+- A render that plays the tones of a track without an instrument takes a file rendered without
+  them, and the other way round, only when every track with notes in it has an instrument.
+- A launcher scene rendered alone and a script of clip launches play every track live; a script
+  launches no clip of a frozen track, as the lock refuses it.
 
 ## Tests
 
@@ -221,9 +235,9 @@ the track live otherwise.
 
 Built so far: the render, its cache, the `frozen` flag in the project (version 20),
 `track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
-frozen, the player, unloading the plug-ins, the lock and what the app shows. The files are rendered
+frozen, the player, unloading the plug-ins, the lock, what the app shows and exports. The files are rendered
 for the project that plays, in the app and wherever else it has an audio output and a settings
-folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file; the cleanup. An audio file changed on disk after the project was opened and before its
+folder. Not yet: the cleanup. An audio file changed on disk after the project was opened and before its
 track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until
 the track is unfrozen and changed.

@@ -43,7 +43,7 @@ impl Source<'_> {
 
 /// Every file `project` reads, in document order: its clips' audio, and what its devices load,
 /// inside device groups too.
-fn sources(project: &Project) -> Vec<Source<'_>> {
+pub(crate) fn sources(project: &Project) -> Vec<Source<'_>> {
     let clips = project.contents.iter().flat_map(|c| c.lanes.iter()).filter_map(|lane| match &lane.data {
         LaneData::Audio(region) if !region.file.is_empty() => {
             Some(Source::Audio { file: &region.file, absolute: region.absolute_file.as_deref() })

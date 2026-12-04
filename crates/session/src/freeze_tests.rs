@@ -279,3 +279,103 @@ fn a_new_engine_plays_the_files_the_old_one_played_and_an_unfrozen_track_keeps_n
     look(&mut session, &folder);
     assert!(session.freezes.playing.is_empty(), "its memory is free");
 }
+
+/// What an export of `track` alone at `rate` writes.
+fn exported(session: &mut Session, folder: &Folder, track: TrackId, rate: u32) -> Vec<f32> {
+    let path = folder.0.join("export.wav");
+    let params = json!({ "path": path, "source": track.0, "sampleRate": rate, "overwrite": true });
+    session.execute("project.export", &params).unwrap_or_else(|e| panic!("{e}"));
+    let mut samples = Vec::new();
+    suhina_media::write::read_float_wav(&path, &mut |part| {
+        samples.extend_from_slice(part);
+        true
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    samples
+}
+
+/// Puts silence in place of every file in the cache, so that a render that plays one is told from
+/// one that plays the track live.
+fn silence_the_cache(folder: &Folder) {
+    for file in std::fs::read_dir(folder.0.join("freeze")).unwrap_or_else(|e| panic!("{e}")).flatten() {
+        let mut writer =
+            suhina_media::write::FloatWavWriter::create(&file.path(), SR).unwrap_or_else(|e| panic!("{e}"));
+        writer.write(&[0.0; 512]).unwrap_or_else(|e| panic!("{e}"));
+        writer.finish().unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+fn sounds(samples: &[f32]) -> bool {
+    samples.iter().any(|s| s.abs() > 0.01)
+}
+
+#[test]
+fn an_export_of_a_frozen_track_sounds_as_the_live_one() {
+    let folder = Folder::new("export");
+    let (mut session, track) = session();
+    std::fs::create_dir_all(&folder.0).unwrap();
+    session.set_implicit_tones(true);
+    let live = exported(&mut session, &folder, track, SR);
+    assert!(sounds(&live));
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder), (1, vec![]));
+    let file = exported(&mut session, &folder, track, SR);
+    assert_eq!(live.len(), file.len());
+    let off = live.iter().zip(&file).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()));
+    assert!(off < 1e-4, "{off}");
+}
+
+#[test]
+fn an_export_plays_the_file_only_while_it_is_the_tracks() {
+    let folder = Folder::new("export-file");
+    let (mut session, track) = session();
+    session.set_implicit_tones(true);
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder), (1, vec![]));
+    silence_the_cache(&folder);
+
+    // Opened where nothing plays it: the file comes from the cache.
+    let mut opened = Session::new(session.project().clone());
+    opened.set_implicit_tones(true);
+    assert!(sounds(&exported(&mut opened, &folder, track, SR)), "no settings folder, no files");
+    opened.set_freeze_folder(&folder.0);
+    assert!(!sounds(&exported(&mut opened, &folder, track, SR)), "the file plays");
+    let other = opened.project().tracks.iter().find(|t| t.content.notes && t.id != track).map(|t| t.id).unwrap();
+    assert!(sounds(&exported(&mut opened, &folder, other, SR)), "another track plays live");
+    assert!(sounds(&exported(&mut opened, &folder, track, 44_100)), "no file at that rate");
+    run(&mut opened, "track.unfreeze", track);
+    assert!(sounds(&exported(&mut opened, &folder, track, SR)), "unfrozen");
+    run(&mut opened, "track.freeze", track);
+    opened.execute("transport.setTempo", &json!({ "bpm": 97.0 })).unwrap();
+    assert!(sounds(&exported(&mut opened, &folder, track, SR)), "another tempo");
+    opened.execute("edit.undo", &json!({})).unwrap();
+    assert!(!sounds(&exported(&mut opened, &folder, track, SR)));
+
+    // A file that cannot be read whole.
+    for file in std::fs::read_dir(folder.0.join("freeze")).unwrap().flatten() {
+        std::fs::write(file.path(), b"RIFF").unwrap();
+    }
+    assert!(sounds(&exported(&mut opened, &folder, track, SR)), "a damaged file");
+}
+
+#[test]
+fn the_setting_for_tones_keeps_a_file_from_an_export_only_without_an_instrument() {
+    for instrument in [false, true] {
+        let folder = Folder::new(if instrument { "tones-instrument" } else { "tones" });
+        let (mut session, track) = session();
+        if instrument {
+            let params = json!({ "track": track.0, "id": "fm-synth" });
+            session.execute("device.add", &params).unwrap();
+        }
+        session.set_implicit_tones(false);
+        run(&mut session, "track.freeze", track);
+        assert_eq!(finish(&mut session, &folder), (1, vec![]));
+        silence_the_cache(&folder);
+        // As `suhina-cli render`, which plays the tones whatever the app's setting is.
+        let mut opened = Session::new(session.project().clone());
+        opened.set_implicit_tones(true);
+        opened.set_freeze_folder(&folder.0);
+        let heard = sounds(&exported(&mut opened, &folder, track, SR));
+        assert_eq!(heard, !instrument, "instrument: {instrument}");
+    }
+}

@@ -145,6 +145,7 @@ fn export_ratio(mut project: Project, plugins: Option<Arc<PluginEnv>>) -> (f32, 
         title: String::new(),
         // The track's notes play as its sine tones through the plug-in effect.
         implicit_tones: true,
+        frozen: Default::default(),
     };
     let path = std::env::temp_dir().join(format!("suhina-export-plugin-{}.wav", std::process::id()));
     let params = json!({ "path": path.display().to_string() });
@@ -754,6 +755,18 @@ fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
     session.sync_plugins();
     assert!(session.plugin_report(track, 0).is_none());
     is_expected(played_peak(&mut session, &mut renderer), "opened frozen");
+    // An export and the renders of the CLI start it neither, also where nothing is in memory.
+    let mut unplayed = Session::new(frozen.clone());
+    unplayed.set_implicit_tones(true);
+    unplayed.rack_mut().set_env(env());
+    let live = unplayed.frozen_files().start(&frozen, &AudioPool::new(), Some(&env()), SR, true).1;
+    assert_eq!(live.running(), 1, "its file is not known");
+    unplayed.set_freeze_folder(&folder.0);
+    for session in [&mut session, &mut unplayed] {
+        let (_, started) = session.frozen_files().start(&frozen, &AudioPool::new(), Some(&env()), SR, true);
+        assert_eq!(started.running(), 0);
+        is_expected(export_peak(session), "exported");
+    }
     session.execute("track.unfreeze", &json!({ "track": 1 })).unwrap();
     until(&mut session, &mut renderer, "starting for the first time", runs);
     is_expected(played_peak(&mut session, &mut renderer), "unfrozen after opening");

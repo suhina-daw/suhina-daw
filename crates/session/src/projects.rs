@@ -1343,6 +1343,10 @@ impl Projects {
     /// rendered for a project without an output, or where Suhina keeps no settings.
     fn sync_active_freezes(&mut self) -> Vec<String> {
         let Some(settings) = self.browser.files.settings().map(Path::to_path_buf) else { return Vec::new() };
+        // An export of any open project looks there.
+        for open in &mut self.tabs.open {
+            open.session.set_freeze_folder(&settings);
+        }
         let Some(session) = self.tabs.active.and_then(|id| self.get_mut(id)) else { return Vec::new() };
         let Some(sample_rate) = session.player().map(crate::Player::sample_rate) else { return Vec::new() };
         session.sync_freezes(&settings, sample_rate)

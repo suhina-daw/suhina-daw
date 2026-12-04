@@ -56,6 +56,7 @@ mod follow;
 mod freeze;
 mod freeze_cache;
 mod freeze_lock;
+mod freeze_render;
 mod history;
 mod lane_layout;
 mod launch;
@@ -115,6 +116,7 @@ pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
+pub use freeze_render::FrozenFiles;
 pub use library::{
     Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
 };

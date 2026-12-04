@@ -55,6 +55,11 @@ impl FrozenAudio {
         }
     }
 
+    /// The sample rate it was rendered at.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
     /// The bytes its samples take in memory.
     pub fn bytes(&self) -> usize {
         let parts: usize = self.parts.iter().flatten().map(|p| p.len()).sum();
