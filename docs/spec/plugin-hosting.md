@@ -437,7 +437,7 @@ callback, and reads its latency, parameters and state from its AudioToolbox prop
 scanner asks `suhina-plugin-host --scan-au` for every registered effect and instrument and
 lists each as an `au:` entry; the plug-in manager and the browser offer them, and a project
 keeps the component triple. Its AUv2 Cocoa view opens in a window of the host's own; notes and
-AUv3 are not built yet.
+automation reach it, while transport and tempo callbacks and AUv3 are not built yet.
 
 ## VST2 projects
 
