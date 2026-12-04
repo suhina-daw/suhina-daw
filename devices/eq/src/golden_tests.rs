@@ -48,6 +48,64 @@ const RIGHT: f64 = 2.0;
 const MID: f64 = 3.0;
 const SIDE: f64 = 4.0;
 
+/// Band 3, the defaults' bell at 1 kHz, Dynamic: −12 dB over a −24 dB threshold, quick.
+const DYNAMIC_BELL: [(usize, f64); 10] = [
+    QUIET[0],
+    QUIET[1],
+    QUIET[2],
+    QUIET[3],
+    at(3, param::ON, 1.0),
+    at(3, param::MODE, 1.0),
+    at(3, param::RANGE, -12.0),
+    at(3, param::THRESHOLD, -24.0),
+    at(3, param::ATTACK, 0.005),
+    at(3, param::RELEASE, 0.08),
+];
+
+/// Band 3, a wide Spectral bell at 2 kHz cutting what stands out by up to 12 dB, far over a low
+/// threshold, in the way `way` (`WAY_NAMES`).
+const fn spectral_band(way: f64) -> [(usize, f64); 12] {
+    [
+        QUIET[0],
+        QUIET[1],
+        QUIET[2],
+        QUIET[3],
+        at(3, param::ON, 1.0),
+        at(3, param::FREQUENCY, 2_000.0),
+        at(3, param::Q, 0.5),
+        at(3, param::MODE, 2.0),
+        at(3, param::RANGE, -12.0),
+        at(3, param::THRESHOLD, -60.0),
+        at(3, param::DETAIL, 0.9),
+        (param::SPECTRAL_WAY, way),
+    ]
+}
+
+const SPECTRAL_LINEAR: [(usize, f64); 12] = spectral_band(2.0);
+const SPECTRAL_LOOK_AHEAD: [(usize, f64); 12] = spectral_band(1.0);
+const SPECTRAL_LOW_LATENCY: [(usize, f64); 12] = spectral_band(0.0);
+/// The Linear Phase band Soft, its threshold out of reach: how far the resonance stands out
+/// decides alone.
+const SPECTRAL_SOFT: [(usize, f64); 14] = {
+    let band = spectral_band(2.0);
+    [
+        band[0],
+        band[1],
+        band[2],
+        band[3],
+        band[4],
+        band[5],
+        band[6],
+        band[7],
+        band[8],
+        band[9],
+        band[10],
+        band[11],
+        at(3, param::THRESHOLD, 0.0),
+        at(3, param::SOFT, 1.0),
+    ]
+};
+
 const SCENARIOS: &[Scenario] = &[
     // Every control at its default: four bands on, none with gain, so the noise passes.
     Scenario {
@@ -72,34 +130,36 @@ const SCENARIOS: &[Scenario] = &[
             QUIET[2],
             QUIET[3],
             at(1, param::ON, 1.0),
-            at(1, param::TYPE, 0.0),
+            at(1, param::TYPE, LOW_CUT as f64),
+            at(1, param::SLOPE, STEEP_SLOPE as f64),
             at(1, param::FREQUENCY, 60.0),
             at(2, param::ON, 1.0),
-            at(2, param::TYPE, 1.0),
+            at(2, param::TYPE, LOW_CUT as f64),
             at(2, param::FREQUENCY, 120.0),
             at(2, param::Q, 3.0),
             at(3, param::ON, 1.0),
-            at(3, param::TYPE, 2.0),
+            at(3, param::TYPE, 1.0),
             at(3, param::FREQUENCY, 250.0),
             at(3, param::GAIN, 6.0),
             at(4, param::ON, 1.0),
-            at(4, param::TYPE, 3.0),
+            at(4, param::TYPE, 2.0),
             at(4, param::FREQUENCY, 900.0),
             at(4, param::GAIN, -9.0),
             at(5, param::ON, 1.0),
-            at(5, param::TYPE, 4.0),
+            at(5, param::TYPE, 3.0),
             at(5, param::FREQUENCY, 2_500.0),
             at(5, param::Q, 4.0),
             at(6, param::ON, 1.0),
-            at(6, param::TYPE, 5.0),
+            at(6, param::TYPE, 4.0),
             at(6, param::FREQUENCY, 6_000.0),
             at(6, param::GAIN, 4.0),
             at(7, param::ON, 1.0),
-            at(7, param::TYPE, 6.0),
+            at(7, param::TYPE, HIGH_CUT as f64),
             at(7, param::FREQUENCY, 14_000.0),
             at(7, param::Q, 2.0),
             at(8, param::ON, 1.0),
-            at(8, param::TYPE, 7.0),
+            at(8, param::TYPE, HIGH_CUT as f64),
+            at(8, param::SLOPE, STEEP_SLOPE as f64),
             at(8, param::FREQUENCY, 18_000.0),
         ],
         split: None,
@@ -147,7 +207,8 @@ const SCENARIOS: &[Scenario] = &[
         split: None,
         changes: &[
             (0.1, param::band(2, param::FREQUENCY), 4_000.0),
-            (0.2, param::band(2, param::TYPE), 7.0),
+            (0.2, param::band(2, param::SLOPE), STEEP_SLOPE as f64),
+            (0.2, param::band(2, param::TYPE), HIGH_CUT as f64),
             (0.3, param::band(1, param::ON), 0.0),
             (0.4, param::band(0, param::PLACE), MID),
             (0.4, param::band(1, param::PLACE), MID),
@@ -169,11 +230,11 @@ const SCENARIOS: &[Scenario] = &[
             QUIET[2],
             QUIET[3],
             at(5, param::ON, 1.0),
-            at(5, param::TYPE, 8.0),
+            at(5, param::TYPE, 6.0),
             at(5, param::FREQUENCY, 800.0),
             at(5, param::GAIN, 9.0),
             at(6, param::ON, 1.0),
-            at(6, param::TYPE, 9.0),
+            at(6, param::TYPE, 7.0),
             at(6, param::FREQUENCY, 2_000.0),
             at(6, param::GAIN, -12.0),
             at(17, param::IN_USE, 1.0),
@@ -190,7 +251,72 @@ const SCENARIOS: &[Scenario] = &[
         split: None,
         changes: &[],
     },
+    // A Dynamic bell turning a 1 kHz tone burst down: 100 ms on, 100 ms off, over a quiet bed.
+    Scenario {
+        name: "dynamic-bell-burst",
+        sample_rate: 48_000.0,
+        seconds: 0.6,
+        keep: 9,
+        input: tone_burst,
+        settings: &DYNAMIC_BELL,
+        split: None,
+        changes: &[],
+    },
+    // A Spectral band cutting a resonance at 2.2 kHz out of a quiet bed, each way, and Soft.
+    Scenario {
+        name: "spectral-resonance-linear-phase",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LINEAR,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-look-ahead",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LOOK_AHEAD,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-low-latency",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_LOW_LATENCY,
+        split: None,
+        changes: &[],
+    },
+    Scenario {
+        name: "spectral-resonance-soft",
+        sample_rate: 48_000.0,
+        seconds: 0.5,
+        keep: 6,
+        input: resonant_bed,
+        settings: &SPECTRAL_SOFT,
+        split: None,
+        changes: &[],
+    },
 ];
+
+/// A 1 kHz tone at 0.4 for 100 ms, then 100 ms of rest, again, over noise at 0.02.
+fn tone_burst(sample_rate: f64, frame: usize) -> [f32; 2] {
+    let on = ((frame as f64 / sample_rate * 5.0) as usize).is_multiple_of(2);
+    let tone = if on { 0.4 * (std::f64::consts::TAU * 1_000.0 * frame as f64 / sample_rate).sin() } else { 0.0 };
+    [tone as f32 + 0.02 * noise(frame, 1), tone as f32 + 0.02 * noise(frame, 2)]
+}
+
+/// Noise at 0.05 with a resonance at 2.2 kHz, at 0.2.
+fn resonant_bed(sample_rate: f64, frame: usize) -> [f32; 2] {
+    let tone = (0.2 * (std::f64::consts::TAU * 2_200.0 * frame as f64 / sample_rate).sin()) as f32;
+    [tone + 0.05 * noise(frame, 1), tone + 0.05 * noise(frame, 2)]
+}
 
 /// Repeatable white noise from -1.0 to 1.0 (xorshift on the frame and side), the same on every
 /// platform.
@@ -209,6 +335,11 @@ fn noise_bed(_sample_rate: f64, frame: usize) -> [f32; 2] {
 
 /// The scenario rendered, interleaved, every `keep`-th frame.
 fn render(s: &Scenario) -> Vec<f32> {
+    render_with(s, s.settings)
+}
+
+/// [`render`] with `settings` in place of the scenario's own.
+fn render_with(s: &Scenario, settings: &[(usize, f64)]) -> Vec<f32> {
     let mut d = Eq::new();
     if let Some((first, second)) = s.split {
         for band in 0..8 {
@@ -217,7 +348,7 @@ fn render(s: &Scenario) -> Vec<f32> {
             d.set_param(param::band(band + 8, param::IN_USE), 1.0);
         }
     }
-    for &(index, value) in s.settings {
+    for &(index, value) in settings {
         d.set_param(index, value);
     }
     d.prepare(s.sample_rate).unwrap();
@@ -279,6 +410,44 @@ fn renders_like_the_golden_files() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The amplitude of `hz` on the left of a render kept every `keep`-th frame at `rate`, over its kept
+/// frames `from` to `to`.
+fn kept_level(render: &[f32], hz: f64, rate: f64, keep: usize, from: usize, to: usize) -> f64 {
+    let frames = render.as_chunks::<2>().0;
+    let span = frames.get(from..to.min(frames.len())).unwrap_or_default();
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, frame) in span.iter().enumerate() {
+        let w = std::f64::consts::TAU * hz * ((from + i) * keep) as f64 / rate;
+        re += f64::from(frame[0]) * w.cos();
+        im += f64::from(frame[0]) * w.sin();
+    }
+    2.0 * re.hypot(im) / span.len().max(1) as f64
+}
+
+/// The dynamics' scenarios do what their names say before their files are trusted: the Dynamic
+/// bell turns the tone burst down by most of its range, and each Spectral scenario cuts the
+/// resonance by 6 dB or more (#1746).
+#[test]
+fn the_dynamics_scenarios_do_what_they_show() {
+    let scenario = |name: &str| SCENARIOS.iter().find(|s| s.name == name).unwrap();
+    let kept = |s: &Scenario, seconds: f64| (seconds * s.sample_rate) as usize / s.keep;
+    let burst = scenario("dynamic-bell-burst");
+    let out = render(burst);
+    let level = kept_level(&out, 1_000.0, burst.sample_rate, burst.keep, kept(burst, 0.45), kept(burst, 0.5));
+    assert!(level < 0.4 * 0.5, "the burst's end is turned down: {level} of 0.4");
+    for name in [
+        "spectral-resonance-linear-phase",
+        "spectral-resonance-look-ahead",
+        "spectral-resonance-low-latency",
+        "spectral-resonance-soft",
+    ] {
+        let s = scenario(name);
+        let out = render(s);
+        let level = kept_level(&out, 2_200.0, s.sample_rate, s.keep, kept(s, 0.3), kept(s, 0.5));
+        assert!(level < 0.2 * 0.5, "{name}: the resonance is cut: {level} of 0.2");
+    }
+}
+
 #[test]
 fn every_scenario_has_its_own_file() {
     let mut names: Vec<_> = SCENARIOS.iter().map(|s| s.name).collect();
@@ -288,7 +457,78 @@ fn every_scenario_has_its_own_file() {
     let mut files: Vec<String> = std::fs::read_dir(golden_dir())
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".f32").map(str::to_owned))
+        .filter(|name| !name.starts_with(PRESET_PREFIX))
         .collect();
     files.sort_unstable();
     assert_eq!(files, names, "a golden file without its scenario, or the other way round");
+}
+
+/// The golden files of the stock presets are named this, then the preset's name.
+const PRESET_PREFIX: &str = "preset-";
+
+/// The stock presets of `presets/eq`, by name, each with its values by index, as their files hold
+/// them (Audition, which a preset holds at 0, is never set).
+fn stock_presets() -> Vec<(String, Vec<(usize, f64)>)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/eq");
+    let mut presets: Vec<(String, Vec<(usize, f64)>)> = std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| {
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+            let values = file["params"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter_map(|(id, value)| Some((INFO.param_index(id)?, value.as_f64()?)))
+                .filter(|(index, _)| *index != param::AUDITION)
+                .collect();
+            (file["name"].as_str().unwrap().to_string(), values)
+        })
+        .collect();
+    presets.sort_by(|a, b| a.0.cmp(&b.0));
+    presets
+}
+
+/// Each stock preset renders like its golden file: the noise bed through it, 0.2 s at 48 kHz
+/// (ADR 0014 › 5: a render of each preset where the device has golden renders). A preset without
+/// its file, or a file without its preset, fails too.
+#[test]
+fn every_stock_preset_renders_like_its_golden_file() {
+    let bless = std::env::var_os("SUHINA_BLESS").is_some();
+    let presets = stock_presets();
+    assert!(!presets.is_empty(), "the EQ ships presets");
+    for (name, values) in &presets {
+        let scenario = Scenario {
+            name: "preset",
+            sample_rate: 48_000.0,
+            seconds: 0.2,
+            keep: 12,
+            input: noise_bed,
+            settings: &[],
+            split: None,
+            changes: &[],
+        };
+        let ours = render_with(&scenario, values);
+        assert!(ours.iter().all(|v| v.is_finite()) && ours.iter().any(|v| v.abs() > 0.01), "{name}");
+        let path = golden_dir().join(format!("{PRESET_PREFIX}{name}.f32"));
+        if bless {
+            std::fs::write(&path, ours.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}; run with SUHINA_BLESS=1", path.display()));
+        let theirs: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        assert_eq!(theirs.len(), ours.len(), "{name}");
+        let worst = ours.iter().zip(&theirs).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= TOLERANCE, "{name}: differs by {worst}");
+    }
+    let mut files: Vec<String> = std::fs::read_dir(golden_dir())
+        .unwrap()
+        .filter_map(|e| {
+            e.ok()?.file_name().to_str()?.strip_prefix(PRESET_PREFIX)?.strip_suffix(".f32").map(str::to_owned)
+        })
+        .collect();
+    files.sort_unstable();
+    let names: Vec<String> = presets.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(files, names, "a preset's golden file without its preset, or the other way round");
 }

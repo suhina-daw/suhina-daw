@@ -739,8 +739,9 @@ fn a_rule_s_background_image_does_not_cover_a_lit_track_button() {
     suhina_ui::kit::native_css::set_user_sheet(None);
 }
 
-/// A rule for every `text-input` is the typed number's too, which is drawn over a value control,
-/// until the theme gives `text-input[kind="typed"]` its own (#1449).
+/// A rule for every `text-input` is the typed number's too, which is drawn over a value control's
+/// value text (the Pitch knob's Semitones field), until the theme gives `text-input[kind="typed"]`
+/// its own (#1449).
 #[test]
 fn a_rule_for_every_text_field_is_a_typed_number_s_until_it_has_its_own() {
     let mut h = window_with_step(audio_app(), 1.0 / 60.0);
@@ -751,14 +752,15 @@ fn a_rule_for_every_text_field_is_a_typed_number_s_until_it_has_its_own() {
     h.run();
     h.event(egui::Event::Text("3".into()));
     h.run();
-    let dial = h.get_by_label_contains("Pitch: ").rect();
-    // The typed number's fill, and every text color over the dial.
+    let dial = h.get_by_label_contains("Semitones: ").rect();
+    // The typed number's fill, and every text color over the Semitones field it shows on.
     let typed = |h: &mut Harness<'static, App>, css: String| {
         suhina_ui::kit::native_css::set_user_sheet(Some(css.into()));
         for _ in 0..4 {
             h.step();
         }
-        let fills = fills_at(h, dial.shrink(1.0));
+        // The box covers the field itself: it fits the one typed digit.
+        let fills = fills_at(h, dial);
         let mut inks = Vec::new();
         for shape in &h.output().shapes {
             if let egui::Shape::Text(text) = &shape.shape
@@ -1293,7 +1295,9 @@ fn a_rule_for_every_list_row_needs_a_selected_rule_to_keep_the_picked_row_lit() 
     let general = format!("list-row {{ color: {}; }}", hex(odd(150)));
     let rows = |h: &mut Harness<'static, App>, css: String| {
         under(h, css, |h| {
-            let rows = h.query_all_by_label_contains("Add ").collect::<Vec<_>>();
+            let rows = h
+                .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Add ")) && n.toggled().is_some())
+                .collect::<Vec<_>>();
             assert!(rows.len() >= 2, "the list shows rows");
             (inks_in(h, rows[0].rect()), inks_in(h, rows[1].rect()))
         })
@@ -2187,14 +2191,15 @@ fn the_signature_s_numbers_and_arrow_and_the_piano_roll_ruler_s_line_take_their_
 }
 
 /// A device's on switch in its header follows a theme's rule for every `button`, as any button
-/// does (#1448): its fill while the device runs, its outline once it is off.
+/// does (#1448): its power symbol takes the `background-color` while the device runs, the
+/// `border-color` once it is off.
 #[test]
 fn a_rule_for_every_button_reaches_a_device_s_on_switch() {
     let mut h = keys_with_utility(false);
     let switch = h.get_by_label("Bypass Utility").rect();
     let css = format!("button {{ background-color: {}; border-color: {}; }}", hex(odd(255)), hex(odd(249)));
-    let lit = under(&mut h, css.clone(), |h| fills_at(h, switch));
-    assert!(lit.contains(&odd(255)), "the running device's switch: {lit:?}");
+    let lit = under(&mut h, css.clone(), |h| painted_at(h, odd(255)));
+    assert!(lit.iter().any(|rect| switch.expand(1.0).contains_rect(*rect)), "the running device's switch: {lit:?}");
     h.get_by_label("Bypass Utility").click();
     h.run();
     let off = under(&mut h, css, |h| painted_at(h, odd(249)));

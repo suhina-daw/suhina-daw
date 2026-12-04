@@ -359,6 +359,9 @@ fn closing_or_quitting_with_unsaved_changes_asks_first() {
     }
     harness.run();
     assert!(harness.query_by_label("Don't save the changes").is_some());
+    // The question is there whole, to its question mark, on as many lines as it takes.
+    let question = harness.query_by_label_contains("Save the changes to").map(|q| q.rect());
+    assert!(question.is_some_and(|r| r.height() >= 40.0), "the whole question, two lines at least: {question:?}");
     harness.get_by_label("Cancel and keep the project open").click();
     harness.run();
     assert_eq!(open(&harness), 2);
@@ -431,4 +434,26 @@ fn each_project_tab_keeps_its_own_launch_quantisation() {
     harness.run();
     harness.run();
     assert_eq!(grid_of(&harness), Some(suhina_engine::Quantization::Beats(0.25)));
+}
+
+/// A project opened in a new tab starts on the default grid of Settings, not on the grid the
+/// project before it was left on, nor the built-in one.
+#[test]
+fn a_new_project_starts_on_the_default_grid_of_settings() {
+    let mut harness = arrangement_app();
+    let mut settings = suhina_ui::settings::Settings::default();
+    settings.view.default_grid = "1/16";
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16");
+    // The first project's grid changed by hand stays its own.
+    let bar = suhina_ui::detail::piano_roll_grid::PianoGrid::from_setting("1 bar");
+    harness.state_mut().set_arrangement_grid(bar);
+    harness.run();
+    let session = suhina_session::Session::new(suhina_session::blank_project());
+    harness.state_mut().open_project(session, &[], suhina_ui::OpenAs::NewTab);
+    harness.run();
+    assert_eq!(harness.state().projects().len(), 2);
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16", "the new project's grid is the setting's");
 }

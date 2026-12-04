@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-11-28
+last_verified: 2026-12-04
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -14,6 +14,7 @@ covers:
   - crates/engine/src/launcher.rs
   - crates/engine/src/swap.rs
   - crates/engine/src/ahead.rs
+  - crates/engine/src/render_path_probe.rs
   - crates/engine/src/cpu.rs
   - crates/session/src/projects.rs
   - crates/session/src/rack.rs
@@ -80,7 +81,12 @@ session will hold it and `media` will write its stems (planned, #146). The built
 The engine runs them in chains on tracks. It knows no device itself: it makes them with a
 `DeviceFactory` (`device-sdk`) it is handed in `RenderInputs`, and the session hands it the
 registry's (`suhina_session::devices()`, #1147). The engine depends on `device-registry` only for
-its tests.
+its tests and laboratory examples.
+
+The engine's optional `render-path-prototype` feature exposes a
+[single-chain laboratory](spec/render-path-prototype.md) for separating device rendering from
+play-time mixing. It is exercised by an example and deterministic tests; the desktop does not
+enable it or use its queue.
 
 | Crate | Owns | Depends on |
 |---|---|---|
@@ -90,7 +96,7 @@ its tests.
 | `als` | Reading Live Sets into `model`, with warnings for what it skips ([spec](spec/als-format.md)). One crate per format later. | model, plugins |
 | `flp` | Reading an FL Studio project's container and event stream: the `FLhd` header, the `FLdt` chunk, events with typed values and strings in the encoding the version event decides, every error with its offset ([spec](spec/flp-format.md)). Partial project import: shared note patterns, playlist placements and basic samplers, with retained source and warnings ([mapping](spec/flp-model-mapping.md)). | model, media, plugins |
 | `project-file` | Suhina's own project file (`.suhina`): the model as versioned JSON, written and read with nothing lost, every value checked; which paths are project files (`is_project_file`); audio paths moved when a project is saved elsewhere ([ADR 0010](decisions/0010-project-files.md), [spec](spec/suhina-format.md)). | model, fs |
-| `engine` | Turns a project into audio: note voices, audio clips with real-time stretching ([ADR 0003](decisions/0003-time-stretching.md)), the clip launcher ([spec](spec/clip-launching.md)), device chains with plug-in slots ([ADR 0004](decisions/0004-built-in-devices.md), [device chains](spec/device-chains.md)), the tempo map ([spec](spec/tempo-map.md)), latency compensation, sends, the preview voice ([ADR 0011](decisions/0011-preview-and-added-audio.md)), live notes and audio input ([ADR 0017](decisions/0017-inputs-and-latency.md)) and the cue bus. Main types: `Renderer`, `Controller`, `PluginProcessor`. Never touches files and never loads a plug-in. | model, stretch, dsp, device-api, device-sdk, ipc (only to wait for several plug-ins' answers at once, #1256), realtime (the render workers' priority, [ADR 0038](decisions/0038-rendering-on-several-cores.md); `device-registry` for its tests only) |
+| `engine` | Turns a project into audio: note voices, audio clips with real-time stretching ([ADR 0003](decisions/0003-time-stretching.md)), the clip launcher ([spec](spec/clip-launching.md)), device chains with plug-in slots ([ADR 0004](decisions/0004-built-in-devices.md), [device chains](spec/device-chains.md)), the tempo map ([spec](spec/tempo-map.md)), latency compensation, sends, the preview voice ([ADR 0011](decisions/0011-preview-and-added-audio.md)), live notes and audio input ([ADR 0017](decisions/0017-inputs-and-latency.md)) and the cue bus. Main types: `Renderer`, `Controller`, `PluginProcessor`. Never touches files and never loads a plug-in. | model, stretch, dsp, device-api, device-sdk, ipc (only to wait for several plug-ins' answers at once, #1256), realtime (the render workers' priority, [ADR 0038](decisions/0038-rendering-on-several-cores.md); `device-registry` for tests and laboratory examples) |
 | `media` | Finds and decodes a project's audio (symphonia, on all cores) into an `AudioPool`; reads what a browser file is (`info`), MIDI files (`midi`), loop tempo (`tempo`) and Stems files (`stems`, [spec](spec/stems-format.md)); writes what an export renders (`write`: WAV, FLAC, Ogg Vorbis, MP3; [export](spec/export.md) › Formats). | model, mp3 (its tests: devices/compressor, devices/limiter) |
 | `mp3` | MP3 encoding through LAME 3.100's encoder, vendored as C source in `third_party/lame/` and compiled into a static library by the build ([ADR 0029](decisions/0029-mp3-encoder.md)): the settings, the encoder behind a safe API that owns and frees the C handle, the stream's blocks and flush, the LAME tag frame, and putting the finished file's bytes together. Never touches files; encoding runs on an export's path only, never in the audio callback. One of the three crates allowed `unsafe`. | nothing (cc) |
 | `library` | The browser's library ([ADR 0012](decisions/0012-file-library.md)): the folders the user added, an index of their samples, MIDI files, presets and projects kept on disk and up to date (checked at start, then watched with `notify` or polled), search, pins, recent items and color tags in `browser.json`; finding files by name in the index or by walking a folder (`find`, for missing files). | media, fs |
@@ -115,6 +121,7 @@ reads the program's RAM for the control bar and the plug-in hosts' reports their
 | `device-sdk` | Builds, validates, serializes and prepares data-only `.sd` effect, MIDI-effect and instrument graphs ([ADR 0021](decisions/0021-device-graph-files.md), [format](spec/sd-device-format.md), [nodes](spec/sdk-nodes.md)): the node catalog, polyphonic voice and grain graphs, generated parameter UI and custom panels ([spec](spec/sdk-custom-ui.md)). `GraphDevice` runs a graph as a `Device` (#763 › 6). The sample instrument runtime that the `sample` node and the built-in Sampler share (`sample_instrument`). Graphs run over bounded buffers allocated when prepared, sample-accurate for parameters and MIDI. No executable code in `.sd` files. | dsp, stretch, device-api, serde, serde_json, base64, image (PNG/JPEG), fs |
 | `ipc` | Audio blocks between the engine and a plug-in host process: a shared-memory region per instance with the block's events and followers, a doorbell per direction and a deadline; `AudioSource`, a decoded file mapped read only for an ARA plug-in; memory the system frees when the last holder ends (`shm`, `sweep`). One of the two crates allowed `unsafe` ([ADR 0006](decisions/0006-plug-in-hosting.md) › 3, 4, 6; [protocol](spec/plugin-protocol.md)). | nothing |
 | `fs` | Saving a file whole or not at all (`write_atomic`: beside it, flushed, renamed over it; `write_atomic_with` for one written piece by piece), for every crate that saves a file it reads again, and `keep_newest`, which a folder of backups, crash files or caches keeps its newest files with. | nothing |
+| `brand` | Suhina's logo (`assets/brand/suhina-logo.svg`) drawn into pixels of any size with tiny-skia, the name in a color asked for: the app's windows and the plug-in host's editor windows draw it from here. | — |
 | `realtime` | Real-time priority for the threads that make sound (`RealTime::join`): MMCSS on Windows, `SCHED_FIFO` or rtkit on Linux, the highest priority elsewhere. Says what it got, never fails, and paces a render thread under rtkit's limit ([plug-in hosting](spec/plugin-hosting.md) › Block sync and the deadline). No `unsafe`. | nothing |
 | `plugins` | The engine's side of plug-in hosting ([ADR 0006](decisions/0006-plug-in-hosting.md), [plug-in hosting](spec/plugin-hosting.md)): `Plugin::start` loads an instance into a host process and returns a control half and a real-time audio half (`PluginAudio`); the JSON control `protocol` ([spec](spec/plugin-protocol.md)); crashes, hangs and restarts; `scan` and `scan_pool` for CLAP and VST3; VST2 replacements (`matching`); `offline::render`. | ipc |
 | `plugin-host` | The `suhina-plugin-host` executable: several instances per process, each with its own link and audio thread, and joint blocks; CLAP (`clack-host`) and VST3 (`vst3`) plug-ins with notes, parameters, state, latency and editors, floating or embedded; ARA documents ([ADR 0033](decisions/0033-ara-hosting.md)); scan workers; test plug-ins (`test:*`); the `vst2` layer, on by default since [ADR 0022](decisions/0022-vst2-interface-description.md)'s 2026-10-31 amendment ([spec](spec/plugin-vst2.md)): the ported VeSTige definitions, the mock plug-in `test:vst2`, the probe and `--vst2-probe`, the host that loads `vst2:<file>` and runs it on the same boundary as the other formats with its editor, the scan of VST2 files, and `matching`'s last resort for a project's VST2 device with no VST3 or CLAP copy standing in (`How::Itself`). The opt-in `suhina_device_exports` CDylib/library exports native registry devices through a shared parameter/state/render adapter ([ADR 0040](decisions/0040-native-device-exports.md), [spec](spec/device-exports.md)); its ABI entry points stay in this permitted unsafe boundary. | ipc, plugins, realtime, clack; optional device-api, device-registry for exports |

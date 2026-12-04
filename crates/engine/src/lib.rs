@@ -95,6 +95,8 @@ mod preview_tests;
 mod record;
 #[cfg(test)]
 mod record_tests;
+#[cfg(any(test, feature = "render-path-prototype"))]
+pub mod render_path_probe;
 mod sends;
 #[cfg(test)]
 mod sends_tests;
@@ -195,6 +197,12 @@ pub const MIXER_BRANCH: usize = usize::MAX - 3;
 /// ([`Controller::set_device_param`]): the parameter is unused, the value is 0 at A and 1 at B;
 /// every chain with its own assign takes it, smoothed, without a new graph.
 pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
+/// The device index of a parameter message to a device inside a device group
+/// ([`Controller::set_device_param`]): the parameter is [`nested_param`], naming the group by its
+/// number ([`group_number`]), the branch, the device's index in the branch and the device's
+/// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
+/// EQ's Audition, which no project holds, reaches a grouped EQ this way).
+pub const MIXER_NESTED: usize = usize::MAX - 5;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.
@@ -228,6 +236,30 @@ pub fn branch_param(group: usize, branch: usize, value: BranchValue) -> usize {
 
 const BRANCH_PARAM_BRANCHES: usize = 4 * 1024;
 const BRANCH_PARAM_GROUPS: usize = 1 << 20;
+
+/// The parameter of a [`MIXER_NESTED`] message: parameter `param` of the device at index `device`
+/// in branch `branch` of the group numbered `group` ([`group_number`]). Each part is held to its
+/// field (20 bits for the group, 12 for the branch and the device, 16 for the parameter).
+pub fn nested_param(group: usize, branch: usize, device: usize, param: usize) -> usize {
+    (group.min(NESTED_GROUPS - 1) << 40)
+        | (branch.min(NESTED_ITEMS - 1) << 28)
+        | (device.min(NESTED_ITEMS - 1) << 16)
+        | param.min(NESTED_PARAMS - 1)
+}
+
+const NESTED_GROUPS: usize = 1 << 20;
+const NESTED_ITEMS: usize = 1 << 12;
+const NESTED_PARAMS: usize = 1 << 16;
+
+/// The group, branch, device and parameter a [`MIXER_NESTED`] parameter names.
+pub(crate) fn nested_of_param(param: usize) -> (usize, usize, usize, usize) {
+    (
+        (param >> 40) & (NESTED_GROUPS - 1),
+        (param >> 28) & (NESTED_ITEMS - 1),
+        (param >> 16) & (NESTED_ITEMS - 1),
+        param & (NESTED_PARAMS - 1),
+    )
+}
 
 /// The group, branch and value a [`MIXER_BRANCH`] parameter names; `None` for one no
 /// [`branch_param`] gives.
@@ -1449,7 +1481,7 @@ impl Renderer {
         for chain in &mut self.graph.chains {
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
-            chain.automate_mix(time, frames, self.transport.running);
+            chain.automate_mix(&self.songs, frames);
         }
         let attack = (ATTACK_SECONDS * f64::from(self.sample_rate)).max(1.0);
         let release = (RELEASE_SECONDS * f64::from(self.sample_rate)).max(1.0);

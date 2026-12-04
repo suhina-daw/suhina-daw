@@ -169,6 +169,32 @@ fn the_shortcut_opens_the_palette_naming_the_target_and_escape_closes_it() {
     let _ = std::fs::remove_dir_all(&settings);
 }
 
+/// A row shows the item's name with its kind on a line of its own under it: each line is drawn
+/// by itself, so no line break is ever painted (it showed as a missing glyph between the two).
+#[test]
+fn a_row_draws_the_name_and_its_kind_as_two_lines() {
+    let (mut harness, settings) = window("two-lines");
+    open(&mut harness);
+    type_text(&mut harness, "fm synth");
+    // The words drawn on the row, not the browser's or another view's.
+    let row = harness.get_by_label("Add FM Synth").rect();
+    let texts: Vec<String> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if row.contains(text.visual_bounding_rect().center()) => {
+                Some(text.galley.text().to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().all(|t| !t.contains('\n')), "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| *t == "FM Synth").count(), 1, "{texts:?}");
+    assert_eq!(texts.iter().filter(|t| *t == "Instrument").count(), 1, "the kind under it: {texts:?}");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
 #[test]
 fn typing_filters_and_enter_adds_the_lit_device_to_the_selected_track() {
     let (mut harness, settings) = window("device");

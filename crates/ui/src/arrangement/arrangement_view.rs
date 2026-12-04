@@ -69,6 +69,9 @@ const RULER: f32 = ROW;
 const DEFAULT_LANE: f32 = 40.0;
 const MIN_LANE: f32 = 14.0;
 const MAX_LANE: f32 = 400.0;
+/// Empty space the lanes scroll on past the last track, however tall the tracks are, so the
+/// grid and the drop area under them can always be reached.
+const ROOM_BELOW_TRACKS: f32 = 120.0;
 /// How much a point of wheel movement with Alt held grows the lanes (as a power of e).
 const LANE_ZOOM_PER_POINT: f32 = 0.004;
 /// Heights at which a header shows its next group (components › Track header levels).
@@ -513,7 +516,6 @@ fn show_lanes(
     state: &mut ArrangementViewState,
     actions: &mut Vec<Action>,
 ) {
-    state.apply_size_defaults(timeline);
     // The track lanes shown: every one but the return tracks, or only the focused one.
     let focus = state.focus;
     let whole = ui.available_rect_before_wrap();
@@ -695,7 +697,7 @@ fn show_lanes(
     }
     // An automation lane made taller past the bottom keeps its edge in view (#1322).
     state.scroll.y += state.automation.take_follow_resize(lanes_area);
-    state.scroll.y = state.scroll.y.clamp(0.0, (content_height - lanes_area.height()).max(0.0));
+    state.scroll.y = state.scroll.y.clamp(0.0, (content_height + ROOM_BELOW_TRACKS - lanes_area.height()).max(0.0));
 
     let (scroll_x, beat_width) = (state.scroll.x, state.beat_width);
     let axis = crate::kit::time_axis::TimeViewport::scrolled(time.left(), scroll_x, beat_width);
@@ -774,8 +776,10 @@ fn show_lanes(
             target.color_or(crate::kit::element::caption_ink()),
         );
     }
+    // The grid runs on under the last track, through the empty space, so a drop or a double-click
+    // there is placed against the same lines as on a lane.
     let grid_bands =
-        [egui::Rangef::new(lanes_area.top(), tracks_bottom), egui::Rangef::new(fixed.top(), fixed.bottom())];
+        [egui::Rangef::new(lanes_area.top(), lanes_area.bottom()), egui::Rangef::new(fixed.top(), fixed.bottom())];
     let grid_painter = painter
         .with_clip_rect(Rect::from_x_y_ranges(time.x_range(), egui::Rangef::new(lanes_area.top(), area.bottom())));
     let (grid_bar, grid_beat) = (grid_color(true), grid_color(false));
@@ -1325,7 +1329,7 @@ fn show_lanes(
         let Some(clips_lane) = timeline.lanes.get(shown.clips) else { continue };
         clip_order.extend(clips_lane.clips.iter().map(|clip| ClipSpot {
             key: (clips_lane.track, clip.id),
-            row,
+            row: spot_row(row, clip.row),
             start: clip.start,
             end: clip.start + clip.length,
         }));
@@ -1392,9 +1396,11 @@ fn show_lanes(
         // rule for it is painted above with the lane; the base sheet's light tint of the selection
         // color is not (a base rule's background is the element's computed value, which the
         // view paints itself), so it is painted here. Not on the lane the piano roll edits, which
-        // keeps its own highlight.
+        // keeps its own highlight, and not while time is selected: the painted area is the
+        // selection then, as it is for the edit keys (#1199), so it alone shows.
         if state.selected_tracks.contains(&lane.track)
             && focus != Some(lane.track)
+            && state.time_selection.is_none()
             && let Some(style) = lane_el.style()
             && !style.authored.background
             && style.background.a() > 0
@@ -1827,7 +1833,8 @@ fn show_lanes(
         };
         let (dx, dy) = (past(now.x, time.left(), time.right()), past(now.y, lanes_area.top(), lanes_area.bottom()));
         if dx != 0.0 || dy != 0.0 {
-            let most_y = (lanes_end - lanes_area.top() + state.scroll.y - lanes_area.height()).max(0.0);
+            let most_y =
+                (lanes_end + ROOM_BELOW_TRACKS - lanes_area.top() + state.scroll.y - lanes_area.height()).max(0.0);
             state.scroll.x = (state.scroll.x + dx).max(0.0);
             state.scroll.y = (state.scroll.y + dy).clamp(0.0, most_y);
             ui.ctx().request_repaint();
@@ -2127,6 +2134,7 @@ fn show_lanes(
         paint_clip(
             &painter.with_clip_rect(row.clip),
             rect,
+            clip::clip_ends(start, clip.length, &x_of),
             &lane_look,
             clip,
             Shown::of(clip),
@@ -2168,8 +2176,13 @@ fn show_lanes(
     let empty_time = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
     if empty_time.is_positive() {
         let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click());
+        // A click there lets go of what is selected: the clips, the time selection (the loop's
+        // too, which a click on the brace selects over every track) and the take pieces.
         if space.clicked() {
             state.clear_selected_clip();
+            state.time_selection = None;
+            state.clear_take_selection();
+            state.take_lanes_picked.clear();
         }
         let menu = crate::interaction::empty_space::EmptyMenu {
             selection: &state.selected_tracks,
@@ -2187,6 +2200,8 @@ fn show_lanes(
     let lanes = Rect::from_x_y_ranges(time.x_range(), egui::Rangef::new(marker_row.bottom(), area.bottom()));
     state.pointer_beat =
         ui.ctx().pointer_hover_pos().filter(|p| lanes.contains(*p)).map(|p| beat_at(p.x, false).max(0.0));
+    // A new track's row as tall as a new track's lane is drawn, for the files carried over.
+    let new_lane_height = state.zoomed_height().round().max(MIN_LANE);
     if let Some(probe) = state.drop.as_mut() {
         for row in rows.iter() {
             let Some(lane) = timeline.lanes.iter().find(|l| l.track == row.track) else { continue };
@@ -2230,13 +2245,68 @@ fn show_lanes(
                 egui::Stroke::new(1.5, outline),
                 egui::StrokeKind::Inside,
             );
-            // One track each: the new tracks the other files go onto, below the tracks, from
-            // the same beat.
-            if probe.separate && matches!(probe.target, Some(DropTarget::Lane { .. })) && empty.height() > 4.0 {
-                let x = probe.pointer.x.clamp(time.left(), time.right());
-                let below = Rect::from_x_y_ranges(egui::Rangef::new(x, time.right()), empty.y_range());
-                painter.rect_filled(below, 0.0, target.background_or(target.color().gamma_multiply(0.12)));
-                painter.rect_stroke(below.shrink(0.5), 0.0, egui::Stroke::new(1.0, outline), egui::StrokeKind::Inside);
+            // The files as the clips they become: each at its length, where it lands, on the
+            // track dropped on and on the new tracks below the tracks, laid out as `clip.addFiles`
+            // lays them out (› `drop::ghost_layout`).
+            let start = match probe.target {
+                Some(DropTarget::Lane { beat, .. } | DropTarget::NewTracks { beat: Some(beat), .. }) => Some(beat),
+                _ => None,
+            };
+            if let Some(start) = start
+                && !probe.clip
+                && !probe.dropped.is_empty()
+            {
+                let target_track = match probe.target {
+                    Some(DropTarget::Lane { track, .. }) => Some(track),
+                    _ => None,
+                };
+                let target_row = target_track.and_then(|t| rows.iter().find(|r| r.track == t));
+                // An empty track takes the first file's kind, as the drop turns it.
+                let target_audio = target_track.and_then(|t| timeline.lanes.iter().find(|l| l.track == t)).map(|l| {
+                    let empty = probe.empty_tracks.contains(&l.track);
+                    crate::interaction::drop::target_kind(!l.notes, empty, &probe.dropped)
+                });
+                let ghosts = crate::interaction::drop::ghost_layout(
+                    &probe.dropped,
+                    target_audio,
+                    probe.separate,
+                    start,
+                    bar_beats,
+                );
+                let new_rows = ghosts.iter().map(|g| g.row).max().unwrap_or(0);
+                let height = ghost_row_height(new_lane_height, empty.height(), new_rows);
+                let fill = target.background_or(target.color().gamma_multiply(0.28));
+                let ghost_painter = painter.with_clip_rect(Rect::from_x_y_ranges(
+                    time.x_range(),
+                    egui::Rangef::new(lanes_area.top(), lanes_area.bottom()),
+                ));
+                for ghost in &ghosts {
+                    let rows_y = match (ghost.row, target_row) {
+                        (0, Some(row)) => row.time.y_range(),
+                        (0, None) => continue,
+                        (n, _) => {
+                            let top = empty.top() + (n - 1) as f32 * height + 1.0;
+                            egui::Rangef::new(top, top + height - 2.0)
+                        }
+                    };
+                    let x = egui::Rangef::new(
+                        x_of(ghost.start),
+                        x_of(ghost.start + ghost.length).max(x_of(ghost.start) + 2.0),
+                    );
+                    let rect = Rect::from_x_y_ranges(x, rows_y);
+                    ghost_painter.rect_filled(rect, 2.0, fill);
+                    ghost_painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, outline), egui::StrokeKind::Inside);
+                    if rect.height() >= 12.0 && rect.width() >= 24.0 {
+                        widgets::text_in(
+                            &ghost_painter.with_clip_rect(rect.intersect(ghost_painter.clip_rect())),
+                            rect.shrink2(Vec2::new(5.0, 0.0)),
+                            Align2::LEFT_TOP,
+                            &ghost.name,
+                            theme::ui_font(theme::TEXT_SMALL),
+                            target.color_or(crate::kit::element::caption_ink()),
+                        );
+                    }
+                }
             }
         }
     }
@@ -2292,6 +2362,20 @@ fn play_from_selection(state: &ArrangementViewState, timeline: &Timeline, action
     {
         actions.push(Action::new("transport.setStart", json!({ "beats": start })));
     }
+}
+
+/// The lowest a carried file's row below the tracks is drawn: its name still fits.
+const MIN_GHOST_ROW: f32 = 18.0;
+
+/// How tall each of `rows` new tracks' rows is drawn while files hover over the empty space
+/// below the tracks, `room` tall: as tall as a new track's lane (`lane`), lower when they would not
+/// all fit, so every file shows at once also zoomed in, down to [`MIN_GHOST_ROW`].
+fn ghost_row_height(lane: f32, room: f32, rows: usize) -> f32 {
+    if rows == 0 || !room.is_finite() || room <= 0.0 {
+        return lane;
+    }
+    let fitted = (room / rows as f32).floor();
+    fitted.min(lane).max(MIN_GHOST_ROW.min(lane))
 }
 
 #[cfg(test)]

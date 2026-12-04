@@ -2929,6 +2929,11 @@ fn a_themes_knob_artwork_never_replaces_a_dials_own_face() {
 /// under a theme whose button artwork is solid red: whether the red artwork was painted, and
 /// whether any shape was filled with `fill`.
 fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
+    button_drawn_with(style, on, fill, &[])
+}
+
+/// [`button_drawn`] with the theme's color variables (`accent`, `text-primary` …) set.
+fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&str, Color32)]) -> (bool, bool) {
     let canvas = Arc::new(DeviceUi {
         size: [40.0, 20.0],
         style: style.map(str::to_owned),
@@ -2952,6 +2957,7 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         ..Default::default()
     });
     let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &colors.iter().map(|(name, color)| ((*name).to_owned(), *color)).collect());
     let mut toggle = parameter("on", false);
     toggle.value = if on { 1.0 } else { 0.0 };
     let parameters = [toggle];
@@ -2969,16 +2975,22 @@ fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
         )
     });
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
     let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
         egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
     });
     output.textures_delta.clear();
-    let filled = output.shapes.iter().any(|shape| match &shape.shape {
+    (artwork, filled(&output.shapes, fill))
+}
+
+/// Whether a shape was painted in `fill`.
+fn filled(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> bool {
+    shapes.iter().any(|shape| match &shape.shape {
         egui::Shape::Rect(rect) => rect.fill == fill,
-        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == fill),
+        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == fill),
+        egui::Shape::Path(path) => matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color == fill),
         _ => false,
-    });
-    (artwork, filled)
+    })
 }
 
 /// A button's label has its capitals centered in the button, whatever the font's line height,
@@ -3088,13 +3100,116 @@ fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
     assert_eq!(caption(Some("device-control { font-size: 9px; }")), Some(9.0), "the panel's own size");
 }
 
-/// The Amp Modeler's own sheet parses whole: every declaration is one the engine takes.
+/// The NAM panels' own sheets parse whole: every declaration is one the engine takes.
 #[test]
-fn the_amp_modelers_sheet_parses_without_notices() {
+fn the_nam_panels_sheets_parse_without_notices() {
+    for id in ["nam-amp-modeler", "nam-cab-loader"] {
+        let panel = suhina_device_registry::panel(id).unwrap();
+        let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet");
+        let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
+        assert!(sheet.notices.is_empty(), "{id}: {:?}", sheet.notices);
+    }
+}
+
+/// The Amp Modeler's black head and cream labels stay; its lit buttons and knobs' arcs take the
+/// theme's accent, so a blue theme gets blue there, not the device's old orange.
+#[test]
+fn the_amp_modelers_accent_is_the_themes() {
     let panel = suhina_device_registry::panel("nam-amp-modeler").unwrap();
     let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the amp's sheet");
-    let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
-    assert!(sheet.notices.is_empty(), "{:?}", sheet.notices);
+    assert!(!style.to_ascii_lowercase().contains("#ff7840"), "the old orange is gone");
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    assert_eq!(
+        button_drawn_with(Some(style), true, blue, &[("accent", blue)]),
+        (false, true),
+        "an on button is filled with the theme's accent"
+    );
+    let mut canvas = (*image_dial_canvas()).clone();
+    canvas.style = Some(style.to_owned());
+    let canvas = Arc::new(canvas);
+    let (shapes, _) = drawn_with(&canvas, crate::kit::skin::Skin::default(), &[("accent", blue)], Color32::TRANSPARENT);
+    assert!(filled(&shapes, blue), "the knob's value arc is the theme's accent");
+}
+
+/// A click maps the Cab Loader's Volume lane cell to the value, so the handle's centre must come
+/// to the pointer at both ends, not stop four points short of them (a review's finding: the
+/// handle travelled 26 of the cell's 34 points).
+#[test]
+fn the_cab_loaders_volume_handle_meets_a_click_at_the_lanes_ends() {
+    let panel = suhina_device_registry::panel("nam-cab-loader").unwrap();
+    let canvas = Arc::new(panel.ui.clone().expect("the cab loader has a canvas"));
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let lane = canvas.controls.iter().find(|c| c.id == "volume").expect("the cab loader's Volume lane");
+    let [left, top, width, height] = lane.bounds;
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &[("accent".to_owned(), blue)].into());
+    let render = |events: Vec<egui::Event>, parameters: &[GraphParameter], actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let mut actions = Vec::new();
+    for (end, click_y) in [("top", top + 0.5), ("bottom", top + height - 0.5)] {
+        let pointer = Pos2::new(left + width / 2.0, click_y);
+        actions.clear();
+        render(vec![egui::Event::PointerMoved(pointer)], &parameters, &mut actions);
+        render(press(pointer, true), &parameters, &mut actions);
+        render(press(pointer, false), &parameters, &mut actions);
+        let value = actions
+            .iter()
+            .filter(|action| action.params["param"] == "volume")
+            .filter_map(|action| action.params["value"].as_f64())
+            .next_back()
+            .unwrap_or_else(|| panic!("the {end} click changes the Volume"));
+        parameters.iter_mut().find(|p| p.id == "volume").unwrap().value = value;
+        let shapes = render(Vec::new(), &parameters, &mut actions);
+        let handle = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == blue
+                        && (rect.rect.width() - 18.0).abs() < 0.5
+                        && (rect.rect.height() - 8.0).abs() < 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {end} click draws the Volume handle"));
+        assert!(
+            (handle.center().y - click_y).abs() < 0.01,
+            "the {end} click at {click_y} leaves the handle's centre at {}",
+            handle.center().y
+        );
+        assert!(
+            (handle.center().x - pointer.x).abs() < 0.01,
+            "the handle is not on the pointer's column: {} at {}",
+            handle.center().x,
+            pointer.x
+        );
+    }
 }
 
 /// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives
@@ -3120,4 +3235,159 @@ fn a_dials_pointer_line_takes_the_themes_knob_pointer_color() {
         _ => None,
     });
     assert_eq!(line, Some(Color32::from_rgb(0x12, 0xAB, 0x34)), "the panel's pointer color");
+}
+
+/// A dial on a parameter in semitones steps one semitone with an arrow key and an octave with
+/// Shift, whole or not (a Sampler's pitch is continuous, a Pitch effect's whole).
+#[test]
+fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            id: "pitch".into(),
+            name: "Pitch".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 60.0],
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 0,
+                format: Default::default(),
+                image: None,
+                readout: None,
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("pitch")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let pitch = GraphParameter {
+        unit: "st".into(),
+        min: -48.0,
+        max: 48.0,
+        value: 0.0,
+        default: 0.0,
+        ..parameter("pitch", false)
+    };
+    let center = Pos2::new(30.0, 30.0);
+    for (shift, wanted) in [(false, 1.0), (true, 12.0)] {
+        let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        let mut events: Vec<(Vec<egui::Event>, egui::Modifiers)> =
+            click_to_focus(center).into_iter().map(|e| (e, egui::Modifiers::NONE)).collect();
+        events.push((
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        ));
+        let ctx = egui::Context::default();
+        let at = crate::detail::detail_view::DeviceAt::at(0);
+        let mut actions = Vec::new();
+        for (mut events, modifiers) in events {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(72.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(60.0)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    std::slice::from_ref(&pitch),
+                    TrackId(1),
+                    &at,
+                    &mut actions,
+                )
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(last_value(&actions), Some(wanted), "Shift {shift}");
+    }
+}
+
+/// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
+/// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
+/// whole button takes it.
+#[test]
+fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
+    let control = |widget: Widget| CustomControl {
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 60.0, 80.0],
+        widget: Some(widget),
+        visible_when: None,
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("pitch")),
+        drawing: Vec::new(),
+    };
+    let dial = control(Widget::Dial {
+        label: "Pitch".into(),
+        decimals: 0,
+        format: Default::default(),
+        image: None,
+        readout: None,
+    });
+    let parameters = [parameter("pitch", false)];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(60.0, 80.0));
+    let drawings = dial.drawings_with_palette(&widget_palette());
+    let Some(line) = readout_line(&dial, &drawings, bounds, &values) else {
+        panic!("a dial has a readout");
+    };
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()), "as wide as the dial");
+    // The SDK puts a dial's readout 16 units above its bottom, under the dial.
+    assert!((line.top() - (bounds.bottom() - 16.0)).abs() < 0.01, "{line:?}");
+    assert!(line.bottom() <= bounds.bottom(), "{line:?}");
+    let button = control(Widget::Button { label: "On".into(), off_label: None, indicator: false });
+    let drawings = button.drawings_with_palette(&widget_palette());
+    assert_eq!(readout_line(&button, &drawings, bounds, &values), None, "a button is its own text");
+}
+
+/// A number typed into a control is read in the unit its value shows in: 50 on a percentage is
+/// 50 %, 30 on a balance 30 to one side, 250 on seconds shown as milliseconds 250 ms (#1745: a
+/// typed Scale of 50 set 200 %).
+#[test]
+fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
+    use suhina_device_sdk::ui::TextFormat;
+    assert_eq!(typed_in_shown_unit(50.0, TextFormat::Percent, 1.0), 0.5);
+    assert_eq!(typed_in_shown_unit(-30.0, TextFormat::Balance, 0.0), -0.3);
+    assert_eq!(typed_in_shown_unit(250.0, TextFormat::Seconds, 0.1), 0.25);
+    assert_eq!(typed_in_shown_unit(2.0, TextFormat::Seconds, 1.5), 2.0, "shown in seconds, typed in seconds");
+    assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
+    assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
+}
+
+/// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
+/// and a shorter one keeps its own height and scrolls (#1745).
+#[test]
+fn the_eqs_canvas_grows_with_its_room() {
+    let canvas = suhina_device_eq::panel::layout().ui.expect("the compact panel");
+    assert!(follows_room(&canvas));
+    assert_eq!(fitted_size(&canvas, 300.0), Vec2::new(canvas.size[0], 300.0));
+    assert_eq!(fitted_size(&canvas, 120.0).y, canvas.size[1], "shorter: its own height");
+    let curve = canvas.controls.iter().find(|c| matches!(c.widget, Some(Widget::EqCurve))).map(|c| c.bounds);
+    let grown = canvas
+        .controls
+        .iter()
+        .find(|c| matches!(c.widget, Some(Widget::EqCurve)))
+        .map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(grown.map(|b| b[3]), curve.map(|b| b[3] + 300.0 - canvas.size[1]), "the display grows");
+    let scale =
+        canvas.controls.iter().find(|c| c.id == "scale").map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(scale, canvas.controls.iter().find(|c| c.id == "scale").map(|c| c.bounds), "Scale stays");
+    // The strip is scaled to its rect instead; growing it too would scale the growth again.
+    let strip = suhina_device_eq::panel::layout().expanded.expect("the strip");
+    assert!(!follows_room(&strip));
+    assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
 }

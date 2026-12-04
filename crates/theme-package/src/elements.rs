@@ -82,6 +82,7 @@ pub struct Element {
 pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("checked", "a toggle that is on, the chosen tool, tab or row"),
     ("selected", "the selected track, clip, note, device or browser row"),
+    ("place", "an EQ band's placement: left, right, mid or side"),
     ("playing", "play while the transport runs, a clip or key that plays"),
     ("recording", "record while it records, a clip being recorded"),
     ("armed", "a track armed for recording, and its arm button"),
@@ -522,8 +523,8 @@ pub const ELEMENTS: &[Element] = &[
     element("device-control", Control, "A control of a device panel, by its id; where the device gives no colors, a parameter's name is `device-control[kind=\"name\"]`, its value `[kind=\"value\"]` and a knob `[kind=\"knob\"]` (its disc the `background-color`, its ring the `color`, its pointer the `accent-color`).")
         .ids(Ids::Any)
         .attributes(&["kind"]),
-    element("eq-band", Drawn, "A band's dot on an EQ's response display; `[selected]` while the band is among the selected ones, whose dots are filled and ringed in its `accent-color` (the selection's color, `--selection`, unless a rule gives another).")
-        .attributes(&["selected"]),
+    element("eq-band", Drawn, "A band's dot on an EQ's response display; `[selected]` while the band is among the selected ones, whose dots are filled and ringed in its `accent-color` (the selection's color, `--selection`, unless a rule gives another). Its `color` is where the bands' own hues start: band by band they turn around the wheel at that color's saturation and brightness. `[place=\"left\"]`, `\"right\"`, `\"mid\"` and `\"side\"` give each placement's color (Stereo takes the accent).")
+        .attributes(&["selected", "place"]),
     element("xy-control", Control, "A two-dimensional control of a device panel."),
     element("envelope", Drawn, "An envelope a device panel shows."),
     element("waveform", Drawn, "A waveform a panel shows."),

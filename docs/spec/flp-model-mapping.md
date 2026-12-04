@@ -3,7 +3,7 @@ description: Initial FLP project import, shared patterns and sampler channels, a
 read_when: FLP import, FL Studio patterns, FLP model mapping, imported sampler
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/flp/src/import.rs
   - crates/flp/src/appearance.rs
@@ -218,6 +218,13 @@ data but do not become project tracks.
   the original license metadata: it is never printed in diagnostics. No FLP writer exists.
 
 Playlist track records (event 238) have a one-based row number u32 at 0 and enabled byte at 12. A disabled row disables all its placements, including automation.
+
+### The Launcher
+
+FL Studio has no scenes. Opened in Suhina, an imported project gets a new project's eight empty
+scenes and a column of empty slots for every track but a return, so the Launcher view has
+somewhere to put clips; the importer itself leaves the launcher empty, and opening the import adds them
+(`Session::open`, `blank::give_empty_scenes`).
 
 ## Audio volume automation
 

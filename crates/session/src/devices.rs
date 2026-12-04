@@ -1011,7 +1011,7 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let preset_file = preset.as_ref().and_then(|p| p.file.clone());
     let state = match Args::new(params).value("file") {
         None | Some(Value::Null) => {
-            preset_file.as_ref().and_then(|given| match session.load_device_file(&info.id, given) {
+            preset_file.as_ref().and_then(|given| match session.load_preset_device_file(&info.id, given) {
                 Ok(_) => Some(given.clone()),
                 Err(error) => {
                     file_missing = Some(error);
@@ -1489,6 +1489,26 @@ pub(crate) fn rename(session: &mut Session, params: &Value) -> Result<Value, Com
     Ok(json!({ "device": path_value(&path), "name": name }))
 }
 
+/// `device.setCollapsed {track, device, collapsed}`: folds a device to a thin strip in its chain,
+/// or opens it again (#1082). Only how the chain looks: the project's `collapsed_devices`, saved
+/// with it and one undo step, the device itself and what it plays left as they are.
+pub(crate) fn set_collapsed(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let collapsed = Args::new(params).bool("collapsed")?;
+    let (id, path) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        (device.id, path)
+    };
+    let folded = &mut session.project.collapsed_devices;
+    folded.retain(|d| *d != id);
+    if collapsed {
+        folded.push(id);
+        folded.sort_unstable_by_key(|d| d.0);
+    }
+    Ok(json!({ "device": path_value(&path), "collapsed": collapsed }))
+}
+
 /// `device.setEnabledMany {track, devices, enabled}`: several devices of a track on or off, one
 /// undo step (0 or an on/off button with several devices picked, #948).
 pub(crate) fn set_enabled_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -1517,12 +1537,14 @@ pub(crate) fn device_file_state(session: &Session, kind: &str, path: &str) -> St
     // the load reads the pack's file of that name when the disk copy is missing — a caller
     // that read `device.file` of a project opened elsewhere keeps the same reference, where
     // the working-folder absolute this would otherwise store is a load that fails off this
-    // machine. A relative path that is neither is a working-folder path: its absolute text is
-    // the state.
+    // machine. Only when the pack carries the name and the text names no file from the
+    // working folder: a file of the user's own in a folder shaped like the pack's place is
+    // theirs, stored by its absolute path, or it would load from nowhere (#1369). A relative
+    // path that is neither is a working-folder path: its absolute text is the state.
     let given = std::path::Path::new(path);
     if !given.is_absolute()
         && (session.library_base().is_some_and(|base| base.join(path).exists())
-            || Session::pack_standin(kind, path).is_some())
+            || (Session::pack_file(kind, path).is_some() && !crate::files::absolute(given).is_file()))
     {
         // The relative form carries forward slashes on every platform, whatever separators
         // the caller's text had ([ADR 0036] › 4, the review): the same component join the
@@ -1776,6 +1798,7 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
         };
         return set_plugin_param(session, params, track, &path, param, value);
     }
+    let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let mut edits = Vec::new();
     let (param_index, value) = match &device.kind {
@@ -1785,8 +1808,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
             let index = info
                 .param_index(param)
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
-            // The EQ's audition is passing state, never stored: device.audition sets it.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition, its level and what it plays are passing state, never stored:
+            // device.audition sets them.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
                 return Err("the EQ's audition is not saved: device.audition sets it while a band is held".into());
             }
             let spec = info.params.get(index).ok_or("the parameter is missing")?;
@@ -1863,23 +1887,28 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     }
     let mut messages = Vec::new();
     let mut off = false;
+    let mut all_live = true;
     for (param_index, id, value) in edits {
         match device.params.iter_mut().find(|p| p.id == id) {
             Some(stored) => stored.value = value,
             None => device.params.push(DeviceParam::new(id.clone(), value)),
         }
         off |= crate::automation::override_lane(&mut device.automation, |l| l.param == id);
-        if let [index] = path.as_slice() {
-            messages.push(ParamEdit { track, device: *index, param: param_index, value });
+        match live.and_then(|live| live.edit(track, param_index, value)) {
+            Some(edit) => messages.push(edit),
+            None => all_live = false,
         }
     }
-    // A playing engine takes this as messages, without a new graph; one that turned a lane
-    // off needs the new graph, which holds the values too, and so does a device inside a group.
+    // A playing engine takes this as messages, without a new graph, a device inside a group too
+    // (through its group's number, `MIXER_NESTED`), so a band moved while it is heard alone stays
+    // heard alone; one that turned a lane off needs the new graph, which holds the values too.
     // An EQ band's mode, slot or type can make it Spectral or stop it being so, which changes the
     // EQ's delay: the engine reads a delay when it builds, so these take a new graph.
+    // So do its spectral way and resolution, which set the delay too.
     let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
-        && ["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field));
-    if !off && !delay_may_change && path.len() == 1 {
+        && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
+            || matches!(param, "spectralWay" | "spectralResolution"));
+    if !off && !delay_may_change && all_live {
         session.sync.param_edits = messages;
     }
     Ok(with_override(json!({ "device": path_value(&path), "param": param, "value": value }), off))
@@ -1919,6 +1948,49 @@ pub(crate) fn set_params(session: &mut Session, params: &Value) -> Result<Value,
     Ok(json!({ "params": set }))
 }
 
+/// Where a playing engine takes a device's parameter as a message: by its index on the chain's top
+/// level, or inside a group through the group's number, its branch and its index there
+/// (`MIXER_NESTED`). `None` for a path that names no device.
+#[derive(Clone, Copy)]
+enum LiveDevice {
+    Top(usize),
+    Nested { group: usize, branch: usize, index: usize },
+}
+
+impl LiveDevice {
+    fn of(devices: &[suhina_model::Device], path: &[usize]) -> Option<Self> {
+        match path {
+            [index] => Some(Self::Top(*index)),
+            [group @ .., branch, index] => suhina_engine::group_number(devices, group).map(|group| Self::Nested {
+                group,
+                branch: *branch,
+                index: *index,
+            }),
+            [] => None,
+        }
+    }
+
+    /// The message that sets parameter `param` of this device on `track` to `value`; `None` for a
+    /// nested one whose numbers do not fit a `MIXER_NESTED` message's fields (a plug-in's
+    /// parameter id past 16 bits, say), which then takes a new graph.
+    fn edit(self, track: suhina_model::TrackId, param: usize, value: f64) -> Option<ParamEdit> {
+        Some(match self {
+            Self::Top(device) => ParamEdit { track, device, param, value },
+            Self::Nested { group, branch, index }
+                if group >= 1 << 20 || branch >= 1 << 12 || index >= 1 << 12 || param >= 1 << 16 =>
+            {
+                return None;
+            }
+            Self::Nested { group, branch, index } => ParamEdit {
+                track,
+                device: suhina_engine::MIXER_NESTED,
+                param: suhina_engine::nested_param(group, branch, index, param),
+                value,
+            },
+        })
+    }
+}
+
 /// `device.audition`: an EQ's band heard alone, or the whole EQ again with band 0. The value goes
 /// to the playing engine only, as the EQ's `audition` parameter: the project never holds it, so
 /// nothing is saved or undone, and a new graph plays the whole EQ (docs/spec/eq.md › Audition).
@@ -1927,6 +1999,21 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if !(0.0..=24.0).contains(&band) || band.fract() != 0.0 {
         return Err("band must be a whole number from 0 to 24".into());
     }
+    // The level the band plays at, when given: dB, held to the EQ's range.
+    let level = match params.get("level") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_f64().filter(|v| v.is_finite()).ok_or("level must be a number of dB")?),
+    };
+    // What it plays, when given: its range, what its detector hears, or what it removes.
+    let listen = match params.get("listen") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(match value.as_str() {
+            Some("range") => 0.0,
+            Some("detector") => 1.0,
+            Some("delta") => 2.0,
+            _ => return Err("listen must be range, detector or delta".into()),
+        }),
+    };
     // Like every transport command, it is for a playing engine.
     session.player_mut()?;
     let track = track_or_main_id(&session.project, params)?;
@@ -1936,15 +2023,41 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     if device.kind != DeviceKind::Builtin("eq".into()) {
         return Err("only an EQ has bands to audition".into());
     }
-    let [index] = path.as_slice() else {
-        return Err("an EQ inside a device group cannot be auditioned yet".into());
+    let info = suhina_device_registry::info("eq").ok_or("the EQ is missing")?;
+    let audition = info.param_index("audition").ok_or("the EQ has no audition")?;
+    let audition_level = info.param_index("auditionLevel").ok_or("the EQ has no audition level")?;
+    let audition_kind = info.param_index("auditionKind").ok_or("the EQ has no audition kind")?;
+    // An EQ on the chain's top level by its index; one inside a group through its group's number,
+    // its branch and its index there (`MIXER_NESTED`).
+    let edit = |param: usize, value: f64| -> Result<ParamEdit, CommandError> {
+        Ok(match path.as_slice() {
+            [index] => ParamEdit { track, device: *index, param, value },
+            [group @ .., branch, index] => {
+                let number = suhina_engine::group_number(&channel.devices, group).ok_or("the EQ's group is missing")?;
+                ParamEdit {
+                    track,
+                    device: suhina_engine::MIXER_NESTED,
+                    param: suhina_engine::nested_param(number, *branch, *index, param),
+                    value,
+                }
+            }
+            [] => return Err("the device is missing".into()),
+        })
     };
-    let index = *index;
-    let param = suhina_device_registry::info("eq")
-        .and_then(|info| info.param_index("audition"))
-        .ok_or("the EQ has no audition")?;
-    session.player_mut()?.set_device_param(ParamEdit { track, device: index, param, value: band })?;
-    Ok(json!({ "device": path_value(&path), "band": band }))
+    let level = level.map(|level| info.params.get(audition_level).map_or(level, |spec| spec.clamp(level)));
+    let level_edit = level.map(|level| edit(audition_level, level)).transpose()?;
+    let kind_edit = listen.map(|kind| edit(audition_kind, kind)).transpose()?;
+    let band_edit = edit(audition, band)?;
+    let player = session.player_mut()?;
+    if let Some(level_edit) = level_edit {
+        player.set_device_param(level_edit)?;
+    }
+    if let Some(kind_edit) = kind_edit {
+        player.set_device_param(kind_edit)?;
+    }
+    player.set_device_param(band_edit)?;
+    let listen = params.get("listen").cloned().unwrap_or(Value::Null);
+    Ok(json!({ "device": path_value(&path), "band": band, "level": level, "listen": listen }))
 }
 
 /// The commands whose every call changes only the parameter values and automation lanes of the
@@ -1989,6 +2102,7 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
     let track = track_or_main_id(&session.project, params)?;
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no randomizer".into()) };
     let info = suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
@@ -2001,6 +2115,7 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
         .ok_or_else(|| format!("{} has no randomizer", info.name))?;
     let mut messages = Vec::new();
     let mut off = false;
+    let mut all_live = true;
     for (param_index, value) in changes.iter().copied() {
         let Some(spec) = info.params.get(param_index) else { continue };
         match device.params.iter_mut().find(|p| p.id == spec.id) {
@@ -2008,11 +2123,12 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
             None => device.params.push(DeviceParam::new(&*spec.id, value)),
         }
         off |= crate::automation::override_lane(&mut device.automation, |l| l.param == spec.id);
-        if let [index] = path.as_slice() {
-            messages.push(ParamEdit { track, device: *index, param: param_index, value });
+        match live.and_then(|live| live.edit(track, param_index, value)) {
+            Some(edit) => messages.push(edit),
+            None => all_live = false,
         }
     }
-    if !off && path.len() == 1 {
+    if !off && all_live {
         session.sync.param_edits = messages;
     }
     Ok(with_override(json!({ "device": path_value(&path), "changed": changes.len() }), off))
@@ -2031,6 +2147,7 @@ fn set_plugin_param(
     let id = plugin_param_id(param)?;
     let value = plugin_value(session, track, path, id, value)?;
     let channel = device_channel(session, params)?;
+    let live = LiveDevice::of(&channel.devices, path);
     let device = device_at_mut(&mut channel.devices, path).ok_or("the device is missing")?;
     // A project or preset may name one parameter twice; the engine keeps the last, so a set
     // updates that one rather than leaving the audible value behind.
@@ -2044,8 +2161,8 @@ fn set_plugin_param(
     let off = crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(id));
     // A plug-in's parameter goes to the engine by its id.
     let param = usize::try_from(id).map_err(|_| "the parameter id is too large")?;
-    if !off && let [index] = path {
-        session.sync.param_edits = vec![ParamEdit { track, device: *index, param, value }];
+    if !off && let Some(edit) = live.and_then(|live| live.edit(track, param, value)) {
+        session.sync.param_edits = vec![edit];
     }
     Ok(with_override(json!({ "device": path_value(path), "param": id, "value": value }), off))
 }
@@ -2261,11 +2378,17 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         DeviceKind::Builtin(id) => {
             let info =
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
-            // The EQ's audition is passing state: it has no lane, as it has no stored value.
-            if id == "eq" && param == "audition" {
+            // The EQ's audition, its level and what it plays are passing state: they have no lane,
+            // as they have no stored value.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
                 return Err(
                     "the EQ's audition cannot be automated: device.audition sets it while a band is held".into()
                 );
+            }
+            // Its spectral way and resolution set its delay, which the engine reads when it builds:
+            // a lane could not move them while the project plays.
+            if id == "eq" && matches!(param, "spectralWay" | "spectralResolution") {
+                return Err("the EQ's spectral way and resolution set its delay and cannot be automated".into());
             }
             let spec = info
                 .param_index(param)
@@ -2416,10 +2539,16 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     if !instrument {
         check_effect_position(first_effect, channel.devices.len(), position)?;
     }
-    // A plug-in that edits clips (ARA, ADR 0033) plays the clips from their files, so a device
-    // before it would not be heard: it goes first, wherever it was asked for.
-    let moved_first = plugin.ara && Args::new(params).has("position") && position != 0;
-    let position = if plugin.ara { 0 } else { position };
+    // A plug-in put in a chain is an insert there, even one that supports ARA (ADR 0033,
+    // amendment: an ARA plug-in in a chain is an insert). Only a clip host, which `clip.setAra`
+    // adds (#990), is bound to the clips: it plays them from their files, so a device before it
+    // would not be heard, and it goes first wherever it was asked for. A VST3 plug-in the scan
+    // did not mark (`Session::ara_plugin`'s Melodyne) can be one too: the host binds it, which
+    // teaches the catalog, or refuses the load with why.
+    let may_edit_clips = plugin.ara || plugin.plugin_format() == suhina_plugins::scan::PluginFormat::Vst3;
+    let clip_host = may_edit_clips && Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true);
+    let moved_first = clip_host && Args::new(params).has("position") && position != 0;
+    let position = if clip_host { 0 } else { position };
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);
     channel.devices.insert(position, device);
     let result = json!({
@@ -2429,19 +2558,17 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         "format": plugin.format(),
         "instrument": instrument,
         "ara": plugin.ara,
+        "clip_host": clip_host,
         "moved_first": moved_first,
         "replaced": replaced.map(|(_, name)| name),
     });
-    // An ARA plug-in is its channel's clip host (#990): `clip.setAra` names the clips it plays;
-    // put on a track, it plays every audio clip of the track, as before.
-    if plugin.ara {
+    if clip_host {
+        if !plugin.ara {
+            session.plugins.await_ara(plugin.spec());
+        }
         let track = track_or_main_id(&session.project, params)?;
-        if Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true) {
-            if let Some(first) = session.project.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) {
-                first.clip_host = true;
-            }
-        } else {
-            crate::clip_ara::make_host(&mut session.project, track);
+        if let Some(first) = session.project.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) {
+            first.clip_host = true;
         }
     }
     Ok(result)

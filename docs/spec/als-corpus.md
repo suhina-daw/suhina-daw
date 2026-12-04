@@ -3,7 +3,7 @@ description: How to author the Live Sets used to learn the .als format and test 
 read_when: making test sets, locators, corpus, new series, what to save in Live, test files, device corpus, bounce, device parameters, test signal, automation, envelopes, velocity range
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-04
 covers:
   - crates/als/tests/corpus.rs
   - scripts/test-signal.py
@@ -378,6 +378,12 @@ by step, and a diff between neighbours shows one change.
 **Placing a breakpoint at an exact value:** double-click the line at the bar to add a point,
 then right-click the point › Edit Value and type the value. Positions are on bar lines, so
 snap to the grid is enough. Log what you did if Live behaves differently.
+
+From the first run (Live 12.1): a single click on the line adds a point; Edit Value takes pan as
+`-50` and `50` (not `50L`), and a choice only as its number. For a switch or a choice, place two
+points on the bar (the value before, then after), so the step falls exactly there. Without a
+series 6 base, build `300-base.als` with series 6's setup steps and Collect All and Save once, so
+every file of the series points at the same copied sample.
 
 Bounce the arrangement files (`301`–`314`) as in series 6 (Master, `1.1.1`, `4.0.0`, WAV 48 kHz
 24-bit, no normalise, no dither) into `corpus/automation/bounces/` under the set's name. For
