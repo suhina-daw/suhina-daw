@@ -34,7 +34,14 @@ impl Session {
     /// records one undo step when it changes the project; if it fails, or leaves a project that
     /// does not validate, the project is restored and an error is returned.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
-        let result = if id == "track.setArm" { self.arm(params) } else { self.run(id, params) };
+        let result = if id == "track.setArm" {
+            self.arm(params)
+        } else {
+            let result = self.run(id, params);
+            self.finish_instrument_analysis_command(result.is_ok());
+            self.refresh_instrument_analysis();
+            result
+        };
         // A removal takes the selection with it before an undo can bring the object back; a
         // command that leaves it in place keeps it.
         self.selection.prune(&self.project);
