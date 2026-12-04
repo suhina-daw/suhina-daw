@@ -555,14 +555,14 @@ read through it, once it is gone).
 The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
-- Each added folder is for one format (VST3, CLAP or VST2) or for every format Suhina hosts, and
-any folder, standard or added, can be switched off without removing it; its plug-ins leave
+- Each added folder is for one format (VST3, CLAP, VST2 or AU) or for every format Suhina hosts,
+and any folder, standard or added, can be switched off without removing it; its plug-ins leave
 the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
 (and `.vst` bundles on macOS); a plain library (`.dll`, `.so`) can be anything and loading it
 runs its code, so those are taken from a VST2 folder only. A folder `CLAP_PATH` names is a folder for every
 format, whatever its name. The standard Audio Unit Component folders are listed with the AU
-format and are not walked: while one is on, a scan asks the registry, and when every one is off
-the next scan drops its Audio Units. An AU folder is not added by hand.
+format, and an added folder can be marked AU too; an AU folder is not walked: while one is on, a
+scan asks the registry, and when every one is off the next scan drops its Audio Units.
 - Plug-ins can be switched off (`plugin.setEnabled`, the plug-in manager). One switched off
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it

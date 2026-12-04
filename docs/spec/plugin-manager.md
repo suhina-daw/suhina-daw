@@ -191,14 +191,14 @@ replaces the library, so a change made meanwhile would be lost.
 
 Each folder is for a format: a standard one for the format its name says (`…/VST3`, `…/CLAP`,
 `…/VST`, the Audio Unit `…/Components`), an added one for every format Suhina hosts (**All**,
-the default), **VST3**, **CLAP** or **VST2**, chosen beside the field that adds it
+the default), **VST3**, **CLAP**, **VST2** or **AU**, chosen beside the field that adds it
 (`plugin.addFolder { folder, format }`, `suhina-cli plugins add-folder <dir> --format vst2`).
 **Add** with nothing typed shows the system's folder picker instead, and what it brings back
 goes in with the format the row has chosen; a folder typed as `~` or starting `~/` is the one
 under the home folder. Adding a folder already there with another format changes its format. A
 folder for one format gives only that format's files, so a folder of mixed plug-ins can be split
-between formats. The Audio Unit folders are the system's standard ones only: no folder of one's
-own is added for them, since their units come from the registry (below).
+between formats. An **AU** folder is not walked: its switch asks the registry for Audio Units
+(below), and the standard Component folders are the ones installed AUs live in.
 
 **VST2** ([ADR 0022](../decisions/0022-vst2-interface-description.md)): a VST2 plug-in is a
 `.vst` bundle on macOS, and on Windows and Linux a plain library file, a `.dll` or a `.so`, that
@@ -214,7 +214,6 @@ Audio Units are not found by walking a folder: macOS registers AUv2 components a
 extensions with the system, so a scan asks the host for the registry and lists each effect or
 instrument under its `au:<type>/<subtype>/<manufacturer>` entry. **Scan again** on one reads
 that component again. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`
-and `/Library/Audio/Plug-Ins/Components`) are listed with the **AU** format and are not walked:
-while one is switched on, a scan asks the registry, and when every one is switched off the next
-scan drops the Audio Units. An AU folder cannot be added by hand; the added-folder formats stay
-**All**, **VST3**, **CLAP** and **VST2**.
+and `/Library/Audio/Plug-Ins/Components`) are listed with the **AU** format, and so can an added
+folder be; none of them is walked. While one AU folder is switched on, a scan asks the
+registry, and when every one is switched off the next scan drops the Audio Units.

@@ -401,11 +401,6 @@ impl Library {
     /// `~` works as typed: the home folder takes its place.
     pub fn add_folder_as(&mut self, folder: &Path, format: FolderFormat) -> Result<bool, String> {
         self.load();
-        if format == FolderFormat::Au {
-            return Err(
-                "Audio Units come from the system registry; only the standard Component folders are listed".into()
-            );
-        }
         let folder = expand_home(folder, user_home().as_deref());
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));

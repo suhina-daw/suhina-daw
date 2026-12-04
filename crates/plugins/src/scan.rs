@@ -106,9 +106,9 @@ pub enum FolderFormat {
 }
 
 impl FolderFormat {
-    /// The formats a user can add a folder for. Audio Unit folders are the system's standard
-    /// ones; their registry is not walked for a folder of one's own.
-    pub const ADDABLE: [FolderFormat; 4] = [Self::Any, Self::Vst3, Self::Clap, Self::Vst2];
+    /// The formats a user can add a folder for, in the order the page offers them. An Audio Unit
+    /// folder is not walked: it switches the registry scan for Audio Units.
+    pub const ADDABLE: [FolderFormat; 5] = [Self::Any, Self::Vst3, Self::Clap, Self::Vst2, Self::Au];
 
     /// The name it is saved and given as: `any`, `vst3`, `clap`, `vst2` or `au`.
     pub fn name(self) -> &'static str {

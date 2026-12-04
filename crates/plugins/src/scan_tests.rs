@@ -109,7 +109,7 @@ fn an_audio_unit_folder_is_not_walked_for_files() {
     std::fs::write(dir.join("Stray.clap"), b"").unwrap();
     assert!(find_files_of(&[(dir.clone(), FolderFormat::Au)]).is_empty());
     assert_eq!(FolderFormat::Au.name(), "au");
-    assert_eq!(FolderFormat::parse("au"), None, "AU folders are the system's, not added by hand");
+    assert_eq!(FolderFormat::parse("au"), Some(FolderFormat::Au), "an AU folder switches the registry scan");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

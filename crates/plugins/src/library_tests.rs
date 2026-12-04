@@ -105,14 +105,15 @@ fn a_malformed_hosting_file_is_ignored() {
 #[test]
 fn folders_keep_their_format_and_whether_they_are_on() {
     let folder = scratch("folders");
-    let (vst2, mixed) = (folder.join("VstPlugins"), folder.join("Mixed"));
+    let (vst2, mixed, components) = (folder.join("VstPlugins"), folder.join("Mixed"), folder.join("Components"));
     std::fs::create_dir_all(&vst2).unwrap();
     std::fs::create_dir_all(&mixed).unwrap();
+    std::fs::create_dir_all(&components).unwrap();
     let mut library = Library::new(Some(folder.join("settings")), PathBuf::from("host")).without_standard_folders();
     assert!(library.add_folder(&mixed).unwrap());
     assert!(library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap());
     assert!(!library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap(), "already there");
-    assert!(library.add_folder_as(&vst2, FolderFormat::Au).is_err(), "AU folders are the system's");
+    assert!(library.add_folder_as(&components, FolderFormat::Au).unwrap());
     assert!(library.set_folder_enabled(&mixed, false).unwrap());
     assert!(!library.set_folder_enabled(&mixed, false).unwrap(), "already off");
     assert!(library.set_folder_enabled(&folder.join("elsewhere"), false).is_err());
@@ -120,10 +121,10 @@ fn folders_keep_their_format_and_whether_they_are_on() {
     let mut again = Library::new(Some(folder.join("settings")), PathBuf::from("host")).without_standard_folders();
     let list = again.folder_list();
     let formats: Vec<(FolderFormat, bool)> = list.iter().map(|f| (f.format, f.enabled)).collect();
-    assert_eq!(formats, [(FolderFormat::Any, false), (FolderFormat::Vst2, true)]);
-    assert_eq!(again.folders().len(), 1, "a folder switched off is not scanned");
+    assert_eq!(formats, [(FolderFormat::Any, false), (FolderFormat::Vst2, true), (FolderFormat::Au, true)]);
+    assert_eq!(again.folders().len(), 2, "a folder switched off is not scanned");
     assert!(again.remove_folder(&mixed).unwrap());
-    assert_eq!(again.folder_list().len(), 1);
+    assert_eq!(again.folder_list().len(), 2);
     let _ = std::fs::remove_dir_all(&folder);
 }
 
