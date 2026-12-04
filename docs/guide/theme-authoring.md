@@ -3,7 +3,7 @@ description: Guide for people and AI assistants writing or editing a Suhina them
 read_when: write a theme, edit a theme, theme author guide, theme.css, theme package, theme folder files, color tokens, quick controls, variants, AI theme edits
 type: howto
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-02
 covers:
   - crates/ui/src/kit/theme.rs
 ---
@@ -508,8 +508,9 @@ specific selector to win over Suhina's.
   and track header (`--clip-mutedBackground`, `--clip-mutedSelectedBackground`,
   `--track-headerMutedBackground`, `--track-headerMutedSelectedBackground`), the browser's icons by kind
   (`--browser-icon-midi`, `--browser-icon-sample`, `--browser-icon-instrument`,
-  `--browser-icon-effect`) and the sample map's sounds (`--sample-kick`, `--sample-snare`, …
-  `--sample-other`).
+  `--browser-icon-effect`), the sample map's sounds (`--sample-kick`, `--sample-snare`, …
+  `--sample-other`) and an EQ's band hues (`--eq-band`, where the bands' hues start, and each
+  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`).
 - **Opting out.** `"base": "none"` in `theme.json` leaves the base sheet out: your theme stands on
   the user-agent sheet, whose window has plain light text on an opaque dark background (the
   menus, pop-ups, tooltips and dialogs over it the same background) and no other colors, and
@@ -730,6 +731,7 @@ Elements, by name:
 | `browser-fill`, `detail-fill` | the fills the browser and the detail area paint for themselves where the region behind gives none, by `kind` (`panel`, `window`; the browser's splitter `splitter`, stronger under the pointer; the detail's `control` and `hover` for the hide and close buttons, `outline` the edge of a button that cannot be pressed) |
 | `device-canvas` | the colors a device's own drawings take, read in the device's scope: `color` the text, `background-color` the controls, `border-color` the lines, `accent-color` the accent; `kind="secondary"`, `"value"`, `"inverse"` (`color`) and `"panel"`, `"window"`, `"active"` (`background-color`) the others |
 | `eq-band[selected]` | the dots of an EQ's selected bands, filled and ringed in its `accent-color` (by default the selection's, `--selection`) |
+| `eq-band` | where an EQ's band hues start (its `color`; each band turns from it around the wheel at its saturation and brightness); `eq-band[place="left"]`, `"right"`, `"mid"` and `"side"` color each placement (Stereo takes the accent) |
 | `#control-device-on` | a device's on switch (`[checked]` while it runs): a rule for every `button` reaches it, as it does any button, so a theme with one states `#control-device-on[checked]` |
 | `button[kind="close"]`, `button[kind="more"]` | an expanded panel's × and the browser's more tags: buttons like any other, so a rule for every `button` reaches them too; the base sheet draws the … with no fill until the pointer is on it |
 | `device[kind="group"]`, `device-row` | a device group's panel, and its branches (`[selected]` while shown, `[muted]` while muted); its `+ Branch` is a push button, `#control-add-branch`; a device's `accent-color` outlines it while selected |

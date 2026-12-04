@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 19);
+    assert_eq!(VERSION, 21);
     let messages = [
         Message::Hello { version: VERSION },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
@@ -88,6 +88,16 @@ fn every_message_round_trips() {
         Message::Reconfigured { instance: 7, latency: 512 },
         Message::TransportKey,
         Message::TypedKey { key: b'A', pressed: true },
+        Message::ShortcutKey(ShortcutPress { key: "S".into(), ctrl: true, shift: false, alt: false, repeat: false }),
+        Message::ShortcutKey(ShortcutPress { key: "F9".into(), ctrl: false, shift: true, alt: true, repeat: true }),
+        Message::WindowLook(WindowLook {
+            panel: [1, 2, 3],
+            text: [250, 240, 230],
+            border: [40, 40, 40],
+            accent: [0xA6, 0xA3, 0xFF],
+            shortcuts: false,
+        }),
+        Message::ShortcutsToggled { on: true },
         Message::AraPlayback(AraPlayback::Start),
         Message::AraPlayback(AraPlayback::Stop),
         Message::AraPlayback(AraPlayback::Position(12.5)),
@@ -274,6 +284,14 @@ fn malformed_lines_are_refused() {
         r#"{"op":"error","instance":"x","message":"m"}"#,
         r#"{"op":"error","instance":-3,"message":"m"}"#,
         r#"{"op":"error","instance":1}"#,
+        r#"{"op":"shortcut_key","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"AVeryLongKeyNameIndeed","ctrl":true,"shift":false,"alt":false}"#,
+        r#"{"op":"shortcut_key","key":"S","ctrl":1,"shift":false,"alt":false}"#,
+        r##"{"op":"window_look","panel":"#123","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#zz0000","text":"#ffffff","border":"#ffffff","accent":"#ffffff","shortcuts":true}"##,
+        r##"{"op":"window_look","panel":"#000000","text":"#ffffff","border":"#ffffff","accent":"#ffffff"}"##,
+        r#"{"op":"shortcuts_toggled"}"#,
     ] {
         assert_eq!(Message::decode(line), None, "{line}");
     }
@@ -303,4 +321,25 @@ fn only_switches_and_lists_hold() {
     assert!(held(1, false) && held(1, true), "a switch");
     assert!(held(3, true), "a list of choices");
     assert!(!held(3, false) && !held(1024, false), "a knob with steps");
+}
+
+#[test]
+fn a_state_carries_the_archive_and_reads_back() {
+    let wrapped = wrap_ara_state(vec![1, 2, 3], Some(("com.example.doc".into(), vec![9; 5])));
+    let (component, archive) = unwrap_ara_state(&wrapped);
+    assert_eq!(component, [1, 2, 3]);
+    assert_eq!(archive, Some(("com.example.doc".to_string(), [9u8; 5].as_slice())));
+    assert!(carries_ara_archive(&wrapped));
+    // Without an archive, and any state of the plug-in's own, it is the component's.
+    assert_eq!(wrap_ara_state(vec![4, 5], None), [4, 5]);
+    assert_eq!(unwrap_ara_state(&[4, 5]), ([4u8, 5].as_slice(), None));
+    assert!(!carries_ara_archive(&[4, 5]));
+    // Cut short, it is not split, and holds no archive.
+    let cut = &wrapped[..wrapped.len() - 1];
+    assert_eq!(unwrap_ara_state(cut), (cut, None));
+    assert!(!carries_ara_archive(cut));
+    assert!(!carries_ara_archive(b"SUHINA-ARA-STATE"));
+    let mut huge = wrapped.clone();
+    huge[20..28].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(unwrap_ara_state(&huge).1, None);
 }

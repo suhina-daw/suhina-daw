@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::epaint::{Mesh, PathShape, PathStroke};
+use egui::epaint::Mesh;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use suhina_engine::{AudioData, AudioPool};
 
@@ -425,16 +425,11 @@ pub fn paint(painter: &Painter, geometry: &Geometry, colors: Colors) {
         match shape {
             LaneShape::Envelope(runs) => {
                 for run in runs {
-                    painter.add(Shape::mesh(band(run, |s| (s.top, s.bottom), colors.peak)));
+                    // The peaks with their edges smoothed in the same mesh: a fade to clear a
+                    // point out from each edge, not a stroked line along it, which cost a frame
+                    // three times the triangles (18 indices a column for each of its two edges).
+                    painter.add(Shape::mesh(feathered_band(run, colors.peak)));
                     painter.add(Shape::mesh(band(run, |s| (s.rms_top, s.rms_bottom), colors.rms)));
-                    if run.len() > 1 {
-                        // The edges, drawn as lines so they are smoothed.
-                        let edge = PathStroke::new(1.0, colors.peak);
-                        let top: Vec<Pos2> = run.iter().map(|s| Pos2::new(s.x, s.top)).collect();
-                        let bottom: Vec<Pos2> = run.iter().map(|s| Pos2::new(s.x, s.bottom)).collect();
-                        painter.add(Shape::Path(PathShape::line(top, edge.clone())));
-                        painter.add(Shape::Path(PathShape::line(bottom, edge)));
-                    }
                 }
             }
             LaneShape::Samples { points, dots } => {
@@ -453,6 +448,37 @@ pub fn paint(painter: &Painter, geometry: &Geometry, colors: Colors) {
 
 /// A strip between two edges of `run`, one quad per pair of columns; a single column is a
 /// point-wide bar.
+/// How far a waveform's peaks fade to clear outside their edges, in points: the smoothing a
+/// stroked edge gave them.
+const FEATHER: f32 = 1.0;
+
+/// The peaks of `run` as one mesh: the band between each column's top and bottom in `color`,
+/// fading to clear [`FEATHER`] above the top and below the bottom, so the edges are smooth with
+/// no line drawn along them. Four vertices and 18 indices a column.
+fn feathered_band(run: &[Span], color: Color32) -> Mesh {
+    if run.len() < 2 {
+        return band(run, |s| (s.top, s.bottom), color);
+    }
+    let mut mesh = Mesh::default();
+    mesh.reserve_vertices(run.len() * 4);
+    mesh.reserve_triangles(run.len().saturating_sub(1) * 6);
+    for (i, span) in run.iter().enumerate() {
+        mesh.colored_vertex(Pos2::new(span.x, span.top - FEATHER), Color32::TRANSPARENT);
+        mesh.colored_vertex(Pos2::new(span.x, span.top), color);
+        mesh.colored_vertex(Pos2::new(span.x, span.bottom), color);
+        mesh.colored_vertex(Pos2::new(span.x, span.bottom + FEATHER), Color32::TRANSPARENT);
+        if i > 0 {
+            let (was, now) = ((i as u32 - 1) * 4, i as u32 * 4);
+            for row in 0..3 {
+                let (a, b, c, d) = (was + row, was + row + 1, now + row, now + row + 1);
+                mesh.add_triangle(a, b, c);
+                mesh.add_triangle(c, b, d);
+            }
+        }
+    }
+    mesh
+}
+
 fn band(run: &[Span], edges: impl Fn(&Span) -> (f32, f32), color: Color32) -> Mesh {
     let mut mesh = Mesh::default();
     if let [only] = run {

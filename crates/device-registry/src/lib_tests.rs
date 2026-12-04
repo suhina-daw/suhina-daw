@@ -139,7 +139,8 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
         file(r#""params": { "volume": "loud" }"#),
         file(r#""nothing": 1"#),
         good.replace("suhina-preset", "other"),
-        good.replace(r#""version": 1"#, r#""version": 2"#),
+        good.replace(r#""version": 1"#, r#""version": 3"#),
+        good.replace(r#""version": 1"#, r#""version": 0"#),
         good.replace(r#""fm-synth""#, r#""nothing""#),
         good.replace(r#""instrument""#, r#""effect""#),
         good.replace(r#""Mine""#, r#""  ""#),
@@ -150,6 +151,42 @@ fn a_device_preset_file_is_read_and_a_bad_one_refused() {
     let mut large = good.into_bytes();
     large.resize(MAX_PRESET_BYTES + 1, b' ');
     assert!(preset(&large, 1).is_err());
+}
+
+/// An EQ preset of version 1 holds the types as they were before the cut slopes: a 48 dB high
+/// cut reads as a High Cut with a 48 dB/octave Slope, a bell as the bell now. One of version 2 is
+/// read as it is (docs/spec/eq.md › Projects saved before the cut slopes).
+#[test]
+fn an_eq_preset_of_version_1_takes_the_cut_slopes() {
+    let file = |version: u32| {
+        format!(
+            r#"{{ "format": "suhina-preset", "version": {version}, "device": "eq", "role": "effect", "name": "Old",
+                "params": {{ "a1Type": 7, "a2Type": 3 }} }}"#
+        )
+    };
+    let value = |read: &Preset, id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    let old = preset(file(1).as_bytes(), 1).unwrap();
+    assert_eq!(value(&old, "a1Type"), Some(5.0), "a high cut");
+    assert_eq!(value(&old, "a1Slope"), Some(6.0), "of 48 dB/octave");
+    assert_eq!(value(&old, "a2Type"), Some(2.0), "a bell");
+    let new = preset(file(2).as_bytes(), 1).unwrap();
+    assert_eq!(value(&new, "a1Type"), Some(7.0), "version 2 is the types as they are: a flat tilt");
+    assert_eq!(value(&new, "a2Type"), Some(3.0), "a notch");
+    let written = write_preset_file("eq", "New", None, &[("a1Type", 0.0)]).unwrap();
+    assert!(String::from_utf8_lossy(&written).contains(&format!(r#""version": {PRESET_VERSION}"#)));
+}
+
+/// An EQ preset that holds the audition is read with none: no band is heard alone once it loads.
+#[test]
+fn an_eq_presets_audition_is_dropped() {
+    let file = r#"{ "format": "suhina-preset", "version": 2, "device": "eq", "role": "effect", "name": "Held",
+        "params": { "audition": 3, "auditionLevel": 6, "auditionKind": 1, "a3Gain": 2 } }"#;
+    let read = preset(file.as_bytes(), 1).unwrap();
+    let value = |id: &str| read.params.iter().find(|(p, _)| *p == id).map(|p| p.1);
+    assert_eq!(value("audition"), Some(0.0));
+    assert_eq!(value("auditionLevel"), Some(0.0));
+    assert_eq!(value("auditionKind"), Some(0.0));
+    assert_eq!(value("a3Gain"), Some(2.0), "the stored values stay");
 }
 
 #[test]
@@ -611,6 +648,57 @@ fn the_amp_modelers_artwork_is_embedded_from_its_files() {
     let style = canvas.style.as_deref().expect("the amp has a style sheet");
     assert!(style.contains("button { image: none;"), "{style}");
     assert!(layout_errors().is_empty(), "{:?}", layout_errors());
+}
+
+/// The Cab Loader's panel carries the cabinet in the Amp Modeler's look: its images ride beside
+/// its panel.json and land in the compact canvas, and its knobs name the shared knob face.
+#[test]
+fn the_cab_loaders_artwork_is_embedded_from_its_files() {
+    let panel = panel("nam-cab-loader").unwrap();
+    let canvas = panel.ui.as_ref().expect("the cab loader has a canvas");
+    let ids: Vec<&str> = canvas.assets.iter().map(|asset| asset.id.as_str()).collect();
+    assert_eq!(ids, ["background-dark", "background-light", "knob"]);
+    for artwork in &canvas.assets[..2] {
+        assert_eq!(artwork.dimensions().unwrap(), [1284, 504], "three times the canvas");
+    }
+    let face = |c: &&suhina_device_sdk::ui::CustomControl| matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: Some(id), .. }) if id == "knob");
+    assert_eq!(canvas.controls.iter().filter(face).count(), 5, "every knob draws the device's face");
+    for (id, label) in [("phase", "Phase"), ("hp", "HP")] {
+        let toggle = canvas.controls.iter().find(|c| c.id == id).expect("the toggle");
+        assert!(
+            matches!(&toggle.widget, Some(suhina_device_sdk::ui::Widget::Button { label: l, .. }) if l == label),
+            "{id}: {:?}",
+            toggle.widget
+        );
+        assert!(toggle.drawing.is_empty(), "{id} draws as a button, not a drawing of its own");
+    }
+    let style = canvas.style.as_deref().expect("the cab loader has a style sheet");
+    assert!(style.contains("button { image: none;"), "{style}");
+    assert!(layout_errors().is_empty(), "{:?}", layout_errors());
+}
+
+/// A panel's sheet is scoped to its device, so the Cab Loader repeats the Amp Modeler's rules.
+/// This holds the shared look together: the rules both panels use are identical, and a change to
+/// one that is meant for both has to change the other too.
+#[test]
+fn the_nam_panels_keep_the_same_shared_style_rules() {
+    fn sheet(id: &str) -> &'static str {
+        let panel = panel(id).unwrap();
+        panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet")
+    }
+    fn shared(sheet: &str) -> (String, String) {
+        let buttons = sheet
+            .find("button {")
+            .and_then(|start| sheet.find(" dropdown {").map(|end| sheet[start..end].to_owned()))
+            .unwrap_or_default();
+        let knobs = sheet.find("knob {").map(|start| sheet[start..].to_owned()).unwrap_or_default();
+        (buttons, knobs)
+    }
+    assert_eq!(
+        shared(sheet("nam-amp-modeler")),
+        shared(sheet("nam-cab-loader")),
+        "the NAM panels' shared style rules differ"
+    );
 }
 
 /// A controller's knobs follow the compact panel's dials left to right and top to bottom, not

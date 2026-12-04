@@ -139,6 +139,7 @@ pub use relink::{MAX_RELINK, search as find_candidates};
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
+pub use track_kind::takes_any_kind;
 pub use zipped::{ZippedProject, default_extract_folder, extract_zipped_project, zipped_project};
 
 /// What makes the devices a project names: the device registry, handed to every renderer the
@@ -1220,8 +1221,9 @@ impl Session {
 
     /// The installed plug-in a clip is opened in when its track has none that edits clips (ARA):
     /// its name, and what `device.addPlugin` takes for it. One the scan marked as ARA, Melodyne
-    /// first; else Melodyne, which the host finds to support ARA when it loads. `None` without
-    /// a catalog or such a plug-in.
+    /// first; else a VST3 Melodyne, which `clip.setAra` adds as the clip host all the same and the
+    /// host binds when it loads (teaching the catalog). `None` without a catalog or such a
+    /// plug-in.
     pub fn ara_plugin(&self) -> Option<(String, String)> {
         let catalog = &self.plugins.env()?.catalog;
         let melodyne = |p: &&suhina_plugins::scan::PluginInfo| {
@@ -1428,6 +1430,12 @@ impl Session {
     /// the session and the importer's warnings. Any other file is refused by its extension.
     /// The NAM devices' files are read here, so the session is ready for the planned audio
     /// before a player is attached.
+    ///
+    /// The session has no library root ([`Session::set_library_base`]), so a device file the
+    /// project names relative to the library does not load. Callers that play or render the
+    /// project open it through `Projects` with the root set, as the window, `suhina-cli render`
+    /// and `suhina-cli mcp` do; the remaining caller, `suhina-cli plugins check`, only lists the
+    /// plug-ins a project uses and runs no device files (#1368).
     pub fn open(path: &Path) -> Result<(Self, Vec<String>), CommandError> {
         Self::open_with_base(path, None)
     }
@@ -1451,8 +1459,10 @@ impl Session {
             let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
-            let import = suhina_flp::import_file_with_samples(path, trusted, resolve)
+            let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
+            // FL Studio has no scenes: the Launcher gets a new project's empty ones.
+            crate::blank::give_empty_scenes(&mut import.project);
             (import.project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose
@@ -1894,6 +1904,27 @@ impl Session {
         self.load_device_file_at(kind, path, self.device_file_rate())
     }
 
+    /// Loads the file a preset names, as `device.add {preset}` does. A preset names its file as
+    /// it was saved, and one saved from a file kept in an old default folder (`NAM models/…`,
+    /// its name taken in the library, ADR 0036 › 4) names that old place. Once that copy is
+    /// gone, the old-folder mapping a project's state goes through would load the library's
+    /// other file of that name with no note, so a preset's file is read only where it names
+    /// and the add says it is missing instead (#1369).
+    pub(crate) fn load_preset_device_file(
+        &self,
+        kind: &str,
+        path: &str,
+    ) -> Result<suhina_device_registry::DeviceAsset, String> {
+        if self.legacy_device_file(kind, path).is_some()
+            && !self.resolve_device_file(path).is_some_and(|file| file.is_file())
+        {
+            return Err(format!(
+                "{path} is gone: the preset names a file in an old default folder, so choose the file again"
+            ));
+        }
+        self.load_device_file(kind, path)
+    }
+
     fn load_device_file_at(
         &self,
         kind: &str,
@@ -1937,16 +1968,8 @@ impl Session {
         // open elsewhere on the pack's different file with no missing-file note. An absolute
         // path is the file's own, and a missing one is a missing file, not a sound of the
         // same name.
-        let shipped = if std::path::Path::new(path).is_absolute() {
-            None
-        } else {
-            Self::pack_standin(kind, path).and_then(|name| {
-                suhina_device_registry::pack_files(kind)
-                    .into_iter()
-                    .find(|(packed, _)| packed.eq_ignore_ascii_case(&name))
-            })
-        };
-        if let Some((packed_name, _)) = shipped {
+        let shipped = if std::path::Path::new(path).is_absolute() { None } else { Self::pack_file(kind, path) };
+        if let Some(packed_name) = shipped {
             return suhina_device_registry::load_builtin_file(kind, packed_name, rate);
         }
         // There but not a plain file (a folder, or a named pipe that would block the session).
@@ -1960,8 +1983,8 @@ impl Session {
     /// pack's place: the state's last components must be `<library folder>/Suhina/<name>`
     /// ([ADR 0036] › 7, the review) — a file of the same name in the user's own folder proves
     /// nothing about the pack, and it would open elsewhere on the pack's different file with
-    /// no missing-file note. The one rule the load's stand-in and the state's store share, so
-    /// the two cannot drift apart; whether the pack carries the name is the caller's check.
+    /// no missing-file note. Whether the pack carries the name is [`Session::pack_file`]'s
+    /// check.
     pub(crate) fn pack_standin(kind: &str, path: &str) -> Option<String> {
         let library = suhina_device_registry::library_folder(kind)?;
         let mut components = std::path::Path::new(path)
@@ -1973,6 +1996,17 @@ impl Session {
         let folder = components.pop()?;
         (pack.eq_ignore_ascii_case(suhina_device_registry::SHIPPED_PACK) && folder.eq_ignore_ascii_case(library))
             .then_some(name)
+    }
+
+    /// The shipped pack's file a relative state stands for: its place names the pack's
+    /// ([`Session::pack_standin`]) and the pack carries that name. The one rule the load's
+    /// stand-in and the state's store share, so the two cannot drift apart (#1369).
+    pub(crate) fn pack_file(kind: &str, path: &str) -> Option<&'static str> {
+        let name = Self::pack_standin(kind, path)?;
+        suhina_device_registry::pack_files(kind)
+            .into_iter()
+            .map(|(packed, _)| packed)
+            .find(|packed| packed.eq_ignore_ascii_case(&name))
     }
 
     /// The file a state's old-form text points at since the library's move: the old defaults

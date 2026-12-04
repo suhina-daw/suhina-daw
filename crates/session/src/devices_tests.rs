@@ -222,3 +222,34 @@ fn what_the_project_plays_on_a_plug_in_parameter_now() {
     assert_eq!(session.plugin_param_now(TrackId(1), 0, 7, 4.0, false), None);
     assert_eq!(session.plugin_param_now(TrackId(1), 5, 0, 4.0, false), None, "no such device");
 }
+
+/// A parameter of a device inside a group reaches a playing engine as a message, through its
+/// group's number, its branch and its place there (`MIXER_NESTED`), as one on the chain's top
+/// level does: no new graph, so a band moved while it is heard alone stays heard alone.
+#[test]
+fn a_grouped_devices_parameter_is_a_message_not_a_new_graph() {
+    let mut project = project();
+    project.channels[0].devices.clear();
+    let mut session = Session::new(project);
+    session.execute("device.add", &json!({ "track": "Synth", "id": "eq" })).unwrap();
+    session.execute("device.group", &json!({ "track": "Synth", "device": 0 })).unwrap();
+    let info = suhina_device_registry::info("eq").unwrap();
+    let gain = info.param_index("a3Gain").unwrap();
+    session.sync.param_edits.clear();
+    set_param(&mut session, &json!({ "track": "Synth", "device": "0/0/0", "param": "a3Gain", "value": -6.0 })).unwrap();
+    let group = suhina_engine::group_number(&session.project.channels[0].devices, &[0]).unwrap();
+    let sent: Vec<(usize, usize, f64)> =
+        session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
+    assert_eq!(
+        sent,
+        [(suhina_engine::MIXER_NESTED, suhina_engine::nested_param(group, 0, 0, gain), -6.0)],
+        "one message for the grouped EQ's band"
+    );
+    // On the chain's top level, by its index, as before.
+    session.execute("device.add", &json!({ "track": "Synth", "id": "eq" })).unwrap();
+    session.sync.param_edits.clear();
+    set_param(&mut session, &json!({ "track": "Synth", "device": 1, "param": "a3Gain", "value": -3.0 })).unwrap();
+    let sent: Vec<(usize, usize, f64)> =
+        session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
+    assert_eq!(sent, [(1, gain, -3.0)]);
+}

@@ -6,15 +6,16 @@
 //!
 //! Every message has an `op`. Engine to host: `hello`, `load`, `reconfigure`, `unload`, `ping`, `get_state`,
 //! `set_state`, `get_params`, `set_param`, `open_editor`, `place_editor`, `close_editor`,
-//! `fit_editor`, `editor_title`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
+//! `fit_editor`, `editor_title`, `window_look`, `editor_keys`, `ara_select`, `ara_update`, `ara_export`, `ara_import`, `quit`. Host to engine: `hello`, `loaded`, `reconfigured`, `unloaded`, `pong`, `state`, `params`, `param`,
 //! `editor_opened`, `editor_closed`, `editor_resized`, `latency_changed`, `ara_updated`, `ara_exported`, `ara_imported`, `memory`,
-//! `transport_key`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
-//! `editor_title`, `ara_select` and `quit` (so the engine never waits on them).
+//! `transport_key`, `typed_key`, `shortcut_key`, `shortcuts_toggled`, `ara_playback`, `ara_notes`, `error`. Every message is answered, except `place_editor`, `fit_editor`,
+//! `editor_title`, `window_look`, `editor_keys`, `ara_select` and `quit` (so the engine never waits on them).
 //! `editor_closed` also comes unasked, when the user closes an editor's window; `editor_resized`
 //! only comes unasked, when a plug-in gives its editor a new size, `latency_changed` only
 //! comes unasked, when a running plug-in reports another latency, `memory` only comes unasked,
 //! once a second, `transport_key` only comes unasked, when Space is pressed in a plug-in's
-//! window, `ara_playback` only comes unasked, when an ARA plug-in asks the transport to play,
+//! window, `shortcut_key` only comes unasked, when one of Suhina's shortcuts is pressed there,
+//! `ara_playback` only comes unasked, when an ARA plug-in asks the transport to play,
 //! stop or move, and `ara_notes` only comes unasked, when the notes it found in a region change.
 //!
 //! One host process runs several plug-in instances. The engine names each with an `instance`
@@ -25,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 19;
+pub const VERSION: u64 = 21;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -146,6 +147,55 @@ pub const MAX_ARA_OBJECTS: usize = 4096;
 pub const MAX_ARA_TEXT: usize = 1024;
 /// Most notes one `ara_notes` message carries for a region; more are cut, and the message says so.
 pub const MAX_ARA_NOTES: usize = 16_384;
+
+/// What starts a VST3 state that carries the plug-in's ARA edits as well.
+const ARA_STATE_MAGIC: &[u8; 16] = b"SUHINA-ARA-STATE";
+
+/// The state a project keeps for a plug-in bound to an ARA document (ADR 0033 › 7): the
+/// component's own state and the document archive (its id and bytes), in one blob. Without an
+/// archive it is the component's state as it is.
+pub fn wrap_ara_state(component: Vec<u8>, archive: Option<(String, Vec<u8>)>) -> Vec<u8> {
+    let Some((id, bytes)) = archive else { return component };
+    let mut out = Vec::with_capacity(component.len() + bytes.len() + id.len() + 40);
+    out.extend_from_slice(ARA_STATE_MAGIC);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    for part in [component.as_slice(), id.as_bytes(), bytes.as_slice()] {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// Splits a state [`wrap_ara_state`] made into the component's state and the archive; any other
+/// state is the component's alone. A blob that starts like one but does not hold together is
+/// taken as the component's, untouched.
+pub fn unwrap_ara_state(data: &[u8]) -> (&[u8], Option<(String, &[u8])>) {
+    type Parts<'a> = (&'a [u8], Option<(String, &'a [u8])>);
+    let parts = || -> Option<Parts<'_>> {
+        let rest = data.strip_prefix(ARA_STATE_MAGIC.as_slice())?;
+        let (version, mut rest) = rest.split_at_checked(4)?;
+        if version != 1u32.to_le_bytes() {
+            return None;
+        }
+        let mut take = || -> Option<&[u8]> {
+            let (len, after) = rest.split_at_checked(8)?;
+            let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
+            let (part, after) = after.split_at_checked(len)?;
+            rest = after;
+            Some(part)
+        };
+        let (component, id, bytes) = (take()?, take()?, take()?);
+        let id = String::from_utf8(id.to_vec()).ok()?;
+        Some((component, Some((id, bytes))))
+    };
+    parts().unwrap_or((data, None))
+}
+
+/// Whether a saved state holds an ARA archive ([`wrap_ara_state`]): the plug-in was bound to its
+/// track's clips when the state was read, and its edits are in it.
+pub fn carries_ara_archive(state: &[u8]) -> bool {
+    unwrap_ara_state(state).1.is_some()
+}
 
 /// A note an ARA plug-in found in a clip (#720): `start` seconds after the region starts,
 /// lasting `length` seconds, at MIDI pitch `pitch`, as loud as `volume` (0 to 1).
@@ -349,6 +399,72 @@ impl AraDocument {
     }
 }
 
+/// A shortcut pressed in a plug-in's editor window: the key as the app's key map names it
+/// (`S`, `F9`, `Tab`, `Up`, `Plus`) and the modifiers held with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutPress {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// A key held down that repeats.
+    pub repeat: bool,
+}
+
+/// The longest key name a `shortcut_key` carries (`ArrowDown`, `PageDown`, `F24`).
+const MAX_KEY_NAME: usize = 16;
+
+/// A key with the modifiers held with it, as the app's key map names it (`S`, `F9`, `Tab`): one
+/// of the app's shortcuts an editor window passes on (`editor_keys`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChord {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// The most keys an `editor_keys` carries: the key map binds a few hundred at most.
+pub const MAX_EDITOR_KEYS: usize = 1024;
+
+/// How the editors' own windows look and behave, from the app's theme and settings: the title
+/// bar Suhina draws over each editor (its background, its words, the line under it and the lit
+/// button's accent), and whether the app's shortcuts pressed there go to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowLook {
+    pub panel: [u8; 3],
+    pub text: [u8; 3],
+    pub border: [u8; 3],
+    pub accent: [u8; 3],
+    pub shortcuts: bool,
+}
+
+impl Default for WindowLook {
+    /// The built-in theme's dark grays, shortcuts going to the app: what a window shows before the
+    /// app has said.
+    fn default() -> Self {
+        Self {
+            panel: [0x1F, 0x1E, 0x1C],
+            text: [0xE8, 0xE6, 0xE1],
+            border: [0x3A, 0x39, 0x36],
+            accent: [0xA6, 0xA3, 0xFF],
+            shortcuts: true,
+        }
+    }
+}
+
+/// `#rrggbb`.
+fn color_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// The color of `#rrggbb`, or `None`.
+fn color_from_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.is_ascii())?;
+    let byte = |at: usize| digits.get(at..at + 2).and_then(|d| u8::from_str_radix(d, 16).ok());
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
 /// What an ARA plug-in asked of the host's transport (ARA's playback controller).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AraPlayback {
@@ -496,6 +612,22 @@ pub enum Message {
         instance: u32,
         title: String,
     },
+    /// How the editors' own windows look, for every editor of the process: sent once the process
+    /// has said hello and again when the theme or the setting changes. Not answered.
+    WindowLook(WindowLook),
+    /// The app's shortcuts an editor window passes on to the app: those that act on the project
+    /// or the window as a whole (save, undo, record, play, the views). Every other key stays with
+    /// the plug-in, Ctrl+R and F2 among them, which in the app would act on what it has selected
+    /// behind the plug-in. Sent once the process runs and again when the key map changes. Not
+    /// answered.
+    EditorKeys {
+        keys: Vec<KeyChord>,
+    },
+    /// The button on an editor window's title bar switched whether the app's shortcuts pressed there
+    /// go to the app (unasked): the app keeps it as its setting and sends `window_look` back.
+    ShortcutsToggled {
+        on: bool,
+    },
     /// Ask an embedded editor to take the size of the room the engine has for it, in pixels,
     /// when its plug-in lets its editor be resized (it may keep within its own limits). Not
     /// answered; the new size comes back as `EditorResized`.
@@ -579,6 +711,10 @@ pub enum Message {
         key: u8,
         pressed: bool,
     },
+    /// One of the app's shortcuts pressed in an editor window (unasked): a key with Ctrl or Alt,
+    /// a function key or Tab, which the window never sees there, so its action runs as it would
+    /// in the window. Kept from the plug-in.
+    ShortcutKey(ShortcutPress),
     /// An ARA plug-in asked the host's transport to play, stop or move (unasked): its own
     /// transport buttons and a click in its editor's timeline (#717).
     AraPlayback(AraPlayback),
@@ -659,6 +795,10 @@ impl Message {
             | Self::Memory { .. }
             | Self::TransportKey
             | Self::TypedKey { .. }
+            | Self::ShortcutKey(_)
+            | Self::WindowLook(_)
+            | Self::EditorKeys { .. }
+            | Self::ShortcutsToggled { .. }
             | Self::AraPlayback(_)
             | Self::Quit => None,
         }
@@ -728,6 +868,22 @@ impl Message {
             Self::PlaceEditor { instance, placement } => {
                 json!({ "op": "place_editor", "instance": instance, "placement": placement.to_json() })
             }
+            Self::WindowLook(look) => json!({
+                "op": "window_look",
+                "panel": color_hex(look.panel),
+                "text": color_hex(look.text),
+                "border": color_hex(look.border),
+                "accent": color_hex(look.accent),
+                "shortcuts": look.shortcuts,
+            }),
+            Self::EditorKeys { keys } => json!({
+                "op": "editor_keys",
+                "keys": keys
+                    .iter()
+                    .map(|k| json!({ "key": k.key, "ctrl": k.ctrl, "shift": k.shift, "alt": k.alt }))
+                    .collect::<Vec<_>>(),
+            }),
+            Self::ShortcutsToggled { on } => json!({ "op": "shortcuts_toggled", "on": on }),
             Self::EditorTitle { instance, title } => {
                 json!({ "op": "editor_title", "instance": instance, "title": title })
             }
@@ -768,6 +924,14 @@ impl Message {
             Self::Memory { bytes } => json!({ "op": "memory", "bytes": bytes }),
             Self::TransportKey => json!({ "op": "transport_key" }),
             Self::TypedKey { key, pressed } => json!({ "op": "typed_key", "key": key, "pressed": pressed }),
+            Self::ShortcutKey(press) => json!({
+                "op": "shortcut_key",
+                "key": press.key,
+                "ctrl": press.ctrl,
+                "shift": press.shift,
+                "alt": press.alt,
+                "repeat": press.repeat,
+            }),
             Self::AraPlayback(AraPlayback::Start) => json!({ "op": "ara_playback", "request": "start" }),
             Self::AraPlayback(AraPlayback::Stop) => json!({ "op": "ara_playback", "request": "stop" }),
             Self::AraPlayback(AraPlayback::Position(seconds)) => {
@@ -915,6 +1079,33 @@ impl Message {
             "place_editor" => {
                 Self::PlaceEditor { instance: instance()?, placement: Placement::from_json(value.get("placement")?)? }
             }
+            "window_look" => {
+                let color = |name: &str| value.get(name).and_then(Value::as_str).and_then(color_from_hex);
+                Self::WindowLook(WindowLook {
+                    panel: color("panel")?,
+                    text: color("text")?,
+                    border: color("border")?,
+                    accent: color("accent")?,
+                    shortcuts: value.get("shortcuts").and_then(Value::as_bool)?,
+                })
+            }
+            "editor_keys" => {
+                let keys = value.get("keys")?.as_array()?;
+                if keys.len() > MAX_EDITOR_KEYS {
+                    return None;
+                }
+                let chord = |k: &Value| {
+                    let flag = |name: &str| k.get(name).and_then(Value::as_bool);
+                    Some(KeyChord {
+                        key: k.get("key")?.as_str().filter(|n| !n.is_empty() && n.len() <= MAX_KEY_NAME)?.to_string(),
+                        ctrl: flag("ctrl")?,
+                        shift: flag("shift")?,
+                        alt: flag("alt")?,
+                    })
+                };
+                Self::EditorKeys { keys: keys.iter().map(chord).collect::<Option<Vec<_>>>()? }
+            }
+            "shortcuts_toggled" => Self::ShortcutsToggled { on: value.get("on").and_then(Value::as_bool)? },
             "editor_title" => {
                 Self::EditorTitle { instance: instance()?, title: value.get("title")?.as_str()?.to_string() }
             }
@@ -978,6 +1169,16 @@ impl Message {
                 key: value.get("key").and_then(Value::as_u64).and_then(|k| u8::try_from(k).ok())?,
                 pressed: value.get("pressed").and_then(Value::as_bool)?,
             },
+            "shortcut_key" => {
+                let flag = |name: &str| value.get(name).and_then(Value::as_bool);
+                Self::ShortcutKey(ShortcutPress {
+                    key: text("key").filter(|k| !k.is_empty() && k.len() <= MAX_KEY_NAME)?,
+                    ctrl: flag("ctrl")?,
+                    shift: flag("shift")?,
+                    alt: flag("alt")?,
+                    repeat: flag("repeat").unwrap_or(false),
+                })
+            }
             "ara_playback" => Self::AraPlayback(match text("request")?.as_str() {
                 "start" => AraPlayback::Start,
                 "stop" => AraPlayback::Stop,

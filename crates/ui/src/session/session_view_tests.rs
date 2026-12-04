@@ -55,3 +55,38 @@ fn the_mixer_grows_no_higher_than_leaves_the_slot_rows_and_their_insets() {
     let body = view - header_height() - 1.0 - padded - 1.0;
     assert_eq!(body, (scenes as f32 + 1.0) * slot_pitch() + 14.0, "the body holds every row and the insets");
 }
+
+/// Several slots (#1317): Ctrl-click adds a slot or takes it out, Shift-click takes the rectangle
+/// from the slot clicked before across the tracks as the view shows them, and a plain click
+/// selects one again.
+#[test]
+fn ctrl_and_shift_clicks_select_several_slots() {
+    use egui::Modifiers;
+    let mut state = SessionViewState { slot_order: vec![TrackId(1), TrackId(2), TrackId(3)], ..Default::default() };
+    state.click_slot((TrackId(1), 0), Modifiers::NONE);
+    assert_eq!(state.picked_slots(), [(TrackId(1), 0)]);
+    state.click_slot((TrackId(2), 1), Modifiers::COMMAND);
+    assert_eq!(state.picked_slots(), [(TrackId(1), 0), (TrackId(2), 1)]);
+    assert_eq!(state.selected_slot, Some((TrackId(2), 1)), "the detail area shows the one clicked last");
+    state.click_slot((TrackId(1), 0), Modifiers::COMMAND);
+    assert_eq!(state.picked_slots(), [(TrackId(2), 1)], "Ctrl takes a selected one out");
+
+    // Shift: the rectangle from the slot clicked before, empty slots and all.
+    state.click_slot((TrackId(1), 0), Modifiers::NONE);
+    state.click_slot((TrackId(3), 1), Modifiers::SHIFT);
+    let mut block = state.picked_slots();
+    block.sort();
+    assert_eq!(
+        block,
+        [(TrackId(1), 0), (TrackId(1), 1), (TrackId(2), 0), (TrackId(2), 1), (TrackId(3), 0), (TrackId(3), 1)]
+    );
+    assert!(state.slot_picked((TrackId(2), 0)) && !state.slot_picked((TrackId(2), 2)));
+    // A second Shift-click goes from the same first slot.
+    state.click_slot((TrackId(2), 0), Modifiers::SHIFT);
+    assert_eq!(state.picked_slots().len(), 2);
+
+    state.click_slot((TrackId(3), 2), Modifiers::NONE);
+    assert_eq!(state.picked_slots(), [(TrackId(3), 2)], "a plain click selects one");
+    state.clear_slots();
+    assert!(state.picked_slots().is_empty());
+}

@@ -50,7 +50,6 @@ mod ara;
 #[cfg(not(target_pointer_width = "64"))]
 #[path = "ara_off.rs"]
 mod ara;
-mod ara_state;
 #[cfg(target_pointer_width = "64")]
 #[allow(
     non_camel_case_types,
@@ -558,6 +557,14 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
         for (key, pressed) in window::take_typed_keys() {
             send(&mut writer, &Message::TypedKey { key, pressed })?;
         }
+        // The app's shortcuts pressed in an editor window: Suhina runs them as its own.
+        for press in window::take_shortcut_keys() {
+            send(&mut writer, &Message::ShortcutKey(press))?;
+        }
+        // The button on an editor window's title bar: the engine keeps it as its setting.
+        if let Some(on) = window::take_shortcuts_toggled() {
+            send(&mut writer, &Message::ShortcutsToggled { on })?;
+        }
         // What ARA plug-ins asked of the transport (their play buttons, their timeline).
         for request in ara::take_playback_requests() {
             send(&mut writer, &Message::AraPlayback(request))?;
@@ -738,6 +745,14 @@ fn answer<W: Write>(instances: &mut Instances, writer: &Shared<W>, message: Mess
             if let Some(loaded) = instances.get(&instance) {
                 loaded.set_editor_title(&title);
             }
+            return None;
+        }
+        Message::WindowLook(look) => {
+            window::set_look(look);
+            return None;
+        }
+        Message::EditorKeys { keys } => {
+            window::set_editor_keys(keys);
             return None;
         }
         Message::AraUpdate { instance, document } => {

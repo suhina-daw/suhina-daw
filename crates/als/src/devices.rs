@@ -6,13 +6,103 @@
 //! the Suhina parameter it becomes. Parameter ids are the devices' stable ids
 //! (`devices/<name>` in this repository).
 
-use roxmltree::Node;
+use std::cell::Cell;
+use std::collections::HashSet;
+
+use roxmltree::{Node, NodeId};
 use suhina_model::DeviceParam;
 
 use crate::{boolean, number, path, value};
 
 /// Gain at or below this (in dB) is the Suhina utility's silence.
 const SILENCE_DB: f64 = -70.0;
+
+/// One stored value of an automatable parameter: a number (`FloatEvent`, `EnumEvent`) or a
+/// switch (`BoolEvent`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stored {
+    Number(f64),
+    Flag(bool),
+}
+
+thread_local! {
+    /// While a mapping is probed: the `Manual` element whose value is replaced, and by what.
+    static PROBE: Cell<Option<(NodeId, Stored)>> = const { Cell::new(None) };
+}
+
+/// Stored numbers that tell a parameter apart: across every range a mapped device stores (0 to 1,
+/// −1 to 1, choices from 0, decibels, milliseconds, hertz), at least two of them convert to
+/// different values.
+const PROBE_NUMBERS: [Stored; 10] = [
+    Stored::Number(0.0),
+    Stored::Number(1.0),
+    Stored::Number(0.5),
+    Stored::Number(-1.0),
+    Stored::Number(2.0),
+    Stored::Number(3.0),
+    Stored::Number(-12.0),
+    Stored::Number(100.0),
+    Stored::Number(1_000.0),
+    Stored::Number(10_000.0),
+];
+
+/// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
+/// element being probed.
+fn probed(node: Node, name: &str) -> Option<Stored> {
+    let (id, stored) = PROBE.with(Cell::get)?;
+    (path(node, &[name, "Manual"])?.id() == id).then_some(stored)
+}
+
+/// What the built-in device at `device` makes of each value in `values` stored in its
+/// automatable parameter whose `Manual` element is `manual`: the Suhina parameter's id and one
+/// value per stored value, converted exactly as the device's own value is
+/// (`docs/spec/als-format.md` › Automation › Suhina), and the warnings converting them gave
+/// (once each). `None` when the device has no counterpart or the parameter drives none of its
+/// counterpart's parameters.
+pub(crate) fn automated(
+    device: Node,
+    manual: Node,
+    values: &[Stored],
+) -> Option<(String, Vec<Option<f64>>, Vec<String>)> {
+    let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
+        PROBE.with(|p| p.set(Some((manual.id(), stored))));
+        let params = builtin(device, warn).map(|(_, _, params)| params);
+        PROBE.with(|p| p.set(None));
+        params
+    };
+    // The fixed test values are not the file's: what they warn about is nobody's concern.
+    let read = |stored: Stored| convert(stored, &mut |_| {});
+    // Which parameter this one drives is the one that changes between fixed test values, never
+    // the envelope's own: those can all convert alike (a constant envelope at a limit).
+    let probes: &[Stored] = match values.first()? {
+        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
+        Stored::Number(_) => &PROBE_NUMBERS,
+    };
+    let differs =
+        |p: &DeviceParam, other: &[DeviceParam]| other.iter().find(|q| q.id == p.id).is_none_or(|q| q.value != p.value);
+    let base = read(*probes.first()?)?;
+    let id = probes.iter().skip(1).find_map(|probe| {
+        let other = read(*probe)?;
+        base.iter()
+            .find(|p| differs(p, &other))
+            .or_else(|| other.iter().find(|p| differs(p, &base)))
+            .map(|p| p.id.clone())
+    })?;
+    let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    let converted = values
+        .iter()
+        .map(|v| {
+            lookup(convert(*v, &mut |w| {
+                if seen.insert(w.clone()) {
+                    warnings.push(w);
+                }
+            }))
+        })
+        .collect();
+    Some((id, converted, warnings))
+}
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default
 /// name, and the parameter values. `warn` gets notes about values that could not be read.
@@ -35,11 +125,19 @@ pub(crate) fn builtin(
 
 /// An automatable value: `<name>/Manual@Value`.
 fn manual(node: Node, name: &str) -> Option<f64> {
-    number(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v),
+        Some(Stored::Flag(on)) => Some(toggle(on)),
+        None => number(node, &[name, "Manual"]),
+    }
 }
 
 fn manual_flag(node: Node, name: &str) -> Option<bool> {
-    boolean(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v != 0.0),
+        Some(Stored::Flag(on)) => Some(on),
+        None => boolean(node, &[name, "Manual"]),
+    }
 }
 
 /// A plain (not automatable) flag: `<name>@Value`.
@@ -224,7 +322,11 @@ fn eq(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
             };
             let id = |field: &str| format!("{curve}{}{field}", band + 1);
             p.set(&id("On"), manual_flag(values, "IsOn").map(toggle));
-            p.set(&id("Type"), step(values, "Mode", 8, "EQ Eight filter type", warn));
+            // EQ Eight's types are the EQ's types before the slopes: a cut lands as a Low or High
+            // Cut with its 12 or 48 dB/octave Slope.
+            let kind = step(values, "Mode", 8, "EQ Eight filter type", warn).map(suhina_model::eq_legacy_type);
+            p.set(&id("Type"), kind.map(|(kind, _)| kind));
+            p.set(&id("Slope"), kind.and_then(|(_, slope)| slope));
             p.set(&id("Frequency"), manual(values, "Freq"));
             p.set(&id("Gain"), manual(values, "Gain"));
             p.set(&id("Q"), manual(values, "Q"));

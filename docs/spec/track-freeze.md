@@ -124,7 +124,7 @@ the track live otherwise.
 ## Not yet
 
 Built so far: the render (`suhina_engine::FreezeRender`, `freeze_project`), the cache's key and
-file, the `frozen` flag in the project (version 18), and `track.freeze` / `track.unfreeze`, which
+file, the `frozen` flag in the project (version 20), and `track.freeze` / `track.unfreeze`, which
 set and clear it with undo and refuse what cannot be frozen; a frozen track cannot be armed. Not
 yet: the commands start no render and the track still plays live; the player that replaces the
 chain, unloading the plug-ins, the cleanup and everything in the app.
