@@ -3,11 +3,13 @@ description: Freezing a track - its device chain before the fader rendered offli
 read_when: freeze, frozen track, unfreeze, track.freeze, track.unfreeze, freeze cache, CPU load, plug-in load, unload plug-ins, render a track, frozen
 type: spec
 status: planned
-last_verified: 2026-12-01
+last_verified: 2026-12-04
 covers:
   - crates/session/tests/freeze.rs
   - crates/engine/src/freeze.rs
   - crates/engine/src/freeze_tests.rs
+  - crates/engine/src/frozen.rs
+  - crates/engine/src/frozen_tests.rs
   - crates/session/src/freeze.rs
   - crates/session/src/freeze_tests.rs
   - crates/session/src/freeze_cache.rs
@@ -66,9 +68,47 @@ after it: no second render path. The render
 - is written as 32-bit float WAV at the engine's sample rate, so for devices whose output
   depends only on their input and state the frozen file is the live chain's output bit for bit.
 
-While it renders, the track plays live. When the file is complete, an edit swaps the chain for a
-player of the file ([ADR 0005](../decisions/0005-edits-while-playing.md)) and the plug-ins'
-hosts are unloaded.
+While it renders, the track plays live. When the file is complete, a new graph has a player of the
+file in place of the chain ([ADR 0005](../decisions/0005-edits-while-playing.md)) and the plug-ins
+are unloaded (below).
+
+## The player
+
+The track's chain runs no devices. Where they would run, the file at the play position goes into
+the chain's buffer, over whatever played into the track (its feeders' sound is in the file). All
+that comes after is the code of any chain: fader, pan, mute and their lanes, crossfader, sends,
+compensation delay, cue, meters.
+
+- **Only a current file plays.** Beside each file the engine keeps the freeze project it was
+  rendered from, and every graph that is built compares it with the project's own. An edit that
+  changes what the track renders plays it live from that edit's graph on, and no knob, fader or
+  envelope message takes the graph's place then. A file on disk that changed, or the setting for
+  tones, takes the file out at the next look at the keys.
+- **Position.** The file's first frame is the project's, and the player adds no latency. A start, a
+  jump and a loop's wrap play the file from there at once, so a note or a tail that began earlier is
+  heard from its middle, where a live instrument would start the note again or not at all. What a
+  stop, a jump or a wrap cuts off fades out over 5 ms: the devices' own tail is not heard after a
+  stop, since they do not run.
+- **A new graph while playing** goes on in the file where the old one was. One that changes from
+  the live chain to the file fills the delays after the player with what the file held just before,
+  so there is no gap.
+- **The launcher and recording.** Where a launched clip or a take replaces the arrangement on the
+  track, the file is silent. The track's audio input is not monitored.
+- **Sidechains.** A key that listens to the track after its devices or after its fader hears the
+  file. One that listens **before its devices** needs the track's clips, which the file does not
+  hold, so the track stays live for as long as a track that plays live listens there.
+- **Memory.** The file is decoded whole, off the audio thread: 4 bytes a sample and channel, about
+  23 MB a minute at 48 kHz, less its silent stretches, which take none. Reading it from disk as it
+  plays would need no memory for the length; it is left for when large projects need it.
+
+## The plug-ins
+
+- The host processes of the track's plug-ins stop once the engine has let go of them, after its
+  graph with the player took over, so no sound is cut off.
+- The state each had when it stopped is kept for when it starts again, also when the freeze is
+  undone. A save holds the states in the project, the ones the file was rendered with.
+- Opening a project starts no plug-ins for a frozen track whose file is in the cache. One whose file
+  is missing starts them and plays live while it renders.
 
 ## What the project records
 
@@ -99,6 +139,7 @@ is derived data and never lives in the project or beside its samples
   starts no render on its way.
 - An audio file counts as it was when Suhina first took a key with it: it is decoded once, so a
   change on disk while the project is open is neither heard nor in the key until it is opened again.
+- A file that cannot be read whole is rendered again.
 - A file no frozen track names is removed by the cache's cleanup; how large the cache may grow
   is open question 2.
 
@@ -115,7 +156,8 @@ is derived data and never lives in the project or beside its samples
 Unfreezing loads the plug-ins with the states the project holds (the states saved when it was
 frozen, unchanged since), and the track plays live again once they are loaded; until then the
 frozen file goes on playing. The file stays in the cache, so freezing the same state again is
-instant.
+instant. An edit of the track in that time plays it live at once, with the plug-ins that run
+already.
 
 ## Commands
 
@@ -141,12 +183,13 @@ the track live otherwise.
 
 ## Not yet
 
-Built so far: the render, its cache, the `frozen` flag in the project (version 20), and
+Built so far: the render, its cache, the `frozen` flag in the project (version 20),
 `track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
-frozen; a frozen track cannot be armed. The files are rendered for the project that plays, in the
-app and wherever else it has an audio output and a settings folder. Not yet: the track still plays
-live beside its file; the player that replaces the chain, unloading the plug-ins, the cleanup and
-everything in the app. An audio file changed on disk after the project was opened and before its
+frozen, the player and unloading the plug-ins; a frozen track cannot be armed. The files are rendered
+for the project that plays, in the app and wherever else it has an audio output and a settings
+folder. Not yet: an export and `suhina-cli render` play a frozen track's devices, not its file;
+launching one of its clips is not refused (nothing is heard); the cleanup and everything in the
+app. An audio file changed on disk after the project was opened and before its
 track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until
 the track is unfrozen and changed.

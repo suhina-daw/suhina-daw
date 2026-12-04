@@ -637,3 +637,115 @@ fn a_state_given_for_one_device_replaces_the_saved_one() {
     let given = suhina_plugins::SavedState { data: 0.125f32.to_le_bytes().to_vec(), controller: None };
     assert!((gain(Some(given)) - 0.125).abs() < 1e-4, "the given state replaces it");
 }
+
+/// Removes the folder a test's frozen files are in.
+struct Settings(PathBuf);
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The peak of the two seconds of notes as the engine plays them now, once nothing of before
+/// sounds any more.
+fn played_peak(session: &mut Session, renderer: &mut Renderer) -> f32 {
+    let mut seconds = |session: &mut Session, command: &str, seconds: u32| {
+        session.execute(command, &json!({})).unwrap();
+        let mut out = vec![0.0f32; (SR * seconds * 2) as usize];
+        out.chunks_mut(512).for_each(|block| renderer.process(block));
+        out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    seconds(session, "transport.stop", 1);
+    let peak = seconds(session, "transport.play", 2);
+    seconds(session, "transport.stop", 1);
+    peak
+}
+
+/// Freezing a track (`docs/spec/track-freeze.md`) with a running plug-in: the state its editor
+/// left is in the file, the plug-in goes once the file plays and comes back as it was, the file
+/// plays on until it has, and a project opened with its file in the cache starts no plug-in.
+#[test]
+fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let folder = Settings(std::env::temp_dir().join(format!("suhina-freeze-{}-{nanos}", std::process::id())));
+    let mut opened = project();
+    assert_eq!(opened.assign_ids(), Ok(()));
+    let dry = render_offline(&opened, SR, 256, suhina_session::devices()).unwrap();
+    let dry = dry.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let start = |project: &Project| {
+        let mut renderer = Renderer::stopped(project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+        // Every block waits for the plug-in's answer, however slow the machine is.
+        renderer.set_offline(true);
+        let mut session = Session::new(project.clone());
+        session.set_implicit_tones(true);
+        session.attach_player(Player::new(renderer.controller(), None));
+        session.rack_mut().set_env(env());
+        (session, renderer)
+    };
+    let track = TrackId(1);
+    let device = json!({ "track": 1, "device": 0 });
+    let runs = |s: &mut Session| s.plugin_report(track, 0).is_some_and(|r| r.status.name() == "running");
+    let ready = |s: &mut Session| {
+        let notices = s.sync_freezes(&folder.0, SR);
+        assert!(notices.is_empty(), "{notices:?}");
+        s.freeze_state(track) == Some(suhina_session::FreezeState::Ready)
+    };
+
+    let (mut session, mut renderer) = start(&opened);
+    until(&mut session, &mut renderer, "starting", runs);
+    let editors =
+        cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()));
+    let expected = if editors { EDITOR_GAIN } else { DEFAULT_GAIN };
+    if editors {
+        session.execute("device.openEditor", &device).unwrap();
+        until(&mut session, &mut renderer, "the edit", |s| gain(&s.project_as_heard()) == Some(EDITOR_GAIN));
+        session.execute("device.closeEditor", &device).unwrap();
+    }
+    let is_expected = |peak: f32, when: &str| {
+        assert!((peak / dry - expected).abs() < 1e-3, "{when}: {} against {expected}", peak / dry);
+    };
+    is_expected(played_peak(&mut session, &mut renderer), "live");
+
+    session.execute("track.freeze", &json!({ "track": 1 })).unwrap();
+    until(&mut session, &mut renderer, "the file", ready);
+    until(&mut session, &mut renderer, "the plug-in going", |s| s.plugin_report(track, 0).is_none());
+    is_expected(played_peak(&mut session, &mut renderer), "frozen");
+    assert_eq!(gain(&session.project_as_heard()), Some(expected), "a save holds what the file was rendered with");
+
+    // Unfrozen, the file plays until the plug-in runs.
+    let frozen = session.project().clone();
+    session.execute("track.unfreeze", &json!({ "track": 1 })).unwrap();
+    assert!(!runs(&mut session));
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen, its plug-in not there yet");
+    until(&mut session, &mut renderer, "starting again", runs);
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen");
+
+    // Frozen again, and every step undone: the project's own state is the one it was opened
+    // with, and the plug-in's is what its editor made it.
+    session.execute("track.freeze", &json!({ "track": 1 })).unwrap();
+    until(&mut session, &mut renderer, "the file again", ready);
+    until(&mut session, &mut renderer, "the plug-in going again", |s| s.plugin_report(track, 0).is_none());
+    for _ in 0..3 {
+        session.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert!(!session.project().tracks[0].frozen);
+    assert_eq!(gain(session.project()), None);
+    until(&mut session, &mut renderer, "starting after the undo", runs);
+    until(&mut session, &mut renderer, "its state", |s| gain(&s.project_as_heard()) == Some(expected));
+    is_expected(played_peak(&mut session, &mut renderer), "undone");
+
+    // Opened again with its file in the cache: the plug-in never starts.
+    let (mut session, mut renderer) = start(&frozen);
+    assert!(!ready(&mut session), "the first look takes no keys");
+    until(&mut session, &mut renderer, "the file from the cache", |s| {
+        assert!(s.plugin_report(track, 0).is_none(), "its plug-in is not started");
+        ready(s)
+    });
+    session.sync_plugins();
+    assert!(session.plugin_report(track, 0).is_none());
+    is_expected(played_peak(&mut session, &mut renderer), "opened frozen");
+    session.execute("track.unfreeze", &json!({ "track": 1 })).unwrap();
+    until(&mut session, &mut renderer, "starting for the first time", runs);
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen after opening");
+}

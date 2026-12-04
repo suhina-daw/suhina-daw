@@ -238,8 +238,21 @@ pub fn freeze_project(project: &Project, track: TrackId) -> Project {
         .arrangement
         .lanes
         .iter()
-        .filter(|lane| lane.track.is_some_and(|t| kept_tracks.contains(&t)))
-        .map(|lane| ArrangementLane { name: String::new(), ..lane.clone() })
+        // A clip on another track's lane can play on this one (`ContentLane::target`).
+        .filter_map(|lane| {
+            let own = lane.track.filter(|t| kept_tracks.contains(t));
+            let plays_here = |clip: &suhina_model::Clip| {
+                let lanes = project.content(clip.content).into_iter().flat_map(|c| c.lanes.iter());
+                lanes.filter_map(|l| l.target).any(|t| kept_tracks.contains(&t))
+            };
+            (own.is_some() || lane.clips.iter().any(plays_here)).then(|| {
+                let mut lane = ArrangementLane { name: String::new(), track: own, ..lane.clone() };
+                if own.is_none() {
+                    lane.clips.retain(plays_here);
+                }
+                lane
+            })
+        })
         .collect();
     let used: Vec<ContentId> =
         out.arrangement.lanes.iter().flat_map(|lane| lane.clips.iter().map(|clip| clip.content)).collect();
@@ -247,7 +260,14 @@ pub fn freeze_project(project: &Project, track: TrackId) -> Project {
         .contents
         .iter()
         .filter(|c| used.contains(&c.id))
-        .map(|c| ClipContent { name: String::new(), ..c.clone() })
+        .map(|c| {
+            let mut content = ClipContent { name: String::new(), ..c.clone() };
+            if content.lanes.iter().any(|l| l.target.is_some_and(|t| !kept_tracks.contains(&t))) {
+                content.lanes =
+                    c.lanes.iter().filter(|l| l.target.is_none_or(|t| kept_tracks.contains(&t))).cloned().collect();
+            }
+            content
+        })
         .collect();
     // Above the ids kept, as a project's is, and not the project's own: that one moves with every
     // object made on another track.

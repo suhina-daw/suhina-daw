@@ -7,10 +7,11 @@
 use std::path::PathBuf;
 
 use serde_json::json;
+use suhina_engine::Renderer;
 use suhina_model::{Device, DeviceKind, TrackId};
 
 use super::{FreezeState, Shared, Work};
-use crate::{Session, demo_project};
+use crate::{Player, Session, demo_project};
 
 const SR: u32 = 48_000;
 
@@ -51,13 +52,14 @@ fn look(session: &mut Session, folder: &Folder) -> Vec<String> {
     notices
 }
 
-/// Looks and waits for every render it starts; how many there were, and what was said.
+/// Looks and waits for every job it starts; how many rendered (and did not find their file), and
+/// what was said.
 fn finish(session: &mut Session, folder: &Folder) -> (usize, Vec<String>) {
     let (mut renders, mut notices) = (0, look(session, folder));
     while let Some(job) = &session.freezes.job {
         let result = job.done.recv().unwrap_or_else(|e| panic!("{e}"));
+        renders += usize::from(!matches!(result, Ok(Some((_, false)))));
         notices.extend(session.take_freeze(result));
-        renders += 1;
         notices.extend(look(session, folder));
     }
     (renders, notices)
@@ -124,10 +126,19 @@ fn unfreezing_drops_the_render_and_a_cancelled_one_leaves_no_file() {
     let work = work(&session, track, &folder);
     let shared = Shared::default();
     shared.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(work.run(&shared), Ok(()));
+    assert_eq!(work.run(&shared), Ok(None));
     assert_eq!(folder.files(), 0);
-    assert_eq!(work.run(&Shared::default()), Ok(()));
+    let Ok(Some((rendered, true))) = work.run(&Shared::default()) else { panic!("it renders") };
     assert_eq!(folder.files(), 1);
+    assert_eq!(work.run(&Shared::default()), Ok(Some((rendered.clone(), false))), "read back as it was");
+    assert_eq!(work.run(&shared), Ok(None), "reading is cancelled too");
+
+    // A file cut short is rendered again.
+    let file = crate::freeze_cache::path(&folder.0, "key");
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(work.run(&Shared::default()), Ok(Some((rendered, true))));
+    assert_eq!(std::fs::read(&file).unwrap_or_else(|e| panic!("{e}")), bytes);
 }
 
 fn work(session: &Session, track: TrackId, folder: &Folder) -> Work {
@@ -160,4 +171,110 @@ fn a_track_whose_plug_in_cannot_run_is_said_once_and_not_rendered() {
     assert!(matches!(session.freeze_state(track), Some(FreezeState::Failed(_))));
     assert_eq!(finish(&mut session, &folder), (0, vec![]), "not tried again for the same state");
     assert_eq!(folder.files(), 0);
+}
+
+/// A session on the demo project with an engine that stands, and the engine.
+fn playing() -> (Session, TrackId, Box<Renderer>) {
+    let (mut session, track) = session();
+    // The demo's tracks have no instruments.
+    session.set_implicit_tones(true);
+    let mut renderer = Box::new(
+        Renderer::stopped(session.project(), session.audio(), SR, crate::devices()).unwrap_or_else(|e| panic!("{e}")),
+    );
+    renderer.set_offline(true);
+    session.attach_player(Player::new(renderer.controller(), None));
+    (session, track, renderer)
+}
+
+/// The first two seconds from the project's start, as the engine plays them.
+fn heard(session: &mut Session, renderer: &mut Renderer) -> Vec<f32> {
+    let mut send = |id: &str| session.execute(id, &json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    send("transport.play");
+    let mut out = vec![0.0; SR as usize * 4];
+    out.chunks_mut(1024).for_each(|block| renderer.process(block));
+    send("transport.stop");
+    // Long enough for every tail to end.
+    let mut rest = vec![0.0; SR as usize * 40];
+    rest.chunks_mut(1024).for_each(|block| renderer.process(block));
+    out
+}
+
+/// The track's sound in the engine's next graph: its file, or its devices.
+fn plays_file(session: &Session, track: TrackId) -> bool {
+    session.freezes.playing.current(session.project(), track).is_some()
+}
+
+#[test]
+fn the_engine_plays_the_file_until_what_it_holds_is_edited() {
+    let folder = Folder::new("plays");
+    let (mut session, track, mut renderer) = playing();
+    run(&mut session, "track.freeze", track);
+    let live = heard(&mut session, &mut renderer);
+    assert!(live.iter().any(|s| s.abs() > 0.01), "it plays");
+    assert!(!plays_file(&session, track), "nothing is rendered yet");
+    assert_eq!(finish(&mut session, &folder), (1, vec![]));
+    assert!(plays_file(&session, track));
+    assert!(!session.freezes.changed(), "the engine has it");
+    let file = heard(&mut session, &mut renderer);
+    let off = live.iter().zip(&file).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()));
+    assert!(off < 1e-4, "{off}");
+
+    // The fader is after the file; a note of the track is in it.
+    session.execute("track.setVolume", &json!({ "tracks": [track.0], "db": -3.0 })).unwrap_or_else(|e| panic!("{e}"));
+    assert!(plays_file(&session, track));
+    session.execute("transport.setTempo", &json!({ "bpm": 97.0 })).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!plays_file(&session, track), "live at once");
+    assert_eq!(session.freeze_state(track), Some(FreezeState::Waiting));
+    assert!(!session.freezes.changed(), "the engine was told with the edit");
+    session.execute("edit.undo", &json!({})).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(finish(&mut session, &folder).0, 0, "its file is in the cache");
+    assert!(plays_file(&session, track));
+}
+
+#[test]
+fn a_device_knob_turned_on_a_frozen_track_goes_to_a_new_graph_and_not_to_its_file() {
+    let folder = Folder::new("knob");
+    let (mut session, track, mut renderer) = playing();
+    let add = json!({ "track": track.0, "id": "utility" });
+    session.execute("device.add", &add).unwrap_or_else(|e| panic!("{e}"));
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder), (1, vec![]));
+    let before = heard(&mut session, &mut renderer);
+    let devices = session.project().channel_of_track(track).map_or(0, |c| c.devices.len());
+    let silent = json!({ "track": track.0, "device": devices - 1, "param": "gain", "value": -60.0 });
+    session.execute("device.setParam", &silent).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!plays_file(&session, track));
+    let after = heard(&mut session, &mut renderer);
+    let off = before.iter().zip(&after).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()));
+    assert!(off > 0.01, "the knob is heard: {off}");
+}
+
+#[test]
+fn a_changed_setting_for_tones_takes_the_file_out_until_it_is_rendered_with_it() {
+    let folder = Folder::new("tones");
+    let (mut session, track, _renderer) = playing();
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder).0, 1);
+    session.set_implicit_tones(!session.implicit_tones());
+    look(&mut session, &folder);
+    assert!(!plays_file(&session, track));
+    assert_eq!(finish(&mut session, &folder).0, 1);
+    assert!(plays_file(&session, track));
+}
+
+#[test]
+fn a_new_engine_plays_the_files_the_old_one_played_and_an_unfrozen_track_keeps_none() {
+    let folder = Folder::new("engine");
+    let (mut session, track, _old) = playing();
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder).0, 1);
+    let mut renderer =
+        Renderer::stopped(session.project(), session.audio(), SR, crate::devices()).unwrap_or_else(|e| panic!("{e}"));
+    session.attach_player(Player::new(renderer.controller(), None));
+    assert!(!session.freezes.changed(), "sent with the attach");
+    assert!(plays_file(&session, track));
+    run(&mut session, "track.unfreeze", track);
+    assert!(!plays_file(&session, track));
+    look(&mut session, &folder);
+    assert!(session.freezes.playing.is_empty(), "its memory is free");
 }

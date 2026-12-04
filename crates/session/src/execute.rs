@@ -274,16 +274,24 @@ impl Session {
         // playing graph: coloring every clip of a large project built a graph for each of
         // them, six seconds in all.
         let unheard = !prepared.spec.policy.heard || std::mem::take(&mut self.sync.unheard);
-        let sent = unheard
-            || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
-                (false, _, Some(player)) => changes.into_iter().all(|change| player.set_device_param(change).is_ok()),
-                (true, false, Some(player)) => mixer.into_iter().all(|change| player.set_device_param(change).is_ok()),
-                (true, true, Some(player)) => envelope.is_some_and(|(lane, index)| {
-                    let clip = self.project.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index));
-                    clip.is_some_and(|clip| player.set_clip_envelope(lane, index, clip).is_ok())
-                }),
-                _ => false,
-            };
+        // What a frozen track plays changed: no message reaches its file, so it goes live with a
+        // new graph.
+        let thawed = self.drop_stale_freezes();
+        let sent = !thawed
+            && (unheard
+                || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
+                    (false, _, Some(player)) => {
+                        changes.into_iter().all(|change| player.set_device_param(change).is_ok())
+                    }
+                    (true, false, Some(player)) => {
+                        mixer.into_iter().all(|change| player.set_device_param(change).is_ok())
+                    }
+                    (true, true, Some(player)) => envelope.is_some_and(|(lane, index)| {
+                        let clip = self.project.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index));
+                        clip.is_some_and(|clip| player.set_clip_envelope(lane, index, clip).is_ok())
+                    }),
+                    _ => false,
+                });
         if !sent {
             match self.follow_player(shift) {
                 Ok(()) => self.sync.behind = false,

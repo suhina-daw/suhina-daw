@@ -107,6 +107,27 @@ pub(crate) fn create(settings: &Path, key: &str, sample_rate: u32) -> Result<Flo
     FloatWavWriter::create(&file, sample_rate).map_err(|e| format!("could not write {e}"))
 }
 
+/// The sound in the file of `key`, which must be at `sample_rate`; `None` once `cancelled` says so.
+pub(crate) fn load(
+    settings: &Path,
+    key: &str,
+    sample_rate: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<suhina_engine::FrozenAudio>, String> {
+    let mut audio = suhina_engine::FrozenAudio::new(sample_rate);
+    let mut whole = true;
+    let rate = suhina_media::write::read_float_wav(&path(settings, key), &mut |samples| {
+        whole = !cancelled();
+        audio.push(samples);
+        whole
+    })
+    .map_err(|e| e.to_string())?;
+    if rate != sample_rate {
+        return Err(format!("the file is at {rate} Hz, not {sample_rate}"));
+    }
+    Ok(whole.then_some(audio))
+}
+
 /// The stamp of the file at `path` ([`Stamp`]).
 pub(crate) fn stamp_of(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;

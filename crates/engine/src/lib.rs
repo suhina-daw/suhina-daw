@@ -58,6 +58,7 @@ mod follow_tests;
 mod graph;
 pub(crate) use graph::Graph;
 mod freeze;
+mod frozen;
 mod group;
 #[cfg(test)]
 mod group_tests;
@@ -125,6 +126,7 @@ use chain::{CHAIN_INPUT_GAIN, Chain, MAX_BLOCK};
 pub use cpu::CpuMonitor;
 pub use cue::MAX_CUE_GAIN;
 pub use freeze::{FreezeRender, freeze_project};
+pub use frozen::{FrozenAudio, FrozenTracks};
 pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;
@@ -601,6 +603,8 @@ pub struct Renderer {
     audio: Arc<AudioPool>,
     /// The file-backed devices' files, for the next graph (docs/spec/nam-amp-and-cab.md).
     assets: Arc<DeviceAssets>,
+    /// The frozen tracks' sounds it was built with, which a controller's graphs start from.
+    frozen: FrozenTracks,
     /// What makes the devices of the next graph (#1147).
     devices: Devices,
     swap: swap::SwapState,
@@ -663,13 +667,20 @@ pub struct RenderInputs {
     pub audio: AudioPool,
     pub assets: DeviceAssets,
     pub plugins: Plugins,
+    pub frozen: FrozenTracks,
 }
 
 impl RenderInputs {
     /// Inputs that make devices with `devices`, with no audio, files or plug-ins: notes and
     /// built-in devices only.
     pub fn new(devices: Devices) -> Self {
-        Self { devices, audio: AudioPool::default(), assets: DeviceAssets::default(), plugins: Plugins::default() }
+        Self {
+            devices,
+            audio: AudioPool::default(),
+            assets: DeviceAssets::default(),
+            plugins: Plugins::default(),
+            frozen: FrozenTracks::default(),
+        }
     }
 
     /// Inputs that play the audio clips whose files are in `audio`.
@@ -685,6 +696,12 @@ impl RenderInputs {
     /// These inputs, with plug-in devices running in `plugins`.
     pub fn with_plugins(self, plugins: Plugins) -> Self {
         Self { plugins, ..self }
+    }
+
+    /// These inputs, with the frozen tracks that still render to their sound in `frozen` playing
+    /// it (`docs/spec/track-freeze.md` › The player).
+    pub fn with_frozen(self, frozen: FrozenTracks) -> Self {
+        Self { frozen, ..self }
     }
 }
 
@@ -807,8 +824,9 @@ impl Renderer {
         sample_rate: u32,
         options: RenderOptions,
     ) -> Result<Self, RenderError> {
-        let RenderInputs { devices, audio, assets, mut plugins } = inputs;
-        let mut graph = Graph::build(project, &audio, &assets, &*devices, sample_rate, &mut plugins, options.source)?;
+        let RenderInputs { devices, audio, assets, mut plugins, frozen } = inputs;
+        let mut graph =
+            Graph::build(project, &audio, &assets, &*devices, sample_rate, &mut plugins, options.source, &frozen)?;
         if plugins.carried {
             // The old note-off schedule died with its renderer, but the retained
             // instruments did not. Release those voices before chasing notes here.
@@ -852,6 +870,7 @@ impl Renderer {
             click_path: ClickPath::default(),
             audio: Arc::new(audio),
             assets: Arc::new(assets),
+            frozen,
             devices,
             swap: swap::SwapState::default(),
             underruns_before: 0,
@@ -1613,6 +1632,14 @@ impl Renderer {
         if running {
             self.mix_stretched(out, block_start);
             self.host_gains(frames, block_start);
+        }
+        let Graph { chains, launcher, .. } = &mut *self.graph;
+        for chain in chains {
+            let column = chain.column;
+            if let Some(frozen) = &mut chain.frozen {
+                let heard = |frame: usize| !launcher.overrides_at(column, block_start + frame as u64);
+                frozen.play(running.then_some(time), frames, heard);
+            }
         }
         // What went straight to the output waits for the slowest chain (latency compensation).
         self.graph.direct_delay.run(out);

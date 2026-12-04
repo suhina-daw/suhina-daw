@@ -289,6 +289,31 @@ impl Drop for FloatWavWriter {
     }
 }
 
+/// Reads a file [`FloatWavWriter`] wrote, a block of interleaved stereo at a time, and returns its
+/// sample rate. Stops early, without an error, once `take` returns false. A file of another form,
+/// or one cut short, is an error.
+pub fn read_float_wav(path: &Path, take: &mut dyn FnMut(&[f32]) -> bool) -> Result<u32, crate::MediaError> {
+    let failed = |e: hound::Error| crate::MediaError::from(format!("{}: {e}", path.display()));
+    let mut reader = hound::WavReader::open(path).map_err(failed)?;
+    let spec = reader.spec();
+    if (spec.channels, spec.bits_per_sample, spec.sample_format) != (2, 32, hound::SampleFormat::Float) {
+        return Err(format!("{}: not a stereo 32-bit float WAV file", path.display()).into());
+    }
+    const BLOCK: usize = 8192;
+    let mut block = Vec::with_capacity(BLOCK);
+    for sample in reader.samples::<f32>() {
+        block.push(sample.map_err(failed)?);
+        if block.len() == BLOCK {
+            if !take(&block) {
+                return Ok(spec.sample_rate);
+            }
+            block.clear();
+        }
+    }
+    take(&block);
+    Ok(spec.sample_rate)
+}
+
 /// The bytes of samples after `samples` more on `bytes`; `None` past what a WAV file holds.
 fn bytes_after(bytes: u64, samples: usize) -> Option<u64> {
     let more = u64::try_from(samples).ok()?.checked_mul(4)?;

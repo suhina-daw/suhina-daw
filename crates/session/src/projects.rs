@@ -1256,8 +1256,9 @@ impl Projects {
             notices.push(error.to_string());
         }
         notices.extend(self.check_output());
-        notices.extend(self.sync_active_plugins());
+        // First, so a frozen track whose file is there starts no plug-ins.
         notices.extend(self.sync_active_freezes());
+        notices.extend(self.sync_active_plugins());
         notices.extend(self.poll_midi());
         notices
     }

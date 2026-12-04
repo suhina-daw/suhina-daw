@@ -339,6 +339,17 @@ impl Player {
         self.controller.set_assets(assets);
     }
 
+    /// Builds the engine's graphs from now on with the frozen tracks' sounds
+    /// (`docs/spec/track-freeze.md` › The player).
+    pub(crate) fn set_frozen(&mut self, frozen: suhina_engine::FrozenTracks) {
+        self.controller.set_frozen(frozen);
+    }
+
+    /// Drops what the engine has let go of: the plug-in processors of old graphs among it.
+    pub(crate) fn collect(&mut self) {
+        self.controller.collect();
+    }
+
     /// The models and IRs the engine's graphs are built with now.
     pub fn device_assets(&self) -> &std::sync::Arc<suhina_engine::DeviceAssets> {
         self.controller.assets()

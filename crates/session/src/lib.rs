@@ -884,9 +884,10 @@ impl Session {
         // The files were read before this output opened, at the rate known then: an output at
         // another rate has them read again, and the engine gets the new reads.
         self.sync_device_files();
-        if self.device_files.changed {
-            // The engine's first graph holds the earlier reads: build and send it again, and
-            // retry like any edit the engine could not take.
+        self.freezes.resend();
+        if self.device_files.changed || self.freezes.changed() {
+            // The engine's first graph holds the earlier reads, and no frozen track's sound:
+            // build and send it again, and retry like any edit the engine could not take.
             let sent = self.follow_player(None);
             self.sync.behind = sent.as_ref().is_err_and(|lag| lag.transient);
         }
@@ -1175,7 +1176,9 @@ impl Session {
         if self.sync.suspended.is_some() {
             return Vec::new();
         }
-        let notices = self.plugins.sync(&self.project, &self.audio.pool, self.sync.player.as_mut());
+        self.rest_frozen_plugins();
+        let mut notices = self.plugins.sync(&self.project, &self.audio.pool, self.sync.player.as_mut());
+        notices.extend(self.end_lingering_freezes());
         crate::devices::keep_plugin_params_in_step(self);
         notices
     }
@@ -2085,6 +2088,8 @@ impl Session {
     /// will come again until the project changes (a graph that cannot be built).
     fn follow_player(&mut self, scenes: Option<suhina_engine::SceneShift>) -> Result<(), PlayerLag> {
         self.sync_device_files();
+        self.drop_stale_freezes();
+        self.follow_freezes();
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
         if self.audio.changed {
             player.set_audio(std::sync::Arc::new(self.audio.pool.clone()));
@@ -2093,6 +2098,9 @@ impl Session {
         if self.device_files.changed {
             player.set_device_assets(std::sync::Arc::new(self.device_files.assets.clone()));
             self.device_files.changed = false;
+        }
+        if let Some(frozen) = self.freezes.take_unsent() {
+            player.set_frozen(frozen);
         }
         let heard = self.take_solo.map(|_| self.heard_project().into_owned());
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
