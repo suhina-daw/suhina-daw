@@ -65,9 +65,10 @@ Every crate in `Cargo.lock`, with all features on and for every platform, must h
 that [`deny.toml`](deny.toml) allows: the list in AGENTS.md rule 10, plus a few exceptions, each
 named for one crate with the reason. Dependencies come from crates.io only, and a crate with an
 open RustSec advisory fails unless `deny.toml` ignores it with a reason. The `ci` check runs this
-on every pull request and on the default branch (`.github/workflows/deny.yml`, called from `ci.yml`),
-and `deny.toml` needs the owner's review like the workflows. Run it locally with the version pinned
-in that workflow:
+on every pull request that changes code, `deny.toml` or `.github/workflows/deny.yml`, and on the
+default branch (`.github/workflows/deny.yml`, called from `ci.yml`); a change to `deny.toml` alone
+runs the licence check without the builds and tests. `deny.toml` needs the owner's review like the
+workflows. Run it locally with the version pinned in that workflow:
 
 ```sh
 cargo install cargo-deny --version 0.20.2 --locked

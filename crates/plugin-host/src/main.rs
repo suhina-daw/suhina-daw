@@ -50,7 +50,6 @@ mod ara;
 #[cfg(not(target_pointer_width = "64"))]
 #[path = "ara_off.rs"]
 mod ara;
-mod ara_state;
 #[cfg(target_pointer_width = "64")]
 #[allow(
     non_camel_case_types,

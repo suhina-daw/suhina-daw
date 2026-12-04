@@ -1580,6 +1580,26 @@ fn a_new_device_starts_on_a_file_in_the_library_the_unpacked_or_else_the_pack() 
 /// ([docs/spec/nam-amp-and-cab.md] › Folders › Packs). A capture dropped into a collection
 /// after a read lists again with the next read: the check watches the collection's own
 /// folder, no restart asked ([ADR 0036] › 5, the library's folders are the users').
+/// Sets a folder's modification time. `std::fs::set_times` would do it by path, but it is newer
+/// than the workspace's `rust-version`, so the folder is opened and its handle set: Windows opens a
+/// folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting its times needs
+/// `FILE_WRITE_ATTRIBUTES`; elsewhere a read-only handle is enough for the folder's owner.
+fn set_folder_modified(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let folder = std::fs::File::open(path)?;
+    folder.set_modified(time)
+}
+
 #[test]
 fn a_grouped_collection_lists_its_capture_packs_and_a_new_capture_lists_again() {
     use suhina_engine::model::*;
@@ -1607,8 +1627,8 @@ fn a_grouped_collection_lists_its_capture_packs_and_a_new_capture_lists_again() 
     // capture dropped in later must still change them (a test never depends on how busy the
     // machine was between the writes).
     let group = models.join("Live Amp Modeler");
-    filetime::set_file_mtime(&group, filetime::FileTime::from_unix_time(0, 0)).expect("the collection's stamp is set");
-    filetime::set_file_mtime(&capture, filetime::FileTime::from_unix_time(0, 0)).expect("the capture's stamp is set");
+    set_folder_modified(&group, std::time::SystemTime::UNIX_EPOCH).expect("the collection's stamp is set");
+    set_folder_modified(&capture, std::time::SystemTime::UNIX_EPOCH).expect("the capture's stamp is set");
     let lists = app.nam_lists();
     assert_eq!(
         lists.models.iter().find(|set| set.name == "Live Amp Modeler / Albion Chime (Slammin Captures)"),

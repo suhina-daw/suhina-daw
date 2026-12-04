@@ -426,7 +426,8 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 [corpus guide](docs/spec/als-corpus.md)):
 - tempo and time signature (read from their automation default, where Live keeps them)
 - tempo and time-signature changes over the song, from the breakpoints of the same envelopes
-  (a reading still to be confirmed by a corpus file; [tempo map](docs/spec/tempo-map.md))
+  (confirmed for the tempo by a corpus file, still to be confirmed for the time signature;
+  [tempo map](docs/spec/tempo-map.md))
 - MIDI, audio, group and return tracks; volume, pan, track on/off, sends (read, kept and
   played), routing into groups
 - scenes, session clip slots and arrangement clips
@@ -450,6 +451,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - a MIDI clip's scale (root and mode), which Pitch follows; a scale Suhina has no mode for comes
   in as none, with a warning
 - anything not understood yet is skipped with a warning; the project still opens
+
+- arrangement automation: the envelopes of tracks and the main track on volume, pan and track
+  on/off, on the parameters of the format's own devices Suhina has a counterpart for, and on a
+  rack's first eight macros come in as lanes, with their curves and jumps; a send's, a device
+  switch's and a plug-in parameter's envelopes are named in a warning (format spec › Automation)
 
 ### M2 Playing
 - `suhina-cli play` plays a set, or one launcher scene, on the default output or the one chosen

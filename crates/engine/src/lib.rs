@@ -95,6 +95,8 @@ mod preview_tests;
 mod record;
 #[cfg(test)]
 mod record_tests;
+#[cfg(any(test, feature = "render-path-prototype"))]
+pub mod render_path_probe;
 mod sends;
 #[cfg(test)]
 mod sends_tests;
@@ -1479,7 +1481,7 @@ impl Renderer {
         for chain in &mut self.graph.chains {
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
-            chain.automate_mix(time, frames, self.transport.running);
+            chain.automate_mix(&self.songs, frames);
         }
         let attack = (ATTACK_SECONDS * f64::from(self.sample_rate)).max(1.0);
         let release = (RELEASE_SECONDS * f64::from(self.sample_rate)).max(1.0);

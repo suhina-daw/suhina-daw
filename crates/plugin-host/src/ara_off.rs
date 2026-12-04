@@ -5,13 +5,11 @@
 //! (`ara_sys`) are generated for 64-bit processors and check their layout as they compile, and
 //! ARA plug-ins are 64-bit, so this host binds none: [`supported`] says no, [`Document`] has no
 //! values, and a `load` with a document fails with a reason. States read and write as the
-//! 64-bit host's do ([`crate::ara_state`]).
+//! 64-bit host's do ([`suhina_plugins::protocol::wrap_ara_state`]).
 
 use suhina_plugins::protocol::{AraDocument, AraNote, AraPlayback};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::IComponent;
-
-pub(crate) use crate::ara_state::{unwrap_state, wrap_state};
 
 /// Why a document cannot be bound here.
 const NO_ARA: &str = "ARA is not available in the 32-bit plug-in host";
