@@ -65,6 +65,9 @@ impl BlockCounts {
 /// The audio half of a hosted plug-in, as the engine runs it: real-time safe.
 pub struct Hosted {
     parameter_identity_matches: bool,
+    /// Parameters whose values are not sent: imported lanes' that the plug-in standing in does not
+    /// have.
+    unmatched: Vec<u32>,
     gate: Option<super::transport_gate::TransportGate>,
     continuation: suhina_engine::SongPosition,
     rate: u32,
@@ -115,6 +118,7 @@ impl Hosted {
     pub fn new(audio: PluginAudio) -> Self {
         Self {
             parameter_identity_matches: true,
+            unmatched: Vec::new(),
             gate: None,
             continuation: suhina_engine::SongPosition::default(),
             rate: 1,
@@ -141,6 +145,12 @@ impl Hosted {
     /// Keep notes and audio running when an imported parameter identity cannot be mapped.
     pub fn with_parameter_identity(mut self, matches: bool) -> Self {
         self.parameter_identity_matches = matches;
+        self
+    }
+
+    /// Send no values of the parameters `unmatched`; every other one plays.
+    pub fn without_parameters(mut self, unmatched: &[(u32, String)]) -> Self {
+        self.unmatched = unmatched.iter().map(|(id, _)| *id).collect();
         self
     }
 
@@ -603,7 +613,7 @@ impl PluginProcessor for Hosted {
             return;
         }
         let room = self.automated.capacity();
-        for param in params.iter().take(room) {
+        for param in params.iter().filter(|p| !self.unmatched.contains(&p.id)).take(room) {
             let frame = u32::try_from(param.frame).unwrap_or(u32::MAX);
             // Kept finite: the host hands no plug-in a value that is not a number.
             let value = if param.value.is_finite() {
