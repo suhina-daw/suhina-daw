@@ -775,7 +775,7 @@ fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
 /// A plug-in whose saved settings change its latency reports it only after taking them. The
 /// export is planned with the latency it has then: its file is the one without the plug-in,
 /// sample for sample, from the first frame, with the plug-in on a track or on Main, and a volume
-/// lane on the track stays on the sound it scales (#1780).
+/// lane on the track and one on Main stay on the sound they scale (#1780).
 #[test]
 fn an_export_follows_a_latency_the_saved_settings_bring() {
     const DELAY: u32 = 3000;
@@ -789,15 +789,17 @@ fn an_export_follows_a_latency_the_saved_settings_bring() {
         project.channels.push(Channel::new(ChannelId(2), "Dry"));
         project.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(2)), ..lane });
         project.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(3), "Main") });
-        // Silent for the second beat.
-        project.channels[0].automation.push(AutomationLane {
-            param: "volume".into(),
-            enabled: true,
-            points: [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0)]
-                .into_iter()
-                .map(|(beat, value)| AutomationPoint::new(beat, value))
-                .collect(),
-        });
+        // The track is silent for the second beat, Main for the second half of the first.
+        for (channel, from, to) in [(0, 1.0, 2.0), (2, 0.5, 1.0)] {
+            project.channels[channel].automation.push(AutomationLane {
+                param: "volume".into(),
+                enabled: true,
+                points: [(0.0, 1.0), (from, 1.0), (from, 0.0), (to, 0.0), (to, 1.0)]
+                    .into_iter()
+                    .map(|(beat, value)| AutomationPoint::new(beat, value))
+                    .collect(),
+            });
+        }
         if let Some(channel) = on {
             project.channels[channel].devices.push(device);
         }
