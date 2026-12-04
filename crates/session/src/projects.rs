@@ -897,6 +897,8 @@ impl Projects {
         let Some(copied) = from.and_then(|t| self.tabs.open.iter().find(|o| o.id == t)) else { return };
         let mut clipboards = copied.session.clipboards.clone();
         clipboards.tracks.clear();
+        // A copied sender's route to a track left behind names a track of this project only.
+        clipboards.whole_tracks.forget_routes_left_behind();
         // A file the person chose for a copied device goes with the copy, so the Amp Modeler
         // pasted in another project runs its model there (`Session::resolve_device_file`). Only
         // the files the copied devices name, and only for a paste: another project naming the

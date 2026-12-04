@@ -162,3 +162,28 @@ fn copies_of_a_sender_and_its_destination_send_to_each_other() {
     assert_eq!(back.len(), 2, "{back:?}");
     assert_eq!(output_of(&mut projects, back[0])["to"], json!({ "track": back[1] }));
 }
+
+#[test]
+fn a_copied_sender_does_not_send_to_a_track_that_took_its_deleted_destinations_id() {
+    let (mut projects, ids) = three_midi_tracks();
+    // The destination is the track with the highest id, the one a new track takes once it is gone.
+    let destination = {
+        let tracks = run(&mut projects, "project.tracks", json!({})).unwrap();
+        tracks.as_array().unwrap().iter().map(|t| t["id"].as_u64().unwrap()).max().unwrap()
+    };
+    assert!(destination != ids[0]);
+    let to = format!("track:{destination}");
+    run(&mut projects, "track.setMidiOutput", json!({ "track": ids[0], "to": to, "channel": 5 })).unwrap();
+    run(&mut projects, "track.copy", json!({ "tracks": [ids[0]] })).unwrap();
+    run(&mut projects, "track.delete", json!({ "track": destination })).unwrap();
+    run(&mut projects, "track.add", json!({ "kind": "midi" })).unwrap();
+    let after: Vec<u64> = {
+        let tracks = run(&mut projects, "project.tracks", json!({})).unwrap();
+        tracks.as_array().unwrap().iter().map(|t| t["id"].as_u64().unwrap()).collect()
+    };
+    assert!(after.contains(&destination), "the new track takes the deleted destination's id: {after:?}");
+    run(&mut projects, "track.paste", json!({})).unwrap();
+    let tracks = run(&mut projects, "project.tracks", json!({})).unwrap();
+    let pasted = tracks.as_array().unwrap().iter().find(|t| !after.contains(&t["id"].as_u64().unwrap())).unwrap();
+    assert_eq!(pasted["midi_output"], json!({ "to": "none", "channel": 5 }));
+}

@@ -336,6 +336,35 @@ fn old_default_name(name: &str) -> bool {
 }
 
 impl TrackClipboard {
+    /// Lets go of the copied tracks' MIDI outputs to tracks left behind that `p` no longer
+    /// holds: once a destination is gone, a track added later may get its id, and a paste must
+    /// not send to that one (`docs/spec/midi-output.md`). Called after every command, so no
+    /// project between the copy and the paste goes unseen; the sender's copy keeps its channel.
+    pub(crate) fn prune(&mut self, p: &Project) {
+        let copied: Vec<TrackId> = self.tracks.iter().map(|t| t.track.id).collect();
+        for track in &mut self.tracks {
+            if let MidiTarget::Track(to) = track.track.midi_output.target
+                && !copied.contains(&to)
+                && p.track(to).is_none()
+            {
+                track.track.midi_output.target = MidiTarget::Nothing;
+            }
+        }
+    }
+
+    /// Lets go of every MIDI output to a track left behind, for a paste in another project:
+    /// there that id names another track, or none.
+    pub(crate) fn forget_routes_left_behind(&mut self) {
+        let copied: Vec<TrackId> = self.tracks.iter().map(|t| t.track.id).collect();
+        for track in &mut self.tracks {
+            if let MidiTarget::Track(to) = track.track.midi_output.target
+                && !copied.contains(&to)
+            {
+                track.track.midi_output.target = MidiTarget::Nothing;
+            }
+        }
+    }
+
     /// The names of the tracks a paste adds first, for messages.
     pub(crate) fn first_names(&self) -> Vec<String> {
         self.tops().map(|t| t.track.name.clone()).collect()

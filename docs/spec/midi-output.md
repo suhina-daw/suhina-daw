@@ -58,7 +58,9 @@ specification for the messages, and our own tests. No code was taken from elsewh
   track it does not hold reads that route as *No output*.
 - **Copies:** copied or cut and pasted together, or duplicated together, a sender's copy sends to
   its destination's copy. A sender copied without its destination sends where the original
-  does, while that track is there.
+  does, while that track is there: once that track is deleted (or undone away) the copy has *No
+  output*, even if it comes back or a new track takes its id, and pasted in another project it
+  has *No output*.
 - **No loops:** a track cannot send to itself, and a track whose own MIDI To leads back to this
   one (A to B to A, or through more tracks) is grayed out in the chooser and refused by
   `track.setMidiOutput`. A project file with such a loop is refused when it is opened.
