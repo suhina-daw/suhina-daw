@@ -129,7 +129,10 @@ use suhina_theme_render::{Subject, scenes};
 /// The mixer's I/O button (MIDI output, the strips' I/O section) raised the Launcher by 1 node and
 /// 1 identity, and the styles worked out after a theme or color change by the same: the button at
 /// the right end of Main's strip top, a styled `button` (487 and 466; 502 and 481 on Windows,
-/// where it adds the same and was not measured).
+/// where it adds the same and was not measured). On Windows, where the main area keeps more of
+/// the view in sight under the expanded FM synth (as with the + Scene row above), the button
+/// raises that scene by 1 node and 1 identity too, and the styles worked out after a theme or
+/// color change by 1 (762 and 741, measured on the Windows CI runner), none on the other systems.
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
@@ -195,19 +198,19 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 761,
-            identities: 740,
+            nodes: 762,
+            identities: 741,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 740,
+            theme_change_fresh: 741,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 741,
+            color_change_fresh: 742,
         },
     ),
 ];

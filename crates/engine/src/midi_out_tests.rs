@@ -415,6 +415,34 @@ fn a_routed_instrument_renders_as_if_it_played_the_clip_itself() {
     }
 }
 
+/// Routed notes reach a destination with only a MIDI effect through its implicit tones while they
+/// are on, and not while they are off (#1384), as the destination's own notes do.
+#[test]
+fn routed_notes_skip_implicit_tones_that_are_off() {
+    use crate::chain_tests::{device, peak};
+    let mut routed = project(vec![note(0.0, 1.0, 60)], 2);
+    routed.channels[1].devices.push(device("pitch", &[("pitch", 12.0)]));
+    to_track(&mut routed, 1, 2, None);
+    let render_with = |on: bool| {
+        let mut renderer = crate::Renderer::build(
+            &routed,
+            crate::RenderInputs::new(suhina_device_registry::factory()),
+            SR,
+            crate::RenderOptions::PLAYING,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        renderer.set_offline(true);
+        renderer.set_implicit_tones(on);
+        let mut out = vec![0.0f32; SR as usize * 2];
+        for block in out.chunks_mut(1024) {
+            renderer.process(block);
+        }
+        out
+    };
+    assert!(peak(&render_with(true)) > 0.05, "the routed note sounds as a tone while the tones are on");
+    assert_eq!(peak(&render_with(false)), 0.0, "and not at all while they are off");
+}
+
 #[test]
 fn a_muted_track_sends_no_new_notes() {
     let mut project = project(vec![note(0.0, 1.0, 60)], 2);

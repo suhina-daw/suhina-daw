@@ -341,7 +341,7 @@ fn read_only(painter: &egui::Painter, rect: Rect, text: &str) {
     );
 }
 
-/// A drop-down field named "<track> <what>: <current>": a tap opens `list` under it.
+/// A drop-down field named `"<track> <what>: <current>"`: a tap opens `list` under it.
 #[allow(clippy::too_many_arguments)]
 fn field(
     ui: &Ui,
