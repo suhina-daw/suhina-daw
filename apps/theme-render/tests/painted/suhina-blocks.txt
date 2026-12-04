@@ -18,7 +18,7 @@ count-in-menu suhina-blocks 971b5f342d7181e2
 cpu suhina-blocks 3f195d6b40e2c713
 detail-beside suhina-blocks 6118541c7842cf1b
 device-group suhina-blocks 0b8ef5fa79f333f7
-devices suhina-blocks f7bf8baf0a6fae90
+devices suhina-blocks 967d808c62ebde32
 empty-space-menu suhina-blocks bbe8bf6cc8b019e5
 expanded-delay suhina-blocks 8cd919ff9fa3a6e9
 expanded-eq suhina-blocks 0f5a7d37c9356980

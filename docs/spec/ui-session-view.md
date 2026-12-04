@@ -3,7 +3,7 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-12-02
+last_verified: 2026-12-04
 covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs

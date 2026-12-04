@@ -18,7 +18,7 @@ count-in-menu suhina-studio 9448927b459fd836
 cpu suhina-studio d093a13c4a31882e
 detail-beside suhina-studio c5ff86186e4e2b34
 device-group suhina-studio eb639a9dfff2f4ed
-devices suhina-studio f39a745d5164edbc
+devices suhina-studio 5b6b4bf13702cbd9
 empty-space-menu suhina-studio 5348c5eedae4a524
 expanded-delay suhina-studio 32b53ed6770b8e3b
 expanded-eq suhina-studio 0c2841adbe0e7cbb
