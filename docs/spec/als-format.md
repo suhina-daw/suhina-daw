@@ -754,9 +754,14 @@ these parameters of a plug-in, by the names the file has for the plug-in and the
   committed) 122 of 218 automated plug-in parameters are of this kind, most of them by one maker;
 - one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane.
 
-A plug-in device with such lanes is marked (extension `als` `ParameterIds`), since the ids are that
-plug-in's: when another one stands in for it (a VST3 version of a VST2 plug-in), the lanes are
-kept and not sent to it (`parameter_identity_matches` in `crates/session/src/rack/catalog.rs`).
+A plug-in device with such lanes keeps their parameters' ids and names (extension `als`
+`ParameterIds`, a line of id, tab and name each), since the ids are that plug-in's. When another
+one stands in for it (a VST3 version of a VST2 plug-in, [ADR 0006](../decisions/0006-plug-in-hosting.md)
+decision 8), a lane is played on it only if it lists a parameter of the same id and name (letters
+and digits, in any case; a name of eight or more may be cut off). The others are kept, not sent,
+and named in a notice; lanes of other parameters play as ever
+(`unmatched_parameters` in `crates/session/src/rack/catalog.rs`). MUtility's VST3 version lists its
+Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 
 Simpler's and Sampler's filter is read as a filter while its switch, type, frequency or envelope
 amount is automated, where an open or switched-off one is otherwise no filter at all.

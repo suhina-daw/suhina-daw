@@ -365,6 +365,8 @@ struct Instance {
     /// before one is found.
     spec: String,
     parameter_identity_matches: bool,
+    /// The imported lanes' parameters to look for in a plug-in that stands in.
+    imported: Vec<(u32, String)>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -558,6 +560,7 @@ impl Instance {
             plugin,
             spec: String::new(),
             parameter_identity_matches: true,
+            imported: Vec::new(),
             info: PluginSlotInfo::default(),
             ranges: None,
             steps: None,
@@ -1543,6 +1546,7 @@ impl Rack {
             let mut instance = Instance::new(PluginStatus::Loading, plugin, generation);
             instance.spec = spec;
             instance.parameter_identity_matches = parameter_identity_matches(device, matched.plugin);
+            instance.imported = imported_parameters(device, matched.plugin);
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
                     "{}: imported automation is not played because the replacement has a different parameter identity.",
@@ -1867,6 +1871,7 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
+            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -1882,9 +1887,11 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
+                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
+                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
                     match player.send_plugin(started.key, Box::new(hosted)) {

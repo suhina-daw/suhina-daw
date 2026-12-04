@@ -23,7 +23,8 @@ const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
 
 /// The extension that marks a plug-in device whose lanes name parameters by the ids the file
-/// gave: the session plays them only on that same plug-in, never on one standing in for it.
+/// gave, with a line of id, tab and the plug-in's name for each: on another plug-in that stands in
+/// for it the session plays only the lanes of parameters it has too.
 const PARAMETER_IDS: &str = "ParameterIds";
 
 /// One point of an envelope.
@@ -257,6 +258,7 @@ impl Reader {
     /// envelope is left for the track's warning, as is one of a parameter without an id.
     pub(crate) fn plugin_lanes(&mut self, node: Node, device: &mut Device, who: &str) {
         let Some(list) = child(node, "ParameterList") else { return };
+        let mut ids = String::new();
         for slot in list.children().filter(|n| n.has_tag_name("PluginFloatParameter")) {
             let Some(parameter) = child(slot, "ParameterValue") else { continue };
             let Some(target) = target_id(parameter).filter(|id| self.envelopes.contains_key(*id)) else { continue };
@@ -279,14 +281,15 @@ impl Reader {
                 .collect();
             if let Some(lane) = self.lane(who, &param, &events, &values) {
                 device.automation.push(lane);
+                let name = value(slot, &["ParameterName"]).unwrap_or_default().replace(char::is_control, " ");
+                ids.push_str(&format!("{param}\t{name}\n"));
             }
         }
-        if !device.automation.is_empty() {
-            // The ids are this plug-in's: a lane is not played on another one that stands in.
+        if !ids.is_empty() {
             device.extensions.0.push(Extension {
                 format: "als".into(),
                 key: PARAMETER_IDS.into(),
-                data: b"1".to_vec(),
+                data: ids.into_bytes(),
             });
         }
     }

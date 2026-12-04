@@ -301,8 +301,12 @@ fn a_plugins_parameters_become_lanes_by_their_own_ids() {
     assert_eq!(level.points[0].curve.to_array(), [0.1015625, 0.6953125, 0.3046875, 0.8984375]);
     // A value past the range stays at its end.
     assert_eq!(points(lane(&devices[1].automation, "1")), [(0.0, 0.5), (8.0, 0.1000000015), (12.0, 1.0)]);
-    // The ids are these plug-ins' own: the devices say so, for when another plug-in stands in.
-    assert!(devices.iter().all(|d| d.extensions.0.iter().any(|e| e.format == "als" && e.key == "ParameterIds")));
+    // The ids are these plug-ins' own: the devices keep their names, for when another plug-in
+    // stands in.
+    for (device, ids) in devices.iter().zip(["50797\tLevel\n", "1\tGain\n"]) {
+        let kept = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds");
+        assert_eq!(kept.map(|e| e.data.as_slice()), Some(ids.as_bytes()));
+    }
 }
 
 /// A plug-in's parameter that cannot be matched gives no lane and is named in the warning: a VST3
