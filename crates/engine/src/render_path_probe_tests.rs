@@ -38,11 +38,24 @@ fn constant(_: u64, out: &mut [f32]) {
 }
 
 /// The ordinary synchronous chain is the oracle, not a second probe with another setting.
-fn ordinary(chain: &mut Chain, at: u64, out: &mut [f32]) {
+fn ordinary(chain: &mut Chain, songs: &mut SongHistory, at: u64, out: &mut [f32]) {
     let frames = out.len() / 2;
+    let beat = at as f64 * 120.0 / (60.0 * f64::from(RATE));
+    songs.record(
+        SongPosition {
+            playing: true,
+            position: at,
+            tempo: 120.0,
+            beat,
+            bar: (beat / 4.0) as u32,
+            bar_start: (beat / 4.0).floor() * 4.0,
+            ..SongPosition::default()
+        },
+        frames,
+    );
     chain.begin(frames, None);
     signal(at, chain.input(frames));
-    chain.automate_mix(at, frames, true);
+    chain.automate_mix(songs, frames);
     chain.complete(frames, &ProcessContext { tempo: 120.0, beat: at as f64 / 4000.0, playing: true });
     out.fill(0.0);
     chain.mix(out, &mut [], frames);
@@ -57,6 +70,7 @@ fn switching_preserves_every_sample_of_the_ordinary_stateful_chain() {
             let mut plain = renderer.graph.chains.remove(0);
             let mut actual = vec![0.0; frames * 2];
             let mut expected = actual.clone();
+            let mut songs = SongHistory::new(RATE);
             // Enough blocks to fill and drain even a one-frame, 200 ms queue.
             let run = probe.target_blocks + 8;
             for block in 0..run * 4 {
@@ -74,7 +88,7 @@ fn switching_preserves_every_sample_of_the_ordinary_stateful_chain() {
                     plain.set_live_pan(-0.6);
                 }
                 let status = probe.process(&mut actual, true, &mut signal).unwrap();
-                ordinary(&mut plain, (block * frames) as u64, &mut expected);
+                ordinary(&mut plain, &mut songs, (block * frames) as u64, &mut expected);
                 assert!(
                     actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()),
                     "{frames} frames, {lead} ms, block {block}"
@@ -119,6 +133,7 @@ fn a_mixer_lane_follows_the_play_cursor_while_ahead() {
         assert!(probe.chain.mix.is_some() && plain.mix.is_some(), "the lane is built");
         let mut actual = [0.0; 128];
         let mut expected = actual;
+        let mut songs = SongHistory::new(RATE);
         let mut ahead_blocks = 0;
         for block in 0..400 {
             if block == 2 || block == 160 {
@@ -128,7 +143,7 @@ fn a_mixer_lane_follows_the_play_cursor_while_ahead() {
                 probe.set_path(Path::Live).unwrap();
             }
             let status = probe.process(&mut actual, true, &mut signal).unwrap();
-            ordinary(&mut plain, block * 64, &mut expected);
+            ordinary(&mut plain, &mut songs, block * 64, &mut expected);
             if status.state == State::Ahead {
                 ahead_blocks += 1;
             }
@@ -262,6 +277,7 @@ fn plugin_state_and_compensation_do_not_move_at_a_switch() {
     assert_eq!(probe.latency(), (17, 26));
     let mut a = [0.0; 62];
     let mut b = a;
+    let mut songs = SongHistory::new(RATE);
     for block in 0..120 {
         if block == 3 || block == 70 {
             probe.set_path(Path::Ahead).unwrap();
@@ -270,7 +286,7 @@ fn plugin_state_and_compensation_do_not_move_at_a_switch() {
             probe.set_path(Path::Live).unwrap();
         }
         probe.process(&mut a, true, &mut signal).unwrap();
-        ordinary(&mut plain, block * 31, &mut b);
+        ordinary(&mut plain, &mut songs, block * 31, &mut b);
         assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
         assert_eq!(probe.latency(), (17, 26));
     }
