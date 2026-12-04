@@ -62,11 +62,18 @@ pub(crate) type Driven = (String, Vec<Option<f64>>);
 /// converted exactly as the device's own value is (`docs/spec/als-format.md` › Automation ›
 /// Suhina), and the warnings converting them gave (once each). Most drive one; an EQ's filter type
 /// drives the band's Type and a cut's Slope. `None` when the device has no counterpart or the
-/// parameter drives none of its counterpart's parameters.
+/// parameter drives none of its counterpart's parameters. A Simpler or Sampler is read as
+/// [`sampler`] reads it with its filter moving; one of its parameters that drives several of
+/// Suhina's, or one that is only there at some values (a loop switch, a glide mode), has no lane
+/// of its own and is `None` too.
 pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(Vec<Driven>, Vec<String>)> {
     let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
         PROBE.with(|p| p.set(Some((manual.id(), stored))));
-        let params = builtin(device, warn).map(|(_, _, params)| params);
+        let params = if plays_in_sampler(device) {
+            sampler(device, true, warn).map(|import| import.params)
+        } else {
+            builtin(device, warn).map(|(_, _, params)| params)
+        };
         PROBE.with(|p| p.set(None));
         params
     };
@@ -89,6 +96,14 @@ pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option
     }
     if driven.is_empty() {
         return None;
+    }
+    // A sample player's lane is one parameter that is there at every value: one that drives
+    // several, or adds or removes a group of them, is left for the warning.
+    if plays_in_sampler(device) {
+        let same_set = readings.windows(2).all(|pair| pair[0].len() == pair[1].len());
+        if driven.len() != 1 || readings.len() != probes.len() || !same_set {
+            return None;
+        }
     }
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();
@@ -516,17 +531,33 @@ pub(crate) struct SamplerImport {
 /// The voices Live offers, by the index `Globals/NumVoices` stores (observed: index 5 showed 6).
 const VOICES: [f64; 14] = [1., 2., 3., 4., 5., 6., 8., 10., 12., 14., 16., 20., 24., 32.];
 
+/// Whether `node` is one of Live's two sample players, which Suhina's sampler plays.
+pub(crate) fn plays_in_sampler(node: Node) -> bool {
+    node.has_tag_name("OriginalSimpler") || node.has_tag_name("MultiSampler")
+}
+
+/// The elements that move a sampler's filter: while one of them is automated, the filter is there
+/// even where its stored values leave it open or off.
+const SAMPLER_FILTER: [&[&str]; 4] = [
+    &["Filter", "IsOn"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Type"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Freq"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Envelope", "Amount"],
+];
+
+/// Whether `automated` says so of one of the elements that move the sampler `node`'s filter.
+pub(crate) fn sampler_filter_moves(node: Node, automated: impl Fn(Node) -> bool) -> bool {
+    SAMPLER_FILTER.iter().any(|names| path(node, names).is_some_and(&automated))
+}
+
 /// An automatable value: `<names…>/Manual@Value`.
 fn auto(node: Node, names: &[&str]) -> Option<f64> {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    number(node, &full)
+    let (name, parents) = names.split_last()?;
+    manual(path(node, parents)?, name)
 }
 
 fn auto_on(node: Node, names: &[&str]) -> bool {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    boolean(node, &full).unwrap_or(false)
+    names.split_last().and_then(|(name, parents)| manual_flag(path(node, parents)?, name)).unwrap_or(false)
 }
 
 /// A time stored in milliseconds under `base`, in seconds up to Suhina's 10.
@@ -545,8 +576,13 @@ fn level(node: Node, base: &[&str], name: &str) -> Option<f64> {
 
 /// Maps Live's Simpler (`OriginalSimpler`) or a Sampler (`MultiSampler`) with one sample onto
 /// the Suhina sampler (`docs/spec/als-format.md` › Simpler and Sampler). `None` for a Sampler
-/// with several samples, which Suhina's sampler cannot hold yet (#739).
-pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+/// with several samples, which Suhina's sampler cannot hold yet (#739). With `filter_moves`
+/// ([`sampler_filter_moves`]) the filter's values are read even while it is off, and an open
+/// low-pass stays a filter, so a lane finds it there.
+pub(crate) fn sampler(node: Node, filter_moves: bool, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+    // No automatable value changes the slices or the sample's tempo: they are not read again for
+    // every point of an envelope.
+    let probing = PROBE.with(Cell::get).is_some();
     let parts: Vec<Node> = path(node, &["Player", "MultiSampleMap", "SampleParts"])
         .map(|p| p.children().filter(|n| n.has_tag_name("MultiSamplePart")).collect())
         .unwrap_or_default();
@@ -584,7 +620,8 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 p.set("loop_start", Some((end - (end - start) * loop_length) / duration));
                 p.set("loop_end", Some(end / duration));
             }
-            if let Some(rate) = rate
+            if !probing
+                && let Some(rate) = rate
                 && number(part, &["SlicingStyle"]) == Some(3.)
             {
                 slices = path(part, &["ManualSlicePoints"])
@@ -616,6 +653,7 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
             // The sample's own tempo, from its first and last warp markers; without them the
             // tempo the file itself says is used when it loads.
             let markers: Vec<(f64, f64)> = path(part, &["SampleWarpProperties", "WarpMarkers"])
+                .filter(|_| !probing)
                 .map(|m| {
                     m.children()
                         .filter(|n| n.has_tag_name("WarpMarker"))
@@ -692,7 +730,8 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
     };
     let kind = field("Type").unwrap_or(0.) as i64;
     let open_low_pass = kind == 0 && cutoff >= 20000. && env_amount.unwrap_or(0.) == 0.;
-    if !auto_on(node, &["Filter", "IsOn"]) || open_low_pass {
+    let filter_on = auto_on(node, &["Filter", "IsOn"]);
+    if !filter_moves && (!filter_on || open_low_pass) {
         // Off, or a low-pass open above hearing: the same sound with no filter.
         p.set("filter", Some(0.));
     } else {
@@ -703,7 +742,7 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 1.
             }
         };
-        p.set("filter", Some(mapped));
+        p.set("filter", Some(if filter_on { mapped } else { 0. }));
         p.set("cutoff", Some(cutoff.clamp(20., 20000.)));
         p.set("filter_slope", Some(toggle(auto_on(node, &[&filter[..], &["Slope"]].concat()))));
         // Resonance 0 … 1.25 onto a Q from 0.707 (none) to about 10 at 1.

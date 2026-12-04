@@ -95,7 +95,8 @@ mod group_tests {
 /// Imported parameter indices cannot be sent to a replacement in another plug-in format.
 /// A saved state being compatible does not establish a parameter-id mapping.
 pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo) -> bool {
-    if !device.extensions.0.iter().any(|e| e.format == "flp" && e.key == "wrapper") {
+    let imported = |format: &str, key: &str| device.extensions.0.iter().any(|e| e.format == format && e.key == key);
+    if !imported("flp", "wrapper") && !imported("als", "ParameterIds") {
         return true;
     }
     match &device.kind {
@@ -129,6 +130,14 @@ mod identity_tests {
         p.path = PathBuf::from("/Synth.vst3");
         assert!(!parameter_identity_matches(&d, &p));
         d.extensions.0.clear();
+        assert!(parameter_identity_matches(&d, &p));
+        d.extensions.0.push(suhina_model::Extension {
+            format: "als".into(),
+            key: "ParameterIds".into(),
+            data: vec![1],
+        });
+        assert!(!parameter_identity_matches(&d, &p));
+        p.path = PathBuf::from("test:vst2");
         assert!(parameter_identity_matches(&d, &p));
     }
 }

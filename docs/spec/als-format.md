@@ -731,6 +731,9 @@ parameter's `Manual` stays its value as today, which is the value a lane turned 
 | Mixer `Speaker` | `mute` | `false` → 1, `true` → 0; a step |
 | A parameter of a mapped effect or MIDI effect (the [Devices](#devices) tables: Utility, Reverb, Delay, Saturator, EQ Eight, EQ Three, Multiband Dynamics, Pitch) | that device's lane for the Suhina parameter | each point converted as the parameter's `Manual` is (Utility's `Gain` to dB, `ChannelMode`'s index to Suhina's order) |
 | A rack's `MacroControls.0` … `.7` | the device group's `macro.1` … `macro.8` | value / 127, as the macros' values |
+| A parameter of Simpler or a one-sample Sampler (the [Simpler and Sampler](#simpler-and-sampler-originalsimpler-multisampler) table) | the sampler's lane for the Suhina parameter | each point converted as the parameter's `Manual` is (`Volume` with the zone's volume added). Only `Volume` was observed automated |
+| A VST2 plug-in's parameter | the plug-in device's lane named by its `ParameterId` | as is, held to 0–1 |
+| A VST3 plug-in's parameter whose `MidiControllerRange` is `0`–`1` | the same | as is, held to 0–1 |
 | Tempo, time signature | the [tempo map](tempo-map.md) | as above |
 
 Curves become the point's `automation::Curve` as they are; a point without them is straight.
@@ -739,9 +742,26 @@ before it anyway); an envelope with only the default event gives no lane.
 
 Not read, each named in one warning per track: a send's envelope (Suhina has no send lanes yet),
 a device's `On` (no lane for a device's switch), a parameter of a device kept as a placeholder
-or not mapped, a parameter of Simpler or Sampler (their values come in through the sampler's own
-reading, which has no per-parameter path yet), a rack chain's volume, pan or switch, a macro after the eighth, and a plug-in's parameter
-(`PluginFloatParameter/ParameterValue`, a later pull request). An event whose `Time` or `Value`
+or not mapped, a parameter of Simpler or Sampler that moves several of the sampler's at once (the
+loop switch) or is not mapped, a rack chain's volume, pan or switch, a macro after the eighth, and
+these parameters of a plug-in, by the names the file has for the plug-in and the parameter:
+
+- **a VST3 parameter in another range than `0`–`1`.** Its points are the plug-in's plain value, and
+  Suhina's lanes hold the normalized one. How the two relate is the plug-in's own
+  (`IEditController::plainParamToNormalized`), not in the file: kHs Gain's linear gain is even in
+  decibels, and nothing beside its range says so. A guess would play wrong values, so there is no
+  lane until the plug-in itself can be asked. In a contributor's own projects (copies counted, not
+  committed) 122 of 218 automated plug-in parameters are of this kind, most of them by one maker;
+- one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane.
+
+A plug-in device with such lanes is marked (extension `als` `ParameterIds`), since the ids are that
+plug-in's: when another one stands in for it (a VST3 version of a VST2 plug-in), the lanes are
+kept and not sent to it (`parameter_identity_matches` in `crates/session/src/rack/catalog.rs`).
+
+Simpler's and Sampler's filter is read as a filter while its switch, type, frequency or envelope
+amount is automated, where an open or switched-off one is otherwise no filter at all.
+
+An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
 all there or lie outside what `automation::Curve` keeps is straight. At most 100 000 events are
 read from one envelope, 1 000 000 from all of one track's envelopes together (the rest are left

@@ -455,9 +455,10 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - anything not understood yet is skipped with a warning; the project still opens
 
 - arrangement automation: the envelopes of tracks and the main track on volume, pan and track
-  on/off, on the parameters of the format's own devices Suhina has a counterpart for, and on a
-  rack's first eight macros come in as lanes, with their curves and jumps; a send's, a device
-  switch's and a plug-in parameter's envelopes are named in a warning (format spec › Automation)
+  on/off, on the parameters of the format's own devices Suhina has a counterpart for (its sample
+  players too), on a rack's first eight macros and on hosted plug-ins' parameters come in as
+  lanes, with their curves and jumps; a send's, a device switch's and the envelopes of VST3
+  parameters stored in a range of the plug-in's own are named in a warning (format spec › Automation)
 
 - an audio clip's warp mode: each of the format's six modes comes in as Suhina's stretch mode for
   the same purpose, on clips and on a sampler's sample; a clip also takes the settings of its mode

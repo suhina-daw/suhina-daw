@@ -546,5 +546,6 @@ order.
   plug-in names only its current value, so its lanes show numbers.
 - Send levels. The tempo changes over the song through the [tempo map](tempo-map.md), not a lane.
 - Importing automation from other formats, except a `.als` file's arrangement envelopes on the
-  mixer, mapped devices and rack macros ([als-format.md](als-format.md#automation)); its clip
-  envelopes, sends and plug-in parameters are not read yet.
+  mixer, mapped devices, its sample players, rack macros and plug-in parameters
+  ([als-format.md](als-format.md#automation)); its clip envelopes, its sends and the VST3
+  parameters stored in a range of the plug-in's own are not read yet.
