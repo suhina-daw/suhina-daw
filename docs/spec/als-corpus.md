@@ -1,6 +1,6 @@
 ---
 description: How to author the Live Sets used to learn the .als format and test the importer, series by series, including the device series with bounces
-read_when: making test sets, locators, corpus, new series, what to save in Live, test files, device corpus, bounce, device parameters, test signal, automation, envelopes
+read_when: making test sets, locators, corpus, new series, what to save in Live, test files, device corpus, bounce, device parameters, test signal, automation, envelopes, velocity range
 type: howto
 status: current
 last_verified: 2026-12-04
@@ -661,6 +661,37 @@ grain's length, and their spread the flux.
 
 `corpus/warp/README.md`, as in series 6, with what Live showed, the ends of each control, the
 diff of each file and the click repeats of each bounce.
+
+## Series 14: note velocity range
+
+What a note's *Velocity Range* is stored as, which way it reaches, and what the note plays. The
+notes a clip plays are recorded on a second MIDI track, so no bounce is needed. (Series 13 is
+warp modes, files 900–925.)
+
+### Setup
+
+1. A new Live set at 120 bpm; delete every track but one MIDI track, named `1-notes`, with no
+   instrument. Add a second MIDI track `2-record` with *MIDI From* `1-notes`.
+2. On `1-notes`, an arrangement MIDI clip from 1.1.1 to 5.1.1 with 16 notes on C3, one per beat,
+   a beat long, all at velocity 100. Save As `corpus/velocity/1000-base` (a project folder).
+
+### Files (1000–1008)
+
+| # | File name | Edit from the previous file |
+|---|---|---|
+| 1000 | `1000-base.als` | No edit. |
+| 1001 | `1001-range-below.als` | Select all notes; type −40 into *Velocity Range*. |
+| 1002 | `1002-recorded-below.als` | Arm `2-record`, record one pass from 1.1.1 to 5.1.1 (F9), disarm. |
+| 1003 | `1003-range-above.als` | Select all notes on `1-notes`; *Velocity Range* 20. |
+| 1004 | `1004-recorded-above.als` | Delete the recorded clip; record again. |
+| 1005 | `1005-range-min.als` | *Velocity Range* −127. |
+| 1006 | `1006-range-max.als` | *Velocity Range* 127. |
+| 1007 | `1007-low-edge.als` | Velocity 20, *Velocity Range* −40. |
+| 1008 | `1008-recorded-low-edge.als` | Delete the recorded clip; record again. |
+
+### Log
+
+`corpus/velocity/README.md`: each file's `VelocityDeviation` and the recorded velocities.
 
 ## Tips from the first run
 
