@@ -167,6 +167,7 @@ fn strip_devices(devices: &[suhina_engine::model::Device]) -> Vec<StripDevice> {
                 suhina_engine::model::DeviceKind::Clap { .. }
                     | suhina_engine::model::DeviceKind::Vst3 { .. }
                     | suhina_engine::model::DeviceKind::Vst2 { .. }
+                    | suhina_engine::model::DeviceKind::Au { .. }
             ),
             group: d
                 .as_group()

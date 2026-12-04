@@ -359,3 +359,14 @@ fn the_process_choice_ticks_what_every_picked_plug_in_has() {
     assert!(hosting_choices(&["file:/vst3/Broken.vst3".into()], &plugins).0.is_empty());
     assert_eq!(hosting_label("instance"), "A process of its own for each");
 }
+
+#[test]
+fn the_audio_unit_format_filter_keeps_only_audio_units() {
+    let mut plugins = view();
+    plugins.found.push(plugin("Lowpass", "Apple", "effect", "au", true));
+    let mut state = ManagerState { sort: (1, false), ..ManagerState::default() };
+    state.formats = vec!["au".into()];
+    assert_eq!(names(&plugins, &state), ["Lowpass"]);
+    state.formats.push("clap".into());
+    assert_eq!(names(&plugins, &state), ["Keys", "Lowpass"]);
+}

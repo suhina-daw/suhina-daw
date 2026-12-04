@@ -43,13 +43,45 @@ fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
         assert_eq!(PluginFormat::parse(format.name()), Some(format));
         assert_eq!(format.label().to_ascii_lowercase(), format.name());
     }
-    assert_eq!(PluginFormat::parse("au"), None);
+    assert_eq!(PluginFormat::parse("au"), Some(PluginFormat::Au));
     let mut thing = plugin("x");
     assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Vst3, "vst3"));
     thing.path = PathBuf::from("/clap/Thing.clap");
     assert_eq!(thing.plugin_format(), PluginFormat::Clap);
     thing.path = PathBuf::from("test:vst2");
     assert_eq!(thing.plugin_format(), PluginFormat::Vst2);
+    thing.path = PathBuf::from("au:aufx/lpas/appl");
+    assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Au, "au"));
+    assert_eq!(thing.spec(), "au:aufx/lpas/appl");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_registry_answer_becomes_one_entry_per_audio_unit() {
+    let value = serde_json::json!({ "plugins": [
+        { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
+          "features": ["audio-effect"] },
+        { "id": "aumu/ARP3/Artu", "name": "ARP 2600 V3", "vendor": "Arturia", "version": "3.13.4",
+          "features": ["instrument"] },
+        { "id": "", "name": "Broken" },
+    ] });
+    let entries = audio_unit_entries(&value);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].path, PathBuf::from("au:aufx/lpas/appl"));
+    assert_eq!(
+        entries[0].scanned,
+        Scanned::Plugins(vec![PluginInfo {
+            path: PathBuf::from("au:aufx/lpas/appl"),
+            id: "aufx/lpas/appl".into(),
+            name: "AULowpass".into(),
+            vendor: "Apple".into(),
+            version: "1.0.0".into(),
+            features: vec!["audio-effect".into()],
+            replaces: Vec::new(),
+            ara: false,
+        }])
+    );
+    assert_eq!(entries[1].path, PathBuf::from("au:aumu/ARP3/Artu"));
 }
 
 fn plugin(id: &str) -> PluginInfo {

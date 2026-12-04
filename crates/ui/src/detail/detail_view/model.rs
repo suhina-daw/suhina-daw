@@ -917,8 +917,11 @@ pub(super) fn device_box(
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
 ) -> DeviceBox {
-    let report = matches!(d.kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
-        .then(|| plugins(id, path));
+    let report = matches!(
+        d.kind,
+        DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Au { .. }
+    )
+    .then(|| plugins(id, path));
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
@@ -929,7 +932,9 @@ pub(super) fn device_box(
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
-            DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } => "plugin".into(),
+            DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Au { .. } => {
+                "plugin".into()
+            }
             _ => "unsupported".into(),
         },
         kind: match &d.kind {
@@ -951,6 +956,7 @@ pub(super) fn device_box(
             DeviceKind::Clap { .. } => "CLAP".into(),
             DeviceKind::Vst3 { .. } => "VST3".into(),
             DeviceKind::Vst2 { .. } => "VST2".into(),
+            DeviceKind::Au { .. } => "AU".into(),
             DeviceKind::Foreign { format, .. } => format!("Not supported ({format})"),
             DeviceKind::Group(_) => "Group".into(),
         },

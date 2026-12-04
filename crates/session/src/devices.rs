@@ -570,6 +570,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
         DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
+        DeviceKind::Au { id } => ("au", Some(id.clone())),
         DeviceKind::Group(_) => ("group", None),
         _ => ("other", None),
     };
@@ -939,7 +940,7 @@ pub(crate) fn set_key_enabled(session: &mut Session, params: &Value) -> Result<V
 }
 
 pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {
-    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
+    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Au { .. })
 }
 
 /// The `device` index parameter, checked against the track's devices.

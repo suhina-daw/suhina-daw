@@ -1,6 +1,6 @@
 ---
 description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Units, AUv2
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit
 type: spec
 status: current
 last_verified: 2026-12-03
@@ -434,8 +434,10 @@ Audio Units are the macOS format ([ADR 0041](../decisions/0041-audio-unit-hostin
 host loads an AUv2 named `au:<type>/<subtype>/<manufacturer>`, finds it through
 `AudioComponentFindNext`, renders it through the same planar link with an input render
 callback, and reads its latency, parameters and state from its AudioToolbox properties. The
-scanner, the plug-in manager, the browser, the engine's catalog, notes, editors and AUv3 are
-not built yet.
+scanner asks `suhina-plugin-host --scan-au` for every registered effect and instrument and
+lists each as an `au:` entry; the plug-in manager and the browser offer them, and a project
+keeps the component triple. Its AUv2 Cocoa view opens in a window of the host's own; notes and
+AUv3 are not built yet.
 
 ## VST2 projects
 

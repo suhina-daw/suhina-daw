@@ -1,6 +1,6 @@
 ---
-description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, and the scan results that are settled
-read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile
+description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, Audio Units from the system registry, and the scan results that are settled
+read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU
 type: spec
 status: current
 last_verified: 2026-11-29
@@ -32,7 +32,7 @@ current theme: switching the theme changes the manager with the rest of the app.
   **Enabled**, **Disabled**, **Owned** (the
   plug-ins marked as owned, below) and **Needs attention** (the files that failed and those built for another processor), each with how
   many rows it holds; under **Needs attention**, **Failed** and **Other processor** apart. Below,
-  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3, VST2
+  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3, VST2 and AU
   checkboxes; none ticked shows every format, a file's format comes from its extension and a
   library file counts as VST2) and **Vendor** (a drop-down of every vendor found). A type or a
   vendor leaves the files out, since they have neither. At the bottom **Scan locations**, which
@@ -55,7 +55,8 @@ current theme: switching the theme changes the manager with the rest of the app.
   format and type as tags, **Enabled** and **Owned** switches, its version, its architecture (a
   plug-in that loaded is built for the processor Suhina runs on; a file built for another names
   its processors in its reason) and status,
-  the file's location with **Show in folder**, and **Rescan plug-in** (**Scan again** for a file),
+  the file's location with **Show in folder** (an Audio Unit has no file the registry gives, so
+  its panel leaves that out), and **Rescan plug-in** (**Scan again** for a file),
   which reads that file again now (`plugin.scanFile`). A plug-in switched off is hidden from the
   browser, which the panel says. With several rows picked, the panel says how many ("14
   selected", so many plug-ins and so many files), has one **Enabled** switch for every picked
@@ -77,7 +78,7 @@ one table (a file that loads and holds no plug-ins is not in it):
 | (checkbox) | A plug-in's switch: on (the default) or switched off; greyed out while a scan runs, since the scan's result replaces the list. Files have none. The heading's checkbox picks every row shown, or none. |
 | **Name** | The plug-in's name; for a file's row, the file's name. |
 | **Vendor**, **Type**, **Version** | From the scan; the type is *Instrument* or *Effect*. |
-| **Format** | VST3, CLAP or VST2 (VST2 where the host's `vst2` feature is on); for a file, from its extension. |
+| **Format** | VST3, CLAP, VST2 (where the host's `vst2` feature is on) or AU; for a file, from its extension. |
 | **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colors). |
 | **File** | The plug-in's file; for a file that gave none, why. It takes the width the other columns leave. |
 | (action) | **Scan again** for a file that failed or is built for another processor; the column is there only while such a row is shown. |
@@ -206,3 +207,9 @@ lists a VST2 file it finds as failed.
 
 The folders file (`plugin-folders.json`) is `{ "added": [{ "path", "format" }], "off": [path] }`;
 the earlier form, a list of paths, is read as folders for both formats.
+
+Audio Units are not found by walking a folder: macOS registers AUv2 components and AUv3 app
+extensions with the system, so a scan asks the host for the registry and lists each effect or
+instrument under its `au:<type>/<subtype>/<manufacturer>` entry. **Scan again** on one reads
+that component again. The folder formats stay **Any**, **VST3**, **CLAP** and **VST2**; an AU
+has no folder of its own in the list.

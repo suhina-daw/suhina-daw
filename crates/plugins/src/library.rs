@@ -547,6 +547,9 @@ impl Library {
         }
         let folders = self.folders();
         let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        // Audio Units come from the system registry, not from a folder: they join the catalog
+        // without appearing as files the scan read.
+        self.catalog.scan_audio_units(&self.host, SCAN_TIMEOUT);
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }

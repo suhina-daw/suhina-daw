@@ -141,7 +141,7 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
             Ok(suhina_device_sdk::DeviceRole::MidiEffect) => Kind::MidiEffect,
             _ => Kind::Effect,
         },
-        DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } => {
+        DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Au { .. } => {
             let found = session.plugins.env().and_then(|env| crate::plugins::device_plugin(&env.catalog, device));
             if found.is_some_and(|(m, _)| crate::is_instrument(m.plugin)) { Kind::Instrument } else { Kind::Effect }
         }

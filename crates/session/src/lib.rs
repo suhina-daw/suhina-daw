@@ -1302,6 +1302,7 @@ impl Session {
                 suhina_model::DeviceKind::Clap { .. }
                     | suhina_model::DeviceKind::Vst3 { .. }
                     | suhina_model::DeviceKind::Vst2 { .. }
+                    | suhina_model::DeviceKind::Au { .. }
             )
         });
         let Ok(param) = usize::try_from(id) else { return false };

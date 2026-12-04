@@ -22,6 +22,8 @@ fn catalog() -> Catalog {
             entry("/vst3/Heater.vst3", vst3("22222222222222222222222222222201", "XY OldHeater", "XYaudio.example", &[])),
             entry("/vst3/Heater2.vst3", vst3("22222222222222222222222222222202", "XY OldHeater2", "XYaudio.example", &[])),
             entry("/clap/thing.clap", json!({ "id": "com.example.thing", "name": "Thing", "vendor": "Example" })),
+            entry("au:aufx/lpas/appl", json!({ "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple",
+                "version": "1.0.0", "features": ["audio-effect"] })),
             entry("/vst3/Suite 11 Imager.vst3", vst3("5653545375493173756974652050726F", "Suite 11 Imager", "Studio Maker", &[])),
             entry("/vst3/Suite 11.vst3", vst3("56535453754932737569746520313100", "Suite 11", "Studio Maker", &[])),
             entry("/vst3/Orbit.vst3", json!({ "id": "33333333333333333333333333333301", "name": "Orbit", "vendor": "Zeta",
@@ -33,6 +35,14 @@ fn catalog() -> Catalog {
 
 fn found(m: Option<Match<'_>>) -> Option<(&str, How)> {
     m.map(|m| (m.plugin.name.as_str(), m.how))
+}
+
+#[test]
+fn an_audio_unit_matches_by_its_component_triple_or_name() {
+    let catalog = catalog();
+    assert_eq!(found(catalog.match_au("aufx/lpas/appl", "Something else")), Some(("AULowpass", How::Same)));
+    assert_eq!(found(catalog.match_au("aufx/none/appl", "AULowpass")), Some(("AULowpass", How::SameName)));
+    assert!(catalog.match_au("aufx/none/appl", "Missing").is_none());
 }
 
 /// A catalog with the scanned VST2 plug-in `id` named `name`, and optionally a VST3

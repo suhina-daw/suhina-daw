@@ -52,6 +52,7 @@ pub fn device_kind(plugin: &PluginInfo) -> DeviceKind {
     match plugin.format() {
         "vst3" => DeviceKind::Vst3 { id: plugin.id.clone() },
         "vst2" => DeviceKind::Vst2 { id: u32::from_str_radix(&plugin.id, 16).unwrap_or(0) },
+        "au" => DeviceKind::Au { id: plugin.id.clone() },
         _ => DeviceKind::Clap { id: plugin.id.clone() },
     }
 }
@@ -103,6 +104,7 @@ pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo
             installed.format() == "vst2" && u32::from_str_radix(&installed.id, 16).ok() == Some(*id)
         }
         DeviceKind::Vst3 { id } => installed.format() == "vst3" && installed.id.eq_ignore_ascii_case(id),
+        DeviceKind::Au { id } => installed.format() == "au" && installed.id.eq_ignore_ascii_case(id),
         _ => true,
     }
 }
@@ -110,6 +112,21 @@ pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    #[test]
+    fn an_audio_unit_catalog_entry_makes_an_au_device() {
+        let p = PluginInfo {
+            path: PathBuf::from("au:aufx/lpas/appl"),
+            id: "aufx/lpas/appl".into(),
+            name: "AULowpass".into(),
+            vendor: "Apple".into(),
+            version: "1.0.0".into(),
+            features: vec!["audio-effect".into()],
+            replaces: Vec::new(),
+            ara: false,
+        };
+        assert_eq!(device_kind(&p), DeviceKind::Au { id: "aufx/lpas/appl".into() });
+    }
+
     #[test]
     fn imported_indices_require_the_same_identity_and_format() {
         let mut d = Device::new("Synth", DeviceKind::Vst2 { id: 0x12345678 });

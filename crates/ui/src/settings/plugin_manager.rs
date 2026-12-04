@@ -153,7 +153,7 @@ pub struct ManagerState {
     pub anchor: Option<String>,
     pub shelf: Shelf,
     pub types: TypeFilter,
-    /// The formats ticked (`vst3`, `clap`, `vst2`); none ticked shows every format.
+    /// The formats ticked (`vst3`, `clap`, `vst2`, `au`); none ticked shows every format.
     pub formats: Vec<String>,
     pub vendor: Option<String>,
     /// The column widths as dragged, in points; a column with none (or 0) has its width at first.
@@ -908,7 +908,7 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 8.0;
     heading(painter, row(&mut y, 18.0), "Format");
-    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2")] {
+    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU")] {
         let item = row(&mut y, ITEM);
         let hidden = !state.formats.iter().any(|f| f == format);
         let check =
@@ -1469,10 +1469,12 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 ui.close();
             }
         }
-        crate::kit::menu::separator(ui);
-        if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
-            asked.show = Some(line.file.clone());
-            ui.close();
+        if !line.file.starts_with("au:") {
+            crate::kit::menu::separator(ui);
+            if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
+                asked.show = Some(line.file.clone());
+                ui.close();
+            }
         }
     });
     let disabled = line.state == State::Disabled;
@@ -1867,12 +1869,15 @@ fn selected(
     y += 8.0;
     rule(y);
     y += 12.0;
-    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, "File location", small, ink().primary);
+    let location = if line.file.starts_with("au:") { "Registered component" } else { "File location" };
+    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location, small, ink().primary);
     y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
-    let label = format!("Show {} in its folder", file_name(&line.file));
-    let id = Id::unique(("manager-reveal", &line.file));
-    if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
-        out.request = Some(PluginRequest::ShowFile(line.file.clone()));
+    if !line.file.starts_with("au:") {
+        let label = format!("Show {} in its folder", file_name(&line.file));
+        let id = Id::unique(("manager-reveal", &line.file));
+        if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
+            out.request = Some(PluginRequest::ShowFile(line.file.clone()));
+        }
     }
     y += 32.0;
     let (text, label) = match plugin {

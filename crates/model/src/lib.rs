@@ -397,6 +397,11 @@ pub enum DeviceKind {
     Vst2 {
         id: u32,
     },
+    /// An Audio Unit, by its component triple (`aufx/lpas/appl`): the type, subtype and
+    /// manufacturer codes.
+    Au {
+        id: String,
+    },
     /// A device native to another DAW that Suhina cannot run, kept as a placeholder so the
     /// chain keeps its shape. `format` names the source format (`"als"`), `id` the device type.
     Foreign {
@@ -527,13 +532,18 @@ impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
     pub fn is_external_instrument(&self) -> bool {
-        matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. })
-            && self.instrument
+        matches!(
+            self.kind,
+            DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Au { .. }
+        ) && self.instrument
     }
 
     /// Retain the source's instrument role independently of the installed plugin catalog.
     pub fn mark_external_instrument(&mut self) {
-        if matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. }) {
+        if matches!(
+            self.kind,
+            DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Au { .. }
+        ) {
             self.instrument = true;
         }
     }

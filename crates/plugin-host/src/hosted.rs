@@ -401,6 +401,27 @@ impl HostedPlugin for crate::au::AuPlugin {
     fn reconfigure(&mut self, sample_rate: f64) -> Result<u32, String> {
         crate::au::AuPlugin::reconfigure(self, sample_rate)
     }
+    fn open_editor(&mut self, mode: window::Mode, title: Option<&str>) -> Result<window::Size, String> {
+        crate::au::AuPlugin::open_editor(self, mode, title)
+    }
+    fn set_editor_title(&self, title: &str) {
+        crate::au::AuPlugin::set_editor_title(self, title);
+    }
+    fn place_editor(&self, placement: window::Placement) {
+        crate::au::AuPlugin::place_editor(self, placement);
+    }
+    fn fit_editor(&mut self, size: window::Size) {
+        crate::au::AuPlugin::fit_editor(self, size);
+    }
+    fn editor_resized(&mut self) -> Option<window::Size> {
+        crate::au::AuPlugin::editor_resized(self)
+    }
+    fn close_editor(&mut self) {
+        crate::au::AuPlugin::close_editor(self);
+    }
+    fn editor_tick(&mut self) -> bool {
+        crate::au::AuPlugin::editor_tick(self)
+    }
     fn params(&mut self) -> Result<Vec<ParamInfo>, String> {
         crate::au::AuPlugin::params(self)
     }

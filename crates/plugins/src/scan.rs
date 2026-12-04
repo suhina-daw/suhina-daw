@@ -15,7 +15,7 @@
 //! only for another processor ([`Scanned::Incompatible`], read from its header by
 //! [`crate::arch`] without loading it).
 //!
-//! CLAP and VST3.
+//! CLAP and VST3, and on macOS the Audio Units the system registry lists.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -55,27 +55,30 @@ pub enum PluginFormat {
     Vst3,
     Vst2,
     Clap,
+    Au,
 }
 
 impl PluginFormat {
     /// Every format, in the order a list of them shows.
-    pub const ALL: [PluginFormat; 3] = [Self::Vst2, Self::Vst3, Self::Clap];
+    pub const ALL: [PluginFormat; 4] = [Self::Vst2, Self::Vst3, Self::Clap, Self::Au];
 
-    /// The name it is saved and given as: `vst3`, `vst2` or `clap`.
+    /// The name it is saved and given as: `vst3`, `vst2`, `clap` or `au`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Vst3 => "vst3",
             Self::Vst2 => "vst2",
             Self::Clap => "clap",
+            Self::Au => "au",
         }
     }
 
-    /// The name it is shown as: `VST3`, `VST2` or `CLAP`.
+    /// The name it is shown as: `VST3`, `VST2`, `CLAP` or `AU`.
     pub fn label(self) -> &'static str {
         match self {
             Self::Vst3 => "VST3",
             Self::Vst2 => "VST2",
             Self::Clap => "CLAP",
+            Self::Au => "AU",
         }
     }
 
@@ -86,7 +89,8 @@ impl PluginFormat {
 }
 
 /// The plug-in formats a folder can be scanned for. Suhina hosts CLAP, VST3 and — behind the
-/// host's `vst2` feature (ADR 0022) — VST2.
+/// host's `vst2` feature (ADR 0022) — VST2. Audio Units come from the system registry, not a
+/// folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FolderFormat {
     /// Every format Suhina hosts.
@@ -161,13 +165,13 @@ pub struct PluginInfo {
 }
 
 impl PluginInfo {
-    /// Its format's name: `vst3`, `vst2` or `clap` ([`PluginInfo::plugin_format`]).
+    /// Its format's name: `vst3`, `vst2`, `clap` or `au` ([`PluginInfo::plugin_format`]).
     pub fn format(&self) -> &'static str {
         self.plugin_format().name()
     }
 
-    /// Its format, from the file's extension, or the name of a plug-in built into the host for
-    /// tests.
+    /// Its format, from the file's extension, the `au:` path an Audio Unit's registry entry
+    /// carries, or the name of a plug-in built into the host for tests.
     pub fn plugin_format(&self) -> PluginFormat {
         let path = self.path.display().to_string();
         if path.starts_with("test:") {
@@ -177,7 +181,9 @@ impl PluginInfo {
                 _ => PluginFormat::Clap,
             };
         }
-        if is_vst3(&self.path) {
+        if path.starts_with("au:") {
+            PluginFormat::Au
+        } else if is_vst3(&self.path) {
             PluginFormat::Vst3
         } else if is_vst2(&self.path) {
             PluginFormat::Vst2
@@ -186,12 +192,12 @@ impl PluginInfo {
         }
     }
 
-    /// How the host is asked to load it (`clap:<file>#<id>` or `vst3:<file>#<id>`). A
-    /// plug-in built into the host for tests has its name as its file (`test:vst3`) and is
-    /// loaded by it.
+    /// How the host is asked to load it (`clap:<file>#<id>`, `vst3:<file>#<id>` or an Audio
+    /// Unit's `au:<type>/<subtype>/<manufacturer>`). A plug-in built into the host for tests
+    /// has its name as its file (`test:vst3`) and is loaded by it.
     pub fn spec(&self) -> String {
         let path = self.path.display().to_string();
-        if path.starts_with("test:") {
+        if path.starts_with("test:") || path.starts_with("au:") {
             return path;
         }
         format!("{}:{}#{}", self.format(), path, self.id)
@@ -430,6 +436,86 @@ pub fn scan_file(host: &Path, file: &str, timeout: Duration) -> Scanned {
         None if status.success() => Scanned::Failed("the scanner gave no answer".into()),
         None => Scanned::Failed(format!("crashed while loading ({status})")),
     }
+}
+
+/// The Audio Units macOS has registered, read with `suhina-plugin-host --scan-au`. Each one
+/// gets an `au:<type>/<subtype>/<manufacturer>` entry of its own, so the manager can scan one
+/// again and a project keeps the component it names. An answer that is missing or cannot be
+/// read leaves the catalog as it was: a later scan asks again.
+#[cfg(target_os = "macos")]
+fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
+    let child = crate::host_command(host)
+        .arg("--scan-au")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(_) => return None,
+    };
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.take(MAX_OUTPUT).read_to_string(&mut text);
+            text
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    if !status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    let value = output.lines().rev().find_map(|line| line.strip_prefix(SCAN_MARKER))?;
+    let value = serde_json::from_str::<Value>(value).ok()?;
+    Some(audio_unit_entries(&value))
+}
+
+/// The registry scan's JSON as one catalog entry per Audio Unit.
+#[cfg(target_os = "macos")]
+fn audio_unit_entries(value: &Value) -> Vec<Entry> {
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = text(p, "id");
+            if id.is_empty() {
+                return None;
+            }
+            let plugin = PluginInfo {
+                path: PathBuf::from(format!("au:{id}")),
+                id,
+                name: text(p, "name"),
+                vendor: text(p, "vendor"),
+                version: text(p, "version"),
+                features: strings(p, "features"),
+                replaces: Vec::new(),
+                ara: false,
+            };
+            let path = plugin.path.clone();
+            Some(Entry { path, modified: 0, size: 0, scanned: Scanned::Plugins(vec![plugin]), tried: 0 })
+        })
+        .collect()
+}
+
+/// Audio Units are a macOS format: elsewhere there is no registry to ask.
+#[cfg(not(target_os = "macos"))]
+fn scan_audio_units(_host: &Path, _timeout: Duration) -> Option<Vec<Entry>> {
+    Some(Vec::new())
 }
 
 /// Why [`scan_file`] gave up on a file: its process did not answer within `timeout` and was
@@ -686,7 +772,9 @@ impl Catalog {
         let files = find_files_of(folders);
         let mut report = Report::default();
         self.entries.retain(|e| {
-            let keep = files.contains(&e.path);
+            // Audio Units come from the system registry, not from a folder the file walk
+            // sees; their `au:` entry stays until the next registry scan replaces it.
+            let keep = files.contains(&e.path) || e.path.to_string_lossy().starts_with("au:");
             if !keep {
                 report.removed.push(e.path.clone());
             }
@@ -717,11 +805,33 @@ impl Catalog {
         report
     }
 
+    /// Reads the Audio Units macOS has registered (`suhina-plugin-host --scan-au`) and replaces
+    /// the catalog's `au:` entries with them. The folders are not involved: the registry is the
+    /// source. `None` from the host leaves the entries as they were, for the next scan.
+    pub fn scan_audio_units(&mut self, host: &Path, timeout: Duration) -> Report {
+        let mut report = Report::default();
+        if let Some(entries) = scan_audio_units(host, timeout) {
+            self.entries.retain(|entry| !entry.path.to_string_lossy().starts_with("au:"));
+            self.take_in(entries, &mut report);
+        }
+        report
+    }
+
     /// Reads `file` again now, whatever the catalog knew of it (the manager's **Scan again** on
     /// one file). `Err` when it is not a plug-in file the catalog lists or it is gone.
     pub fn scan_file_again(&mut self, host: &Path, file: &Path, timeout: Duration) -> Result<Report, String> {
         if !self.entries.iter().any(|e| e.path == file) {
             return Err(format!("{} is not in the plug-in catalog", file.display()));
+        }
+        if file.to_string_lossy().starts_with("au:") {
+            let name = file.display().to_string();
+            let scanned = scan_file(host, &name, timeout);
+            let mut report = Report::default();
+            self.take_in(
+                vec![Entry { path: file.to_path_buf(), modified: 0, size: 0, scanned, tried: 0 }],
+                &mut report,
+            );
+            return Ok(report);
         }
         let (modified, size) = stamp(file).ok_or_else(|| format!("{} is gone", file.display()))?;
         let mut report = Report::default();

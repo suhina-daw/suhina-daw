@@ -59,3 +59,14 @@ fn a_state_round_trips_through_class_info() {
     let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
     assert!((after - before).abs() < f32::EPSILON, "the parameter came back: {before} != {after}");
 }
+
+#[test]
+fn a_system_audio_unit_publishes_its_cocoa_editor() {
+    let context = Box::new(RenderContext::new(2));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let (path, class) = cocoa_view_info(unit.raw).unwrap_or_else(|e| panic!("{e}"));
+    assert!(path.ends_with("CoreAudioAUUI.bundle"), "{path}");
+    assert!(!class.is_empty(), "its view factory has a name");
+}
