@@ -1,16 +1,19 @@
 ---
-description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, locators
-read_when: reading .als, importer, XML element, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
+description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
+read_when: reading .als, importer, XML element, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled
 type: spec
 status: current
 last_verified: 2026-11-29
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
+  - crates/als/src/automation.rs
   - crates/als/src/scale.rs
   - crates/plugins/src/vst2.rs
   - crates/als/tests/synthetic.rs
   - crates/als/tests/corpus.rs
+  - crates/als/tests/automation.rs
+  - crates/als/tests/corpus_automation.rs
 ---
 
 # Live Set (`.als`) format
@@ -20,7 +23,7 @@ What we have learned about the Live Set format, from Live Sets we authored ourse
 
 - **Observed with:** Live 12.4.6 (`Creator="Ableton Live 12.4.6"`, `MinorVersion="12.0_12402"`,
   `MajorVersion="5"`), Windows.
-- **Corpus:** series 1, files `00`–`20` (MIDI clips, scenes, mixer); series 2, files `30`–`35` (audio clips); series 3, files `40`–`44` (devices, plug-ins); series 4, files `50`–`62` (time signatures, clip markers, deactivation, groups, unwarped audio); series 6, files `110`–`135` (Utility).
+- **Corpus:** series 1, files `00`–`20` (MIDI clips, scenes, mixer); series 2, files `30`–`35` (audio clips); series 3, files `40`–`44` (devices, plug-ins); series 4, files `50`–`62` (time signatures, clip markers, deactivation, groups, unwarped audio); series 6, files `110`–`135` (Utility); series 7, files `300`–`314` (automation, saved with Live 12.1).
 - Every statement marked **(hypothesis)** still needs a corpus file that proves it.
 
 ## Container
@@ -59,12 +62,15 @@ through files `50`–`53`. **Read the envelope first and fall back to `Manual`.*
 
 ### Tempo and time-signature changes
 
-**(hypothesis, until corpus file [`311-tempo.als`](als-corpus.md#arrangement-automation-300314)
-is recorded.)** A tempo or time-signature change over the song is more events in the same
-envelope, after the default event: `FloatEvent` (tempo) or `EnumEvent` (time-signature code), each
-with `Time` in beats and `Value`. Breakpoints are joined by straight lines (the public manual's
-description of automation); **Suhina:** two on one time are read as a jump. Suhina reads them into
-the [tempo map](tempo-map.md):
+A tempo or time-signature change over the song is more events in the same envelope, after the
+default event: `FloatEvent` (tempo) or `EnumEvent` (time-signature code), each with `Time` in
+beats and `Value`, as every envelope ([Automation](#automation)). Corpus file
+[`311-tempo.als`](als-corpus.md#arrangement-automation-300314) confirms it for the tempo: points
+at 1.1.1 `120` and 3.1.1 `140` are `Time="0" Value="120"` and `Time="8" Value="140"` in BPM. In
+its bounce, beats land within 10 ms of a tempo that moves straight in BPM over the beats, but
+7–9 ms later, more so further into the ramp **(open: how Live steps a tempo ramp)**. Two
+events on one time are a jump, as in every envelope. A time-signature change over the song is
+still a **hypothesis** (no corpus file yet). Suhina reads them into the [tempo map](tempo-map.md):
 
 | Events | Becomes |
 |---|---|
@@ -106,6 +112,10 @@ Under `DeviceChain/Mixer`, values in `…/Manual@Value`:
 | Pan | `Pan` | `-1` … `1`; Live's "50L" is `-1` (full left). |
 | Track on/off ("mute") | `Speaker` | `true` = playing, `false` = muted. |
 | Sends | `Sends/TrackSendHolder[n]/Send` | Linear gain. One holder per return track, in return-track order. "−∞" in the UI is stored as `0.0003162277571` (−70 dB). |
+
+Each of these has an `AutomationTarget` beside its `Manual`, and can have an envelope
+([Automation](#automation)). The main track's `Volume` works the same way (file `310`); its `Pan`
+and `Speaker` are read the same way **(hypothesis)**.
 
 ## Scenes
 
@@ -514,6 +524,131 @@ Only Pitch has a Suhina device; the importer maps it and keeps the other seven a
 ([device import](device-import.md)), which pass notes on unchanged. Not observed yet: the MIDI
 Effect Rack, and a Max MIDI effect (series 8, file `406`).
 
+## Automation
+
+Corpus: series 7, files `300`–`314` ([arrangement automation](als-corpus.md#arrangement-automation-300314)),
+saved with **Live 12.1** on Windows, each with a bounce of the first four bars; a contributor's own
+Live 12.1 project (25 envelopes on 12 tracks, not committed) for plug-in parameters and rack
+macros. The bounces were compared with the previous file's, in level per channel every quarter
+second.
+
+### Envelopes
+
+A track's envelopes are `AutomationEnvelopes/Envelopes/AutomationEnvelope`, on the track element
+itself (`AudioTrack`, `MidiTrack`, `ReturnTrack`, `GroupTrack`, `MainTrack`), not under its
+`DeviceChain`. Each envelope names its parameter by id:
+`EnvelopeTarget/PointeeId@Value` equals the `AutomationTarget@Id` beside that parameter's
+`Manual`, wherever the parameter is: the track's mixer, a device in its chain, a rack's macros.
+The main track's tempo and time signature are found the same way ([Transport](#transport)).
+Return and group tracks are read like an audio track **(hypothesis: no corpus file automates
+one yet)**.
+
+| Edit | What the file holds |
+|---|---|
+| First points on a parameter (`301`, `304`) | a new `AutomationEnvelope` for it |
+| More points (`302`) | more events in it |
+| Clearing the lane (`314`) | the whole `AutomationEnvelope` removed, not left empty |
+| Removing the tempo's points (`312`) | only the default event left: the main track's tempo and time signature always keep their envelope |
+
+### Events
+
+An envelope's points are the children of `Automation/Events`, in time order; for two on one time,
+the file's order is the order they play in. Each has `Time` (beats) and `Value`; the `Id`s are
+not in order and not stable (a moved or curved point gets a new one). The first is the
+**default event** at `Time="-63072000"`: it held the first point's value in every file. The
+element names the kind of parameter:
+
+| Element | Parameters (corpus) | `Value` |
+|---|---|---|
+| `FloatEvent` | volume, pan, send, Utility's gain, tempo | a number, in the parameter's own stored unit (as its `Manual`) |
+| `BoolEvent` | the track's `Speaker`, Utility's `Mono` | `true` / `false` |
+| `EnumEvent` | Utility's `ChannelMode`, the time signature | the choice's index, as its `Manual` |
+
+**A jump is two events on one time**: the value before, then the value after (`305`, `308`,
+`309`). The lane's editor makes such pairs for a switch or a choice; Live wrote them in the order
+they were placed. A point placed off the grid keeps an exact fraction of a beat
+(`Time="7.991973131035631"`, from a stray drag): times are not rounded.
+
+### Curves
+
+A `FloatEvent` can carry `CurveControl1X`, `CurveControl1Y`, `CurveControl2X` and
+`CurveControl2Y`. They belong to the event that **starts** the segment (`303`: bending the line
+between 1.1.1 and 3.1.1 changed only the event at 1.1.1). Without them the segment is straight.
+
+`303` holds (0.1015625, 0.6953125) and (0.3046875, 0.8984375): multiples of 1/128, and the second
+is the first's mirror (1 − y1, 1 − x1), as Suhina's own bend makes them (`Curve::bend`,
+[automation.md](automation.md)). Read as a cubic Bezier from (0, 0) to (1, 1) in (share of the
+segment's time, share of the way in the fader's position), the curve matches the bounce within
+0.01 of the way at all 16 quarter seconds of the segment. So these four numbers are
+`automation::Curve`'s x1, y1, x2, y2, unchanged.
+
+### How a lane plays (from the bounces)
+
+- **Volume** moves evenly along the volume fader, not in decibels: from −12 dB to the bottom
+  (`302`) the bounce is −14.7, −20.9, −33.1 and −52.6 dB at 1/8, 3/8, 5/8 and 7/8 of the
+  segment, where Suhina's fader law gives −14.7, −20.9, −33.5 and −54.0 ([automation.md](automation.md)
+  › The volume fader). Between 0 and −12 dB the law is even in decibels, and so is the bounce
+  (`301`, `310`).
+- **The bottom** of a volume or send lane is stored as `0.0003162277571` (−70 dB) and plays as
+  silence (`302`). Suhina's fader law places such a level at the bottom, but a lane holding it
+  after its last point plays it at −70 dB, so the importer writes the bottom as `0`.
+- **Pan** moves evenly in its value, −1 to 1 (`304`). The bounce matches a constant-power law,
+  left √2·cos((p + 1)·π/4) and right √2·sin((p + 1)·π/4), unity in the middle, within 0.05 dB.
+- **Utility's gain** moved evenly in decibels from 0 to −12 dB (`307`).
+- **Switches and choices** step at the event (`305`, `308`, `309`). Turning the track off and on
+  has a short ramp, about 1.5 ms off and 0.3 ms on, and silences the track's sends too (`306`).
+- **The default event** gives the value before the first point, and the last point's value holds
+  after it.
+
+### A fader moved over its automation
+
+Moving a fader by hand over its automation (`312`) greys the lane and lights Re-Enable
+Automation, and the bounce follows the fader. The file keeps none of it: the fader's value goes
+into `Manual` (`0.7079458237`, −3 dB) and the envelope is unchanged. Opened again, the lane plays
+(seen twice), and clicking Re-Enable Automation (`313`) changed nothing in the file. **A
+parameter with an envelope plays the envelope; its `Manual` counts only when the envelope is
+cleared** (`314`: the bounce takes the −3 dB).
+
+### Suhina
+
+The importer reads envelopes into lanes ([automation.md](automation.md)), every lane enabled. A
+parameter's `Manual` stays its value as today, which is the value a lane turned off keeps.
+
+| Envelope target | Lane | Values |
+|---|---|---|
+| Mixer `Volume` (any track, the main track) | the channel's `volume` | linear gain, as is, up to +6 dB; the bottom (−70 dB or less) as `0`, silence; a negative one left out |
+| Mixer `Pan` | `pan` | as is |
+| Mixer `Speaker` | `mute` | `false` → 1, `true` → 0; a step |
+| A parameter of a mapped effect or MIDI effect (the [Devices](#devices) tables: Utility, Reverb, Delay, Saturator, EQ Eight, EQ Three, Multiband Dynamics, Pitch) | that device's lane for the Suhina parameter | each point converted as the parameter's `Manual` is (Utility's `Gain` to dB, `ChannelMode`'s index to Suhina's order) |
+| A rack's `MacroControls.0` … `.7` | the device group's `macro.1` … `macro.8` | value / 127, as the macros' values |
+| Tempo, time signature | the [tempo map](tempo-map.md) | as above |
+
+Curves become the point's `automation::Curve` as they are; a point without them is straight.
+The default event is left out when other events follow (the lane holds its first point's value
+before it anyway); an envelope with only the default event gives no lane.
+
+Not read, each named in one warning per track: a send's envelope (Suhina has no send lanes yet),
+a device's `On` (no lane for a device's switch), a parameter of a device kept as a placeholder
+or not mapped, a parameter of Simpler or Sampler (their values come in through the sampler's own
+reading, which has no per-parameter path yet), a rack chain's volume, pan or switch, a macro after the eighth, and a plug-in's parameter
+(`PluginFloatParameter/ParameterValue`, a later pull request). An event whose `Time` or `Value`
+is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
+all there or lie outside what `automation::Curve` keeps is straight. At most 100 000 events are
+read from one envelope, 1 000 000 from all of one track's envelopes together (the rest are left
+out with a warning), and 65 536 points kept in one lane.
+
+Each point of a device's lane goes through the same reading as the device's own value
+(`devices::automated` reads the device again with that one stored value in place), so a lane and
+its device's value never disagree. Which Suhina parameter an envelope drives is found the same way,
+with fixed test values rather than the envelope's own (a constant envelope at a limit converts
+alike), and a parameter that drives none of the device's parameters (Utility's Mid/Side value
+while its mode is off) is named in the warning. A point the device cannot read warns as the
+same stored value would (Utility's `ChannelMode` at 99 plays as stereo), once for the track
+however many points hold it.
+
+Still open: clip envelopes (series 7, `320`–`323`), a MIDI clip's controller envelopes, an
+automated group or return track, and an automated main pan or mute.
+
 ## Noise: ignore when importing or diffing
 
 These change without any musical edit:
@@ -525,6 +660,9 @@ These change without any musical edit:
 - `ColorSequenceIndex`, `AutoColorPicker*/NextColorIndex`: automatic color assignment.
 - `TakeId` on clips.
 - `Transport/CurrentTime`: the play position.
+- `NamedRemoteableKeyMidi@Id`: renumbered when a set is opened again (`313`).
+- `Recorder/TakeCounter`, `AutomationMode` (the arrangement's automation arm): counters and
+  transport state.
 
 ## Open questions (next corpus files)
 
@@ -535,8 +673,9 @@ These change without any musical edit:
   and curves `Clip::fade_in_curve`, `Clip::fade_out_curve`); the importer leaves them at 0
   (linear, unbent) until [corpus series 9](als-corpus.md#series-9-audio-fades) shows the format.
 - Return tracks added or removed; sends routed pre-fader; track output to another track.
-- Tempo and time-signature changes over time: the reading above is a hypothesis until corpus
-  file `311-tempo.als` and a time-signature change are recorded.
+- Time-signature changes over time: the reading above is a hypothesis until a corpus file
+  records one. How Live steps a tempo ramp (`311` lands 7–9 ms later than a smooth one).
+- Automation still open: see [Automation](#automation) › Suhina.
 - CLAP plug-ins, Audio Units, racks.
 - Max for Live devices: how the set refers to the `.amxd` file, what Collect All and Save does
   with it, where parameter values are stored ([corpus series 8](als-corpus.md#series-8-max-devices)).

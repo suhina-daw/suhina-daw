@@ -545,4 +545,6 @@ order.
 - A VST3 plug-in's units are not read yet, so its parameters have no groups in the list; a VST2
   plug-in names only its current value, so its lanes show numbers.
 - Send levels. The tempo changes over the song through the [tempo map](tempo-map.md), not a lane.
-- Importing automation from other formats.
+- Importing automation from other formats, except a `.als` file's arrangement envelopes on the
+  mixer, mapped devices and rack macros ([als-format.md](als-format.md#automation)); its clip
+  envelopes, sends and plug-in parameters are not read yet.
