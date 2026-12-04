@@ -26,8 +26,9 @@ pub(crate) const TAIL_MAX_SECONDS: u32 = 30;
 
 /// The render of a track's chain before its fader, taken a block at a time, so a caller writes it
 /// to a file as it goes, shows its progress and stops it between blocks: the whole arrangement,
-/// then on until the output has stayed below −96 dBFS for 2 s, at most 30 s past the end. Latency
-/// compensation is the node render's, so the file lines up with the live chain.
+/// then on until the output has stayed below −96 dBFS for 2 s, at most 30 s past the end. The
+/// chain's own latency is cut from the start, as the export cuts it: the first frame is the
+/// project's first, and playing the file adds no latency.
 ///
 /// [`FreezeRender::step`] until it returns `None`. Only the current block and the silence after
 /// the arrangement's end, which the file leaves out unless a sound follows it, are in memory.
@@ -39,6 +40,8 @@ pub struct FreezeRender {
     ready: Vec<f32>,
     /// Samples rendered and not given out: the silence so far past the arrangement's end.
     held: Vec<f32>,
+    /// Frames of the chain's latency still to be cut from the start.
+    latency: u64,
     /// Frames of the arrangement.
     length: u64,
     /// Frames at most: the arrangement and the longest tail.
@@ -66,7 +69,9 @@ impl FreezeRender {
         renderer.set_offline(true);
         renderer.set_follow_loop(false);
         let rate = u64::from(sample_rate);
-        let length = renderer.length();
+        let latency = u64::from(renderer.latency());
+        // The renderer's length has the latency in it.
+        let length = renderer.length().saturating_sub(latency);
         let most = length.saturating_add(rate.saturating_mul(u64::from(TAIL_MAX_SECONDS)));
         let seconds = most as f64 / rate.max(1) as f64;
         if seconds > MAX_RENDER_SECONDS {
@@ -77,6 +82,7 @@ impl FreezeRender {
             buffer: Vec::new(),
             ready: Vec::new(),
             held: Vec::new(),
+            latency,
             length,
             most,
             done: 0,
@@ -84,6 +90,17 @@ impl FreezeRender {
             quiet: 0,
             quiet_needed: rate.saturating_mul(u64::from(TAIL_QUIET_SECONDS)),
         })
+    }
+
+    /// Whether a track with no instrument plays its notes as sine tones (on until it is said), as
+    /// the project's playing engine does.
+    pub fn set_implicit_tones(&mut self, on: bool) {
+        self.renderer.set_implicit_tones(on);
+    }
+
+    /// How many blocks a plug-in has missed so far: a render with any is not the chain's sound.
+    pub fn plugin_misses(&self) -> u64 {
+        self.renderer.plugin_misses()
     }
 
     /// Renders up to `block_frames` more frames and returns the interleaved stereo that comes next
@@ -96,6 +113,15 @@ impl FreezeRender {
             return None;
         }
         let block = block_frames.max(1);
+        self.ready.clear();
+        if self.latency > 0 {
+            let frames = usize::try_from(self.latency.min(block as u64)).unwrap_or(block);
+            self.buffer.resize(frames.saturating_mul(2), 0.0);
+            self.buffer.fill(0.0);
+            self.renderer.process(&mut self.buffer);
+            self.latency = self.latency.saturating_sub(frames as u64);
+            return Some(&self.ready);
+        }
         let frames = usize::try_from((self.most - self.done).min(block as u64)).unwrap_or(block);
         self.buffer.resize(frames.saturating_mul(2), 0.0);
         self.buffer.fill(0.0);
@@ -110,7 +136,6 @@ impl FreezeRender {
         let certain = self.done.saturating_sub(self.quiet).max(self.length.min(self.done));
         let next = usize::try_from(certain.saturating_sub(self.given)).unwrap_or(usize::MAX);
         let samples = next.saturating_mul(2).min(self.held.len());
-        self.ready.clear();
         self.ready.extend(self.held.drain(..samples));
         self.given = self.given.max(certain);
         Some(&self.ready)
@@ -224,6 +249,10 @@ pub fn freeze_project(project: &Project, track: TrackId) -> Project {
         .filter(|c| used.contains(&c.id))
         .map(|c| ClipContent { name: String::new(), ..c.clone() })
         .collect();
+    // Above the ids kept, as a project's is, and not the project's own: that one moves with every
+    // object made on another track.
+    let used = out.max_object_id();
+    out.next_id = if used == 0 { 0 } else { used.saturating_add(1) };
     out
 }
 

@@ -120,6 +120,32 @@ fn another_tracks_latency_does_not_move_the_render() {
 }
 
 #[test]
+fn the_chains_own_latency_is_cut_from_the_start() {
+    // A limiter far below its ceiling only delays.
+    let plain = project(vec![note(0.0, 1.0, 69)], 2.0, vec![device("utility", &[("gain", -24.0)])]);
+    let mut limited = plain.clone();
+    limited.channels[0].devices.push(device("limiter", &[]));
+    let inputs = inputs();
+    let job = FreezeRender::new(&limited, inputs, SR, TrackId(1)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(job.latency > 0, "the limiter has latency");
+    let (expected, got) = (frozen(&plain, 512), frozen(&limited, 512));
+    let onset = |samples: &[f32]| samples.iter().position(|s| s.abs() > 1e-4);
+    assert!(onset(&expected).is_some());
+    assert_eq!(onset(&got), onset(&expected), "the first note starts where it did");
+    assert_eq!(got.len(), expected.len());
+}
+
+#[test]
+fn a_freeze_project_is_its_own_freeze_project() {
+    let one = with_limiter_track(&project(vec![note(0.0, 1.0, 69)], 2.0, vec![device("utility", &[])]));
+    let mut one = one;
+    one.assign_ids().unwrap_or_else(|e| panic!("{e:?}"));
+    let once = super::freeze_project(&one, TrackId(1));
+    assert_eq!(once.validate(), Ok(()), "its id counter is above its ids");
+    assert_eq!(super::freeze_project(&once, TrackId(1)), once);
+}
+
+#[test]
 fn the_freeze_project_changes_with_what_is_heard_and_not_with_the_rest() {
     let one = project(vec![note(0.0, 1.0, 69)], 2.0, vec![device("utility", &[])]);
     let of = |p: &Project| format!("{:?}", super::freeze_project(p, TrackId(1)));

@@ -53,8 +53,7 @@ mod export;
 pub mod extensions;
 mod files;
 mod follow;
-// Read by `track.freeze` and the player once they land (#1738); until then only its tests use it.
-#[cfg_attr(not(test), allow(dead_code))]
+mod freeze;
 mod freeze_cache;
 mod history;
 mod lane_layout;
@@ -114,6 +113,7 @@ pub use devices::{VALUE_EDITS, reads_a_key};
 pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
+pub use freeze::FreezeState;
 pub use library::{
     Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
 };
@@ -297,6 +297,8 @@ pub struct Session {
     pub(crate) plugins: rack::Rack,
     audio: project_audio::ProjectAudio,
     device_files: device_files::DeviceFiles,
+    /// The frozen tracks' renders (`freeze.rs`).
+    freezes: freeze::Freezes,
     /// Plug-in parameters the user moved in a plug-in's own editor since the window last asked
     /// (track, device on the track's chain, parameter id), for its lanes to show them (#1205).
     pub(crate) touched: Vec<(suhina_model::TrackId, usize, u32)>,
@@ -372,6 +374,7 @@ impl Session {
             plugins: rack::Rack::default(),
             audio: project_audio::ProjectAudio::default(),
             device_files: device_files::DeviceFiles::default(),
+            freezes: freeze::Freezes::default(),
             sync: player_sync::PlayerSync::default(),
             touched: Vec::new(),
             backup: backup::SessionBackups::default(),

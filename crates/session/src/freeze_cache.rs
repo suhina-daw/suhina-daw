@@ -60,21 +60,25 @@ fn sources(project: &Project) -> Vec<Source<'_>> {
 }
 
 /// The cache key of `track`'s freeze at `sample_rate`: a SHA-256 hash, in hexadecimal, of the
-/// project the freeze renders ([`suhina_engine::freeze_project`]), its devices' states, the sample
-/// rate and the stamp (`stamp`) of each file the render reads.
-pub(crate) fn key(project: &Project, track: TrackId, sample_rate: u32, stamp: &dyn Fn(Source<'_>) -> Stamp) -> String {
+/// project the freeze renders ([`suhina_engine::freeze_project`]) as it is saved, the sample
+/// rate, whether a track with no instrument plays tones (`tones`) and the stamp (`stamp`) of each
+/// file the render reads.
+pub(crate) fn key(
+    project: &Project,
+    track: TrackId,
+    sample_rate: u32,
+    tones: bool,
+    stamp: &dyn Fn(Source<'_>) -> Stamp,
+) -> String {
     use sha2::{Digest, Sha256};
     let rendered = suhina_engine::freeze_project(project, track);
     let mut hasher = Sha256::new();
     hasher.update(VERSION.as_bytes());
     hasher.update(sample_rate.to_le_bytes());
-    hasher.update(format!("{rendered:?}").as_bytes());
-    // The printed project says only how long a device's state is, not what is in it.
-    for (_, device) in rendered.channels.iter().flat_map(|c| walk_devices(&c.devices)) {
-        if let Some(state) = &device.state {
-            hasher.update(state);
-        }
-    }
+    hasher.update([u8::from(tones)]);
+    // As it is saved: the same after it is opened again (its notes' ids in memory are not), and
+    // with everything that is heard, the plug-ins' states too.
+    hasher.update(suhina_project_file::to_json(&rendered).as_bytes());
     for source in sources(&rendered) {
         hasher.update(source.name().as_bytes());
         match stamp(source) {

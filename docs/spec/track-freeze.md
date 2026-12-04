@@ -8,6 +8,8 @@ covers:
   - crates/session/tests/freeze.rs
   - crates/engine/src/freeze.rs
   - crates/engine/src/freeze_tests.rs
+  - crates/session/src/freeze.rs
+  - crates/session/src/freeze_tests.rs
   - crates/session/src/freeze_cache.rs
   - crates/session/src/freeze_cache_tests.rs
 ---
@@ -40,14 +42,20 @@ The freeze renders with the offline path the export uses (AGENTS.md rule 4;
 [export.md](export.md) › Sources), with the node's output taken **before its fader** instead of
 after it: no second render path. The render
 
-- runs on the export pool ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 1), so
-  playback goes on while it renders, with a progress and a cancel; a cancelled freeze leaves the
-  track as it was and no file behind;
+- runs on a thread of its own, one track at a time, so playback goes on while it renders, and
+  reports its progress (`project.tracks` › `freeze`). Unfreezing the track, or undoing the freeze,
+  cancels it and leaves no file behind;
+- runs the track's plug-ins as an export does, in hosts of their own, with the states the project
+  holds. Freezing takes the running plug-ins' states into the project first, so what their editors
+  changed is in the render;
+- is refused, with a notice, when a plug-in of the chain is not installed, does not start, does not
+  take its state or misses a block, since the file would keep that after it is put right. The track
+  plays live then, and is tried again once what it renders changes or it is frozen anew;
 - renders the track **alone**: a copy of the project (`freeze_project`) holding only the track,
   its channel, the tracks its devices' keys listen to (`docs/spec/sidechain.md`) and what plays
   into those, all into a neutral main channel without devices, so no other track's latency moves
-  the file. The player puts the track's own chain latency back, so the frozen file lines up
-  sample for sample where the live chain played;
+  the file. The chain's own latency is cut from the start, as an export cuts it, so the file's
+  first frame is the project's first and playing it adds no latency;
 - leaves out the launcher, names, colors, markers, take lanes, sends and the loop region, which
   are not heard in the arrangement's render of the track;
 - goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
@@ -73,7 +81,8 @@ is derived data and never lives in the project or beside its samples
 
 - The file is `<settings>/freeze/<key>.wav`, beside the other derived caches.
 - `<key>` is a SHA-256 hash of the cache's version,
-  the sample rate, the project the freeze renders (above: the track and its channel with their
+  the sample rate, whether a track with no instrument plays tones, the project the freeze renders
+  as it is saved (above: the track and its channel with their
   devices, states and device lanes, the clips and contents on its lanes, the transport with its
   tempo map and time signatures) and each file the render reads by its name, size and
   modification time (by its hash once the manifest of
@@ -81,11 +90,15 @@ is derived data and never lives in the project or beside its samples
   a sampler's sample, and the amp model or impulse response a device loads, inside device groups
   too. The same track in
   the same state finds the same file again; an edit on another track, a rename or the track's
-  own fader does not change it. The project enters the key in the text form Suhina prints it in,
-  so a version of Suhina that prints it differently finds no file and renders again.
+  own fader does not change it. A later version of Suhina that saves
+  it differently finds no file and renders again.
 - A frozen track whose file is **missing** (another computer, a cleared cache) or whose key has
   **changed** (a tempo edit, another sample rate) loads its plug-ins, plays live, and renders
   again in the background, as a fresh freeze does. Opening a project never waits for a render.
+  The keys are taken once the project has stopped changing from one frame to the next, so a drag
+  starts no render on its way.
+- An audio file counts as it was when Suhina first took a key with it: it is decoded once, so a
+  change on disk while the project is open is neither heard nor in the key until it is opened again.
 - A file no frozen track names is removed by the cache's cleanup; how large the cache may grow
   is open question 2.
 
@@ -128,11 +141,13 @@ the track live otherwise.
 
 ## Not yet
 
-Built so far: the render (`suhina_engine::FreezeRender`, `freeze_project`), the cache's key and
-file, the `frozen` flag in the project (version 20), and `track.freeze` / `track.unfreeze`, which
-set and clear it with undo and refuse what cannot be frozen; a frozen track cannot be armed. Not
-yet: the commands start no render and the track still plays live; the player that replaces the
-chain, unloading the plug-ins, the cleanup and everything in the app. A plug-in's own version is
+Built so far: the render, its cache, the `frozen` flag in the project (version 20), and
+`track.freeze` / `track.unfreeze`, which set and clear the flag with undo and refuse what cannot be
+frozen; a frozen track cannot be armed. The files are rendered for the project that plays, in the
+app and wherever else it has an audio output and a settings folder. Not yet: the track still plays
+live beside its file; the player that replaces the chain, unloading the plug-ins, the cleanup and
+everything in the app. An audio file changed on disk after the project was opened and before its
+track was first frozen is rendered as it was decoded, under the changed file's key. A plug-in's own version is
 not in the key: after an update that sounds different with the same state, the old file plays until
 the track is unfrozen and changed.
 
@@ -154,7 +169,7 @@ the track is unfrozen and changed.
 ## Sources
 
 Suhina's own design, from its decisions: [ADR 0038](../decisions/0038-rendering-on-several-cores.md)
-(the cut before the fader, the export pool), [ADR 0026](../decisions/0026-project-folder-and-package.md)
+(the cut before the fader), [ADR 0026](../decisions/0026-project-folder-and-package.md)
 › 5 (derived data outside the project), [ADR 0005](../decisions/0005-edits-while-playing.md) (a new
 graph while playing), [ADR 0010](../decisions/0010-project-files.md) (format versions) and
 [export.md](export.md) › Sources (the node render). No other program was observed for it; the

@@ -50,23 +50,24 @@ fn stamped(_: Source<'_>) -> super::Stamp {
 
 #[test]
 fn a_key_is_a_sha256_in_hex_and_the_same_for_the_same_state() {
-    let first = key(&project(), TrackId(1), 48_000, &stamped);
+    let first = key(&project(), TrackId(1), 48_000, true, &stamped);
     assert_eq!(first.len(), 64);
     assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
-    assert_eq!(key(&project(), TrackId(1), 48_000, &stamped), first);
+    assert_eq!(key(&project(), TrackId(1), 48_000, true, &stamped), first);
 }
 
 #[test]
 fn the_key_follows_the_sample_rate_and_the_audio_files_but_not_another_track() {
-    let base = key(&project(), TrackId(1), 48_000, &stamped);
-    assert_ne!(key(&project(), TrackId(1), 44_100, &stamped), base, "another sample rate");
-    assert_ne!(key(&project(), TrackId(1), 48_000, &|_| Some((1000, 1_700_000_001))), base, "the file changed");
-    assert_ne!(key(&project(), TrackId(1), 48_000, &|_| None), base, "the file is missing");
+    let base = key(&project(), TrackId(1), 48_000, true, &stamped);
+    assert_ne!(key(&project(), TrackId(1), 44_100, true, &stamped), base, "another sample rate");
+    assert_ne!(key(&project(), TrackId(1), 48_000, false, &stamped), base, "no tones without an instrument");
+    assert_ne!(key(&project(), TrackId(1), 48_000, true, &|_| Some((1000, 1_700_000_001))), base, "the file changed");
+    assert_ne!(key(&project(), TrackId(1), 48_000, true, &|_| None), base, "the file is missing");
 
     let mut other = project();
     other.channels[1].volume = 0.2;
     other.tracks[1].name = "renamed".into();
-    assert_eq!(key(&other, TrackId(1), 48_000, &stamped), base, "track 2 is not in the render");
+    assert_eq!(key(&other, TrackId(1), 48_000, true, &stamped), base, "track 2 is not in the render");
 }
 
 /// `project()` with `device` on track 1's channel.
@@ -81,7 +82,7 @@ fn a_devices_state_changes_the_key_even_at_the_same_length() {
     let of = |state: &[u8]| {
         let device =
             Device { state: Some(state.into()), ..Device::new("synth", DeviceKind::Vst3 { id: "0".repeat(32) }) };
-        key(&with_device(device), TrackId(1), 48_000, &stamped)
+        key(&with_device(device), TrackId(1), 48_000, true, &stamped)
     };
     assert_eq!(of(b"preset 1"), of(b"preset 1"));
     assert_ne!(of(b"preset 1"), of(b"preset 2"));
@@ -100,7 +101,7 @@ fn the_key_follows_the_files_on_disk_that_devices_read() {
     };
     for (device, file) in [(sampler, "kick.wav"), (amp, "amp.nam")] {
         let project = with_device(device);
-        let of = || key(&project, TrackId(1), 48_000, &on_disk);
+        let of = || key(&project, TrackId(1), 48_000, true, &on_disk);
         let missing = of();
         std::fs::write(folder.join(file), b"first").unwrap_or_else(|e| panic!("{e}"));
         let first = of();

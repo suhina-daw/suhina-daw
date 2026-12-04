@@ -1257,6 +1257,7 @@ impl Projects {
         }
         notices.extend(self.check_output());
         notices.extend(self.sync_active_plugins());
+        notices.extend(self.sync_active_freezes());
         notices.extend(self.poll_midi());
         notices
     }
@@ -1334,6 +1335,16 @@ impl Projects {
             }
         }
         notices
+    }
+
+    /// Renders what the active project's frozen tracks need ([`Session::sync_freezes`]) at its
+    /// output's sample rate, into the settings folder the file library is kept in: nothing is
+    /// rendered for a project without an output, or where Suhina keeps no settings.
+    fn sync_active_freezes(&mut self) -> Vec<String> {
+        let Some(settings) = self.browser.files.settings().map(Path::to_path_buf) else { return Vec::new() };
+        let Some(session) = self.tabs.active.and_then(|id| self.get_mut(id)) else { return Vec::new() };
+        let Some(sample_rate) = session.player().map(crate::Player::sample_rate) else { return Vec::new() };
+        session.sync_freezes(&settings, sample_rate)
     }
 
     /// Runs command `id`: a `project.*` (on the open projects) or `plugin.*` command on the open projects (and the

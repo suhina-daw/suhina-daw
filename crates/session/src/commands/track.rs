@@ -1273,6 +1273,15 @@ fn freeze(session: &mut Session, params: &Value) -> Result<Value, CommandError> 
     if session.is_armed(track) {
         return Err("the track is armed: disarm it to freeze it".into());
     }
+    // The render and, later, the plug-ins' next start take their states from the project, so
+    // what their editors changed since the last save goes into it.
+    let channel = t.channel;
+    if !t.frozen
+        && let Some(heard) = channel.and_then(|id| session.project_as_heard_on(&[track]).channel(id).cloned())
+        && let Some(own) = session.project.channel_mut(heard.id)
+    {
+        own.devices = heard.devices;
+    }
     if let Some(t) = session.project.track_mut(track) {
         t.frozen = true;
     }
