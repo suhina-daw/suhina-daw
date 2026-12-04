@@ -124,7 +124,7 @@ use audio::{AudioEvent, Fades};
 use chain::{CHAIN_INPUT_GAIN, Chain, MAX_BLOCK};
 pub use cpu::CpuMonitor;
 pub use cue::MAX_CUE_GAIN;
-pub use freeze::{FreezeRender, freeze_project, render_before_fader};
+pub use freeze::{FreezeRender, freeze_project};
 pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;

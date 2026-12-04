@@ -24,34 +24,29 @@ pub(crate) const TAIL_QUIET_SECONDS: u32 = 2;
 /// The longest tail rendered after the arrangement's end, in seconds.
 pub(crate) const TAIL_MAX_SECONDS: u32 = 30;
 
-/// Renders `track`'s chain before its fader into interleaved stereo, `block_frames` at a time:
-/// the whole arrangement, then on until the output has stayed below −96 dBFS for 2 s, at most
-/// 30 s past the end. Latency compensation is the node render's, so the file lines up with the
-/// live chain. A track without a channel is refused ([`RenderError::UnknownSource`]).
-pub fn render_before_fader(
-    project: &Project,
-    inputs: RenderInputs,
-    sample_rate: u32,
-    block_frames: usize,
-    track: TrackId,
-) -> Result<Vec<f32>, RenderError> {
-    let mut render = FreezeRender::new(project, inputs, sample_rate, track)?;
-    while render.step(block_frames) {}
-    Ok(render.finish())
-}
-
-/// The freeze render as a job taken a block at a time, so a caller can show its progress and
-/// stop it between blocks: [`FreezeRender::step`] until it returns `false`, then
-/// [`FreezeRender::finish`]. Dropping it leaves nothing behind.
+/// The render of a track's chain before its fader, taken a block at a time, so a caller writes it
+/// to a file as it goes, shows its progress and stops it between blocks: the whole arrangement,
+/// then on until the output has stayed below −96 dBFS for 2 s, at most 30 s past the end. Latency
+/// compensation is the node render's, so the file lines up with the live chain.
+///
+/// [`FreezeRender::step`] until it returns `None`. Only the current block and the silence after
+/// the arrangement's end, which the file leaves out unless a sound follows it, are in memory.
+/// Dropping it leaves nothing behind.
 pub struct FreezeRender {
     renderer: Renderer,
-    out: Vec<f32>,
     buffer: Vec<f32>,
+    /// The samples the last step gave out.
+    ready: Vec<f32>,
+    /// Samples rendered and not given out: the silence so far past the arrangement's end.
+    held: Vec<f32>,
     /// Frames of the arrangement.
     length: u64,
     /// Frames at most: the arrangement and the longest tail.
     most: u64,
+    /// Frames rendered.
     done: u64,
+    /// Frames given out.
+    given: u64,
     /// Frames in a row below [`TAIL_SILENCE`] at the end so far.
     quiet: u64,
     quiet_needed: u64,
@@ -79,34 +74,46 @@ impl FreezeRender {
         }
         Ok(Self {
             renderer,
-            out: Vec::new(),
             buffer: Vec::new(),
+            ready: Vec::new(),
+            held: Vec::new(),
             length,
             most,
             done: 0,
+            given: 0,
             quiet: 0,
             quiet_needed: rate.saturating_mul(u64::from(TAIL_QUIET_SECONDS)),
         })
     }
 
-    /// Renders up to `block_frames` more frames; `false` once the render is complete: past the
-    /// arrangement's end with 2 s of silence, or at the longest tail.
-    pub fn step(&mut self, block_frames: usize) -> bool {
+    /// Renders up to `block_frames` more frames and returns the interleaved stereo that comes next
+    /// in the file, or `None` once the render is complete: past the arrangement's end with 2 s of
+    /// silence, or at the longest tail. The samples may be none (silence past the end, held back
+    /// until a sound follows it) or more than the block (that silence, then the sound). The file
+    /// stops at the end of the arrangement or of the last sound, whichever is later.
+    pub fn step(&mut self, block_frames: usize) -> Option<&[f32]> {
         if self.complete() {
-            return false;
+            return None;
         }
         let block = block_frames.max(1);
         let frames = usize::try_from((self.most - self.done).min(block as u64)).unwrap_or(block);
         self.buffer.resize(frames.saturating_mul(2), 0.0);
         self.buffer.fill(0.0);
         self.renderer.process(&mut self.buffer);
-        self.out.extend_from_slice(&self.buffer);
         for frame in self.buffer.as_chunks::<2>().0 {
             let loud = frame.iter().any(|s| s.abs() >= TAIL_SILENCE || !s.is_finite());
             self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
         }
         self.done = self.done.saturating_add(frames as u64);
-        !self.complete()
+        self.held.extend_from_slice(&self.buffer);
+        // In the file for certain: the arrangement, and past it all up to the last sound.
+        let certain = self.done.saturating_sub(self.quiet).max(self.length.min(self.done));
+        let next = usize::try_from(certain.saturating_sub(self.given)).unwrap_or(usize::MAX);
+        let samples = next.saturating_mul(2).min(self.held.len());
+        self.ready.clear();
+        self.ready.extend(self.held.drain(..samples));
+        self.given = self.given.max(certain);
+        Some(&self.ready)
     }
 
     fn complete(&self) -> bool {
@@ -119,16 +126,6 @@ impl FreezeRender {
             return 1.0;
         }
         (self.done.min(self.length) as f64 / self.length as f64) as f32
-    }
-
-    /// The rendered interleaved stereo. The tail's silent end is not kept: the file stops at the
-    /// end of the arrangement or of the last sound, whichever is later.
-    pub fn finish(mut self) -> Vec<f32> {
-        let frames = self.out.len() / 2;
-        let end = frames.saturating_sub(usize::try_from(self.quiet).unwrap_or(0));
-        let keep = end.max(usize::try_from(self.length).unwrap_or(usize::MAX)).min(frames);
-        self.out.truncate(keep.saturating_mul(2));
-        self.out
     }
 }
 

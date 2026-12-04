@@ -6,7 +6,7 @@
 
 use suhina_model::*;
 
-use super::{TAIL_MAX_SECONDS, render_before_fader};
+use super::{FreezeRender, TAIL_MAX_SECONDS, TAIL_QUIET_SECONDS};
 use crate::chain_tests::{SR, device, max_diff, note, peak, project};
 use crate::{AudioPool, DeviceAssets, Plugins, RenderError, RenderInputs, render_offline_from};
 
@@ -17,7 +17,12 @@ fn inputs() -> RenderInputs {
 }
 
 fn frozen(project: &Project, block: usize) -> Vec<f32> {
-    render_before_fader(project, inputs(), SR, block, TrackId(1)).unwrap_or_else(|e| panic!("{e}"))
+    let mut job = FreezeRender::new(project, inputs(), SR, TrackId(1)).unwrap_or_else(|e| panic!("{e}"));
+    let mut out = Vec::new();
+    while let Some(samples) = job.step(block) {
+        out.extend_from_slice(samples);
+    }
+    out
 }
 
 /// The node render of track 1 as it is: with its fader, pan and mute.
@@ -78,24 +83,24 @@ fn the_render_is_the_same_in_any_block_size() {
 #[test]
 fn a_track_without_a_channel_is_refused() {
     let plain = project(vec![note(0.0, 1.0, 69)], 1.0, vec![]);
-    let got = render_before_fader(&plain, inputs(), SR, 512, TrackId(99));
+    let got = FreezeRender::new(&plain, inputs(), SR, TrackId(99)).map(|_| ());
     assert!(matches!(got, Err(RenderError::UnknownSource(TrackId(99)))), "{got:?}");
 }
 
 #[test]
-fn the_job_reports_progress_and_ends_as_the_one_call_does() {
+fn the_job_reports_progress_and_holds_only_the_silent_tail() {
     let echo = project(vec![note(0.0, 0.5, 60)], 2.0, vec![device("delay", &[])]);
-    let mut job = super::FreezeRender::new(&echo, inputs(), SR, TrackId(1)).unwrap_or_else(|e| panic!("{e}"));
+    let mut job = FreezeRender::new(&echo, inputs(), SR, TrackId(1)).unwrap_or_else(|e| panic!("{e}"));
     let mut seen = vec![job.progress()];
-    while job.step(512) {
+    let quiet_most = 2 * ((SR * TAIL_QUIET_SECONDS) as usize + 512);
+    while job.step(512).is_some() {
+        assert!(job.held.len() <= quiet_most, "no more than the silence that ends the tail: {}", job.held.len());
         seen.push(job.progress());
     }
-    seen.push(job.progress());
     assert_eq!(seen.first().copied(), Some(0.0));
     assert_eq!(seen.last().copied(), Some(1.0));
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "progress only grows");
-    assert!(!job.step(512), "a complete job renders nothing more");
-    assert_eq!(max_diff(&job.finish(), &frozen(&echo, 512)), 0.0);
+    assert!(job.step(512).is_none(), "a complete job renders nothing more");
 }
 
 /// Track 1 of `project` with track 2 beside it: a limiter (which has latency) on its own channel.

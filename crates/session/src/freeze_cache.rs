@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use suhina_model::{AudioRegion, LaneData, Project, TrackId};
+use suhina_media::write::FloatWavWriter;
+use suhina_model::{LaneData, Project, TrackId, walk_devices};
 
 /// The cache's version: a change to what the render holds or how the key is taken raises it, and
 /// files of another version are no longer found.
@@ -22,33 +23,66 @@ pub(crate) const FOLDER: &str = "freeze";
 /// seconds since 1970, or `None` when it cannot be read (then it counts as missing).
 pub(crate) type Stamp = Option<(u64, u64)>;
 
+/// A file the render reads, as the project names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source<'a> {
+    /// A clip's or a sampler's audio: its name and the absolute path kept beside it.
+    Audio { file: &'a str, absolute: Option<&'a str> },
+    /// What a file-backed device loads: an amp model or an impulse response.
+    Device(&'a str),
+}
+
+impl Source<'_> {
+    /// The name the project gives it.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Audio { file, .. } | Self::Device(file) => file,
+        }
+    }
+}
+
+/// Every file `project` reads, in document order: its clips' audio, and what its devices load,
+/// inside device groups too.
+fn sources(project: &Project) -> Vec<Source<'_>> {
+    let clips = project.contents.iter().flat_map(|c| c.lanes.iter()).filter_map(|lane| match &lane.data {
+        LaneData::Audio(region) if !region.file.is_empty() => {
+            Some(Source::Audio { file: &region.file, absolute: region.absolute_file.as_deref() })
+        }
+        _ => None,
+    });
+    let devices = project.channels.iter().flat_map(|c| walk_devices(&c.devices)).filter_map(|(_, device)| {
+        device.sample_file().map_or_else(
+            || crate::device_files::named_file(device).map(|(path, _)| Source::Device(path)),
+            |file| Some(Source::Audio { file, absolute: device.sample_absolute_file() }),
+        )
+    });
+    clips.chain(devices).collect()
+}
+
 /// The cache key of `track`'s freeze at `sample_rate`: a SHA-256 hash, in hexadecimal, of the
-/// project the freeze renders ([`suhina_engine::freeze_project`]), the sample rate and the stamp
-/// of each audio file the render plays (`stamp`, by region).
-pub(crate) fn key(
-    project: &Project,
-    track: TrackId,
-    sample_rate: u32,
-    stamp: &dyn Fn(&AudioRegion) -> Stamp,
-) -> String {
+/// project the freeze renders ([`suhina_engine::freeze_project`]), its devices' states, the sample
+/// rate and the stamp (`stamp`) of each file the render reads.
+pub(crate) fn key(project: &Project, track: TrackId, sample_rate: u32, stamp: &dyn Fn(Source<'_>) -> Stamp) -> String {
     use sha2::{Digest, Sha256};
     let rendered = suhina_engine::freeze_project(project, track);
     let mut hasher = Sha256::new();
     hasher.update(VERSION.as_bytes());
     hasher.update(sample_rate.to_le_bytes());
     hasher.update(format!("{rendered:?}").as_bytes());
-    for content in &rendered.contents {
-        for lane in content.lanes.iter() {
-            if let LaneData::Audio(region) = &lane.data {
-                hasher.update(region.pool_key().as_bytes());
-                match stamp(region) {
-                    Some((size, modified)) => {
-                        hasher.update(size.to_le_bytes());
-                        hasher.update(modified.to_le_bytes());
-                    }
-                    None => hasher.update(b"missing"),
-                }
+    // The printed project says only how long a device's state is, not what is in it.
+    for (_, device) in rendered.channels.iter().flat_map(|c| walk_devices(&c.devices)) {
+        if let Some(state) = &device.state {
+            hasher.update(state);
+        }
+    }
+    for source in sources(&rendered) {
+        hasher.update(source.name().as_bytes());
+        match stamp(source) {
+            Some((size, modified)) => {
+                hasher.update(size.to_le_bytes());
+                hasher.update(modified.to_le_bytes());
             }
+            None => hasher.update(b"missing"),
         }
     }
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -59,17 +93,14 @@ pub(crate) fn path(settings: &Path, key: &str) -> PathBuf {
     settings.join(FOLDER).join(format!("{key}.wav"))
 }
 
-/// Writes a freeze's render (interleaved stereo at `sample_rate`) as the file of `key`, through
-/// the writer every export uses: staged beside it and moved in whole, so a reader never sees half
-/// a file and a failed write leaves none.
-pub(crate) fn write(settings: &Path, key: &str, sample_rate: u32, samples: &[f32]) -> Result<PathBuf, String> {
-    use suhina_media::write::{AudioFileSpec, WriteMode, write_audio_file};
+/// Starts the file of `key` at `sample_rate`, to be written as the render goes: staged beside it
+/// and moved in whole by [`FloatWavWriter::finish`], so a reader never sees half a file and a
+/// failed or cancelled freeze leaves none.
+pub(crate) fn create(settings: &Path, key: &str, sample_rate: u32) -> Result<FloatWavWriter, String> {
     let file = path(settings, key);
     let folder = file.parent().unwrap_or(settings);
     std::fs::create_dir_all(folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
-    write_audio_file(&file, samples, &AudioFileSpec::float_wav(sample_rate), WriteMode::Replace)
-        .map_err(|e| format!("could not write {e}"))?;
-    Ok(file)
+    FloatWavWriter::create(&file, sample_rate).map_err(|e| format!("could not write {e}"))
 }
 
 /// The stamp of the file at `path` ([`Stamp`]).

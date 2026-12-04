@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use suhina_model::{
-    ArrangementLane, AudioRegion, Channel, ChannelId, Clip, ClipContent, ContentId, ContentLane, LaneData, Project,
-    Track, TrackId,
+    ArrangementLane, AudioRegion, Channel, ChannelId, Clip, ClipContent, ContentId, ContentLane, Device, DeviceKind,
+    LaneData, Project, Track, TrackId,
 };
 
-use super::{key, path, stamp_of, write};
+use super::{Source, create, key, path, stamp_of};
 
 /// Track 1 plays `vocal.wav` through channel 1; track 2 (channel 2) plays nothing.
 fn project() -> Project {
@@ -44,7 +44,7 @@ fn project() -> Project {
     project
 }
 
-fn stamped(_: &AudioRegion) -> super::Stamp {
+fn stamped(_: Source<'_>) -> super::Stamp {
     Some((1000, 1_700_000_000))
 }
 
@@ -69,13 +69,66 @@ fn the_key_follows_the_sample_rate_and_the_audio_files_but_not_another_track() {
     assert_eq!(key(&other, TrackId(1), 48_000, &stamped), base, "track 2 is not in the render");
 }
 
+/// `project()` with `device` on track 1's channel.
+fn with_device(device: Device) -> Project {
+    let mut project = project();
+    project.channels[0].devices.push(device);
+    project
+}
+
+#[test]
+fn a_devices_state_changes_the_key_even_at_the_same_length() {
+    let of = |state: &[u8]| {
+        let device =
+            Device { state: Some(state.into()), ..Device::new("synth", DeviceKind::Vst3 { id: "0".repeat(32) }) };
+        key(&with_device(device), TrackId(1), 48_000, &stamped)
+    };
+    assert_eq!(of(b"preset 1"), of(b"preset 1"));
+    assert_ne!(of(b"preset 1"), of(b"preset 2"));
+}
+
+#[test]
+fn the_key_follows_the_files_on_disk_that_devices_read() {
+    let folder = temp_folder("devices");
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let on_disk = |source: Source<'_>| stamp_of(&folder.join(source.name()));
+    let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    sampler.set_sample_file("kick.wav");
+    let amp = Device {
+        state: Some(b"amp.nam".as_slice().into()),
+        ..Device::new("Amp", DeviceKind::Builtin("nam-amp-modeler".into()))
+    };
+    for (device, file) in [(sampler, "kick.wav"), (amp, "amp.nam")] {
+        let project = with_device(device);
+        let of = || key(&project, TrackId(1), 48_000, &on_disk);
+        let missing = of();
+        std::fs::write(folder.join(file), b"first").unwrap_or_else(|e| panic!("{e}"));
+        let first = of();
+        assert_ne!(first, missing, "{file} is there now");
+        assert_eq!(of(), first);
+        std::fs::write(folder.join(file), b"another take").unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(of(), first, "{file} was changed in another program");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A folder of this test's own, not made yet.
+fn temp_folder(name: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("suhina-freeze-cache-{name}-{}-{nanos}", std::process::id()))
+}
+
 #[test]
 fn a_render_is_written_whole_where_its_key_names_it() {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let settings = std::env::temp_dir().join(format!("suhina-freeze-cache-{}-{nanos}", std::process::id()));
+    let settings = temp_folder("write");
     let samples: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
-    let written = write(&settings, "abc", 48_000, &samples).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(written, path(&settings, "abc"));
+    let written = path(&settings, "abc");
+    let mut file = create(&settings, "abc", 48_000).unwrap_or_else(|e| panic!("{e}"));
+    for block in samples.chunks(512) {
+        file.write(block).unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert!(!written.exists(), "not there until it is whole");
+    file.finish().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(written, settings.join("freeze").join("abc.wav"));
     assert!(stamp_of(&written).is_some_and(|(size, _)| size > 2000 * 4));
     let read = suhina_media::decode_file(&written).unwrap_or_else(|e| panic!("{e}"));

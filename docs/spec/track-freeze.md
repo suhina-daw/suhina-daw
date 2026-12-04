@@ -52,6 +52,9 @@ after it: no second render path. The render
   are not heard in the arrangement's render of the track;
 - goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
   reverb or delay tail is kept;
+- is written block by block to a file staged beside its place and moved there whole, so a freeze
+  holds in memory one block and the silence of the tail so far (about 2 s), however long the
+  track is; a render longer than a WAV file holds (4 GB) is refused;
 - is written as 32-bit float WAV at the engine's sample rate, so for devices whose output
   depends only on their input and state the frozen file is the live chain's output bit for bit.
 
@@ -72,9 +75,11 @@ is derived data and never lives in the project or beside its samples
 - `<key>` is a SHA-256 hash of the cache's version,
   the sample rate, the project the freeze renders (above: the track and its channel with their
   devices, states and device lanes, the clips and contents on its lanes, the transport with its
-  tempo map and time signatures) and each audio file they play by its name, size and
+  tempo map and time signatures) and each file the render reads by its name, size and
   modification time (by its hash once the manifest of
-  [ADR 0026](../decisions/0026-project-folder-and-package.md) › 2 holds one). The same track in
+  [ADR 0026](../decisions/0026-project-folder-and-package.md) › 2 holds one): the clips' audio,
+  a sampler's sample, and the amp model or impulse response a device loads, inside device groups
+  too. The same track in
   the same state finds the same file again; an edit on another track, a rename or the track's
   own fader does not change it. The project enters the key in the text form Suhina prints it in,
   so a version of Suhina that prints it differently finds no file and renders again.
@@ -127,7 +132,9 @@ Built so far: the render (`suhina_engine::FreezeRender`, `freeze_project`), the 
 file, the `frozen` flag in the project (version 20), and `track.freeze` / `track.unfreeze`, which
 set and clear it with undo and refuse what cannot be frozen; a frozen track cannot be armed. Not
 yet: the commands start no render and the track still plays live; the player that replaces the
-chain, unloading the plug-ins, the cleanup and everything in the app.
+chain, unloading the plug-ins, the cleanup and everything in the app. A plug-in's own version is
+not in the key: after an update that sounds different with the same state, the old file plays until
+the track is unfrozen and changed.
 
 ## Open questions
 
@@ -136,10 +143,13 @@ chain, unloading the plug-ins, the cleanup and everything in the app.
 2. **Cache size.** A three-minute stereo track is about 70 MB at 48 kHz in 32-bit float. A limit
    (oldest file removed first, never one an open project's frozen track uses) and a setting for
    it may be needed.
-3. **Studio mode.** [#1509](https://github.com/suhina-daw/suhina-daw/issues/1509) and its
-   prototype split a leaf track's chain before the fader off in the same place. The freeze's
-   player could take the place of a chain rendered ahead once that exists, so that a frozen
-   track is a chain rendered ahead whose queue never runs dry. Asked in #1738.
+3. **Studio mode.** Settled in [#1771](https://github.com/suhina-daw/suhina-daw/pull/1771):
+   freeze does not wait for [#1509](https://github.com/suhina-daw/suhina-daw/issues/1509). The
+   player is a node of its own at the cut before the fader
+   ([ADR 0038](../decisions/0038-rendering-on-several-cores.md) › 6), a source of the track's
+   output there that the mixer reads at the play position, and nothing in it takes itself for the
+   only thing that can stand in for a chain. Once #1509 lands, a frozen track can become a chain
+   rendered ahead whose queue never runs dry, so that the two share one mechanism.
 
 ## Sources
 
