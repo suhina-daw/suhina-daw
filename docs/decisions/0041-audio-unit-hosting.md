@@ -87,9 +87,10 @@ PDC, editors in the host's window, scanning in the plug-in manager, and crash/ha
    per-component **Scan again**. A unit's install file and architecture are shown where the
    registry gives them. A unit built only for another processor is *Wrong architecture* and is
    never loaded; this decision adds no Rosetta host.
-6. **Audio, parameters and state.** The host's main inputs and outputs and the buses a unit
-   reports are filled by the existing channel rule; other buses get silence. MIDI events keep
-   their frame offsets. Parameters keep their stable `AudioUnitParameterID`, names, ranges,
+6. **Audio, parameters and state.** Every input bus is filled: the main one by the existing
+   channel rule, auxiliary ones by the link's key channels. Every output bus is rendered, and
+   the main one reaches the link. MIDI events keep their frame offsets and reach instruments and
+   music effects. Parameters keep their stable `AudioUnitParameterID`, names, ranges,
    defaults, display text and flags, and automate like the other formats; a parameter the unit
    changes itself, as its editor does, is reported back to the session. State is opaque bytes
    in `Device::state`; a missing AU keeps its device and relinks by component triple or name.

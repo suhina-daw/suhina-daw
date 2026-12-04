@@ -29,21 +29,22 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{Encoding, RefEncode, sel};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_audio_toolbox::{
     AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterFormatValue, AUParameterListenerRef,
-    AURenderCallbackStruct, AudioComponent, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstance,
-    AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener,
-    AudioUnitCocoaViewInfo, AudioUnitElement, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo,
-    AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo, AudioUnitParameterOptions,
-    AudioUnitPropertyID, AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender, AudioUnitRenderActionFlags,
-    AudioUnitReset, AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
-    HostCallbackInfo, MusicDeviceMIDIEvent, kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitManufacturer_Apple,
-    kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI, kAudioUnitProperty_HostCallbacks,
-    kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
-    kAudioUnitProperty_ParameterList, kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_SetRenderCallback,
-    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
-    kAudioUnitType_Effect, kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
+    AURenderCallbackStruct, AudioComponent, AudioComponentDescription, AudioComponentFindNext, AudioComponentFlags,
+    AudioComponentInstance, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit,
+    AudioUnitAddPropertyListener, AudioUnitElement, AudioUnitGetParameter, AudioUnitGetProperty,
+    AudioUnitGetPropertyInfo, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo,
+    AudioUnitParameterOptions, AudioUnitPropertyID, AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender,
+    AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty,
+    AudioUnitUninitialize, HostCallbackInfo, MusicDeviceMIDIEvent, kAudioUnitErr_CannotDoInCurrentContext,
+    kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
+    kAudioUnitProperty_ElementCount, kAudioUnitProperty_HostCallbacks, kAudioUnitProperty_Latency,
+    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_ParameterList,
+    kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
+    kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect,
+    kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags, SMPTETime,
@@ -51,7 +52,7 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::{
-    CFArray, CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings,
+    CFArray, CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings, CFURL,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
 use suhina_ipc::{Event, EventKind, Served};
@@ -65,6 +66,8 @@ use crate::planar::Planar;
 const MAX_CHANNELS: usize = 256;
 /// Most parameters listed for one unit.
 const MAX_PARAMS: usize = 4096;
+/// Most input or output buses one unit may report.
+const MAX_BUSES: usize = 32;
 /// Most bytes one state may hold.
 const MAX_STATE: usize = 256 * 1024 * 1024;
 /// The name a unit gives, read through `AudioComponentCopyName`.
@@ -253,16 +256,30 @@ impl ParameterWatch {
     }
 }
 
+/// Whether a component hears MIDI: instruments and music effects do.
+fn takes_midi(component_type: u32) -> bool {
+    component_type == kAudioUnitType_MusicDevice || component_type == kAudioUnitType_MusicEffect
+}
+
+/// Whether the registry entry is an AUv3 (or otherwise needs asynchronous instantiation), which
+/// this AUv2 host does not load.
+fn is_auv3(description: &AudioComponentDescription) -> bool {
+    AudioComponentFlags(description.componentFlags)
+        .intersects(AudioComponentFlags::IsV3AudioUnit | AudioComponentFlags::RequiresAsyncInstantiation)
+}
+
 /// A loaded Audio Unit and what its host reads from it between blocks.
 struct Unit {
     raw: AudioUnit,
     initialized: bool,
     sample_rate: f64,
     max_frames: usize,
-    input_channels: usize,
-    output_channels: usize,
-    /// Its component is a music device: notes and controllers go to it.
-    instrument: bool,
+    input_buses: usize,
+    output_buses: usize,
+    input_channels: Vec<usize>,
+    output_channels: Vec<usize>,
+    /// Its component takes notes and controllers: a music device or a music effect.
+    receives_midi: bool,
     latency: u32,
     parameter_ids: Vec<AudioUnitParameterID>,
     parameter_watch: Box<ParameterWatch>,
@@ -285,6 +302,20 @@ impl Unit {
         if component.is_null() {
             return Err(format!("no Audio Unit {spec} is installed"));
         }
+        let mut found = AudioComponentDescription {
+            componentType: 0,
+            componentSubType: 0,
+            componentManufacturer: 0,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        // SAFETY: the component came from AudioComponentFindNext, and the description is this
+        // function's own.
+        let described =
+            unsafe { objc2_audio_toolbox::AudioComponentGetDescription(component, NonNull::from(&mut found)) };
+        if described == 0 && is_auv3(&found) {
+            return Err(format!("the Audio Unit {spec} is an AUv3; Suhina hosts AUv2 here"));
+        }
         let mut instance: AudioComponentInstance = null_mut();
         // SAFETY: the component came from AudioComponentFindNext; the out-pointer is this
         // function's own and points at a pointer the call fills.
@@ -297,9 +328,11 @@ impl Unit {
             initialized: false,
             sample_rate,
             max_frames,
-            input_channels: 0,
-            output_channels: 0,
-            instrument: description.componentType == kAudioUnitType_MusicDevice,
+            input_buses: 0,
+            output_buses: 0,
+            input_channels: Vec::new(),
+            output_channels: Vec::new(),
+            receives_midi: takes_midi(description.componentType),
             latency: 0,
             parameter_ids: Vec::new(),
             parameter_watch: Box::new(ParameterWatch::new(Vec::new(), &[])),
@@ -309,11 +342,11 @@ impl Unit {
             name: component_name(component).unwrap_or_else(|| spec.to_string()),
             context,
         };
+        unit.input_buses = unit.bus_count(kAudioUnitScope_Input);
+        unit.output_buses = unit.bus_count(kAudioUnitScope_Output);
         unit.set_formats()?;
         unit.initialize()?;
-        unit.input_channels = unit.channels(kAudioUnitScope_Input);
-        unit.output_channels = unit.channels(kAudioUnitScope_Output);
-        if unit.output_channels == 0 {
+        if unit.output_channels.first().copied().unwrap_or(0) == 0 {
             return Err(format!("the Audio Unit {spec} declares no output channels"));
         }
         unit.parameter_ids = unit.read_parameter_ids();
@@ -326,7 +359,7 @@ impl Unit {
         Ok(unit)
     }
 
-    /// Sets the host's format on the input and output sides. A unit without an input side (an
+    /// Sets the host's format on every input and output bus. A unit without an input side (an
     /// instrument or generator) may refuse the input scope; the output side must take it.
     fn set_formats(&mut self) -> Result<(), String> {
         let format = AudioStreamBasicDescription {
@@ -340,9 +373,37 @@ impl Unit {
             mBitsPerChannel: 32,
             mReserved: 0,
         };
-        let output = set_property(self.raw, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format);
-        let input = set_property(self.raw, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format);
-        if !output && !input {
+        self.input_channels.clear();
+        self.output_channels.clear();
+        let mut output_ok = false;
+        for bus in 0..self.output_buses {
+            let set = set_property(
+                self.raw,
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Output,
+                u32::try_from(bus).unwrap_or(u32::MAX),
+                &format,
+            );
+            self.output_channels.push(self.channels(kAudioUnitScope_Output, bus));
+            if bus == 0 {
+                output_ok = set;
+            }
+        }
+        let mut input_ok = false;
+        for bus in 0..self.input_buses {
+            let set = set_property(
+                self.raw,
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Input,
+                u32::try_from(bus).unwrap_or(u32::MAX),
+                &format,
+            );
+            self.input_channels.push(self.channels(kAudioUnitScope_Input, bus));
+            if bus == 0 {
+                input_ok = set;
+            }
+        }
+        if !output_ok && !input_ok {
             return Err(format!("the Audio Unit {} refused the host's audio format", self.name));
         }
         let maximum = u32::try_from(self.max_frames).unwrap_or(u32::MAX);
@@ -353,13 +414,28 @@ impl Unit {
         Ok(())
     }
 
-    /// Gives the unit the callback that fills its input buffers from the block being rendered.
+    /// How many input or output buses the unit reports; 1 when it does not say.
+    fn bus_count(&self, scope: u32) -> usize {
+        get_property::<u32>(self.raw, kAudioUnitProperty_ElementCount, scope, 0)
+            .map(|count| usize::try_from(count).unwrap_or(0).min(MAX_BUSES))
+            .unwrap_or(1)
+    }
+
+    /// Gives every input bus the callback that fills its buffers from the block being rendered.
     fn set_callback(&mut self) {
         if self.context.is_null() {
             return;
         }
         let callback = AURenderCallbackStruct { inputProc: Some(input_callback), inputProcRefCon: self.context.cast() };
-        let _ = set_property(self.raw, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback);
+        for bus in 0..self.input_buses {
+            let _ = set_property(
+                self.raw,
+                kAudioUnitProperty_SetRenderCallback,
+                kAudioUnitScope_Input,
+                u32::try_from(bus).unwrap_or(u32::MAX),
+                &callback,
+            );
+        }
     }
 
     /// Gives the unit the transport, tempo, beat, bar and loop callbacks it may ask during a
@@ -405,10 +481,15 @@ impl Unit {
         Ok(())
     }
 
-    fn channels(&self, scope: u32) -> usize {
-        get_property::<AudioStreamBasicDescription>(self.raw, kAudioUnitProperty_StreamFormat, scope, 0)
-            .map(|format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS))
-            .unwrap_or(0)
+    fn channels(&self, scope: u32, bus: usize) -> usize {
+        get_property::<AudioStreamBasicDescription>(
+            self.raw,
+            kAudioUnitProperty_StreamFormat,
+            scope,
+            u32::try_from(bus).unwrap_or(u32::MAX),
+        )
+        .map(|format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS))
+        .unwrap_or(0)
     }
 
     fn read_latency(&self) -> u32 {
@@ -793,6 +874,8 @@ impl Unit {
     }
 
     fn reconfigure(&mut self, sample_rate: f64) -> Result<u32, String> {
+        self.input_buses = self.bus_count(kAudioUnitScope_Input);
+        self.output_buses = self.bus_count(kAudioUnitScope_Output);
         self.uninitialize()?;
         self.sample_rate = sample_rate;
         self.set_formats()?;
@@ -806,12 +889,9 @@ impl Unit {
                 (*clock).sample_rate = sample_rate;
             }
         }
-        self.input_channels = self.channels(kAudioUnitScope_Input);
-        let output = self.channels(kAudioUnitScope_Output);
-        if output == 0 {
+        if self.output_channels.first().copied().unwrap_or(0) == 0 {
             return Err(format!("the Audio Unit {} declares no output channels", self.name));
         }
-        self.output_channels = output;
         self.latency = self.read_latency();
         self.capture_parameters();
         Ok(self.latency)
@@ -867,8 +947,8 @@ pub(crate) struct AuBlock {
     unit: AudioUnit,
     context: *mut RenderContext,
     parameters: *mut ParameterWatch,
-    instrument: bool,
-    output_channels: usize,
+    receives_midi: bool,
+    output_buses: usize,
     max_frames: usize,
     link_channels: usize,
     output: Planar,
@@ -885,34 +965,39 @@ unsafe impl Send for AuBlock {}
 
 impl AuBlock {
     fn new(unit: &Unit, context: *mut RenderContext, link_channels: usize) -> Self {
+        let max_channels = unit.output_channels.iter().copied().max().unwrap_or(0);
         Self {
             unit: unit.raw,
             context,
             parameters: std::ptr::from_ref(&*unit.parameter_watch).cast_mut(),
-            instrument: unit.instrument,
-            output_channels: unit.output_channels,
+            receives_midi: unit.receives_midi,
+            output_buses: unit.output_channels.len(),
             max_frames: unit.max_frames,
             link_channels,
-            output: Planar::new([unit.output_channels], unit.max_frames),
-            output_buffers: AudioBuffers::new(unit.output_channels),
+            output: Planar::new(unit.output_channels.iter().copied(), unit.max_frames),
+            output_buffers: AudioBuffers::new(max_channels),
             timestamp: empty_timestamp(),
             sample_position: 0.0,
         }
     }
 
-    fn fill_output_list(&mut self, frames: usize) -> Option<NonNull<AudioBufferList>> {
-        let pointers = self.output.pointers(0);
+    fn fill_output_list(&mut self, bus: usize, frames: usize) -> Option<NonNull<AudioBufferList>> {
+        let channels = self.output.channels(bus);
+        if channels == 0 {
+            return None;
+        }
+        let pointers = self.output.pointers(bus);
         if pointers.is_null() {
             return None;
         }
         let list = self.output_buffers.as_mut();
         let list_pointer = list.as_ptr();
-        let count = u32::try_from(self.output_channels).ok()?;
-        // SAFETY: the list has room for `output_channels` buffers.
+        let count = u32::try_from(channels).ok()?;
+        // SAFETY: the list has room for `channels` buffers.
         unsafe {
             (*list_pointer).mNumberBuffers = count;
         }
-        for channel in 0..self.output_channels {
+        for channel in 0..channels {
             // SAFETY: the list's first buffer is the start of the array of its buffers.
             let buffers = unsafe { (*list_pointer).mBuffers.as_mut_ptr() };
             // SAFETY: `channel` is below the buffer count just written.
@@ -955,7 +1040,7 @@ impl AuBlock {
 impl crate::audio::Block for AuBlock {
     fn process(&mut self, input: &[f32], events: &[Event], output: &mut [f32]) {
         let frames = input.len().checked_div(self.link_channels).unwrap_or(0).min(self.max_frames);
-        if frames == 0 || self.output_channels == 0 || self.context.is_null() {
+        if frames == 0 || self.output_buses == 0 || self.context.is_null() {
             output.fill(0.0);
             return;
         }
@@ -984,7 +1069,7 @@ impl crate::audio::Block for AuBlock {
                         }
                     }
                 }
-                EventKind::NoteOn { channel, key, velocity } if self.instrument => {
+                EventKind::NoteOn { channel, key, velocity } if self.receives_midi => {
                     // SAFETY: a live music device; the status, data and offset are this
                     // block's own.
                     let _ = unsafe {
@@ -997,7 +1082,7 @@ impl crate::audio::Block for AuBlock {
                         )
                     };
                 }
-                EventKind::NoteOff { channel, key, velocity } if self.instrument => {
+                EventKind::NoteOff { channel, key, velocity } if self.receives_midi => {
                     // SAFETY: as above.
                     let _ = unsafe {
                         MusicDeviceMIDIEvent(
@@ -1009,7 +1094,7 @@ impl crate::audio::Block for AuBlock {
                         )
                     };
                 }
-                EventKind::Controller { channel, number, value } if self.instrument => {
+                EventKind::Controller { channel, number, value } if self.receives_midi => {
                     // SAFETY: as above.
                     let _ = unsafe {
                         MusicDeviceMIDIEvent(
@@ -1021,7 +1106,7 @@ impl crate::audio::Block for AuBlock {
                         )
                     };
                 }
-                EventKind::PitchBend { channel, value } if self.instrument => {
+                EventKind::PitchBend { channel, value } if self.receives_midi => {
                     let bend = (8192.0 + value.clamp(-1.0, 1.0) * 8191.0).round().clamp(0.0, 16383.0) as u32;
                     // SAFETY: as above, one MIDI message.
                     let _ = unsafe {
@@ -1034,7 +1119,7 @@ impl crate::audio::Block for AuBlock {
                         )
                     };
                 }
-                EventKind::Pressure { channel, value } if self.instrument => {
+                EventKind::Pressure { channel, value } if self.receives_midi => {
                     // SAFETY: as above.
                     let _ = unsafe {
                         MusicDeviceMIDIEvent(self.unit, 0xd0 | u32::from(channel & 0x0f), midi_byte(value), 0, frame)
@@ -1058,34 +1143,42 @@ impl crate::audio::Block for AuBlock {
         unsafe {
             *frames_slot = frames;
         }
-        self.output.silence(0, frames);
-        let Some(list) = self.fill_output_list(frames) else {
-            output.fill(0.0);
-            return;
-        };
         self.timestamp.mSampleTime = self.sample_position;
         self.timestamp.mFlags = AudioTimeStampFlags::SampleTimeValid;
-        let mut flags = AudioUnitRenderActionFlags(0);
-        // SAFETY: a live, initialized unit that this block's plugin owns; the timestamp and
-        // buffer list are this block's own and describe `frames` frames of its output.
-        let status =
-            unsafe { AudioUnitRender(self.unit, &mut flags, NonNull::from(&self.timestamp), 0, frames as u32, list) };
-        self.sample_position += frames as f64;
-        if status != 0 {
-            output.fill(0.0);
-            return;
+        for bus in 0..self.output_buses {
+            self.output.silence(bus, frames);
+            let Some(list) = self.fill_output_list(bus, frames) else { continue };
+            let mut flags = AudioUnitRenderActionFlags(0);
+            // SAFETY: a live, initialized unit that this block's plugin owns; the timestamp and
+            // buffer list are this block's own and describe `frames` frames of one output bus.
+            let status = unsafe {
+                AudioUnitRender(
+                    self.unit,
+                    &mut flags,
+                    NonNull::from(&self.timestamp),
+                    u32::try_from(bus).unwrap_or(u32::MAX),
+                    frames as u32,
+                    list,
+                )
+            };
+            if status != 0 {
+                output.fill(0.0);
+                return;
+            }
         }
+        self.sample_position += frames as f64;
         crate::audio::collect_main(self.output.bus(0), self.link_channels, frames, output);
     }
 }
 
 /// The input side of a block: copies the link's interleaved samples into the planar buffers
-/// the Audio Unit asks its host to fill.
+/// the Audio Unit asks its host to fill. The main bus hears the sound, every other input bus
+/// (a sidechain) hears the link's key channels.
 unsafe extern "C-unwind" fn input_callback(
     ref_con: NonNull<c_void>,
     _flags: NonNull<AudioUnitRenderActionFlags>,
     _timestamp: NonNull<AudioTimeStamp>,
-    _bus: u32,
+    bus: u32,
     number_frames: u32,
     io_data: *mut AudioBufferList,
 ) -> i32 {
@@ -1104,9 +1197,12 @@ unsafe extern "C-unwind" fn input_callback(
     let input = unsafe { *input_slot };
     // SAFETY: as above, the frames the block set.
     let frames = usize::try_from(number_frames).unwrap_or(0).min(unsafe { *frames_slot });
-    if input.is_null() || frames == 0 || link_channels == 0 {
+    if frames == 0 {
         return 0;
     }
+    let aux = usize::try_from(bus).unwrap_or(usize::MAX) > 0;
+    let source_base = if aux { 2 } else { 0 };
+    let has_source = !input.is_null() && link_channels > source_base;
     // SAFETY: Core Audio gives the callback a valid buffer list for this render; each buffer
     // is checked for room before it is written.
     let list = unsafe { &mut *io_data };
@@ -1119,12 +1215,16 @@ unsafe extern "C-unwind" fn input_callback(
             continue;
         }
         let destination = buffer.mData.cast::<f32>();
-        let source_channel = channel.min(link_channels - 1);
+        let source_channel = source_base.saturating_add(channel).min(link_channels.saturating_sub(1));
         for frame in 0..frames {
-            // SAFETY: the link's block has `frames` frames of `link_channels` samples.
-            let source = unsafe { input.add(frame * link_channels + source_channel) };
-            // SAFETY: the source pointer is inside the link's block.
-            let sample = unsafe { *source };
+            let sample = if has_source {
+                // SAFETY: the link's block has `frames` frames of `link_channels` samples.
+                let source = unsafe { input.add(frame * link_channels + source_channel) };
+                // SAFETY: the source pointer is inside the link's block.
+                unsafe { *source }
+            } else {
+                0.0
+            };
             // SAFETY: the destination buffer was checked to have room for `frames` samples.
             let destination = unsafe { destination.add(frame) };
             // SAFETY: the destination pointer is inside the checked buffer.
@@ -1345,48 +1445,53 @@ struct AuEditor {
 
 impl AuEditor {
     fn open(unit: &Unit, mode: crate::window::Mode, title: &str) -> Result<Self, String> {
-        let (path, class_name) = cocoa_view_info(unit.raw)?;
+        let (path, class_names) = cocoa_view_info(unit.raw)?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
         let bundle = NSBundle::bundleWithURL(&url).ok_or_else(|| format!("the editor's bundle {path} did not load"))?;
-        let class = bundle
-            .classNamed(&NSString::from_str(&class_name))
-            .ok_or_else(|| format!("the editor's class {class_name} is not in its bundle"))?;
-        // SAFETY: a class the bundle just made; `alloc` returns a new object this function
-        // releases after the factory call.
-        let allocated = unsafe { msg_send![class, alloc] };
-        // SAFETY: the `alloc` reference is this function's to own; `Retained` releases it when
-        // the factory has made the view.
-        let factory: Retained<AnyObject> =
-            unsafe { Retained::from_raw(allocated) }.ok_or("the editor's factory did not allocate")?;
         let preferred = NSSize::new(720.0, 480.0);
         let selector = sel!(uiViewForAudioUnit:withSize:);
-        // Apple's factories take the binding's `OpaqueAudioComponentInstance`; some other AUs
-        // (Arturia's, for one) take the C `ComponentInstanceRecord` the typedef names.
-        let record = class.verify_sel::<(*mut ComponentInstanceRecord, NSSize), *mut NSView>(selector).is_ok();
-        let view: *mut NSView = if record {
-            // SAFETY: a live factory and unit; the method returns an autoreleased view, retained
-            // here for as long as the window shows it.
-            unsafe {
-                msg_send![
-                    &*factory,
-                    uiViewForAudioUnit: unit.raw.cast::<ComponentInstanceRecord>(),
-                    withSize: preferred
-                ]
+        let mut made: Option<Retained<NSView>> = None;
+        for class_name in &class_names {
+            let Some(class) = bundle.classNamed(&NSString::from_str(class_name)) else { continue };
+            // SAFETY: a class the bundle just made; `alloc` returns a new object this function
+            // releases after the factory call.
+            let allocated: *mut AnyObject = unsafe { msg_send![class, alloc] };
+            // SAFETY: the `alloc` reference is this function's to own; `Retained` releases it
+            // when the factory has made the view.
+            let Some(factory) = (unsafe { Retained::from_raw(allocated) }) else { continue };
+            // Apple's factories take the binding's `OpaqueAudioComponentInstance`; some other
+            // AUs (Arturia's, for one) take the C `ComponentInstanceRecord` the typedef names.
+            let record = class.verify_sel::<(*mut ComponentInstanceRecord, NSSize), *mut NSView>(selector).is_ok();
+            let view: *mut NSView = if record {
+                // SAFETY: a live factory and unit; the method returns an autoreleased view,
+                // retained here for as long as the window shows it.
+                unsafe {
+                    msg_send![
+                        &*factory,
+                        uiViewForAudioUnit: unit.raw.cast::<ComponentInstanceRecord>(),
+                        withSize: preferred
+                    ]
+                }
+            } else {
+                // SAFETY: as above, for a factory that takes the binding's opaque instance type.
+                unsafe { msg_send![&*factory, uiViewForAudioUnit: unit.raw, withSize: preferred] }
+            };
+            // SAFETY: the factory returned a view with a +0 autoreleased reference; `retain`
+            // takes the +1 this editor holds.
+            made = unsafe { Retained::retain(view) };
+            drop(factory);
+            if made.is_some() {
+                break;
             }
-        } else {
-            // SAFETY: as above, for a factory that takes the binding's opaque instance type.
-            unsafe { msg_send![&*factory, uiViewForAudioUnit: unit.raw, withSize: preferred] }
-        };
-        // SAFETY: the factory returned a view with a +0 autoreleased reference; `retain` takes
-        // the +1 this editor holds.
-        let view = unsafe { Retained::retain(view) }.ok_or("the plug-in's editor made no view")?;
-        drop(factory);
+        }
+        let Some(view) = made else { return Err("the plug-in's editor made no view".into()) };
         let frame = view.frame();
         let size = crate::window::Size {
             width: frame.size.width.round().clamp(1.0, 16_384.0) as u32,
             height: frame.size.height.round().clamp(1.0, 16_384.0) as u32,
         };
-        let window = crate::window::Window::open_as(mode, title, size, false)?;
+        let resizable = matches!(mode, crate::window::Mode::Floating);
+        let window = crate::window::Window::open_as(mode, title, size, resizable)?;
         let parent = window.handle().cast::<NSView>();
         if parent.is_null() {
             return Err("the editor's window has no view".into());
@@ -1394,6 +1499,9 @@ impl AuEditor {
         // SAFETY: the window's content view is alive for as long as the window (it is in the
         // window's state) and this runs on the main thread.
         let parent = unsafe { &*parent };
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
         parent.addSubview(&view);
         view.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(f64::from(size.width), f64::from(size.height))));
         Ok(Self { window, view, size })
@@ -1426,14 +1534,21 @@ impl AuEditor {
     }
 }
 
-/// The bundle and class an Audio Unit publishes for its Cocoa editor, from
-/// `kAudioUnitProperty_CocoaUI`. The property gives its CF references to the caller; both are
-/// released here after their text is read.
-fn cocoa_view_info(unit: AudioUnit) -> Result<(String, String), String> {
-    let mut info = MaybeUninit::<AudioUnitCocoaViewInfo>::uninit();
-    let mut size = u32::try_from(size_of::<AudioUnitCocoaViewInfo>()).unwrap_or(0);
-    // SAFETY: a live unit; the output is this function's own storage and the size says how
-    // much the call may write.
+/// The bundle and classes an Audio Unit publishes for its Cocoa editor, from
+/// `kAudioUnitProperty_CocoaUI`. The property is a `CFURL` and a variable number of class names;
+/// it gives its CF references to the caller, all released here after their text is read.
+fn cocoa_view_info(unit: AudioUnit) -> Result<(String, Vec<String>), String> {
+    let size = property_size(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0)
+        .ok_or_else(|| "the plug-in has no editor".to_string())?;
+    let pointer = size_of::<*mut c_void>();
+    if pointer == 0 || size < 2 * pointer as u32 || !size.is_multiple_of(pointer as u32) {
+        return Err("the plug-in's editor has no view classes".into());
+    }
+    let count = usize::try_from(size / pointer as u32).unwrap_or(0);
+    let mut info = vec![null_mut::<c_void>(); count];
+    let mut written = size;
+    // SAFETY: a live unit; the buffer holds `count` pointers and the size says how many bytes
+    // the call may write.
     let status = unsafe {
         AudioUnitGetProperty(
             unit,
@@ -1441,18 +1556,32 @@ fn cocoa_view_info(unit: AudioUnit) -> Result<(String, String), String> {
             kAudioUnitScope_Global,
             0,
             NonNull::new(info.as_mut_ptr().cast()).unwrap_or(NonNull::dangling()),
-            NonNull::from(&mut size),
+            NonNull::from(&mut written),
         )
     };
     if status != 0 {
         return Err("the plug-in has no editor".into());
     }
-    // SAFETY: a successful call initialized the struct with references this function owns.
-    let info = unsafe { info.assume_init() };
-    // SAFETY: the property gave +1 references to this URL and class name.
-    let url = unsafe { CFRetained::from_raw(info.mCocoaAUViewBundleLocation) };
-    // SAFETY: as above, the first class name.
-    let class = unsafe { CFRetained::from_raw(info.mCocoaAUViewClass[0]) };
+    let written = usize::try_from(written).unwrap_or(0);
+    if written < 2 * pointer || written > size as usize || !written.is_multiple_of(pointer) {
+        return Err("the plug-in's editor has no view classes".into());
+    }
+    let count = written / pointer;
+    // SAFETY: the property gave +1 references to the URL and each class name.
+    let url = unsafe { CFRetained::from_raw(NonNull::new(info[0].cast::<CFURL>()).ok_or("no editor bundle")?) };
+    let mut classes = Vec::new();
+    for class in info.iter().take(count).skip(1) {
+        let Some(class) = NonNull::new(class.cast::<CFString>()) else { continue };
+        // SAFETY: as above, a +1 reference to a class name.
+        let class = unsafe { CFRetained::from_raw(class) };
+        let name = cf_text(&class);
+        if !name.is_empty() {
+            classes.push(name);
+        }
+    }
+    if classes.is_empty() {
+        return Err("the plug-in's editor class names are empty".into());
+    }
     let mut path = [0u8; 4096];
     // SAFETY: the buffer is this function's own and as long as the call is told.
     let read = unsafe { url.file_system_representation(true, path.as_mut_ptr(), path.len() as isize) };
@@ -1461,11 +1590,7 @@ fn cocoa_view_info(unit: AudioUnit) -> Result<(String, String), String> {
     }
     let end = path.iter().position(|byte| *byte == 0).unwrap_or(path.len());
     let path = String::from_utf8_lossy(&path[..end]).into_owned();
-    let class = cf_text(&class);
-    if class.is_empty() {
-        return Err("the editor's class name is empty".into());
-    }
-    Ok((path, class))
+    Ok((path, classes))
 }
 
 /// A loaded, running Audio Unit and its audio thread.
@@ -1763,9 +1888,8 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
         .ok_or_else(|| format!("the Audio Unit {spec} is not an effect or an instrument"))
 }
 
-/// Every Audio Unit registered with the system that is an effect or an instrument. The
-/// registry is how AUv3 extensions inside app bundles are seen; the standard folders are not
-/// walked for them.
+/// Every AUv2 Audio Unit registered with the system that is an effect or an instrument. AUv3
+/// components are left to their own (not built) path.
 pub(crate) fn scan_all() -> Vec<PluginInfo> {
     let wildcard = AudioComponentDescription {
         componentType: 0,
@@ -1794,7 +1918,7 @@ pub(crate) fn scan_all() -> Vec<PluginInfo> {
 }
 
 /// One registered component as the catalog describes it; `None` for a component this host
-/// does not offer (a mixer, a format converter, a panner, an output unit).
+/// does not offer (a mixer, a format converter, a panner, an output unit, an AUv3).
 fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginInfo> {
     let mut description = AudioComponentDescription {
         componentType: 0,
@@ -1807,6 +1931,9 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
     let status =
         unsafe { objc2_audio_toolbox::AudioComponentGetDescription(component, NonNull::from(&mut description)) };
     if status != 0 {
+        return None;
+    }
+    if is_auv3(&description) {
         return None;
     }
     let instrument = description.componentType == kAudioUnitType_MusicDevice;

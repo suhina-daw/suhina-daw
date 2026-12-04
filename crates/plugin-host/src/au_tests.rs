@@ -29,7 +29,9 @@ fn a_system_audio_unit_renders_and_lists_its_parameters() {
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
-    assert_eq!(unit.output_channels, 2);
+    assert_eq!(unit.output_channels.first().copied(), Some(2));
+    assert!(unit.input_buses >= 1, "AULowpass has an input bus");
+    assert_eq!(unit.output_buses, 1, "AULowpass has one output bus");
     assert!(!unit.parameter_ids.is_empty(), "AULowpass has parameters");
     let params = unit.params();
     assert!(!params.is_empty());
@@ -68,9 +70,9 @@ fn a_system_audio_unit_publishes_its_cocoa_editor() {
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
-    let (path, class) = cocoa_view_info(unit.raw).unwrap_or_else(|e| panic!("{e}"));
+    let (path, classes) = cocoa_view_info(unit.raw).unwrap_or_else(|e| panic!("{e}"));
     assert!(path.ends_with("CoreAudioAUUI.bundle"), "{path}");
-    assert!(!class.is_empty(), "its view factory has a name");
+    assert!(!classes.is_empty(), "its view factory has a name");
 }
 
 #[test]
@@ -323,4 +325,113 @@ fn only_a_matching_value_name_list_steps_a_parameter() {
     assert_eq!(value_steps(0, 0.0, 1.0), (0, false), "no names: a slider");
     assert_eq!(value_steps(100, 0.0, 1.0), (0, false), "display strings are not a list of choices");
     assert_eq!(value_steps(2, 0.0, 10.0), (0, false), "the names do not match the range");
+}
+
+#[test]
+fn instruments_and_music_effects_hear_midi() {
+    assert!(takes_midi(kAudioUnitType_MusicDevice));
+    assert!(takes_midi(kAudioUnitType_MusicEffect));
+    assert!(!takes_midi(kAudioUnitType_Effect));
+}
+
+#[test]
+#[allow(clippy::multiple_unsafe_ops_per_block)] // the buffer list's fields are set as one setup
+fn the_main_input_bus_hears_the_sound_and_a_sidechain_hears_the_key() {
+    let context = Box::new(RenderContext::new(4, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let input: Vec<f32> = (0..8 * 4).map(|sample| sample as f32).collect();
+    // SAFETY: this test's own context, and the input lives until the callbacks return.
+    unsafe {
+        *(*context_pointer).input.get() = input.as_ptr();
+    }
+    // SAFETY: as above, the frames the callback may copy.
+    unsafe {
+        *(*context_pointer).frames.get() = 8;
+    }
+    let mut left = vec![0.0f32; 8];
+    let mut right = vec![0.0f32; 8];
+    let mut buffers = AudioBuffers::new(2);
+    let list = buffers.as_mut();
+    // SAFETY: the list has room for two buffers, and both vectors outlive the calls.
+    unsafe {
+        (*list.as_ptr()).mNumberBuffers = 2;
+        let first = (*list.as_ptr()).mBuffers.as_mut_ptr();
+        (*first).mNumberChannels = 1;
+        (*first).mDataByteSize = 8 * 4;
+        (*first).mData = left.as_mut_ptr().cast();
+        let second = first.add(1);
+        (*second).mNumberChannels = 1;
+        (*second).mDataByteSize = 8 * 4;
+        (*second).mData = right.as_mut_ptr().cast();
+    }
+    let mut flags = AudioUnitRenderActionFlags(0);
+    let mut timestamp = empty_timestamp();
+    let user = NonNull::from(&*context).cast::<c_void>();
+    let list_pointer = list.as_ptr();
+    // SAFETY: this test's context and buffer list, and the callback writes only those buffers.
+    unsafe {
+        input_callback(user, NonNull::from(&mut flags), NonNull::from(&mut timestamp), 0, 8, list_pointer);
+    }
+    assert_eq!(left, [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0], "the main bus hears channels 1 and 2");
+    assert_eq!(right, [1.0, 5.0, 9.0, 13.0, 17.0, 21.0, 25.0, 29.0]);
+
+    left.fill(0.0);
+    right.fill(0.0);
+    // SAFETY: as above, now the first auxiliary bus.
+    unsafe {
+        input_callback(user, NonNull::from(&mut flags), NonNull::from(&mut timestamp), 1, 8, list_pointer);
+    }
+    assert_eq!(left, [2.0, 6.0, 10.0, 14.0, 18.0, 22.0, 26.0, 30.0], "the sidechain hears channels 3 and 4");
+    assert_eq!(right, [3.0, 7.0, 11.0, 15.0, 19.0, 23.0, 27.0, 31.0]);
+}
+
+#[test]
+#[allow(clippy::multiple_unsafe_ops_per_block)] // the buffer list's fields are set as one setup
+fn an_auxiliary_bus_is_silent_without_a_key() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let input = [0.25f32; 16];
+    // SAFETY: this test's own context, and the input lives until the callbacks return.
+    unsafe {
+        *(*context_pointer).input.get() = input.as_ptr();
+    }
+    // SAFETY: as above.
+    unsafe {
+        *(*context_pointer).frames.get() = 8;
+    }
+    let mut left = vec![1.0f32; 8];
+    let mut right = vec![1.0f32; 8];
+    let mut buffers = AudioBuffers::new(2);
+    let list = buffers.as_mut();
+    // SAFETY: the list has room for two buffers, and both vectors outlive the call.
+    unsafe {
+        (*list.as_ptr()).mNumberBuffers = 2;
+        let first = (*list.as_ptr()).mBuffers.as_mut_ptr();
+        (*first).mNumberChannels = 1;
+        (*first).mDataByteSize = 8 * 4;
+        (*first).mData = left.as_mut_ptr().cast();
+        let second = first.add(1);
+        (*second).mNumberChannels = 1;
+        (*second).mDataByteSize = 8 * 4;
+        (*second).mData = right.as_mut_ptr().cast();
+    }
+    let mut flags = AudioUnitRenderActionFlags(0);
+    let mut timestamp = empty_timestamp();
+    let user = NonNull::from(&*context).cast::<c_void>();
+    // SAFETY: this test's context and buffer list, and the callback writes only those buffers.
+    unsafe {
+        input_callback(user, NonNull::from(&mut flags), NonNull::from(&mut timestamp), 1, 8, list.as_ptr());
+    }
+    assert_eq!(left, [0.0; 8]);
+    assert_eq!(right, [0.0; 8]);
+}
+
+#[test]
+fn an_au_v3_component_is_not_loaded_as_an_au_v2() {
+    let mut description = parse_spec("au:aufx/lpas/appl").unwrap_or_else(|e| panic!("{e}"));
+    assert!(!is_auv3(&description));
+    description.componentFlags = AudioComponentFlags::IsV3AudioUnit.bits();
+    assert!(is_auv3(&description));
+    description.componentFlags = AudioComponentFlags::RequiresAsyncInstantiation.bits();
+    assert!(is_auv3(&description));
 }

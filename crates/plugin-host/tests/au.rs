@@ -7,10 +7,14 @@
 #![cfg(target_os = "macos")]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use suhina_plugins::scan::Catalog;
+use suhina_engine::{AudioPool, RenderInputs, plugin_devices, render_offline_from};
+use suhina_model::*;
+use suhina_plugins::scan::{Catalog, PluginInfo};
 use suhina_plugins::{Event, Launch, offline};
+use suhina_session::{PluginEnv, Session, start_offline, start_offline_device};
 
 fn host() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_suhina-plugin-host"))
@@ -92,4 +96,176 @@ fn a_system_audio_unit_instrument_plays_a_note() {
     let rendered = offline::render_with_events(launch, None, &input, &events, 24_000)
         .unwrap_or_else(|e| panic!("AUMIDISynth did not render: {e}"));
     assert!(rendered.samples.iter().any(|sample| sample.abs() > 1e-4), "AUMIDISynth made sound from the note");
+}
+
+/// A catalog with just the system AULowpass, for a project that uses it.
+fn au_catalog() -> Catalog {
+    let mut catalog = Catalog::new();
+    let info = PluginInfo {
+        path: PathBuf::from("au:aufx/lpas/appl"),
+        id: "aufx/lpas/appl".into(),
+        name: "AULowpass".into(),
+        vendor: "Apple".into(),
+        version: "1".into(),
+        features: vec!["audio-effect".into()],
+        replaces: Vec::new(),
+        ara: false,
+    };
+    catalog.insert(info.path.clone(), vec![info]);
+    catalog
+}
+
+fn au_env() -> Arc<PluginEnv> {
+    Arc::new(PluginEnv::new(au_catalog(), host()))
+}
+
+/// One note-playing track with AULowpass on its channel.
+fn au_project() -> Project {
+    let length = 1.0;
+    let note = Note {
+        time: 0.0,
+        duration: 0.5,
+        key: 69,
+        velocity: 1.0,
+        release_velocity: 0.5,
+        channel: 0,
+        muted: false,
+        velocity_range: 0,
+    };
+    let device = Device {
+        instrument: false,
+        inputs: Vec::new(),
+        id: Default::default(),
+        name: "AULowpass".into(),
+        kind: DeviceKind::Au { id: "aufx/lpas/appl".into() },
+        enabled: true,
+        state: None,
+        params: Vec::new(),
+        automation: Vec::new(),
+        clip_host: false,
+        extensions: Extensions::default(),
+    };
+    Project {
+        tracks: vec![Track {
+            folder: false,
+            crossfade_assign: Default::default(),
+            id: TrackId(1),
+            name: "T".into(),
+            color: None,
+            content: ContentKinds { notes: true, audio: false },
+            channel: Some(ChannelId(1)),
+            parent: None,
+            midi_input: Default::default(),
+            audio_input: Default::default(),
+            extensions: Extensions::default(),
+        }],
+        channels: vec![Channel {
+            id: ChannelId(1),
+            name: "C".into(),
+            role: ChannelRole::Regular,
+            volume: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            cue: false,
+            output: None,
+            sends: Vec::new(),
+            devices: vec![device],
+            extensions: Extensions::default(),
+            automation: Vec::new(),
+        }],
+        contents: vec![ClipContent {
+            linked: false,
+            id: ContentId(1),
+            name: "c".into(),
+            length,
+            lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![note].into()) }].into(),
+            extensions: Extensions::default(),
+            scale: None,
+        }],
+        arrangement: Arrangement {
+            lanes: vec![ArrangementLane {
+                id: Default::default(),
+                name: "l".into(),
+                track: Some(TrackId(1)),
+                clips: vec![Clip {
+                    id: Default::default(),
+                    content: ContentId(1),
+                    start: 0.0,
+                    length,
+                    offset: 0.0,
+                    loop_range: None,
+                    enabled: true,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    fade_in_curve: Default::default(),
+                    fade_out_curve: Default::default(),
+                    follow_action: Default::default(),
+                    launch: Default::default(),
+                    color: None,
+                    ara: false,
+                    audio: Default::default(),
+                    swing: Default::default(),
+                    extensions: Extensions::default(),
+                }],
+            }],
+            markers: Default::default(),
+            takes: Vec::new(),
+        },
+        ..Project::default()
+    }
+}
+
+/// An AU effect in a project survives save and reopen, keeps its state, and renders after the
+/// reopen.
+#[test]
+fn an_audio_unit_project_saves_reopens_and_restores_its_state() {
+    let mut project = au_project();
+    let env = au_env();
+    let key = plugin_devices(&project).first().map(|device| device.key).unwrap_or_else(|| panic!("no device"));
+    let mut started = start_offline_device(&project, &AudioPool::new(), &env, key, 48_000, None)
+        .unwrap_or_else(|e| panic!("AULowpass did not start: {e}"))
+        .unwrap_or_else(|| panic!("AULowpass was not found"));
+    let id = started.control.params().unwrap_or_else(|e| panic!("{e}"))[0].id;
+    let info = started.control.set_param(id, 0.25).unwrap_or_else(|e| panic!("{e}"));
+    let wanted = info.value;
+    let state = started.control.save_state().unwrap_or_else(|e| panic!("{e}"));
+    project.channels[0].devices[0].state = Some(state.data.into());
+    drop(started);
+
+    let folder = std::env::temp_dir().join(format!("suhina-au-project-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("au.suhina");
+    Session::new(project).save(&path, false).unwrap_or_else(|e| panic!("{e}"));
+    let (session, warnings) = Session::open(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let reopened = session.project();
+    assert!(matches!(reopened.channels[0].devices[0].kind, DeviceKind::Au { .. }));
+    let key = plugin_devices(reopened).first().map(|device| device.key).unwrap_or_else(|| panic!("no device"));
+    let mut started = start_offline_device(reopened, &AudioPool::new(), &env, key, 48_000, None)
+        .unwrap_or_else(|e| panic!("AULowpass did not reopen: {e}"))
+        .unwrap_or_else(|| panic!("AULowpass was not found after reopening"));
+    let restored = started
+        .control
+        .params()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_iter()
+        .find(|param| param.id == id)
+        .unwrap_or_else(|| panic!("no parameter {id}"));
+    assert!((restored.value - wanted).abs() < 1e-6, "state restored {} not {wanted}", restored.value);
+    drop(started);
+
+    let started = start_offline(reopened, &AudioPool::new(), &env, 48_000);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let rendered = render_offline_from(
+        reopened,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
+        48_000,
+        512,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(rendered.iter().any(|sample| sample.abs() > 1e-4), "AULowpass passed a note through");
+    let _ = std::fs::remove_dir_all(&folder);
 }

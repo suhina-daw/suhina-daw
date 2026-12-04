@@ -436,11 +436,14 @@ host loads an AUv2 named `au:<type>/<subtype>/<manufacturer>`, finds it through
 callback, and reads its latency, parameters and state from its AudioToolbox properties. The
 scanner asks `suhina-plugin-host --scan-au` for every registered effect and instrument and
 lists each as an `au:` entry; the plug-in manager and the browser offer them, and a project
-keeps the component triple. Its AUv2 Cocoa view opens in a window of the host's own; notes and
-automation reach it, and parameters moved in the view go back to the session (through the
-unit's listener, with a poll while the view is open). Transport, tempo, beat, bar and loop are
-served through `kAudioUnitProperty_HostCallbacks`, a latency change through the property's
-listener restarts it for PDC, and AUv3 is not built yet.
+keeps the component triple. Every input bus is fed: the main one the sound, the others the
+sidechain key from the link's third and fourth channels. Every output bus is rendered, and the
+main one reaches the link. Notes and controllers reach instruments and music effects. Its AUv2
+Cocoa view opens in a resizable window of the host's own, using the first published class that
+makes a view; parameters moved in the view go back to the session (through the unit's listener,
+with a poll while the view is open). Transport, tempo, beat, bar and loop are served through
+`kAudioUnitProperty_HostCallbacks`, and a latency change through the property's listener
+restarts it for PDC. AUv3 components are not listed or loaded yet.
 
 ## VST2 projects
 

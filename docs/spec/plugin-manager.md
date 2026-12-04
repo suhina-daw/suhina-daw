@@ -211,9 +211,10 @@ The folders file (`plugin-folders.json`) is `{ "added": [{ "path", "format" }], 
 the earlier form, a list of paths, is read as folders for both formats.
 
 Audio Units are not found by walking a folder: macOS registers AUv2 components and AUv3 app
-extensions with the system, so a scan asks the host for the registry and lists each effect or
-instrument under its `au:<type>/<subtype>/<manufacturer>` entry. **Scan again** on one reads
-that component again. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`
-and `/Library/Audio/Plug-Ins/Components`) are listed with the **AU** format, and so can an added
-folder be; none of them is walked. While one AU folder is switched on, a scan asks the
-registry, and when every one is switched off the next scan drops the Audio Units.
+extensions with the system, so a scan asks the host for the registry and lists each AUv2 effect
+or instrument under its `au:<type>/<subtype>/<manufacturer>` entry. AUv3 components are not
+listed or loaded yet. **Scan again** on one reads that component again. The standard Component
+folders (`~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components`) are
+listed with the **AU** format, and so can an added folder be; none of them is walked. While one
+AU folder is switched on, a scan asks the registry, and when every one is switched off the next
+scan drops the Audio Units.
