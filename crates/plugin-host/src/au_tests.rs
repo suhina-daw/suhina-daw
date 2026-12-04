@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::audio::Block;
+use objc2_audio_toolbox::AUParameterSet;
 
 #[test]
 fn a_four_character_code_round_trips() {
@@ -24,7 +25,7 @@ fn a_spec_names_a_component_description() {
 
 #[test]
 fn a_system_audio_unit_renders_and_lists_its_parameters() {
-    let context = Box::new(RenderContext::new(2));
+    let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
@@ -43,7 +44,7 @@ fn a_system_audio_unit_renders_and_lists_its_parameters() {
 
 #[test]
 fn a_state_round_trips_through_class_info() {
-    let context = Box::new(RenderContext::new(2));
+    let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
@@ -62,7 +63,7 @@ fn a_state_round_trips_through_class_info() {
 
 #[test]
 fn a_system_audio_unit_publishes_its_cocoa_editor() {
-    let context = Box::new(RenderContext::new(2));
+    let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
@@ -73,7 +74,7 @@ fn a_system_audio_unit_publishes_its_cocoa_editor() {
 
 #[test]
 fn a_parameter_event_reaches_the_audio_unit_at_its_frame() {
-    let context = Box::new(RenderContext::new(2));
+    let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();
     let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
         .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
@@ -87,4 +88,223 @@ fn a_parameter_event_reaches_the_audio_unit_at_its_frame() {
     block.process(&input, &[event], &mut output);
     let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
     assert!((f64::from(after) - target).abs() < 1e-6, "the parameter moved to {after}, not {target}");
+}
+
+#[test]
+fn the_host_clock_follows_a_blocks_transport() {
+    let mut clock = HostClock { sample_rate: 48_000.0, ..HostClock::default() };
+    let events = [
+        Event::transport(true, 48_000),
+        Event::tempo(90.0),
+        Event::beat(8.5),
+        Event::bar(2, 8.0, 4, 4),
+        Event::cycle(true, 4.0, 12.0),
+    ];
+    clock.follow(&events, 512);
+    assert!(clock.playing);
+    assert_eq!(clock.position, 48_000.0);
+    assert_eq!(clock.tempo, 90.0);
+    assert_eq!(clock.beat, 8.5);
+    assert_eq!(clock.bar_start, 8.0);
+    assert_eq!((clock.numerator, clock.denominator), (4, 4));
+    assert!(clock.cycling);
+    assert_eq!((clock.cycle_start, clock.cycle_end), (4.0, 12.0));
+    assert!(clock.changed, "the transport started");
+    assert_eq!(clock.samples_to_next_beat(), 16_000);
+
+    // The next block follows, so it is no change; a jump and a stop are.
+    clock.changed = false;
+    clock.follow(&[Event::transport(true, 48_512)], 512);
+    assert!(!clock.changed);
+    clock.follow(&[Event::transport(true, 96_000)], 512);
+    assert!(clock.changed);
+    clock.changed = false;
+    clock.follow(&[Event::transport(false, 96_512)], 512);
+    assert!(clock.changed);
+    assert!(!clock.playing);
+    clock.follow(&[Event::cycle(false, 0.0, 0.0)], 512);
+    assert!(!clock.cycling, "the loop turned off");
+    assert_eq!((clock.cycle_start, clock.cycle_end), (0.0, 0.0));
+}
+
+#[test]
+fn the_host_callbacks_read_the_clock() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let clock = HostClock {
+        sample_rate: 48_000.0,
+        tempo: 90.0,
+        beat: 8.5,
+        bar_start: 8.0,
+        numerator: 4,
+        denominator: 4,
+        playing: true,
+        position: 48_000.0,
+        cycling: true,
+        cycle_start: 4.0,
+        cycle_end: 12.0,
+        changed: true,
+        last_position: 48_000.0,
+        last_frames: 512,
+    };
+    // SAFETY: the context is this test's own box, and no other thread reads its clock here.
+    let clock_pointer = unsafe { (*context_pointer).clock.get() };
+    // SAFETY: as above; the pointer names the clock inside this test's context.
+    unsafe {
+        *clock_pointer = clock;
+    }
+    let user = context_pointer.cast::<c_void>();
+
+    let (mut beat, mut tempo) = (0.0, 0.0);
+    // SAFETY: this test's context is the callback's user data, and the outputs are writable.
+    let status = unsafe { host_beat_and_tempo(user, &mut beat, &mut tempo) };
+    assert_eq!((status, beat, tempo), (0, 8.5, 90.0));
+
+    let (mut delta, mut numerator, mut denominator, mut downbeat) = (0, 0.0, 0, 0.0);
+    // SAFETY: as above, with the musical time outputs.
+    let status =
+        unsafe { host_musical_time_location(user, &mut delta, &mut numerator, &mut denominator, &mut downbeat) };
+    assert_eq!((status, delta, numerator, denominator, downbeat), (0, 16_000, 4.0, 4, 8.0));
+
+    let (mut playing, mut changed, mut sample, mut cycling, mut start, mut end) = (0, 0, 0.0, 0, 0.0, 0.0);
+    // SAFETY: as above, with the transport outputs.
+    let status = unsafe {
+        host_transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end)
+    };
+    assert_eq!((status, playing, changed, sample, cycling, start, end), (0, 1, 1, 48_000.0, 1, 4.0, 12.0));
+    // The change is told once.
+    let mut again = 0;
+    // SAFETY: as above, for the changed flag alone.
+    let status = unsafe {
+        host_transport_state(
+            user,
+            std::ptr::null_mut(),
+            &mut again,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!((status, again), (0, 0));
+}
+
+#[test]
+fn a_parameter_moved_as_an_editor_does_is_reported() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let id = *unit.parameter_ids.first().unwrap_or_else(|| panic!("AULowpass has no parameters"));
+    let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    let before = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    let target =
+        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
+    let parameter =
+        AudioUnitParameter { mAudioUnit: unit.raw, mParameterID: id, mScope: kAudioUnitScope_Global, mElement: 0 };
+    // SAFETY: a live unit and one of its parameters; this is how an AU's editor moves a value.
+    let status = unsafe { AUParameterSet(null_mut(), null_mut(), NonNull::from(&parameter), target, 0) };
+    assert_eq!(status, 0);
+    let changes = unit.take_parameter_changes();
+    assert!(
+        changes.iter().any(|(changed, value)| *changed == id && (*value - f64::from(target)).abs() < 1e-6),
+        "the listener reported {changes:?}, not parameter {id} at {target}"
+    );
+}
+
+#[test]
+fn a_parameter_moved_without_the_listener_is_found_by_the_editor_poll() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let id = *unit.parameter_ids.first().unwrap_or_else(|| panic!("AULowpass has no parameters"));
+    let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    let before = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    let target =
+        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
+    unit.set_parameter_value(id, target).unwrap_or_else(|e| panic!("{e}"));
+    let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    assert!(unit.take_parameter_changes().is_empty(), "AudioUnitSetParameter does not tell the listener");
+    let polled = unit.poll_parameter_changes();
+    assert!(
+        polled.iter().any(|(changed, value)| *changed == id && (*value - f64::from(target)).abs() < 1e-6),
+        "the poll found {polled:?}; parameter {id} is {after}, wanted {target}"
+    );
+}
+
+#[test]
+fn a_latency_change_is_reported_once() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    assert_eq!(unit.take_latency_change(), None);
+    // Pretend the engine knew another latency, as a unit that changed it would leave it.
+    unit.latency = 1;
+    let watch = NonNull::from(&*unit.latency_watch).cast::<c_void>();
+    // SAFETY: the unit's own watch, and the unit is live.
+    unsafe {
+        latency_changed(watch, unit.raw, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+    }
+    assert_eq!(unit.take_latency_change(), Some(0), "AULowpass reports no latency");
+    assert_eq!(unit.take_latency_change(), None, "told once");
+}
+
+#[test]
+fn the_host_callbacks_are_installed_on_the_unit() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let callbacks =
+        get_property::<HostCallbackInfo>(unit.raw, kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global, 0)
+            .unwrap_or_else(|| panic!("AULowpass did not keep the host callbacks"));
+    assert!(callbacks.beatAndTempoProc.is_some());
+    assert!(callbacks.musicalTimeLocationProc.is_some());
+    assert!(callbacks.transportStateProc.is_some());
+    assert!(callbacks.transportStateProc2.is_some());
+}
+
+#[test]
+fn a_block_sets_the_song_place_before_the_render() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let mut block = AuBlock::new(&unit, context_pointer, 2);
+    let mut output = [0.0f32; 128];
+    let events = [Event::transport(true, 48_000), Event::tempo(90.0), Event::beat(8.5), Event::bar(2, 8.0, 4, 4)];
+    block.process(&[0.0f32; 128], &events, &mut output);
+    let user = context_pointer.cast::<c_void>();
+    let (mut beat, mut tempo) = (0.0, 0.0);
+    // SAFETY: this test's own context, and writable outputs.
+    let status = unsafe { host_beat_and_tempo(user, &mut beat, &mut tempo) };
+    assert_eq!((status, beat, tempo), (0, 8.5, 90.0));
+    let (mut playing, mut changed, mut sample, mut cycling, mut start, mut end) = (0, 0, 0.0, 0, 0.0, 0.0);
+    // SAFETY: as above, with the transport outputs.
+    let status = unsafe {
+        host_transport_state(user, &mut playing, &mut changed, &mut sample, &mut cycling, &mut start, &mut end)
+    };
+    assert_eq!((status, playing, changed, sample, cycling), (0, 1, 1, 48_000.0, 0));
+}
+
+#[test]
+fn an_automated_parameter_is_not_reported_back() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let id = *unit.parameter_ids.first().unwrap_or_else(|| panic!("AULowpass has no parameters"));
+    let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    let before = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    let target =
+        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
+    let mut block = AuBlock::new(&unit, context_pointer, 2);
+    let mut output = [0.0f32; 128];
+    let event = Event::param(0, id, target);
+    block.process(&[0.25f32; 128], &[event], &mut output);
+    assert!(unit.take_parameter_changes().is_empty(), "automation is the engine's own move");
+    assert!(unit.poll_parameter_changes().is_empty(), "the poll does not echo automation");
+    assert!((unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}")) - target).abs() < 1e-6);
 }

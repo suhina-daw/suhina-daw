@@ -68,8 +68,11 @@ PDC, editors in the host's window, scanning in the plug-in manager, and crash/ha
 3. **AUv2 path.** `AudioComponentFindNext` and `AudioComponentInstanceNew`; planar 32-bit float
    stream format; `kAudioUnitProperty_SetRenderCallback` and `AudioUnitRender`; parameters
    through `AudioUnitGet/SetParameter` and `kAudioUnitProperty_ParameterInfo`; state through
-   `kAudioUnitProperty_ClassInfo`; editors through `kAudioUnitProperty_CocoaUI`. Lifecycle calls
-   are serialized on the host's main/control thread, as Apple's framework requires.
+   `kAudioUnitProperty_ClassInfo`; editors through `kAudioUnitProperty_CocoaUI`; transport,
+   tempo, beat, bar and loop through `kAudioUnitProperty_HostCallbacks`; parameter changes the
+   unit makes itself through an `AUListener`; latency changes through that property's listener.
+   Lifecycle calls are serialized on the host's main/control thread, as Apple's framework
+   requires.
 4. **AUv3 path.** Instantiate with `AUAudioUnit`'s asynchronous instantiation, including a
    component flagged `RequiresAsyncInstantiation`; render through the audio unit's render block;
    parameters through its parameter tree; state through `fullState`; editor through
@@ -87,7 +90,8 @@ PDC, editors in the host's window, scanning in the plug-in manager, and crash/ha
 6. **Audio, parameters and state.** The host's main inputs and outputs and the buses a unit
    reports are filled by the existing channel rule; other buses get silence. MIDI events keep
    their frame offsets. Parameters keep their stable `AudioUnitParameterID`, names, ranges,
-   defaults, display text and flags, and automate like the other formats. State is opaque bytes
+   defaults, display text and flags, and automate like the other formats; a parameter the unit
+   changes itself, as its editor does, is reported back to the session. State is opaque bytes
    in `Device::state`; a missing AU keeps its device and relinks by component triple or name.
    Latency comes from `kAudioUnitProperty_Latency` into PDC; a unit that reports a change through
    the API is restarted as the other formats are.

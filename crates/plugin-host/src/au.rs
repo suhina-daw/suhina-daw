@@ -21,21 +21,24 @@ use std::mem::{MaybeUninit, size_of};
 use std::path::PathBuf;
 use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSView;
 use objc2_audio_toolbox::{
-    AUParameterFormatValue, AURenderCallbackStruct, AudioComponent, AudioComponentDescription, AudioComponentFindNext,
-    AudioComponentInstance, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit,
-    AudioUnitCocoaViewInfo, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitInitialize,
-    AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitRender,
-    AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
-    MusicDeviceMIDIEvent, kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
+    AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterFormatValue, AUParameterListenerRef,
+    AURenderCallbackStruct, AudioComponent, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstance,
+    AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener,
+    AudioUnitCocoaViewInfo, AudioUnitElement, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo,
+    AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo, AudioUnitParameterOptions,
+    AudioUnitPropertyID, AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender, AudioUnitRenderActionFlags,
+    AudioUnitReset, AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
+    HostCallbackInfo, MusicDeviceMIDIEvent, kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitManufacturer_Apple,
+    kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI, kAudioUnitProperty_HostCallbacks,
     kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
     kAudioUnitProperty_ParameterList, kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
     kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect,
@@ -65,6 +68,111 @@ const MAX_PARAMS: usize = 4096;
 const MAX_STATE: usize = 256 * 1024 * 1024;
 /// The name a unit gives, read through `AudioComponentCopyName`.
 const MAX_NAME: usize = 256;
+/// How often an open editor's parameters are read for changes its listener did not report.
+const PARAMETER_POLL: Duration = Duration::from_millis(50);
+
+/// The song's transport as an Audio Unit reads it through `kAudioUnitProperty_HostCallbacks`:
+/// filled from the block's events on the audio thread and read by the unit during its render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HostClock {
+    sample_rate: f64,
+    tempo: f64,
+    beat: f64,
+    bar_start: f64,
+    numerator: u32,
+    denominator: u32,
+    playing: bool,
+    position: f64,
+    cycling: bool,
+    cycle_start: f64,
+    cycle_end: f64,
+    /// A start, stop or jump since the transport callback was last asked.
+    changed: bool,
+    last_position: f64,
+    last_frames: usize,
+}
+
+impl Default for HostClock {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000.0,
+            tempo: 120.0,
+            beat: 0.0,
+            bar_start: 0.0,
+            numerator: 4,
+            denominator: 4,
+            playing: false,
+            position: 0.0,
+            cycling: false,
+            cycle_start: 0.0,
+            cycle_end: 0.0,
+            changed: false,
+            last_position: 0.0,
+            last_frames: 0,
+        }
+    }
+}
+
+impl HostClock {
+    /// Takes a block's transport, tempo, beat, bar and loop events and moves the clock over the
+    /// block. An event's place is the block's first frame.
+    fn follow(&mut self, events: &[Event], frames: usize) {
+        let mut playing = self.playing;
+        let mut position = self.position;
+        let mut moved = false;
+        for event in events {
+            match event.kind {
+                EventKind::Transport { playing: block_playing, position: block_position } if !moved => {
+                    playing = block_playing;
+                    position = block_position as f64;
+                    moved = true;
+                }
+                EventKind::Tempo { bpm } if bpm.is_finite() && bpm > 0.0 => self.tempo = f64::from(bpm),
+                EventKind::Beat { beat } if beat.is_finite() => self.beat = beat.max(0.0),
+                EventKind::Bar { start, numerator, denominator, .. } => {
+                    if start.is_finite() {
+                        self.bar_start = start.max(0.0);
+                    }
+                    self.numerator = u32::from(numerator.max(1));
+                    self.denominator = u32::from(denominator.max(1));
+                }
+                EventKind::Cycle { on, start, end } => {
+                    self.cycling = on && start.is_finite() && end.is_finite() && end > start;
+                    if self.cycling {
+                        self.cycle_start = f64::from(start);
+                        self.cycle_end = f64::from(end);
+                    } else {
+                        self.cycle_start = 0.0;
+                        self.cycle_end = 0.0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !moved && self.playing {
+            position += frames as f64;
+        }
+        // A block that follows the last one is no change; a start, stop or jump is.
+        let expected = if self.playing { self.last_position + self.last_frames as f64 } else { self.last_position };
+        if playing != self.playing || position != expected {
+            self.changed = true;
+        }
+        self.playing = playing;
+        self.position = position;
+        self.last_position = position;
+        self.last_frames = frames;
+    }
+
+    /// The samples from the block's first frame to the next whole beat, at the block's tempo.
+    fn samples_to_next_beat(&self) -> u32 {
+        if !(self.tempo.is_finite() && self.tempo > 0.0 && self.sample_rate.is_finite() && self.sample_rate > 0.0) {
+            return 0;
+        }
+        let next = self.beat.floor() + 1.0;
+        let samples = (next - self.beat) * 60.0 / self.tempo * self.sample_rate;
+        if samples.is_finite() { samples.round().clamp(0.0, f64::from(u32::MAX)) as u32 } else { 0 }
+    }
+}
 
 /// The input the Audio Unit's render callback copies from: the link's interleaved block, and
 /// how many frames and channels it has. The audio thread writes these before `AudioUnitRender`
@@ -73,11 +181,17 @@ struct RenderContext {
     input: UnsafeCell<*const f32>,
     frames: UnsafeCell<usize>,
     link_channels: usize,
+    clock: UnsafeCell<HostClock>,
 }
 
 impl RenderContext {
-    fn new(link_channels: usize) -> Self {
-        Self { input: UnsafeCell::new(std::ptr::null()), frames: UnsafeCell::new(0), link_channels }
+    fn new(link_channels: usize, sample_rate: f64) -> Self {
+        Self {
+            input: UnsafeCell::new(std::ptr::null()),
+            frames: UnsafeCell::new(0),
+            link_channels,
+            clock: UnsafeCell::new(HostClock { sample_rate, ..HostClock::default() }),
+        }
     }
 }
 
@@ -100,6 +214,28 @@ impl AudioBuffers {
     }
 }
 
+/// The parameters an Audio Unit's listener watches: its ids, their latest values, and the values
+/// the engine itself last set. Written by the unit's callback on whichever thread moved a
+/// parameter and read by [`Unit::take_parameter_changes`].
+struct ParameterWatch {
+    ids: Vec<AudioUnitParameterID>,
+    values: Vec<AtomicU32>,
+    /// What the engine last set, so automation is not reported back as a move by the unit.
+    engine_values: Vec<AtomicU32>,
+    changed: AtomicBool,
+}
+
+impl ParameterWatch {
+    fn new(ids: Vec<AudioUnitParameterID>, values: &[f32]) -> Self {
+        Self {
+            ids,
+            values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            changed: AtomicBool::new(false),
+        }
+    }
+}
+
 /// A loaded Audio Unit and what its host reads from it between blocks.
 struct Unit {
     raw: AudioUnit,
@@ -112,6 +248,11 @@ struct Unit {
     instrument: bool,
     latency: u32,
     parameter_ids: Vec<AudioUnitParameterID>,
+    parameter_watch: Box<ParameterWatch>,
+    parameter_listener: AUParameterListenerRef,
+    /// A unit that changed its latency, through the property's listener.
+    latency_watch: Box<AtomicBool>,
+    latency_listener: bool,
     name: String,
     context: *mut RenderContext,
 }
@@ -144,6 +285,10 @@ impl Unit {
             instrument: description.componentType == kAudioUnitType_MusicDevice,
             latency: 0,
             parameter_ids: Vec::new(),
+            parameter_watch: Box::new(ParameterWatch::new(Vec::new(), &[])),
+            parameter_listener: null_mut(),
+            latency_watch: Box::new(AtomicBool::new(false)),
+            latency_listener: false,
             name: component_name(component).unwrap_or_else(|| spec.to_string()),
             context,
         };
@@ -156,6 +301,11 @@ impl Unit {
         }
         unit.parameter_ids = unit.read_parameter_ids();
         unit.latency = unit.read_latency();
+        let values: Vec<f32> = unit.parameter_ids.iter().map(|&id| unit.parameter_value(id).unwrap_or(0.0)).collect();
+        unit.parameter_watch = Box::new(ParameterWatch::new(unit.parameter_ids.clone(), &values));
+        unit.capture_parameters();
+        unit.watch_parameters();
+        unit.watch_latency();
         Ok(unit)
     }
 
@@ -195,6 +345,22 @@ impl Unit {
         let _ = set_property(self.raw, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback);
     }
 
+    /// Gives the unit the transport, tempo, beat, bar and loop callbacks it may ask during a
+    /// render. A unit that does not take them still plays; it just reads no song position.
+    fn set_host_callbacks(&mut self) {
+        if self.context.is_null() {
+            return;
+        }
+        let callbacks = HostCallbackInfo {
+            hostUserData: self.context.cast(),
+            beatAndTempoProc: Some(host_beat_and_tempo),
+            musicalTimeLocationProc: Some(host_musical_time_location),
+            transportStateProc: Some(host_transport_state),
+            transportStateProc2: Some(host_transport_state2),
+        };
+        let _ = set_property(self.raw, kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global, 0, &callbacks);
+    }
+
     fn initialize(&mut self) -> Result<(), String> {
         if self.initialized {
             return Ok(());
@@ -205,6 +371,7 @@ impl Unit {
             return Err(format!("the Audio Unit {} did not initialize ({status})", self.name));
         }
         self.initialized = true;
+        self.set_host_callbacks();
         Ok(())
     }
 
@@ -263,6 +430,119 @@ impl Unit {
         let written = usize::try_from(size / size_of::<AudioUnitParameterID>() as u32).unwrap_or(0).min(count);
         ids.truncate(written);
         ids
+    }
+
+    /// Reads every parameter now, so the first tick reports nothing and a state load does not
+    /// look like a user moving every knob.
+    fn capture_parameters(&mut self) {
+        for index in 0..self.parameter_ids.len() {
+            let Some(id) = self.parameter_ids.get(index).copied() else { continue };
+            let Ok(value) = self.parameter_value(id) else { continue };
+            if let Some(slot) = self.parameter_watch.values.get(index) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+            if let Some(slot) = self.parameter_watch.engine_values.get(index) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
+        self.parameter_watch.changed.store(false, Ordering::Release);
+    }
+
+    /// Asks the unit's listener for the parameters it moves itself, as its editor does. A unit
+    /// that refuses the listener still plays; its editor's moves are just not reported.
+    fn watch_parameters(&mut self) {
+        let mut listener: AUParameterListenerRef = null_mut();
+        let watch = NonNull::from(&*self.parameter_watch).cast::<c_void>();
+        // SAFETY: the callback is this module's, the watch lives in this unit's box until the
+        // listener is disposed, and the output is this function's own storage. An interval of
+        // zero asks for the callback on the thread that moved the parameter, with no run loop.
+        let status =
+            unsafe { AUListenerCreate(Some(parameter_changed), watch, None, None, 0.0, NonNull::from(&mut listener)) };
+        if status != 0 || listener.is_null() {
+            return;
+        }
+        self.parameter_listener = listener;
+        for id in &self.parameter_ids {
+            let parameter = AudioUnitParameter {
+                mAudioUnit: self.raw,
+                mParameterID: *id,
+                mScope: kAudioUnitScope_Global,
+                mElement: 0,
+            };
+            // SAFETY: a live listener this unit owns, and a parameter of this live unit.
+            let _ = unsafe { AUListenerAddParameter(listener, null_mut(), NonNull::from(&parameter)) };
+        }
+    }
+
+    /// Asks for a property callback when the unit's latency changes. A unit that refuses the
+    /// listener keeps its latency from when it was opened.
+    fn watch_latency(&mut self) {
+        let watch = NonNull::from(&*self.latency_watch).cast::<c_void>().as_ptr();
+        // SAFETY: a live unit, this module's callback, and a watch this unit's box keeps
+        // alive until the listener is removed.
+        let status =
+            unsafe { AudioUnitAddPropertyListener(self.raw, kAudioUnitProperty_Latency, Some(latency_changed), watch) };
+        self.latency_listener = status == 0;
+    }
+
+    /// The parameters the unit moved itself since the last call, as the engine's values.
+    fn take_parameter_changes(&mut self) -> Vec<(u32, f64)> {
+        if !self.parameter_watch.changed.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        for index in 0..self.parameter_ids.len() {
+            let Some(id) = self.parameter_ids.get(index).copied() else { continue };
+            let Some(slot) = self.parameter_watch.values.get(index) else { continue };
+            let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
+            let value = f32::from_bits(slot.load(Ordering::Relaxed));
+            let known = f32::from_bits(engine_slot.load(Ordering::Relaxed));
+            if value.is_finite() && value != known {
+                engine_slot.store(value.to_bits(), Ordering::Relaxed);
+                changes.push((id, f64::from(value)));
+            }
+        }
+        changes
+    }
+
+    /// Reads every parameter and returns the ones the engine has not set. An editor that calls
+    /// `AudioUnitSetParameter` directly bypasses the listener, so an open editor gets this look
+    /// as well. Values the engine set itself are in the watch, so automation is not reported
+    /// back.
+    fn poll_parameter_changes(&mut self) -> Vec<(u32, f64)> {
+        let mut changes = Vec::new();
+        for index in 0..self.parameter_ids.len() {
+            let Some(id) = self.parameter_ids.get(index).copied() else { continue };
+            let Ok(value) = self.parameter_value(id) else { continue };
+            let Some(slot) = self.parameter_watch.values.get(index) else { continue };
+            let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
+            let observed = f32::from_bits(slot.load(Ordering::Relaxed));
+            if !value.is_finite() {
+                continue;
+            }
+            if value != observed {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+            let known = f32::from_bits(engine_slot.load(Ordering::Relaxed));
+            if value != known {
+                engine_slot.store(value.to_bits(), Ordering::Relaxed);
+                changes.push((id, f64::from(value)));
+            }
+        }
+        changes
+    }
+
+    /// A latency the unit reported through its property, when it differs from the one known.
+    fn take_latency_change(&mut self) -> Option<u32> {
+        if !self.latency_watch.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let latency = self.read_latency();
+        if latency == self.latency {
+            return None;
+        }
+        self.latency = latency;
+        Some(latency)
     }
 
     fn parameter_info(&self, id: AudioUnitParameterID) -> Result<AudioUnitParameterInfo, String> {
@@ -348,6 +628,14 @@ impl Unit {
         }
         let value = value.clamp(min.min(max), min.max(max)) as f32;
         self.set_parameter_value(id, value)?;
+        if let Some(index) = self.parameter_ids.iter().position(|candidate| *candidate == id) {
+            if let Some(slot) = self.parameter_watch.values.get(index) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+            if let Some(slot) = self.parameter_watch.engine_values.get(index) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
         self.param_info(id)
     }
 
@@ -444,6 +732,7 @@ impl Unit {
         if status != 0 {
             return Err(format!("the Audio Unit {} refused its state ({status})", self.name));
         }
+        self.capture_parameters();
         Ok(())
     }
 
@@ -461,6 +750,15 @@ impl Unit {
         self.sample_rate = sample_rate;
         self.set_formats()?;
         self.initialize()?;
+        if !self.context.is_null() {
+            // SAFETY: the context belongs to the plugin that owns this unit, and its audio
+            // thread is stopped while the unit is reconfigured.
+            let clock = unsafe { (*self.context).clock.get() };
+            // SAFETY: as above; no audio thread reads the clock now.
+            unsafe {
+                (*clock).sample_rate = sample_rate;
+            }
+        }
         self.input_channels = self.channels(kAudioUnitScope_Input);
         let output = self.channels(kAudioUnitScope_Output);
         if output == 0 {
@@ -468,6 +766,7 @@ impl Unit {
         }
         self.output_channels = output;
         self.latency = self.read_latency();
+        self.capture_parameters();
         Ok(self.latency)
     }
 
@@ -485,6 +784,25 @@ impl Drop for Unit {
         if self.raw.is_null() {
             return;
         }
+        if !self.parameter_listener.is_null() {
+            // SAFETY: the listener this unit made, not yet disposed.
+            let _ = unsafe { AUListenerDispose(self.parameter_listener) };
+            self.parameter_listener = null_mut();
+        }
+        if self.latency_listener {
+            let watch = NonNull::from(&*self.latency_watch).cast::<c_void>().as_ptr();
+            // SAFETY: the listener this unit added, with the callback and watch it added them
+            // with.
+            let _ = unsafe {
+                AudioUnitRemovePropertyListenerWithUserData(
+                    self.raw,
+                    kAudioUnitProperty_Latency,
+                    Some(latency_changed),
+                    watch,
+                )
+            };
+            self.latency_listener = false;
+        }
         if self.initialized {
             // SAFETY: a live component instance this `Unit` owns and initialized. The result is
             // not actionable in a drop.
@@ -501,6 +819,7 @@ impl Drop for Unit {
 pub(crate) struct AuBlock {
     unit: AudioUnit,
     context: *mut RenderContext,
+    parameters: *mut ParameterWatch,
     instrument: bool,
     output_channels: usize,
     max_frames: usize,
@@ -512,8 +831,9 @@ pub(crate) struct AuBlock {
 }
 
 // SAFETY: an `AuBlock` is run by one audio thread at a time behind `crate::audio`'s lock, and
-// its pointers name the unit and context of the `AuPlugin` that owns it; that plugin stops and
-// joins the thread before either is dropped. Its planar output does not move with the block.
+// its pointers name the unit, context and parameter watch of the `AuPlugin` that owns it; that
+// plugin stops and joins the thread before any of them is dropped. Its planar output does not
+// move with the block.
 unsafe impl Send for AuBlock {}
 
 impl AuBlock {
@@ -521,6 +841,7 @@ impl AuBlock {
         Self {
             unit: unit.raw,
             context,
+            parameters: std::ptr::from_ref(&*unit.parameter_watch).cast_mut(),
             instrument: unit.instrument,
             output_channels: unit.output_channels,
             max_frames: unit.max_frames,
@@ -568,6 +889,20 @@ impl AuBlock {
         }
         Some(list)
     }
+
+    /// Sets the song's place for the host callbacks the Audio Unit asks during the render.
+    fn follow_transport(&self, events: &[Event], frames: usize) {
+        if self.context.is_null() {
+            return;
+        }
+        // SAFETY: the context belongs to the plugin that owns this block, and the audio thread
+        // is the only writer while the block runs.
+        let clock = unsafe { (*self.context).clock.get() };
+        // SAFETY: as above; no callback reads the clock until the render below.
+        unsafe {
+            (*clock).follow(events, frames);
+        }
+    }
 }
 
 impl crate::audio::Block for AuBlock {
@@ -585,8 +920,21 @@ impl crate::audio::Block for AuBlock {
                     if value.is_finite() {
                         // SAFETY: a live unit; the value is finite and the offset is inside
                         // this block.
-                        let _ =
+                        let status =
                             unsafe { AudioUnitSetParameter(self.unit, id, kAudioUnitScope_Global, 0, value, frame) };
+                        if status == 0 && !self.parameters.is_null() {
+                            // SAFETY: the watch belongs to the plugin that owns this block,
+                            // and the audio thread is the only writer while the block runs.
+                            let watch = unsafe { &*self.parameters };
+                            if let Some(index) = watch.ids.iter().position(|candidate| *candidate == id)
+                                && let Some(slot) = watch.values.get(index)
+                            {
+                                slot.store(value.to_bits(), Ordering::Relaxed);
+                                if let Some(known) = watch.engine_values.get(index) {
+                                    known.store(value.to_bits(), Ordering::Relaxed);
+                                }
+                            }
+                        }
                     }
                 }
                 EventKind::NoteOn { channel, key, velocity } if self.instrument => {
@@ -648,6 +996,7 @@ impl crate::audio::Block for AuBlock {
                 _ => {}
             }
         }
+        self.follow_transport(events, frames);
         // SAFETY: the context belongs to the plugin that owns this block, and the audio thread
         // is the only writer while the block runs. The render callback reads these values on
         // this same thread during `AudioUnitRender`.
@@ -738,6 +1087,205 @@ unsafe extern "C-unwind" fn input_callback(
         }
     }
     0
+}
+
+/// The clock of the context a host callback was given.
+fn host_clock(user_data: *mut c_void) -> Option<*mut HostClock> {
+    let context = user_data.cast::<RenderContext>();
+    if context.is_null() {
+        return None;
+    }
+    // SAFETY: the host set `hostUserData` to the plugin's `RenderContext`, which lives until the
+    // Audio Unit is disposed, and callbacks run on the audio thread while the block is rendered.
+    Some(unsafe { (*context).clock.get() })
+}
+
+/// `HostCallback_GetBeatAndTempo`: the beat and tempo at the block's first frame.
+unsafe extern "C-unwind" fn host_beat_and_tempo(
+    user_data: *mut c_void,
+    out_beat: *mut f64,
+    out_tempo: *mut f64,
+) -> i32 {
+    let Some(clock) = host_clock(user_data) else { return kAudioUnitErr_CannotDoInCurrentContext };
+    // SAFETY: the clock lives in the plugin's context while the unit renders.
+    let clock = unsafe { &*clock };
+    if !out_beat.is_null() {
+        // SAFETY: the unit passed a writable output for the beat.
+        unsafe {
+            *out_beat = clock.beat;
+        }
+    }
+    if !out_tempo.is_null() {
+        // SAFETY: the unit passed a writable output for the tempo.
+        unsafe {
+            *out_tempo = clock.tempo;
+        }
+    }
+    0
+}
+
+/// `HostCallback_GetMusicalTimeLocation`: the next beat, the time signature and the bar's downbeat.
+unsafe extern "C-unwind" fn host_musical_time_location(
+    user_data: *mut c_void,
+    out_delta_samples: *mut u32,
+    out_numerator: *mut f32,
+    out_denominator: *mut u32,
+    out_downbeat: *mut f64,
+) -> i32 {
+    let Some(clock) = host_clock(user_data) else { return kAudioUnitErr_CannotDoInCurrentContext };
+    // SAFETY: the clock lives in the plugin's context while the unit renders.
+    let clock = unsafe { &*clock };
+    if !out_delta_samples.is_null() {
+        // SAFETY: the unit passed a writable output for the sample offset.
+        unsafe {
+            *out_delta_samples = clock.samples_to_next_beat();
+        }
+    }
+    if !out_numerator.is_null() {
+        // SAFETY: the unit passed a writable output for the numerator.
+        unsafe {
+            *out_numerator = clock.numerator as f32;
+        }
+    }
+    if !out_denominator.is_null() {
+        // SAFETY: the unit passed a writable output for the denominator.
+        unsafe {
+            *out_denominator = clock.denominator;
+        }
+    }
+    if !out_downbeat.is_null() {
+        // SAFETY: the unit passed a writable output for the downbeat.
+        unsafe {
+            *out_downbeat = clock.bar_start;
+        }
+    }
+    0
+}
+
+/// `HostCallback_GetTransportState`: whether the song plays, its sample, and its loop.
+unsafe extern "C-unwind" fn host_transport_state(
+    user_data: *mut c_void,
+    out_playing: *mut u8,
+    out_changed: *mut u8,
+    out_sample: *mut f64,
+    out_cycling: *mut u8,
+    out_cycle_start: *mut f64,
+    out_cycle_end: *mut f64,
+) -> i32 {
+    let Some(clock) = host_clock(user_data) else { return kAudioUnitErr_CannotDoInCurrentContext };
+    // SAFETY: the clock lives in the plugin's context while the unit renders, and the transport
+    // callback is the only reader that clears the changed flag.
+    let clock = unsafe { &mut *clock };
+    let changed = std::mem::take(&mut clock.changed);
+    if !out_playing.is_null() {
+        // SAFETY: the unit passed a writable output for the playing flag.
+        unsafe {
+            *out_playing = u8::from(clock.playing);
+        }
+    }
+    if !out_changed.is_null() {
+        // SAFETY: the unit passed a writable output for the changed flag.
+        unsafe {
+            *out_changed = u8::from(changed);
+        }
+    }
+    if !out_sample.is_null() {
+        // SAFETY: the unit passed a writable output for the sample position.
+        unsafe {
+            *out_sample = clock.position;
+        }
+    }
+    if !out_cycling.is_null() {
+        // SAFETY: the unit passed a writable output for the cycling flag.
+        unsafe {
+            *out_cycling = u8::from(clock.cycling);
+        }
+    }
+    if !out_cycle_start.is_null() {
+        // SAFETY: the unit passed a writable output for the loop start.
+        unsafe {
+            *out_cycle_start = clock.cycle_start;
+        }
+    }
+    if !out_cycle_end.is_null() {
+        // SAFETY: the unit passed a writable output for the loop end.
+        unsafe {
+            *out_cycle_end = clock.cycle_end;
+        }
+    }
+    0
+}
+
+/// [`host_transport_state`] with the recording flag the second callback asks for.
+unsafe extern "C-unwind" fn host_transport_state2(
+    user_data: *mut c_void,
+    out_playing: *mut u8,
+    out_recording: *mut u8,
+    out_changed: *mut u8,
+    out_sample: *mut f64,
+    out_cycling: *mut u8,
+    out_cycle_start: *mut f64,
+    out_cycle_end: *mut f64,
+) -> i32 {
+    if !out_recording.is_null() {
+        // SAFETY: the unit passed a writable output for the recording flag.
+        unsafe {
+            *out_recording = 0;
+        }
+    }
+    // SAFETY: the same user data and outputs, one flag shorter.
+    unsafe {
+        host_transport_state(
+            user_data,
+            out_playing,
+            out_changed,
+            out_sample,
+            out_cycling,
+            out_cycle_start,
+            out_cycle_end,
+        )
+    }
+}
+
+/// The unit moved a parameter itself, as its editor does: keep its latest value for the next
+/// tick. Called on whichever thread changed the parameter, so it allocates and locks nothing.
+unsafe extern "C-unwind" fn parameter_changed(
+    user_data: *mut c_void,
+    _object: *mut c_void,
+    parameter: NonNull<AudioUnitParameter>,
+    value: f32,
+) {
+    let watch = user_data.cast::<ParameterWatch>();
+    if watch.is_null() {
+        return;
+    }
+    // SAFETY: the listener's user data is the boxed watch this unit keeps until it disposes the
+    // listener.
+    let watch = unsafe { &*watch };
+    // SAFETY: the unit gave a parameter valid for this callback.
+    let id = unsafe { parameter.as_ref().mParameterID };
+    if let Some(index) = watch.ids.iter().position(|candidate| *candidate == id)
+        && let Some(slot) = watch.values.get(index)
+    {
+        let value = if value.is_finite() { value } else { 0.0 };
+        slot.store(value.to_bits(), Ordering::Relaxed);
+        watch.changed.store(true, Ordering::Release);
+    }
+}
+
+/// The unit's latency property changed: let the next tick read and report it.
+unsafe extern "C-unwind" fn latency_changed(
+    user_data: NonNull<c_void>,
+    _unit: AudioUnit,
+    _id: AudioUnitPropertyID,
+    _scope: AudioUnitScope,
+    _element: AudioUnitElement,
+) {
+    let watch = user_data.cast::<AtomicBool>();
+    // SAFETY: the listener's user data is the boxed watch this unit keeps until it removes the
+    // listener.
+    let watch = unsafe { watch.as_ref() };
+    watch.store(true, Ordering::Release);
 }
 
 /// An Audio Unit's Cocoa editor: the view its bundle's factory made for this instance, in one
@@ -867,6 +1415,8 @@ pub(crate) struct AuPlugin {
     wake_audio: Option<suhina_ipc::ServeWaker>,
     instance: u32,
     editor: Option<AuEditor>,
+    /// When an open editor's parameters were last read for changes its listener missed.
+    last_parameter_poll: Instant,
 }
 
 impl AuPlugin {
@@ -876,7 +1426,7 @@ impl AuPlugin {
         if !spec.starts_with("au:") {
             return Err(format!("{spec:?} is not an Audio Unit"));
         }
-        let context = Box::new(RenderContext::new(served.channels() as usize));
+        let context = Box::new(RenderContext::new(served.channels() as usize, sample_rate));
         let context_pointer = (&*context as *const RenderContext).cast_mut();
         let unit = Unit::open(spec, sample_rate, served.max_frames() as usize, context_pointer)?;
         let mut plugin = Self {
@@ -887,6 +1437,7 @@ impl AuPlugin {
             wake_audio: None,
             instance,
             editor: None,
+            last_parameter_poll: Instant::now(),
         };
         plugin.start_audio(served)?;
         Ok(plugin)
@@ -968,7 +1519,7 @@ impl AuPlugin {
     }
 
     pub(crate) fn latency_changed(&mut self) -> Option<u32> {
-        None
+        self.unit.take_latency_change()
     }
 
     pub(crate) fn reset_audio(&mut self) -> Result<u32, String> {
@@ -1017,7 +1568,12 @@ impl AuPlugin {
     }
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
-        Vec::new()
+        let mut changes = self.unit.take_parameter_changes();
+        if self.editor.is_some() && self.last_parameter_poll.elapsed() >= PARAMETER_POLL {
+            self.last_parameter_poll = Instant::now();
+            changes.extend(self.unit.poll_parameter_changes());
+        }
+        changes
     }
 
     pub(crate) fn unload(mut self: Box<Self>) {
