@@ -89,46 +89,55 @@ impl PluginFormat {
 }
 
 /// The plug-in formats a folder can be scanned for. Suhina hosts CLAP, VST3 and — behind the
-/// host's `vst2` feature (ADR 0022) — VST2. Audio Units come from the system registry, not a
-/// folder.
+/// host's `vst2` feature (ADR 0022) — VST2. Audio Unit component folders are listed too, but
+/// they are not walked: macOS's registry is the source of Audio Units (ADR 0041), and an AU
+/// folder is the switch that asks for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FolderFormat {
-    /// Every format Suhina hosts.
+    /// Every format found in files: CLAP, VST3 and VST2.
     #[default]
     Any,
     Vst3,
     Clap,
     Vst2,
+    /// One of the standard Audio Unit component folders. No file walk: while one is on, a scan
+    /// asks the system registry for Audio Units.
+    Au,
 }
 
 impl FolderFormat {
-    pub const ALL: [FolderFormat; 4] = [Self::Any, Self::Vst3, Self::Clap, Self::Vst2];
+    /// The formats a user can add a folder for. Audio Unit folders are the system's standard
+    /// ones; their registry is not walked for a folder of one's own.
+    pub const ADDABLE: [FolderFormat; 4] = [Self::Any, Self::Vst3, Self::Clap, Self::Vst2];
 
-    /// The name it is saved and given as: `any`, `vst3`, `clap` or `vst2`.
+    /// The name it is saved and given as: `any`, `vst3`, `clap`, `vst2` or `au`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Any => "any",
             Self::Vst3 => "vst3",
             Self::Clap => "clap",
             Self::Vst2 => "vst2",
+            Self::Au => "au",
         }
     }
 
-    /// The format [`FolderFormat::name`] gives `text`.
+    /// The format [`FolderFormat::name`] gives `text`, for a folder the user added.
     pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|f| f.name() == text)
+        Self::ADDABLE.into_iter().find(|f| f.name() == text)
     }
 
     /// Whether a file named like `path` is a plug-in of this format. A VST2 plug-in is a
     /// `.vst` bundle on macOS, a `.dll` on Windows and a `.so` on Linux. A `.dll` or a `.so` can
     /// be any library, and loading one runs its code, so only a folder for VST2 takes those;
-    /// a folder for every format takes the `.vst` bundles, which are nothing else.
+    /// a folder for every format takes the `.vst` bundles, which are nothing else. An Audio
+    /// Unit folder takes no files at all.
     fn takes(self, path: &Path) -> bool {
         match self {
             Self::Any => has_extension(path, "clap") || is_vst3(path) || (cfg!(target_os = "macos") && is_vst2(path)),
             Self::Vst3 => is_vst3(path),
             Self::Clap => has_extension(path, "clap"),
             Self::Vst2 => is_vst2(path),
+            Self::Au => false,
         }
     }
 }
@@ -291,8 +300,8 @@ pub struct Catalog {
     entries: Vec<Entry>,
 }
 
-/// Where this system keeps CLAP, VST3 and VST2 plug-ins (those that exist), then the folders
-/// in `CLAP_PATH`.
+/// Where this system keeps CLAP, VST3 and VST2 plug-ins (those that exist), the Audio Unit
+/// component folders macOS registers (ADR 0041), then the folders in `CLAP_PATH`.
 pub fn standard_folders() -> Vec<PathBuf> {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -324,6 +333,10 @@ pub fn standard_folders() -> Vec<PathBuf> {
         // A VST2 plug-in is a `.vst` bundle, and its folder is named VST.
         folders.extend(env("HOME").map(|p| p.join("Library/Audio/Plug-Ins/VST")));
         folders.push(PathBuf::from("/Library/Audio/Plug-Ins/VST"));
+        // Audio Unit components: the standard places an AUv2 is installed. The registry, not a
+        // file walk, supplies the units; these folders switch that scan on and off.
+        folders.extend(env("HOME").map(|p| p.join("Library/Audio/Plug-Ins/Components")));
+        folders.push(PathBuf::from("/Library/Audio/Plug-Ins/Components"));
     } else {
         folders.extend(env("HOME").map(|p| p.join(".clap")));
         folders.push(PathBuf::from("/usr/lib/clap"));
@@ -358,10 +371,14 @@ pub fn find_files(folders: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// [`find_files`] with a format for each folder: only that format's files are taken from it.
+/// An Audio Unit folder is not walked: the registry is its source.
 pub fn find_files_of(folders: &[(PathBuf, FolderFormat)]) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut pending: Vec<(PathBuf, FolderFormat, usize)> =
-        folders.iter().map(|(f, format)| (f.clone(), *format, 0)).collect();
+    let mut pending: Vec<(PathBuf, FolderFormat, usize)> = folders
+        .iter()
+        .filter(|(_, format)| *format != FolderFormat::Au)
+        .map(|(f, format)| (f.clone(), *format, 0))
+        .collect();
     while let Some((folder, format, depth)) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for entry in entries.flatten() {
@@ -811,10 +828,16 @@ impl Catalog {
     pub fn scan_audio_units(&mut self, host: &Path, timeout: Duration) -> Report {
         let mut report = Report::default();
         if let Some(entries) = scan_audio_units(host, timeout) {
-            self.entries.retain(|entry| !entry.path.to_string_lossy().starts_with("au:"));
+            self.forget_audio_units();
             self.take_in(entries, &mut report);
         }
         report
+    }
+
+    /// Drops the Audio Units a registry scan added, for a scan whose AU folders are all
+    /// switched off.
+    pub fn forget_audio_units(&mut self) {
+        self.entries.retain(|entry| !entry.path.to_string_lossy().starts_with("au:"));
     }
 
     /// Reads `file` again now, whatever the catalog knew of it (the manager's **Scan again** on

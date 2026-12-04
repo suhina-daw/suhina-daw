@@ -53,13 +53,14 @@ pub struct Folder {
 }
 
 /// The format a standard folder holds, from its name (`…/VST3`, `…/CLAP`, `~/.clap`, the VST2
-/// conventions `standard_folders` names).
+/// conventions `standard_folders` names, or the Audio Unit `Components` folders).
 fn standard_format(path: &Path) -> FolderFormat {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match name.trim_start_matches('.') {
         "vst3" => FolderFormat::Vst3,
         "clap" => FolderFormat::Clap,
         "vst" | "vst2" | "vstplugins" | "shared" => FolderFormat::Vst2,
+        "components" => FolderFormat::Au,
         _ => FolderFormat::Any,
     }
 }
@@ -68,6 +69,12 @@ fn standard_format(path: &Path) -> FolderFormat {
 /// of place, so its name says nothing: it is taken for every format, and its `.clap` files found.
 fn folder_format(path: &Path, clap_path: &[PathBuf]) -> FolderFormat {
     if clap_path.iter().any(|folder| folder == path) { FolderFormat::Any } else { standard_format(path) }
+}
+
+/// Whether a scan asks the registry for Audio Units: the standard folders are on, and an AU
+/// folder is on (or none is listed, so there is no switch to turn off).
+fn audio_units_on(standard: bool, listed_au: bool, enabled_au: bool) -> bool {
+    standard && (enabled_au || !listed_au)
 }
 
 /// Which host process a plug-in's instances run in (ADR 0006, decision 2).
@@ -394,6 +401,11 @@ impl Library {
     /// `~` works as typed: the home folder takes its place.
     pub fn add_folder_as(&mut self, folder: &Path, format: FolderFormat) -> Result<bool, String> {
         self.load();
+        if format == FolderFormat::Au {
+            return Err(
+                "Audio Units come from the system registry; only the standard Component folders are listed".into()
+            );
+        }
         let folder = expand_home(folder, user_home().as_deref());
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
@@ -546,10 +558,19 @@ impl Library {
             self.catalog = Catalog::new();
         }
         let folders = self.folders();
+        let listed = self.folder_list();
         let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
-        // Audio Units come from the system registry, not from a folder: they join the catalog
-        // without appearing as files the scan read.
-        self.catalog.scan_audio_units(&self.host, SCAN_TIMEOUT);
+        // Audio Units come from the system registry, not from a folder: the standard Component
+        // folders switch that scan on. A library without standard folders does not ask; with
+        // standard folders but none listed there is no switch to turn off, so it still asks;
+        // with every listed folder switched off, the units leave the catalog.
+        let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
+        let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
+        if audio_units_on(self.standard, listed_au, au_on) {
+            self.catalog.scan_audio_units(&self.host, SCAN_TIMEOUT);
+        } else {
+            self.catalog.forget_audio_units();
+        }
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }

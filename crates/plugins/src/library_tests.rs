@@ -112,6 +112,7 @@ fn folders_keep_their_format_and_whether_they_are_on() {
     assert!(library.add_folder(&mixed).unwrap());
     assert!(library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap());
     assert!(!library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap(), "already there");
+    assert!(library.add_folder_as(&vst2, FolderFormat::Au).is_err(), "AU folders are the system's");
     assert!(library.set_folder_enabled(&mixed, false).unwrap());
     assert!(!library.set_folder_enabled(&mixed, false).unwrap(), "already off");
     assert!(library.set_folder_enabled(&folder.join("elsewhere"), false).is_err());
@@ -179,9 +180,25 @@ fn the_earlier_folders_file_is_read() {
     assert_eq!(standard_format(Path::new("/home/me/.clap")), FolderFormat::Clap);
     // A VST2 plug-in is a plain library, which only its folder marks as one.
     assert_eq!(standard_format(Path::new("/Library/Audio/Plug-Ins/VST")), FolderFormat::Vst2);
+    assert_eq!(
+        standard_format(Path::new("/Library/Audio/Plug-Ins/Components")),
+        FolderFormat::Au,
+        "the AUv2 component folder"
+    );
     assert_eq!(standard_format(Path::new("/home/me/.vst")), FolderFormat::Vst2);
     assert_eq!(standard_format(Path::new("C:/Program Files/Common Files/VST2")), FolderFormat::Vst2);
     assert_eq!(standard_format(Path::new("C:/Program Files/VSTPlugins")), FolderFormat::Vst2);
+}
+
+/// The Audio Unit registry is asked while standard folders are on and an AU folder is on (or
+/// none is listed, so there is nothing to switch off).
+#[test]
+fn the_audio_unit_registry_follows_its_folders() {
+    assert!(audio_units_on(true, true, true), "a listed AU folder is on");
+    assert!(!audio_units_on(true, true, false), "every listed AU folder is off");
+    assert!(audio_units_on(true, false, false), "no AU folder is listed, so nothing is off");
+    assert!(!audio_units_on(false, false, false), "a library without standard folders asks nothing");
+    assert!(!audio_units_on(false, true, true), "a standard folder's switch needs standard folders");
 }
 
 /// A `CLAP_PATH` folder named as a VST2 folder is named so; its CLAP plug-ins are still found.

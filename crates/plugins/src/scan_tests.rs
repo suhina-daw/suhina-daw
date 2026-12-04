@@ -84,6 +84,35 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
     assert_eq!(entries[1].path, PathBuf::from("au:aumu/ARP3/Artu"));
 }
 
+#[test]
+fn audio_units_leave_the_catalog_when_their_folders_are_all_off() {
+    let mut catalog = Catalog::new();
+    let mut unit = plugin("aufx/lpas/appl");
+    unit.path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(unit.path.clone(), vec![unit]);
+    catalog.insert(PathBuf::from("/plugins/Thing.clap"), vec![plugin("com.example.thing")]);
+    assert_eq!(catalog.plugins().count(), 2);
+
+    catalog.forget_audio_units();
+    assert_eq!(catalog.plugins().count(), 1, "the file's plug-in stays");
+    assert!(catalog.find("aufx/lpas/appl").is_none());
+    assert!(catalog.find("com.example.thing").is_some());
+}
+
+/// An Audio Unit folder is the registry's switch, not somewhere files are read: a `.component`
+/// or a stray `.clap` in it is not taken for scanning.
+#[test]
+fn an_audio_unit_folder_is_not_walked_for_files() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-au-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Thing.component")).unwrap();
+    std::fs::write(dir.join("Stray.clap"), b"").unwrap();
+    assert!(find_files_of(&[(dir.clone(), FolderFormat::Au)]).is_empty());
+    assert_eq!(FolderFormat::Au.name(), "au");
+    assert_eq!(FolderFormat::parse("au"), None, "AU folders are the system's, not added by hand");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn plugin(id: &str) -> PluginInfo {
     PluginInfo {
         path: PathBuf::from("/vst3/Thing.vst3"),

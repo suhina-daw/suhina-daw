@@ -143,7 +143,7 @@ pub struct PluginsView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
     pub path: String,
-    /// `any`, `vst3`, `clap` or `vst2`.
+    /// `any`, `vst3`, `clap`, `vst2` or `au`.
     pub format: String,
     pub enabled: bool,
     /// One of the system's: it can be switched off, not removed.
@@ -2592,6 +2592,7 @@ pub(crate) fn plugin_folders(
         "vst3" => "VST3",
         "clap" => "CLAP",
         "vst2" => "VST2",
+        "au" => "AU",
         "any" if mac => "CLAP, VST3 and VST2",
         _ => "CLAP and VST3",
     };

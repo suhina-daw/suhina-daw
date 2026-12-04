@@ -518,7 +518,9 @@ runs in its own short-lived process with a timeout per plug-in, a cache keyed by
 path, modification time and size, and a block list of plug-ins that crashed or hung. CLAP's
 factory and VST3's `moduleinfo.json` are read without instantiating plug-ins where possible.
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
-folders the user adds, so no setting is needed to find installed plug-ins. Implemented in
+folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
+exception: macOS's registry is their source, and the standard Component folders are listed only
+to switch that registry scan on and off (ADR 0041). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,
@@ -558,7 +560,9 @@ any folder, standard or added, can be switched off without removing it; its plug
 the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
 (and `.vst` bundles on macOS); a plain library (`.dll`, `.so`) can be anything and loading it
 runs its code, so those are taken from a VST2 folder only. A folder `CLAP_PATH` names is a folder for every
-format, whatever its name.
+format, whatever its name. The standard Audio Unit Component folders are listed with the AU
+format and are not walked: while one is on, a scan asks the registry, and when every one is off
+the next scan drops its Audio Units. An AU folder is not added by hand.
 - Plug-ins can be switched off (`plugin.setEnabled`, the plug-in manager). One switched off
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
