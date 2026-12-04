@@ -162,6 +162,10 @@ impl Hosted {
 /// in beats and in seconds): room for them is kept in a block's parameter events.
 pub(super) const SONG_EVENTS: usize = 6;
 
+/// The events [`all_notes_off_everywhere`] adds: the pedal up and all notes off on each of the
+/// 16 channels. A block keeps room for them among its notes.
+pub(super) const RELEASE_EVERYWHERE: usize = 32;
+
 /// Moves what earlier blocks could not send from `carried` to the start of this block, at its
 /// first frame: parameter values into `params` while `reserve` places are left for the song's
 /// place, the rest into `notes` while it has room. What does not fit stays carried for the next
@@ -211,21 +215,30 @@ pub(super) fn carry_releases(events: &[Event], carried: &mut Vec<Event>) {
 
 /// `params` and `notes`, each in frame order, into `out` in frame order, a parameter value
 /// before a note at the same frame (so a note starts with the sound it is set to), within
-/// `out`'s capacity. Never allocates.
-pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) {
+/// `out`'s capacity. Returns how many of `params` and of `notes` went in: the rest are the
+/// last of each, which did not fit. Never allocates.
+pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) -> (usize, usize) {
     let room = out.capacity().min(MAX_EVENTS);
-    let (mut params, mut notes) = (params.iter().peekable(), notes.iter().peekable());
+    let (mut from_params, mut from_notes) = (0, 0);
     while out.len() < room {
-        let next = match (params.peek(), notes.peek()) {
-            (Some(p), Some(n)) if p.frame <= n.frame => params.next(),
-            (_, Some(_)) => notes.next(),
-            (Some(_), None) => params.next(),
+        let next = match (params.get(from_params), notes.get(from_notes)) {
+            (Some(p), Some(n)) if p.frame <= n.frame => {
+                from_params += 1;
+                p
+            }
+            (_, Some(n)) => {
+                from_notes += 1;
+                n
+            }
+            (Some(p), None) => {
+                from_params += 1;
+                p
+            }
             (None, None) => break,
         };
-        if let Some(event) = next {
-            out.push(*event);
-        }
+        out.push(*next);
     }
+    (from_params, from_notes)
 }
 
 /// Whether `event` lets go of something (a note, the sustain pedal, all notes), so it must
@@ -340,7 +353,14 @@ impl Hosted {
         take_carried(&mut self.carried, &mut self.params, &mut self.notes, SONG_EVENTS);
         let holding_stop = self.gate.as_ref().is_some_and(|g| g.holds_transport());
         if !holding_stop {
+            // Room is kept for the release of every channel after the held notes: a held note
+            // that does not fit is dropped and that release lets go of it.
+            let room = self.notes.capacity().min(MAX_EVENTS);
             for (event, channel) in self.stop_notes.drain(..) {
+                if self.notes.len() + 2 + RELEASE_EVERYWHERE > room {
+                    self.stop_notes_overflow = true;
+                    continue;
+                }
                 if matches!(event, DeviceEvent::On { .. })
                     && let Some(gate) = &mut self.gate
                 {
@@ -348,7 +368,9 @@ impl Hosted {
                 }
                 push_event(&mut self.notes, 0, event, channel);
             }
-            if self.stop_notes_overflow {
+            // Only once all of it fits: what earlier blocks carried may have filled this one, and
+            // then the release goes with the next.
+            if self.stop_notes_overflow && self.notes.len() + RELEASE_EVERYWHERE <= room {
                 all_notes_off_everywhere(&mut self.notes);
                 self.stop_notes_overflow = false;
             }
@@ -395,7 +417,11 @@ impl Hosted {
         self.params.extend(self.automated.drain(..automated));
         self.automated.clear();
         self.events.clear();
-        merge(&self.params, &self.notes, &mut self.events);
+        let (params_sent, notes_sent) = merge(&self.params, &self.notes, &mut self.events);
+        // What did not fit in the block goes with the next: releases and the latest values, so
+        // no note is left hanging under a full buffer.
+        carry_releases(self.params.get(params_sent..).unwrap_or_default(), &mut self.carried);
+        carry_releases(self.notes.get(notes_sent..).unwrap_or_default(), &mut self.carried);
         self.counts.blocks.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -666,5 +692,34 @@ mod overflow_tests {
             })
             .collect();
         assert_eq!(channels, (0..16).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_dropped_stop_releases_every_channel_when_the_block_is_full() {
+        let audio = suhina_plugins::PluginAudio::unhosted(2, MAX_BLOCK_FRAMES as u32).unwrap();
+        let mut hosted = Hosted::new(audio);
+        // Earlier blocks that were not sent carried a full block of releases, and the held
+        // stop dropped notes: the release of every channel must still reach the plug-in.
+        let carried: Vec<(u8, u8)> = (0..MAX_EVENTS).map(|i| ((i / 128) as u8, (i % 128) as u8)).collect();
+        for &(channel, key) in &carried {
+            hosted.carried.push(Event { frame: 0, note: -1, kind: EventKind::NoteOff { channel, key, velocity: 0.0 } });
+        }
+        hosted.stop_notes.push((DeviceEvent::Off { key: 60, velocity: 0.0 }, 3));
+        hosted.stop_notes_overflow = true;
+        let buffer = [0.0; 64];
+        let (mut offs, mut everywhere) = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            assert!(hosted.take(&buffer, &[]));
+            for event in &hosted.events {
+                match event.kind {
+                    EventKind::NoteOff { channel, key, .. } => offs.push((channel, key)),
+                    EventKind::Controller { channel, number: ALL_NOTES_OFF, .. } => everywhere.push(channel),
+                    _ => {}
+                }
+            }
+        }
+        offs.sort_unstable();
+        assert_eq!(offs, carried, "every carried release reaches the plug-in once");
+        assert_eq!(everywhere, (0..16).collect::<Vec<u8>>());
     }
 }
