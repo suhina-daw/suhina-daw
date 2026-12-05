@@ -197,6 +197,14 @@ fn copy_tree(
 mod tests {
     use super::*;
 
+    /// The data folder the app keeps its settings and `browser.json` in, which the CLI reads too
+    /// (`suhina_plugins::library::data_folder`), is the folder eframe keeps the window's storage
+    /// in on this system (#1531).
+    #[test]
+    fn the_default_data_folder_is_eframes_storage_folder() {
+        assert_eq!(crate::default_data_dir(), eframe::storage_dir(crate::app_id()));
+    }
+
     #[test]
     fn a_chosen_folder_is_named_copied_into_and_forgotten() {
         let base = std::env::temp_dir().join(format!("suhina-data-folder-{}", std::process::id()));
