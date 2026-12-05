@@ -46,9 +46,10 @@ use crate::planar::Planar;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an AUv3 may take to give its view controller.
 const EDITOR_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long an instrument may take to publish the parameters of its starting preset. A host
-/// that lets its sliders move before this reset has its changes undone by the preset's load.
-const INSTRUMENT_SETTLE: Duration = Duration::from_millis(1_500);
+/// How long an instrument may take to finish the preset it starts with. A unit that publishes
+/// that preset while its first blocks render resets the host's parameter values; until this is
+/// over, a value the engine set is put back rather than reported as a move the unit made.
+const INSTRUMENT_STARTUP: Duration = Duration::from_secs(3);
 
 type ParameterObserver = RcBlock<dyn Fn(AUParameterAddress, AUValue)>;
 type MusicalContext =
@@ -90,6 +91,9 @@ struct ParameterWatch {
     values: Vec<AtomicU32>,
     /// What the engine last set, so automation is not reported back as a move by the unit.
     engine_values: Vec<AtomicU32>,
+    /// The parameters the engine has set since the unit opened, which are put back if the
+    /// unit's starting preset resets them.
+    touched: Vec<AtomicBool>,
     changed: AtomicBool,
 }
 
@@ -100,6 +104,7 @@ impl ParameterWatch {
             addresses,
             values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            touched: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             changed: AtomicBool::new(false),
         }
     }
@@ -121,6 +126,15 @@ impl ParameterWatch {
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
         if let Some(slot) = self.engine_values.get(index) {
+            slot.store(value.to_bits(), Ordering::Relaxed);
+        }
+        if let Some(touched) = self.touched.get(index) {
+            touched.store(true, Ordering::Release);
+        }
+    }
+
+    fn set_observed_value(&self, index: usize, value: f32) {
+        if let Some(slot) = self.values.get(index) {
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
     }
@@ -463,21 +477,25 @@ impl Unit3 {
         Ok(())
     }
 
-    /// Waits for an instrument's starting preset to finish publishing its parameters, then
-    /// takes those values as the starting point. Called after the audio thread starts, so a
-    /// unit that initializes during its first renders is covered too.
-    fn settle_parameters(&mut self) {
-        let start = Instant::now();
-        while start.elapsed() < INSTRUMENT_SETTLE {
-            crate::window::pump();
-            crate::run_loop::pump_main();
-            thread::sleep(Duration::from_millis(5));
-        }
-        // Whatever the preset set is the unit's own starting state, not a move to report.
+    /// Puts back each value the engine set that an instrument's starting preset has reset.
+    /// The main loop calls this only while the instrument is starting; the unit's own moves
+    /// are not reported then, so a preset that loads late does not pull the panel's sliders back.
+    fn reapply_engine_values(&mut self) {
         for (index, parameter) in self.parameters.iter().enumerate() {
+            if !self.watch.touched.get(index).is_some_and(|touched| touched.load(Ordering::Acquire)) {
+                continue;
+            }
+            let Some(target) = self.watch.engine_values.get(index) else { continue };
+            let target = f32::from_bits(target.load(Ordering::Relaxed));
             // SAFETY: a live parameter; its value is read, not changed.
-            let value = unsafe { parameter.parameter.value() };
-            self.watch.set_engine_value(index, value);
+            let current = unsafe { parameter.parameter.value() };
+            if current.to_bits() == target.to_bits() {
+                continue;
+            }
+            let originator = self.observer_token.unwrap_or(null_mut());
+            // SAFETY: a live parameter; the target is the finite value the engine set.
+            unsafe { parameter.parameter.setValue_originator(target, originator) };
+            self.watch.set_observed_value(index, target);
         }
         self.watch.changed.store(false, Ordering::Release);
     }
@@ -1134,6 +1152,9 @@ pub(crate) struct Au3Plugin {
     instance: u32,
     editor: Option<Au3Editor>,
     reported_latency: u32,
+    /// An instrument's starting preset may finish after its first blocks; until then its
+    /// parameter resets are undone rather than reported.
+    settle_until: Instant,
 }
 
 impl Au3Plugin {
@@ -1156,10 +1177,11 @@ impl Au3Plugin {
             instance,
             editor: None,
             reported_latency,
+            settle_until: Instant::now(),
         };
         plugin.start_audio(served)?;
         if plugin.unit.instrument {
-            plugin.unit.settle_parameters();
+            plugin.settle_until = Instant::now() + INSTRUMENT_STARTUP;
             plugin.reported_latency = plugin.unit.latency();
         }
         Ok(plugin)
@@ -1306,7 +1328,12 @@ impl Au3Plugin {
     }
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
-        self.unit.watch.take_changes()
+        if Instant::now() < self.settle_until {
+            self.unit.reapply_engine_values();
+            Vec::new()
+        } else {
+            self.unit.watch.take_changes()
+        }
     }
 
     pub(crate) fn unload(mut self: Box<Self>) {
