@@ -172,11 +172,14 @@ pub fn resolve_data_folder(chosen: Option<PathBuf>, default: Option<PathBuf>) ->
     chosen.or_else(|| default.map(|d| pointed_data_folder(&d).unwrap_or(d)))
 }
 
-/// Suhina's folder of the user's app data, where the chosen data folder is named, as the window
-/// library (eframe) places an app's storage: `%APPDATA%\Suhina\data` on Windows,
+/// Suhina's folder of the user's app data, where the chosen data folder is named, at the paths
+/// the window library (eframe) uses for an app's storage: `%APPDATA%\Suhina\data` on Windows,
 /// `~/Library/Application Support/Suhina` on macOS, `$XDG_DATA_HOME/suhina` (or
-/// `~/.local/share/suhina`) elsewhere. While only the folder from before the rename exists, that
-/// one, as the app picks its storage. `None` when the system says nothing about where.
+/// `~/.local/share/suhina`) elsewhere. On Windows it reads the `APPDATA` variable, as
+/// [`settings_folder`] does, where eframe asks the system for the roaming app data folder: the
+/// two differ only when `APPDATA` is changed or unset. While only the folder from before the
+/// rename exists, that one, as the app picks its storage. `None` when the system says nothing
+/// about where.
 pub fn default_data_folder() -> Option<PathBuf> {
     prefer_new(data_folder_named("Suhina"), data_folder_named("Loopwerk")) // rename_suhina: keep
 }
