@@ -2441,6 +2441,25 @@ fn draw_stroke(ui: &egui::Ui, id: egui::Id) -> Option<(Pos2, Pos2)> {
     }
 }
 
+/// After a host-drawn display (the EQ's curve, the compressor's view) wrote its edits from
+/// `from` on: leaves out those of parameters a macro maps, which follow the macro (`macro_map`),
+/// so the display's other parameters still move, and marks the display while a macro maps any
+/// of its parameters.
+fn hold_mapped(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    bounds: Rect,
+    parameters: &[GraphParameter],
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
+    actions: &mut Vec<Action>,
+    from: usize,
+) {
+    crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
+    if crate::detail::macro_map::maps_any(ui.ctx(), track, at, parameters.iter().map(|p| p.id.as_str())) {
+        crate::detail::macro_map::mark(painter, bounds, colors().accent);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // the canvas, its draw state and what dispatches for it
 pub(crate) fn show(
     ui: &mut egui::Ui,
@@ -2564,6 +2583,7 @@ pub(crate) fn show(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
+            let from = actions.len();
             sample_waveform(
                 ui,
                 bounds,
@@ -2575,13 +2595,16 @@ pub(crate) fn show(
                 !canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleRecording))),
                 style.as_ref(),
             );
+            crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
             continue;
         }
         // The EqCurve is host-drawn: the SDK's validator only lets the built-in EQ's own
         // parameter set claim the shape, so this canvas can only be its panel.
         if matches!(control.widget, Some(Widget::EqCurve)) {
             // `eq-curve` is no element of the registry, so it is drawn in the control's scope.
+            let from = actions.len();
             super::eq_curve::show(ui, bounds, parameters, track, at, actions);
+            hold_mapped(ui, &painter, bounds, parameters, (track, at), actions, from);
             continue;
         }
         // The CompressorDisplay is host-drawn as well: only the built-in Compressor's own
@@ -2592,7 +2615,9 @@ pub(crate) fn show(
                 reduction: tokens.color([3, 0, 2, 255]),
                 level: tokens.color([3, 0, 3, 255]),
             };
+            let from = actions.len();
             super::compressor_display::show(ui, bounds, parameters, palette, track, at, actions);
+            hold_mapped(ui, &painter, bounds, parameters, (track, at), actions, from);
             continue;
         }
         if let Some(Widget::Handle { color: line_color, span, offset, dot, relative, hollow }) = &control.widget {
@@ -3243,6 +3268,22 @@ pub(crate) fn show(
                     }),
                 ));
             }
+        }
+        // A parameter a macro maps follows the macro (`macro_map`): its control is marked, its
+        // own moves send nothing and its right-click unmaps it; any other's offers Map to macro.
+        if let Some(targets) = crate::detail::macro_map::of(ui.ctx(), track, at) {
+            let bound: Vec<(&str, &str)> = [control.x.as_ref(), control.y.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|b| parameters.iter().find(|p| p.id == b.parameter))
+                .map(|p| (p.id.as_str(), p.name.as_str()))
+                .collect();
+            crate::detail::macro_map::hold(ui.ctx(), track, at, &mut control_actions, 0);
+            if bound.iter().any(|(id, _)| targets.mapping(id).is_some()) {
+                crate::detail::macro_map::mark(&painter, bounds, colors().accent);
+            }
+            // Each parameter the control moves, so an X/Y pad's Y can be unmapped with X free.
+            crate::detail::macro_map::menu(&response, track, &targets, &bound, actions);
         }
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);

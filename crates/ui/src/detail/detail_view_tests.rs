@@ -2880,3 +2880,291 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
 }
+
+/// A device group's macros in its panel (docs/spec/device-groups.md › The device panel): the row
+/// of knobs shows once a macro maps a parameter, a knob's drag sets `macro.N`, and the devices
+/// inside know which of their parameters follow a macro and which group's macros to offer.
+#[test]
+fn a_group_shows_its_macros_once_one_maps_a_parameter() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let project_with = |mapped: bool| {
+        let mut project = Project::default();
+        project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+        let mut channel = Channel::new(ChannelId(1), "T");
+        let branch = Branch {
+            devices: vec![Device::new("Overdrive", DeviceKind::Builtin("overdrive".into()))],
+            ..Branch::new("B")
+        };
+        let mut group = DeviceGroup::with_branches(vec![branch]);
+        group.macros[1].name = "Crunch".into();
+        if mapped {
+            group.macros[1].mappings.push(MacroMapping {
+                device: MappedDevice::Nth(0),
+                param: "drive".into(),
+                min: 0.0,
+                max: 1.0,
+            });
+        }
+        channel.devices = vec![Device::group("G", group)];
+        project.channels.push(channel);
+        assert!(project.assign_ids().is_ok());
+        project
+    };
+    let detail_of = |mapped: bool| {
+        let Detail::Devices(chain) = build(&project_with(mapped), Some(TrackId(1)), None) else {
+            panic!("the track's devices")
+        };
+        chain
+    };
+    let chain = detail_of(true);
+    let group = chain.devices[0].group.as_ref().unwrap();
+    assert!(group.shows_macros());
+    assert_eq!((group.macros[1].name.as_str(), group.macros[1].mappings), ("Crunch", 1));
+    let inner = &group.branches[0].devices[0];
+    let (at, target, names) = inner.macros.group.clone().unwrap();
+    assert_eq!((at, target.as_str(), names.len()), (serde_json::json!(0), "0/0", 8));
+    let mapped = inner.macros.mapping("drive").unwrap();
+    assert_eq!((mapped.number, mapped.name.as_str(), mapped.target.as_str()), (2, "Crunch", "0/0"));
+    assert!(inner.macros.mapping("tone").is_none());
+    assert!(!detail_of(false).devices[0].group.as_ref().unwrap().shows_macros());
+
+    let harness_of = |mapped: bool| {
+        let detail = Detail::Devices(detail_of(mapped));
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                show_row(ui, &detail, &[], actions, &mut places);
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        harness
+    };
+    // Without a mapping the row is folded away.
+    assert!(harness_of(false).query_by_label("Crunch 0%").is_none());
+    let mut harness = harness_of(true);
+    let at = harness.get_by_label("Crunch 0%").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [10.0, 30.0, 60.0] {
+        harness.hover_at(at - Vec2::new(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - Vec2::new(0.0, 60.0));
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+    assert!(!set.is_empty(), "the drag sets the macro");
+    assert!(set.iter().all(|a| a.params["param"] == "macro.2" && a.params["device"] == 0));
+    assert!(set.last().unwrap().params["value"].as_f64().unwrap() > 0.0);
+}
+
+/// A track whose chain is the group "G" holding an Overdrive, with macro 2 named Crunch; `drive`
+/// maps the Overdrive's Drive to it. `nested` puts the group inside an outer group "Outer" whose
+/// macro 1 maps the inner group's Mix.
+fn macro_project(drive: bool, nested: bool) -> Project {
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    let branch =
+        Branch { devices: vec![Device::new("Overdrive", DeviceKind::Builtin("overdrive".into()))], ..Branch::new("B") };
+    let mut group = DeviceGroup::with_branches(vec![branch]);
+    group.macros[1].name = "Crunch".into();
+    if drive {
+        group.macros[1].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "drive".into(),
+            min: 0.0,
+            max: 1.0,
+        });
+    }
+    let mut device = Device::group("G", group);
+    if nested {
+        let mut outer = DeviceGroup::with_branches(vec![Branch { devices: vec![device], ..Branch::new("O") }]);
+        outer.macros[0].name = "Wet".into();
+        outer.macros[0].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "mix".into(),
+            min: 0.0,
+            max: 1.0,
+        });
+        device = Device::group("Outer", outer);
+    }
+    channel.devices = vec![device];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    project
+}
+
+/// The chain of [`macro_project`] in a harness that keeps the actions it sends.
+fn macro_harness(project: Project) -> egui_kittest::Harness<'static, Vec<Action>> {
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let detail = Detail::Devices(chain);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 400.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                show_row(ui, &detail, &[], actions, &mut places);
+            },
+            Vec::new(),
+        );
+    harness.run_steps(3);
+    harness
+}
+
+/// Drags the control labelled `label` up by 40 points.
+fn drag_up(harness: &mut egui_kittest::Harness<'static, Vec<Action>>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    let at = harness.get_by_label(label).rect().center();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [10.0, 25.0, 40.0] {
+        harness.hover_at(at - Vec2::new(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - Vec2::new(0.0, 40.0));
+    harness.run();
+}
+
+/// The right-click menu of a parameter of a device inside a group (docs/spec/device-groups.md ›
+/// The device panel): Map to macro sends `macro.map` for the group's macro; mapped, the
+/// parameter's drag sends nothing and its menu sends `macro.unmap`.
+#[test]
+fn a_parameter_s_menu_maps_it_to_a_macro_and_unmaps_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = macro_harness(macro_project(false, false));
+    harness.get_by_label("Drive").click_secondary();
+    harness.run();
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Crunch").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(
+        map[0].params,
+        serde_json::json!({ "track": 1, "device": 0, "macro": 2, "target": "0/0", "param": "drive" })
+    );
+
+    let mut harness = macro_harness(macro_project(true, false));
+    drag_up(&mut harness, "Drive");
+    assert!(
+        !harness.state().iter().any(|a| a.id.starts_with("device.setParam")),
+        "a mapped parameter's drag sends nothing: {:?}",
+        harness.state()
+    );
+    harness.get_by_label("Drive").click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Crunch").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!(unmap[0].params["param"], "drive");
+}
+
+/// A nested group's Mix that an outer macro maps follows that macro: its drag sends nothing and
+/// its right-click unmaps it.
+#[test]
+fn a_nested_group_s_mapped_mix_follows_the_outer_macro() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = macro_harness(macro_project(false, true));
+    let mix = harness.get_all_by_label_contains("Mix").last().map(|n| n.rect().center()).unwrap();
+    harness.drag_at(mix);
+    harness.run();
+    for dx in [10.0, 25.0, 40.0] {
+        harness.hover_at(mix + Vec2::new(dx, 0.0));
+        harness.run();
+    }
+    harness.drop_at(mix + Vec2::new(40.0, 0.0));
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .iter()
+            .any(|a| a.id == "device.setParam" && a.params["param"] == "mix" && a.params["device"] == "0/0/0"),
+        "{:?}",
+        harness.state()
+    );
+    harness.get_all_by_label_contains("Mix").last().unwrap().click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Wet").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!((unmap[0].params["param"].as_str(), unmap[0].params["target"].as_str()), (Some("mix"), Some("0/0")));
+}
+
+/// A mapped parameter in the parameter list is drawn disabled and keeps the macro's value: a drag
+/// neither moves it nor sends anything, and its right-click still unmaps it.
+#[test]
+fn a_mapped_parameter_in_the_list_is_disabled_and_follows_its_macro() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let parameter = GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: suhina_device_sdk::ParameterControl::Slider,
+        unit: String::new(),
+        id: "gain".into(),
+        name: "Gain".into(),
+        min: 0.0,
+        max: 1.0,
+        value: 0.25,
+        ui: suhina_device_sdk::ParameterUi::default(),
+    };
+    let at = DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "gain".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 1,
+            name: "Macro 1".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 80.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                let painter = ui.painter().clone();
+                let row = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(260.0, 24.0));
+                super::parameters::parameter_cell(ui, &painter, row, &parameter, TrackId(1), &at, actions);
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    assert!(harness.get_by_label("Gain").accesskit_node().is_disabled());
+    let at = harness.get_by_label("Gain").rect().center();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at + Vec2::new(60.0, 0.0));
+    harness.run();
+    harness.drop_at(at + Vec2::new(60.0, 0.0));
+    harness.run();
+    assert!(harness.state().is_empty(), "{:?}", harness.state());
+    // A pointer's right-click: the disabled slider passes it to the control's menu.
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.run();
+    }
+    harness.run();
+    harness.get_by_label("Unmap from Macro 1").click();
+    harness.run();
+    assert_eq!(harness.state().iter().filter(|a| a.id == "macro.unmap").count(), 1);
+}
