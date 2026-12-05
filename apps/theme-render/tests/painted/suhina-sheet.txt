@@ -18,7 +18,7 @@ count-in-menu suhina-sheet 4d90eb0877f4aa86
 cpu suhina-sheet b3375d4a3484875e
 detail-beside suhina-sheet ad069960a6813c2e
 device-group suhina-sheet c177c462ae80aab1
-devices suhina-sheet fd2f48128962a7bf
+devices suhina-sheet d4c3064ca0fa01ba
 empty-space-menu suhina-sheet 776f836307e65014
 expanded-delay suhina-sheet 0bddce986cf3fbb0
 expanded-eq suhina-sheet cf32fe47fe20cf33

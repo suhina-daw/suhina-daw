@@ -18,7 +18,7 @@ count-in-menu suhina-glass 6f252ffdd9c8eaa3
 cpu suhina-glass db7b39081d8f8744
 detail-beside suhina-glass 8385dc8233328e17
 device-group suhina-glass 9b496e3e7640359a
-devices suhina-glass 603dc420bbe7b081
+devices suhina-glass e2fda984b2e1f037
 empty-space-menu suhina-glass 57b0b21ea5f9abc6
 expanded-delay suhina-glass 08da9eba3f5d0ce9
 expanded-eq suhina-glass ea0bd37200dad976

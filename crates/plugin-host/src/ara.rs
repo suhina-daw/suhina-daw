@@ -121,7 +121,7 @@ struct Reader {
 }
 
 /// A document's archive, read or written: the plug-in's edits, kept in the project with its
-/// state ([`wrap_state`]).
+/// state ([`suhina_plugins::protocol::wrap_ara_state`]).
 struct Archive {
     bytes: Vec<u8>,
     id: CString,
@@ -150,8 +150,6 @@ fn text_of(text: *const std::ffi::c_char) -> Option<String> {
     }
     None
 }
-
-pub(crate) use crate::ara_state::{unwrap_state, wrap_state};
 
 /// The host's half of the document: what the plug-in's callbacks reach through their host refs.
 /// Boxed, so its address (handed to the plug-in) stays put.

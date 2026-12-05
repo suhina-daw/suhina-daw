@@ -18,7 +18,7 @@ count-in-menu suhina-meadow ac23bef13272b434
 cpu suhina-meadow f3b56c46a5bd592f
 detail-beside suhina-meadow ede53e42ceefac8b
 device-group suhina-meadow 2835fae6436a68fa
-devices suhina-meadow 1586c2671f137985
+devices suhina-meadow a75cf4ac70fa5279
 empty-space-menu suhina-meadow d1ef0ec6da91f64c
 expanded-delay suhina-meadow 0fa9a6386c78d0f0
 expanded-eq suhina-meadow 3a7116a944f08e6e
