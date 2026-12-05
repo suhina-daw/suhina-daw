@@ -397,7 +397,10 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,
   `library.tags` read it; `library.pin`, `library.unpin`, `library.tag`, `library.setTag` and
   `library.removeTag` change pins and color tags. `library.addFolder` and
-  `library.removeFolder` are refused for agents: the user chooses the browser's folders.
+  `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
+  server reads `browser.json` once and writes it whole at each change, as the app does, so while
+  the app is open an agent reaches the library through it with `--attach`: a standalone server
+  and the app would each write over the pins, tags, recent items and trusted files the other saved.
 
 - **The sample map.** The server also analyses the library's samples in the background, as the
   desktop app does ([sample map spec](spec/sample-map.md), [ADR 0013](decisions/0013-sample-map-analysis.md)).
