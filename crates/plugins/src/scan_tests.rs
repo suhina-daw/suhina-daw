@@ -152,3 +152,61 @@ fn the_catalog_keeps_ara_and_reads_older_vst3_entries_again() {
     // An unknown version is still dropped.
     assert!(Catalog::from_json(r#"{ "version": 9, "entries": [] }"#).entries().is_empty());
 }
+
+/// A version 4 catalog is read, and its VST2 files that hold plug-ins count as changed, so the
+/// next scan reads them again and learns which effects are mono (#1816); its VST3 and CLAP
+/// files, and a VST2 file that failed, are kept as they were.
+#[test]
+fn the_catalog_reads_older_vst2_entries_again_to_learn_their_channels() {
+    let vst2 = if cfg!(target_os = "macos") {
+        "vst"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    };
+    let old = format!(
+        r#"{{ "version": 4, "entries": [
+            {{ "path": "/vst2/Comp.{vst2}", "modified": 7, "size": 9, "tried": 5,
+              "plugins": [ {{ "id": "35334155", "name": "Comp", "features": ["audio-effect"] }} ] }},
+            {{ "path": "/vst2/Broken.{vst2}", "modified": 7, "size": 9, "tried": 5, "failed": "it crashed" }},
+            {{ "path": "/vst3/Thing.vst3", "modified": 7, "size": 9, "tried": 5,
+              "plugins": [ {{ "id": "ABCDEF019182FAEB49746D78426E6477", "name": "Thing" }} ] }},
+            {{ "path": "/clap/Thing.clap", "modified": 7, "size": 9, "tried": 5,
+              "plugins": [ {{ "id": "com.example.thing", "name": "Thing" }} ] }} ] }}"#
+    );
+    let read = Catalog::from_json(&old);
+    let at =
+        |name: &str| read.entries().iter().find(|e| e.path.display().to_string().ends_with(name)).map(|e| e.modified);
+    assert_eq!(
+        (at(&format!("Comp.{vst2}")), at(&format!("Broken.{vst2}")), at("Thing.vst3"), at("Thing.clap")),
+        (Some(0), Some(7), Some(7), Some(7))
+    );
+
+    // A version 5 catalog keeps a VST2 file's time and its channel word.
+    let mono = PluginInfo {
+        path: PathBuf::from(format!("/vst2/Comp(m).{vst2}")),
+        id: "36334155".into(),
+        name: "Comp".into(),
+        features: vec!["audio-effect".into(), "mono".into()],
+        ..plugin("36334155")
+    };
+    let mut catalog = Catalog::new();
+    catalog.insert(mono.path.clone(), vec![mono.clone()]);
+    let read = Catalog::from_json(&catalog.to_json());
+    assert_eq!(read.plugins().next(), Some(&mono));
+    assert_eq!(read.entries()[0].modified, catalog.entries()[0].modified);
+}
+
+/// A list shows `(mono)` after the name of a plug-in whose features say so, whatever the
+/// format's spelling; the reported name stays the plug-in's own (#1816).
+#[test]
+fn a_mono_plugin_is_shown_with_mono_after_its_name() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    assert_eq!(shown_name("Comp", &words(&["audio-effect", "mono"])), "Comp (mono)");
+    assert_eq!(shown_name("Comp", &words(&["Fx", "Mono"])), "Comp (mono)", "a VST3 sub-category");
+    assert_eq!(shown_name("Comp", &words(&["audio-effect", "stereo"])), "Comp");
+    assert_eq!(shown_name("Synth", &words(&["instrument"])), "Synth");
+    let mono = PluginInfo { name: "Comp".into(), features: words(&["audio-effect", "mono"]), ..plugin("36334155") };
+    assert_eq!((mono.shown_name(), mono.name.as_str()), ("Comp (mono)".to_string(), "Comp"));
+}

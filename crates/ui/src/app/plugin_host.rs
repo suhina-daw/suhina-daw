@@ -348,29 +348,7 @@ impl App {
         }
         match self.projects.execute("plugin.list", &json!({})) {
             Ok(found) => {
-                self.plugins.found = found["plugins"]
-                    .as_array()
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|p| {
-                        let file = text(&p["file"]);
-                        let format = text(&p["format"]);
-                        let spec = format!("{format}:{file}#{}", text(&p["id"]));
-                        settings_view::PluginRow {
-                            name: text(&p["name"]),
-                            vendor: text(&p["vendor"]),
-                            kind: text(&p["type"]),
-                            format,
-                            version: text(&p["version"]),
-                            file,
-                            spec,
-                            enabled: p["enabled"].as_bool().unwrap_or(true),
-                            owned: p["owned"].as_bool().unwrap_or(false),
-                            hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
-                            ara: p["ara"].as_bool().unwrap_or(false),
-                        }
-                    })
-                    .collect();
+                self.plugins.found = found["plugins"].as_array().unwrap_or(&empty).iter().map(plugin_row).collect();
                 let reasons = |list: &serde_json::Value| -> Vec<(String, String)> {
                     list.as_array().unwrap_or(&empty).iter().map(|f| (text(&f["file"]), text(&f["reason"]))).collect()
                 };
@@ -660,3 +638,32 @@ pub(super) fn pending_step(state: Option<(PluginStatus, bool)>, shown: bool, wai
         _ => PendingStep::LetGo,
     }
 }
+
+/// A row of the plug-in manager from an entry of `plugin.list`. A plug-in whose features say
+/// `mono` is named with `(mono)` after its name, so a vendor's mono build that reports its stereo
+/// twin's name is told apart (#1816); the spec, and so every switch, stays the plug-in's own.
+fn plugin_row(p: &serde_json::Value) -> settings_view::PluginRow {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let file = text(&p["file"]);
+    let format = text(&p["format"]);
+    let spec = format!("{format}:{file}#{}", text(&p["id"]));
+    let features: Vec<String> =
+        p["features"].as_array().map(|list| list.iter().map(text).collect()).unwrap_or_default();
+    settings_view::PluginRow {
+        name: suhina_plugins::scan::shown_name(&text(&p["name"]), &features),
+        vendor: text(&p["vendor"]),
+        kind: text(&p["type"]),
+        format,
+        version: text(&p["version"]),
+        file,
+        spec,
+        enabled: p["enabled"].as_bool().unwrap_or(true),
+        owned: p["owned"].as_bool().unwrap_or(false),
+        hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
+        ara: p["ara"].as_bool().unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+#[path = "plugin_host_tests.rs"]
+mod plugin_host_tests;

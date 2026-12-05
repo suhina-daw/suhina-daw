@@ -1574,10 +1574,27 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<suhina_plugins::scan::PluginInf
         name: if name.is_empty() { product } else { name },
         vendor,
         version: version.to_string(),
-        features: vec![if instrument { "instrument".into() } else { "audio-effect".into() }],
+        features: scan_features(instrument, counts),
         replaces: Vec::new(),
         ara: false,
     }])
+}
+
+/// The features a VST2 scan records: `instrument` or `audio-effect`, and for an effect with
+/// one input or two `mono` or `stereo`, CLAP's words for them. Some vendors install a plug-in's
+/// mono build as a library of its own that reports the stereo one's name, so its input count
+/// is what tells the two apart in the lists ([#1816]).
+fn scan_features(instrument: bool, (inputs, _outputs): (usize, usize)) -> Vec<String> {
+    if instrument {
+        return vec!["instrument".into()];
+    }
+    let mut features = vec!["audio-effect".to_string()];
+    match inputs {
+        1 => features.push("mono".into()),
+        2 => features.push("stereo".into()),
+        _ => {}
+    }
+    features
 }
 
 /// The entry points a VST2 library is assumed to export, in the order the host tries them

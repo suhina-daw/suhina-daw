@@ -75,7 +75,7 @@ one table (a file that loads and holds no plug-ins is not in it):
 | Column | What it shows |
 |---|---|
 | (checkbox) | A plug-in's switch: on (the default) or switched off; greyed out while a scan runs, since the scan's result replaces the list. Files have none. The heading's checkbox picks every row shown, or none. |
-| **Name** | The plug-in's name; for a file's row, the file's name. |
+| **Name** | The plug-in's name, with `(mono)` after it when its features say `mono` (a vendor's mono build that reports its stereo twin's name, [plug-in hosting](plugin-hosting.md) › Scanning); for a file's row, the file's name. |
 | **Vendor**, **Type**, **Version** | From the scan; the type is *Instrument* or *Effect*. |
 | **Format** | VST3, CLAP or VST2 (VST2 where the host's `vst2` feature is on); for a file, from its extension. |
 | **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colors). |

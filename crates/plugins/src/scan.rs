@@ -35,8 +35,10 @@ const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// The saved catalog's format. A catalog saved in another one is dropped and everything is read
 /// again, except one saved in 2 or 3, which is read (2: plug-ins list what they replace; 3: entries
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
-/// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again).
-const CATALOG_VERSION: u64 = 4;
+/// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again;
+/// 5: a VST2 effect says whether it is mono or stereo, so the VST2 files of an older catalog are
+/// read again).
+const CATALOG_VERSION: u64 = 5;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
 pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -196,6 +198,20 @@ impl PluginInfo {
         }
         format!("{}:{}#{}", self.format(), path, self.id)
     }
+
+    /// The name a list shows it under ([`shown_name`]).
+    pub fn shown_name(&self) -> String {
+        shown_name(&self.name, &self.features)
+    }
+}
+
+/// The name a list shows a plug-in under: the one it reports, with `(mono)` after it when its
+/// features say `mono` (a VST2 effect with one input, a VST3's `Mono` sub-category, CLAP's
+/// `mono`). Some vendors install a plug-in's mono build as a library of its own that reports
+/// the stereo one's name, and the two rows are told apart only this way (#1816). Everything
+/// that names the plug-in (a spec, a project, an owned mark) keeps the reported name.
+pub fn shown_name(name: &str, features: &[String]) -> String {
+    if features.iter().any(|f| f.eq_ignore_ascii_case("mono")) { format!("{name} (mono)") } else { name.to_string() }
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -776,7 +792,9 @@ impl Catalog {
     /// the next scan reads everything again. One saved in version 2 is read: when its entries
     /// were last read is not known, and its "holds no plug-ins" failures are
     /// [`Scanned::NoPlugins`]. In one saved before version 4 the VST3 files that hold plug-ins
-    /// count as changed, so the next scan reads them again and learns which support ARA.
+    /// count as changed, so the next scan reads them again and learns which support ARA; in one
+    /// saved before version 5 the VST2 files that hold plug-ins do, so it learns which effects
+    /// are mono.
     pub fn from_json(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<Value>(text) else { return Self::default() };
         let version = value.get("version").and_then(Value::as_u64);
@@ -784,6 +802,7 @@ impl Catalog {
             return Self::default();
         }
         let before_ara = version < Some(4);
+        let before_channels = version < Some(5);
         let entries = value
             .get("entries")
             .and_then(Value::as_array)
@@ -804,7 +823,8 @@ impl Catalog {
                                 scanned => scanned,
                             },
                         };
-                        if before_ara && is_vst3(&path) && matches!(scanned, Scanned::Plugins(_)) {
+                        let holds = matches!(scanned, Scanned::Plugins(_));
+                        if holds && ((before_ara && is_vst3(&path)) || (before_channels && is_vst2(&path))) {
                             modified = 0;
                         }
                         Some(Entry { path, modified, size, scanned, tried })
