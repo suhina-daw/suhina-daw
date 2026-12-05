@@ -248,16 +248,26 @@ impl Catalog {
         }
     }
 
-    /// The installed plug-in for an Audio Unit device with component triple `id`, saved under
-    /// `name`. A unit is the same product by its triple; a name is the fallback, within Audio
-    /// Units only.
+    /// The installed AUv2 for an Audio Unit device with component triple `id`, saved under
+    /// `name`. A unit is the same product by its triple; a name is the fallback, within AUv2
+    /// only.
     pub fn match_au(&self, id: &str, name: &str) -> Option<Match<'_>> {
-        if let Some(plugin) =
-            native_first(self.plugins().filter(|p| p.format() == "au" && p.id.eq_ignore_ascii_case(id)))
-        {
+        let v2 = || self.plugins().filter(|p| p.format() == "au" && !p.id.starts_with("au3:"));
+        if let Some(plugin) = native_first(v2().filter(|p| p.id.eq_ignore_ascii_case(id))) {
             return Some(Match { plugin, how: How::Same });
         }
-        native_first(self.plugins().filter(|p| p.format() == "au" && p.name.eq_ignore_ascii_case(name)))
+        native_first(v2().filter(|p| p.name.eq_ignore_ascii_case(name)))
+            .map(|plugin| Match { plugin, how: How::SameName })
+    }
+
+    /// The installed AUv3 for an Audio Unit device with id `id` (the component triple prefixed
+    /// `au3:`), saved under `name`.
+    pub fn match_au3(&self, id: &str, name: &str) -> Option<Match<'_>> {
+        let v3 = || self.plugins().filter(|p| p.format() == "au" && p.id.starts_with("au3:"));
+        if let Some(plugin) = native_first(v3().filter(|p| p.id.eq_ignore_ascii_case(id))) {
+            return Some(Match { plugin, how: How::Same });
+        }
+        native_first(v3().filter(|p| p.name.eq_ignore_ascii_case(name)))
             .map(|plugin| Match { plugin, how: How::SameName })
     }
 

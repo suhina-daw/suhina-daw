@@ -1,9 +1,9 @@
 ---
 description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, Audio Units from the system registry, and the scan results that are settled
-read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU
+read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-04
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -211,9 +211,10 @@ The folders file (`plugin-folders.json`) is `{ "added": [{ "path", "format" }], 
 the earlier form, a list of paths, is read as folders for both formats.
 
 Audio Units are not found by walking a folder: macOS registers AUv2 components and AUv3 app
-extensions with the system, so a scan asks the host for the registry and lists each AUv2 effect
-or instrument under its `au:<type>/<subtype>/<manufacturer>` entry. AUv3 components are not
-listed or loaded yet. **Scan again** on one reads that component again. The standard Component
+extensions with the system, so a scan asks the host for the registry and lists each effect or
+instrument under its `au:<type>/<subtype>/<manufacturer>` entry, or its
+`au3:<type>/<subtype>/<manufacturer>` one for an AUv3. **Scan again** on one reads that component
+again. The standard Component
 folders (`~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components`) are
 listed with the **AU** format, and so can an added folder be; none of them is walked. While one
 AU folder is switched on, a scan asks the registry, and when every one is switched off the next

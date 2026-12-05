@@ -1,9 +1,9 @@
 ---
 description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-03
+last_verified: 2026-12-04
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -433,17 +433,22 @@ module's own description and imported projects.
 Audio Units are the macOS format ([ADR 0041](../decisions/0041-audio-unit-hosting.md)). The
 host loads an AUv2 named `au:<type>/<subtype>/<manufacturer>`, finds it through
 `AudioComponentFindNext`, renders it through the same planar link with an input render
-callback, and reads its latency, parameters and state from its AudioToolbox properties. The
-scanner asks `suhina-plugin-host --scan-au` for every registered effect and instrument and
-lists each as an `au:` entry; the plug-in manager and the browser offer them, and a project
-keeps the component triple. Every input bus is fed: the main one the sound, the others the
-sidechain key from the link's third and fourth channels. Every output bus is rendered, and the
-main one reaches the link. Notes and controllers reach instruments and music effects. Its AUv2
-Cocoa view opens in a resizable window of the host's own, using the first published class that
-makes a view; parameters moved in the view go back to the session (through the unit's listener,
-with a poll while the view is open). Transport, tempo, beat, bar and loop are served through
-`kAudioUnitProperty_HostCallbacks`, and a latency change through the property's listener
-restarts it for PDC. AUv3 components are not listed or loaded yet.
+callback, and reads its latency, parameters and state from its AudioToolbox properties. An
+AUv3 is named `au3:<type>/<subtype>/<manufacturer>`, instantiated with `AUAudioUnit`'s
+asynchronous instantiation (asked to load out of process), and rendered through its render
+block; its parameters come from the parameter tree, its state from `fullState`, and its editor
+from the view controller of the same instance. The scanner asks
+`suhina-plugin-host --scan-au` for every registered effect and instrument and lists each as an
+`au:` entry, or an `au3:` one for an extension; the plug-in manager and the browser offer them,
+and a project keeps the component triple. Every input bus is fed: the main one the sound, the
+others the sidechain key from the link's third and fourth channels. Every output bus is
+rendered, and the main one reaches the link. Notes and controllers reach instruments and music
+effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable window of the host's
+own, using the first published class that makes a view or the controller the unit gives;
+parameters moved in the view go back to the session (through the unit's listener or parameter
+tree, with a poll while an AUv2 view is open). Transport, tempo, beat, bar and loop are served
+through `kAudioUnitProperty_HostCallbacks` for AUv2 and the musical context and transport
+blocks for AUv3, and a latency change restarts it for PDC.
 
 ## VST2 projects
 

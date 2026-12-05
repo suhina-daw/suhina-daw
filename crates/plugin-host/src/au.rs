@@ -63,13 +63,13 @@ use crate::planar::Planar;
 
 /// Most channels an Audio Unit may declare before it is refused. The link carries its first
 /// ones; a unit that asks for more than this is not one this first version serves.
-const MAX_CHANNELS: usize = 256;
+pub(crate) const MAX_CHANNELS: usize = 256;
 /// Most parameters listed for one unit.
-const MAX_PARAMS: usize = 4096;
+pub(crate) const MAX_PARAMS: usize = 4096;
 /// Most input or output buses one unit may report.
-const MAX_BUSES: usize = 32;
+pub(crate) const MAX_BUSES: usize = 32;
 /// Most bytes one state may hold.
-const MAX_STATE: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_STATE: usize = 256 * 1024 * 1024;
 /// The name a unit gives, read through `AudioComponentCopyName`.
 const MAX_NAME: usize = 256;
 /// How often an open editor's parameters are read for changes its listener did not report.
@@ -91,23 +91,24 @@ unsafe impl RefEncode for ComponentInstanceRecord {
         Encoding::Pointer(&Encoding::Struct("ComponentInstanceRecord", &[Encoding::Array(1, &Encoding::LongLong)]));
 }
 
-/// The song's transport as an Audio Unit reads it through `kAudioUnitProperty_HostCallbacks`:
-/// filled from the block's events on the audio thread and read by the unit during its render.
+/// The song's transport as an Audio Unit reads it (through `kAudioUnitProperty_HostCallbacks`
+/// for AUv2, through the musical context and transport blocks for AUv3): filled from the block's
+/// events on the audio thread and read by the unit during its render.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct HostClock {
-    sample_rate: f64,
-    tempo: f64,
-    beat: f64,
-    bar_start: f64,
-    numerator: u32,
-    denominator: u32,
-    playing: bool,
-    position: f64,
-    cycling: bool,
-    cycle_start: f64,
-    cycle_end: f64,
+pub(crate) struct HostClock {
+    pub(crate) sample_rate: f64,
+    pub(crate) tempo: f64,
+    pub(crate) beat: f64,
+    pub(crate) bar_start: f64,
+    pub(crate) numerator: u32,
+    pub(crate) denominator: u32,
+    pub(crate) playing: bool,
+    pub(crate) position: f64,
+    pub(crate) cycling: bool,
+    pub(crate) cycle_start: f64,
+    pub(crate) cycle_end: f64,
     /// A start, stop or jump since the transport callback was last asked.
-    changed: bool,
+    pub(crate) changed: bool,
     last_position: f64,
     last_frames: usize,
 }
@@ -136,7 +137,7 @@ impl Default for HostClock {
 impl HostClock {
     /// Takes a block's transport, tempo, beat, bar and loop events and moves the clock over the
     /// block. An event's place is the block's first frame.
-    fn follow(&mut self, events: &[Event], frames: usize) {
+    pub(crate) fn follow(&mut self, events: &[Event], frames: usize) {
         let mut playing = self.playing;
         let mut position = self.position;
         let mut moved = false;
@@ -184,7 +185,7 @@ impl HostClock {
     }
 
     /// The samples from the block's first frame to the next whole beat, at the block's tempo.
-    fn samples_to_next_beat(&self) -> u32 {
+    pub(crate) fn samples_to_next_beat(&self) -> u32 {
         if !(self.tempo.is_finite() && self.tempo > 0.0 && self.sample_rate.is_finite() && self.sample_rate > 0.0) {
             return 0;
         }
@@ -194,18 +195,18 @@ impl HostClock {
     }
 }
 
-/// The input the Audio Unit's render callback copies from: the link's interleaved block, and
-/// how many frames and channels it has. The audio thread writes these before `AudioUnitRender`
-/// and the callback reads them during it, on the same thread.
-struct RenderContext {
-    input: UnsafeCell<*const f32>,
-    frames: UnsafeCell<usize>,
-    link_channels: usize,
-    clock: UnsafeCell<HostClock>,
+/// The input an Audio Unit's render callback or AUv3 pull block copies from: the link's
+/// interleaved block, and how many frames and channels it has. The audio thread writes these
+/// before the render and the callback reads them during it, on the same thread.
+pub(crate) struct RenderContext {
+    pub(crate) input: UnsafeCell<*const f32>,
+    pub(crate) frames: UnsafeCell<usize>,
+    pub(crate) link_channels: usize,
+    pub(crate) clock: UnsafeCell<HostClock>,
 }
 
 impl RenderContext {
-    fn new(link_channels: usize, sample_rate: f64) -> Self {
+    pub(crate) fn new(link_channels: usize, sample_rate: f64) -> Self {
         Self {
             input: UnsafeCell::new(std::ptr::null()),
             frames: UnsafeCell::new(0),
@@ -218,18 +219,18 @@ impl RenderContext {
 /// An `AudioBufferList` with room for `channels` buffers, allocated once on the control thread.
 /// Its storage is a run of `u64`s so the list starts on an eight-byte boundary; the buffers
 /// after the first are reached through the first `AudioBuffer`'s address.
-struct AudioBuffers {
+pub(crate) struct AudioBuffers {
     storage: Vec<u64>,
 }
 
 impl AudioBuffers {
-    fn new(channels: usize) -> Self {
+    pub(crate) fn new(channels: usize) -> Self {
         let extra = channels.saturating_sub(1).saturating_mul(size_of::<AudioBuffer>());
         let bytes = size_of::<AudioBufferList>().saturating_add(extra);
         Self { storage: vec![0; bytes.div_ceil(size_of::<u64>())] }
     }
 
-    fn as_mut(&mut self) -> NonNull<AudioBufferList> {
+    pub(crate) fn as_mut(&mut self) -> NonNull<AudioBufferList> {
         NonNull::new(self.storage.as_mut_ptr().cast()).unwrap_or(NonNull::dangling())
     }
 }
@@ -257,13 +258,13 @@ impl ParameterWatch {
 }
 
 /// Whether a component hears MIDI: instruments and music effects do.
-fn takes_midi(component_type: u32) -> bool {
+pub(crate) fn takes_midi(component_type: u32) -> bool {
     component_type == kAudioUnitType_MusicDevice || component_type == kAudioUnitType_MusicEffect
 }
 
 /// Whether the registry entry is an AUv3 (or otherwise needs asynchronous instantiation), which
-/// this AUv2 host does not load.
-fn is_auv3(description: &AudioComponentDescription) -> bool {
+/// loads through [`crate::au3`] rather than the AUv2 path.
+pub(crate) fn is_auv3(description: &AudioComponentDescription) -> bool {
     AudioComponentFlags(description.componentFlags)
         .intersects(AudioComponentFlags::IsV3AudioUnit | AudioComponentFlags::RequiresAsyncInstantiation)
 }
@@ -295,7 +296,10 @@ impl Unit {
     /// Finds the component `spec` names, makes an instance, gives it the host's planar float
     /// format and starts it. The context is the input the render callback reads.
     fn open(spec: &str, sample_rate: f64, max_frames: usize, context: *mut RenderContext) -> Result<Self, String> {
-        let description = parse_spec(spec)?;
+        let (description, v3) = parse_spec(spec)?;
+        if v3 {
+            return Err(format!("the Audio Unit {spec} is an AUv3; it loads through the AUv3 path"));
+        }
         // SAFETY: the description is this function's own and lives for the call; null asks
         // AudioComponentFindNext for the first match.
         let component = unsafe { AudioComponentFindNext(null_mut(), NonNull::from(&description)) };
@@ -1784,7 +1788,7 @@ fn serve(instance: u32, block: AuBlock, mut served: Served, stop: &AtomicBool) -
 }
 
 /// The timestamp a block is rendered for: sample time on, everything else zero.
-fn empty_timestamp() -> AudioTimeStamp {
+pub(crate) fn empty_timestamp() -> AudioTimeStamp {
     AudioTimeStamp {
         mSampleTime: 0.0,
         mHostTime: 0,
@@ -1806,9 +1810,16 @@ fn empty_timestamp() -> AudioTimeStamp {
     }
 }
 
-/// `spec` as the component description it names.
-fn parse_spec(spec: &str) -> Result<AudioComponentDescription, String> {
-    let rest = spec.strip_prefix("au:").ok_or_else(|| format!("{spec:?} is not an Audio Unit"))?;
+/// `spec` as the component description it names, and whether it is the AUv3 form `au3:` rather
+/// than AUv2's `au:`.
+pub(crate) fn parse_spec(spec: &str) -> Result<(AudioComponentDescription, bool), String> {
+    let (rest, v3) = if let Some(rest) = spec.strip_prefix("au3:") {
+        (rest, true)
+    } else if let Some(rest) = spec.strip_prefix("au:") {
+        (rest, false)
+    } else {
+        return Err(format!("{spec:?} is not an Audio Unit"));
+    };
     let mut parts = rest.split('/');
     let component_type = parts.next().ok_or_else(|| format!("{spec:?} names no type"))?;
     let component_sub_type = parts.next().ok_or_else(|| format!("{spec:?} names no subtype"))?;
@@ -1816,17 +1827,20 @@ fn parse_spec(spec: &str) -> Result<AudioComponentDescription, String> {
     if parts.next().is_some() {
         return Err(format!("{spec:?} has more than a type, subtype and manufacturer"));
     }
-    Ok(AudioComponentDescription {
-        componentType: fourcc(component_type)?,
-        componentSubType: fourcc(component_sub_type)?,
-        componentManufacturer: fourcc(component_manufacturer)?,
-        componentFlags: 0,
-        componentFlagsMask: 0,
-    })
+    Ok((
+        AudioComponentDescription {
+            componentType: fourcc(component_type)?,
+            componentSubType: fourcc(component_sub_type)?,
+            componentManufacturer: fourcc(component_manufacturer)?,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        },
+        v3,
+    ))
 }
 
 /// A four-character code, or its eight hexadecimal digits when it is not printable.
-fn fourcc(text: &str) -> Result<u32, String> {
+pub(crate) fn fourcc(text: &str) -> Result<u32, String> {
     if text.len() == 4 {
         let bytes: Vec<u8> = text.bytes().collect();
         if bytes.iter().all(u8::is_ascii_graphic) {
@@ -1840,7 +1854,7 @@ fn fourcc(text: &str) -> Result<u32, String> {
 }
 
 /// The unit's name from `AudioComponentCopyName`, released after it is read.
-fn component_name(component: AudioComponent) -> Option<String> {
+pub(crate) fn component_name(component: AudioComponent) -> Option<String> {
     let mut name: *const CFString = std::ptr::null();
     // SAFETY: the component comes from AudioComponentFindNext, and the out-pointer is this
     // function's own; a successful call gives a reference this function releases below.
@@ -1855,7 +1869,7 @@ fn component_name(component: AudioComponent) -> Option<String> {
 }
 
 /// A `CFString` as UTF-8, empty when it cannot be read.
-fn cf_text(text: &CFString) -> String {
+pub(crate) fn cf_text(text: &CFString) -> String {
     let mut buffer = [0 as c_char; MAX_NAME];
     // SAFETY: the buffer is this function's own, and the call writes at most its length.
     let written =
@@ -1864,12 +1878,12 @@ fn cf_text(text: &CFString) -> String {
 }
 
 /// A 0 to 1 value as a 7-bit MIDI byte; a value that is no number is 0.
-fn midi_byte(value: f32) -> u32 {
+pub(crate) fn midi_byte(value: f32) -> u32 {
     if value.is_finite() { (value.clamp(0.0, 1.0) * 127.0).round() as u32 } else { 0 }
 }
 
 /// A NUL-terminated C string as UTF-8, up to its first NUL.
-fn c_text(text: &[c_char]) -> String {
+pub(crate) fn c_text(text: &[c_char]) -> String {
     let bytes: Vec<u8> = text.iter().map(|byte| *byte as u8).take_while(|byte| *byte != 0).collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -1877,19 +1891,33 @@ fn c_text(text: &[c_char]) -> String {
 /// The plug-in `spec` names, as a scan describes it: an effect or an instrument, by its
 /// component triple, with no file to load in particular.
 pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
-    let description = parse_spec(spec)?;
+    let (description, wants_v3) = parse_spec(spec)?;
     // SAFETY: the description is this function's own; null asks for the first match.
     let component = unsafe { AudioComponentFindNext(null_mut(), NonNull::from(&description)) };
     if component.is_null() {
         return Err(format!("no Audio Unit {spec} is installed"));
+    }
+    let mut found = AudioComponentDescription {
+        componentType: 0,
+        componentSubType: 0,
+        componentManufacturer: 0,
+        componentFlags: 0,
+        componentFlagsMask: 0,
+    };
+    // SAFETY: the component came from AudioComponentFindNext; the description is this
+    // function's own.
+    let status = unsafe { objc2_audio_toolbox::AudioComponentGetDescription(component, NonNull::from(&mut found)) };
+    if status == 0 && is_auv3(&found) != wants_v3 {
+        let kind = if wants_v3 { "an AUv2, not an AUv3" } else { "an AUv3, not an AUv2" };
+        return Err(format!("the Audio Unit {spec} is {kind}"));
     }
     plugin_info(component, Some(spec))
         .map(|plugin| vec![plugin])
         .ok_or_else(|| format!("the Audio Unit {spec} is not an effect or an instrument"))
 }
 
-/// Every AUv2 Audio Unit registered with the system that is an effect or an instrument. AUv3
-/// components are left to their own (not built) path.
+/// Every Audio Unit registered with the system that is an effect or an instrument, AUv2 and
+/// AUv3 alike. An AUv3 is listed under its `au3:<type>/<subtype>/<manufacturer>` entry.
 pub(crate) fn scan_all() -> Vec<PluginInfo> {
     let wildcard = AudioComponentDescription {
         componentType: 0,
@@ -1918,7 +1946,8 @@ pub(crate) fn scan_all() -> Vec<PluginInfo> {
 }
 
 /// One registered component as the catalog describes it; `None` for a component this host
-/// does not offer (a mixer, a format converter, a panner, an output unit, an AUv3).
+/// does not offer (a mixer, a format converter, a panner, an output unit) or one whose AUv2 or
+/// AUv3 form `spec` does not name.
 fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginInfo> {
     let mut description = AudioComponentDescription {
         componentType: 0,
@@ -1933,7 +1962,10 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
     if status != 0 {
         return None;
     }
-    if is_auv3(&description) {
+    let v3 = is_auv3(&description);
+    if let Some(spec) = spec
+        && spec.starts_with("au3:") != v3
+    {
         return None;
     }
     let instrument = description.componentType == kAudioUnitType_MusicDevice;
@@ -1950,10 +1982,11 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
         _ => (manufacturer_name(description.componentManufacturer), full),
     };
     let name = if name.is_empty() { triple.clone() } else { name };
-    let path = spec.map_or_else(|| PathBuf::from(format!("au:{triple}")), PathBuf::from);
+    let id = if v3 { format!("au3:{triple}") } else { triple };
+    let path = spec.map_or_else(|| PathBuf::from(&id), PathBuf::from);
     Some(PluginInfo {
         path,
-        id: triple,
+        id,
         name,
         vendor,
         version: component_version(component),
@@ -1965,7 +1998,7 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
 
 /// The component `description` in the form a plug-in spec and a catalog id use: each part as
 /// four printable characters, or its eight hexadecimal digits.
-fn triple(description: &AudioComponentDescription) -> String {
+pub(crate) fn triple(description: &AudioComponentDescription) -> String {
     format!(
         "{}/{}/{}",
         fourcc_name(description.componentType),
@@ -1976,7 +2009,7 @@ fn triple(description: &AudioComponentDescription) -> String {
 
 /// A four-character code as text when it is printable, else as eight hexadecimal digits. The
 /// inverse of [`fourcc`].
-fn fourcc_name(value: u32) -> String {
+pub(crate) fn fourcc_name(value: u32) -> String {
     let bytes = value.to_be_bytes();
     if bytes.iter().all(u8::is_ascii_graphic) {
         String::from_utf8_lossy(&bytes).into_owned()
@@ -1985,12 +2018,12 @@ fn fourcc_name(value: u32) -> String {
     }
 }
 
-fn manufacturer_name(manufacturer: u32) -> String {
+pub(crate) fn manufacturer_name(manufacturer: u32) -> String {
     if manufacturer == kAudioUnitManufacturer_Apple { "Apple".to_string() } else { fourcc_name(manufacturer) }
 }
 
 /// A component's version as `major.minor.dot`, the form `AudioComponentGetVersion` packs.
-fn component_version(component: AudioComponent) -> String {
+pub(crate) fn component_version(component: AudioComponent) -> String {
     let mut version = 0u32;
     // SAFETY: `component` comes from the registry; the out-pointer is this function's own.
     let status = unsafe { objc2_audio_toolbox::AudioComponentGetVersion(component, NonNull::from(&mut version)) };
@@ -2002,7 +2035,7 @@ fn component_version(component: AudioComponent) -> String {
 
 /// The steps and list flag of a parameter whose unit gave `choices` value names: a list only
 /// when the count matches the parameter's whole-number range (a 0..1 switch has 2 names).
-fn value_steps(choices: usize, min: f32, max: f32) -> (u32, bool) {
+pub(crate) fn value_steps(choices: usize, min: f32, max: f32) -> (u32, bool) {
     let span = f64::from(max) - f64::from(min);
     let listed = choices > 1 && span.is_finite() && (choices as f64 - (span.round() + 1.0)).abs() <= 0.5;
     if listed { (u32::try_from(choices - 1).unwrap_or(u32::MAX), true) } else { (0, false) }

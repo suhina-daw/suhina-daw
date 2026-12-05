@@ -24,6 +24,8 @@ fn catalog() -> Catalog {
             entry("/clap/thing.clap", json!({ "id": "com.example.thing", "name": "Thing", "vendor": "Example" })),
             entry("au:aufx/lpas/appl", json!({ "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple",
                 "version": "1.0.0", "features": ["audio-effect"] })),
+            entry("au3:aufx/tsu3/Suhn", json!({ "id": "au3:aufx/tsu3/Suhn", "name": "Test AUv3", "vendor": "Suhina",
+                "version": "1.0.0", "features": ["audio-effect"] })),
             entry("/vst3/Suite 11 Imager.vst3", vst3("5653545375493173756974652050726F", "Suite 11 Imager", "Studio Maker", &[])),
             entry("/vst3/Suite 11.vst3", vst3("56535453754932737569746520313100", "Suite 11", "Studio Maker", &[])),
             entry("/vst3/Orbit.vst3", json!({ "id": "33333333333333333333333333333301", "name": "Orbit", "vendor": "Zeta",
@@ -43,6 +45,15 @@ fn an_audio_unit_matches_by_its_component_triple_or_name() {
     assert_eq!(found(catalog.match_au("aufx/lpas/appl", "Something else")), Some(("AULowpass", How::Same)));
     assert_eq!(found(catalog.match_au("aufx/none/appl", "AULowpass")), Some(("AULowpass", How::SameName)));
     assert!(catalog.match_au("aufx/none/appl", "Missing").is_none());
+}
+
+#[test]
+fn an_au_v3_matches_by_its_prefixed_component_triple_or_name() {
+    let catalog = catalog();
+    assert_eq!(found(catalog.match_au3("au3:aufx/tsu3/Suhn", "Something else")), Some(("Test AUv3", How::Same)));
+    assert_eq!(found(catalog.match_au3("au3:aufx/none/Suhn", "Test AUv3")), Some(("Test AUv3", How::SameName)));
+    assert!(catalog.match_au3("au3:aufx/none/Suhn", "Missing").is_none());
+    assert!(catalog.match_au("au3:aufx/tsu3/Suhn", "Test AUv3").is_none(), "an AUv2 match does not take an AUv3");
 }
 
 /// A catalog with the scanned VST2 plug-in `id` named `name`, and optionally a VST3

@@ -53,6 +53,9 @@ fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
     thing.path = PathBuf::from("au:aufx/lpas/appl");
     assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Au, "au"));
     assert_eq!(thing.spec(), "au:aufx/lpas/appl");
+    thing.path = PathBuf::from("au3:aufx/tsu3/Suhn");
+    assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Au, "au"));
+    assert_eq!(thing.spec(), "au3:aufx/tsu3/Suhn");
 }
 
 #[cfg(target_os = "macos")]
@@ -63,10 +66,12 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
           "features": ["audio-effect"] },
         { "id": "aumu/ARP3/Artu", "name": "ARP 2600 V3", "vendor": "Arturia", "version": "3.13.4",
           "features": ["instrument"] },
+        { "id": "au3:aufx/tsu3/Suhn", "name": "Test AUv3", "vendor": "Suhina", "version": "1.0.0",
+          "features": ["audio-effect"] },
         { "id": "", "name": "Broken" },
     ] });
     let entries = audio_unit_entries(&value);
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert_eq!(entries[0].path, PathBuf::from("au:aufx/lpas/appl"));
     assert_eq!(
         entries[0].scanned,
@@ -82,6 +87,20 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
         }])
     );
     assert_eq!(entries[1].path, PathBuf::from("au:aumu/ARP3/Artu"));
+    assert_eq!(entries[2].path, PathBuf::from("au3:aufx/tsu3/Suhn"));
+    assert_eq!(
+        entries[2].scanned,
+        Scanned::Plugins(vec![PluginInfo {
+            path: PathBuf::from("au3:aufx/tsu3/Suhn"),
+            id: "au3:aufx/tsu3/Suhn".into(),
+            name: "Test AUv3".into(),
+            vendor: "Suhina".into(),
+            version: "1.0.0".into(),
+            features: vec!["audio-effect".into()],
+            replaces: Vec::new(),
+            ara: false,
+        }])
+    );
 }
 
 #[test]
@@ -90,12 +109,16 @@ fn audio_units_leave_the_catalog_when_their_folders_are_all_off() {
     let mut unit = plugin("aufx/lpas/appl");
     unit.path = PathBuf::from("au:aufx/lpas/appl");
     catalog.insert(unit.path.clone(), vec![unit]);
+    let mut extension = plugin("au3:aufx/tsu3/Suhn");
+    extension.path = PathBuf::from("au3:aufx/tsu3/Suhn");
+    catalog.insert(extension.path.clone(), vec![extension]);
     catalog.insert(PathBuf::from("/plugins/Thing.clap"), vec![plugin("com.example.thing")]);
-    assert_eq!(catalog.plugins().count(), 2);
+    assert_eq!(catalog.plugins().count(), 3);
 
     catalog.forget_audio_units();
     assert_eq!(catalog.plugins().count(), 1, "the file's plug-in stays");
     assert!(catalog.find("aufx/lpas/appl").is_none());
+    assert!(catalog.find("au3:aufx/tsu3/Suhn").is_none());
     assert!(catalog.find("com.example.thing").is_some());
 }
 

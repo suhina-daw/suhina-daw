@@ -190,7 +190,7 @@ impl PluginInfo {
                 _ => PluginFormat::Clap,
             };
         }
-        if path.starts_with("au:") {
+        if is_audio_unit_path(&self.path) {
             PluginFormat::Au
         } else if is_vst3(&self.path) {
             PluginFormat::Vst3
@@ -206,11 +206,18 @@ impl PluginInfo {
     /// has its name as its file (`test:vst3`) and is loaded by it.
     pub fn spec(&self) -> String {
         let path = self.path.display().to_string();
-        if path.starts_with("test:") || path.starts_with("au:") {
+        if path.starts_with("test:") || is_audio_unit_path(&self.path) {
             return path;
         }
         format!("{}:{}#{}", self.format(), path, self.id)
     }
+}
+
+/// Whether `path` is an Audio Unit's synthetic catalog path: an AUv2 `au:<triple>` or an AUv3
+/// `au3:<triple>`. Neither is a file to walk or load.
+pub fn is_audio_unit_path(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    path.starts_with("au:") || path.starts_with("au3:")
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -456,8 +463,8 @@ pub fn scan_file(host: &Path, file: &str, timeout: Duration) -> Scanned {
 }
 
 /// The Audio Units macOS has registered, read with `suhina-plugin-host --scan-au`. Each one
-/// gets an `au:<type>/<subtype>/<manufacturer>` entry of its own, so the manager can scan one
-/// again and a project keeps the component it names. An answer that is missing or cannot be
+/// gets an `au:<type>/<subtype>/<manufacturer>` entry of its own (an `au3:` one for AUv3), so
+/// the manager can scan one again and a project keeps the component it names. An answer that is missing or cannot be
 /// read leaves the catalog as it was: a later scan asks again.
 #[cfg(target_os = "macos")]
 fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
@@ -513,8 +520,9 @@ fn audio_unit_entries(value: &Value) -> Vec<Entry> {
             if id.is_empty() {
                 return None;
             }
+            let path = if id.starts_with("au3:") { id.clone() } else { format!("au:{id}") };
             let plugin = PluginInfo {
-                path: PathBuf::from(format!("au:{id}")),
+                path: PathBuf::from(path),
                 id,
                 name: text(p, "name"),
                 vendor: text(p, "vendor"),
@@ -790,8 +798,8 @@ impl Catalog {
         let mut report = Report::default();
         self.entries.retain(|e| {
             // Audio Units come from the system registry, not from a folder the file walk
-            // sees; their `au:` entry stays until the next registry scan replaces it.
-            let keep = files.contains(&e.path) || e.path.to_string_lossy().starts_with("au:");
+            // sees; their `au:` or `au3:` entry stays until the next registry scan replaces it.
+            let keep = files.contains(&e.path) || is_audio_unit_path(&e.path);
             if !keep {
                 report.removed.push(e.path.clone());
             }
@@ -823,7 +831,7 @@ impl Catalog {
     }
 
     /// Reads the Audio Units macOS has registered (`suhina-plugin-host --scan-au`) and replaces
-    /// the catalog's `au:` entries with them. The folders are not involved: the registry is the
+    /// the catalog's `au:` and `au3:` entries with them. The folders are not involved: the registry is the
     /// source. `None` from the host leaves the entries as they were, for the next scan.
     pub fn scan_audio_units(&mut self, host: &Path, timeout: Duration) -> Report {
         let mut report = Report::default();
@@ -837,7 +845,7 @@ impl Catalog {
     /// Drops the Audio Units a registry scan added, for a scan whose AU folders are all
     /// switched off.
     pub fn forget_audio_units(&mut self) {
-        self.entries.retain(|entry| !entry.path.to_string_lossy().starts_with("au:"));
+        self.entries.retain(|entry| !is_audio_unit_path(&entry.path));
     }
 
     /// Reads `file` again now, whatever the catalog knew of it (the manager's **Scan again** on
@@ -846,7 +854,7 @@ impl Catalog {
         if !self.entries.iter().any(|e| e.path == file) {
             return Err(format!("{} is not in the plug-in catalog", file.display()));
         }
-        if file.to_string_lossy().starts_with("au:") {
+        if is_audio_unit_path(file) {
             let name = file.display().to_string();
             let scanned = scan_file(host, &name, timeout);
             let mut report = Report::default();

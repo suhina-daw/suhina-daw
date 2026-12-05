@@ -3,7 +3,7 @@ description: The layout of Suhina's own project file (.suhina), field by field, 
 read_when: .suhina layout, markers in the file, project file fields, clip id, lane id, scene id, next_id, file without ids, writing a project file by hand or from an agent, format version, version history, newer file refused, base64 state, muted note, note flags, velocity range, clip scale, default_scale, scale root and mode
 type: spec
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-04
 covers:
   - crates/project-file/src/lib.rs
   - crates/model/src/ids.rs
@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 20 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 21 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -19,7 +19,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ```json
 {
   "format": "suhina",
-  "version": 20,
+  "version": 21,
   "project": {
     "transport": { "tempo_bpm": 120.0, "time_signature": [4, 4] },
     "tracks": [ … ], "channels": [ … ], "contents": [ … ],
@@ -33,7 +33,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ## Rules
 
 - `format` is `"suhina"` and `version` a whole number from 1 to the newest the reader knows (the
-  last row of *Versions*, 16 as written here); anything else is refused, and the message names the format the file gave or the newest version
+  last row of *Versions*, 21 as written here); anything else is refused, and the message names the format the file gave or the newest version
   the reader knows. A writer always writes the newest version (*Versions* below). Files saved
   before 2026-10-13 named another format and are not read
   ([ADR 0010](../decisions/0010-project-files.md) decision 12).
@@ -106,6 +106,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 18 | The project's `collapsed_devices`: the devices folded to a strip in their chain ([device chains](device-chains.md) › Folding a device); an earlier file has none, every device open | #1082 |
 | 19 | The built-in EQ's cut slopes: a band's `a<n>Slope`, and its types Low Cut, Low Shelf, Bell, Notch, High Shelf, High Cut, Tilt Shelf, Flat Tilt; an earlier file's EQ types (Low Cut 48 and 12, High Cut 12 and 48 among them) and their lanes move onto these and the cuts' Slope ([EQ](eq.md) › Projects saved before the cut slopes) | #1745 |
 | 20 | The Audio Unit device kind: a device's `kind` may be `{ "type": "au", "id": "aufx/lpas/appl" }` ([ADR 0041](../decisions/0041-audio-unit-hosting.md)); an earlier file has none | #1806 |
+| 21 | The AUv3 device kind: a device's `kind` may be `{ "type": "au3", "id": "au3:aufx/lpas/appl" }`; an earlier file has none | #1806 |
 
 ## Parts
 

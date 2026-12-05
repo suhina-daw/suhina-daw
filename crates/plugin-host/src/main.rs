@@ -12,8 +12,8 @@
 //! them in turn and answers once ([`audio`]).
 //! When the control connection closes, the engine is gone and the process exits.
 //!
-//! What it can load: CLAP plug-ins ([`clap`]), VST3 plug-ins, on macOS AUv2 plug-ins
-//! ([`au`]), the CLAP test plug-ins built in for tests
+//! What it can load: CLAP plug-ins ([`clap`]), VST3 plug-ins, on macOS Audio Units (AUv2 in
+//! [`au`], AUv3 in [`au3`]), the CLAP test plug-ins built in for tests
 //! ([`test_clap`], [`test_clap_delay`], [`test_clap_ports`]), and simple test processors
 //! ([`processors`]) that crash or hang on purpose. With the `vst2` feature (ADR 0022) it
 //! gains the VST2 interface layer (`vst2`, under the feature, so no link here): the ported VeSTige definitions, the mock
@@ -67,6 +67,8 @@ mod ara;
 mod ara_sys;
 #[cfg(target_os = "macos")]
 mod au;
+#[cfg(target_os = "macos")]
+mod au3;
 mod audio;
 mod clap;
 mod denormals;
@@ -264,7 +266,7 @@ fn scan(file: &str) -> ! {
 }
 
 /// `--scan-au`: describes every Audio Unit registered with macOS as an effect or an
-/// instrument, on one line after [`suhina_plugins::scan::SCAN_MARKER`], and exits.
+/// instrument, AUv2 and AUv3 alike, on one line after [`suhina_plugins::scan::SCAN_MARKER`], and exits.
 #[cfg(target_os = "macos")]
 fn scan_au() -> ! {
     use suhina_plugins::scan::{SCAN_MARKER, scan_json};
@@ -275,7 +277,7 @@ fn scan_au() -> ! {
 /// The plug-ins `file` holds (see [`scan`] for the `test:` names).
 fn describe(file: &str) -> Result<Vec<suhina_plugins::scan::PluginInfo>, String> {
     #[cfg(target_os = "macos")]
-    if file.starts_with("au:") {
+    if file.starts_with("au:") || file.starts_with("au3:") {
         return au::describe(file);
     }
     match file {
@@ -365,9 +367,12 @@ fn start(
 ) -> Result<Loaded, String> {
     let served = Served::open(link).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    if plugin.starts_with("au:") {
+    if plugin.starts_with("au:") || plugin.starts_with("au3:") {
         if ara.is_some() {
             return Err("only a VST3 plug-in can be bound to an ARA document".into());
+        }
+        if plugin.starts_with("au3:") {
+            return au3::Au3Plugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
         }
         return au::AuPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }

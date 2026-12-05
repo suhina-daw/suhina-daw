@@ -1469,7 +1469,7 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 ui.close();
             }
         }
-        if !line.file.starts_with("au:") {
+        if !(line.file.starts_with("au:") || line.file.starts_with("au3:")) {
             crate::kit::menu::separator(ui);
             if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
                 asked.show = Some(line.file.clone());
@@ -1869,10 +1869,14 @@ fn selected(
     y += 8.0;
     rule(y);
     y += 12.0;
-    let location = if line.file.starts_with("au:") { "Registered component" } else { "File location" };
+    let location = if line.file.starts_with("au:") || line.file.starts_with("au3:") {
+        "Registered component"
+    } else {
+        "File location"
+    };
     widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location, small, ink().primary);
     y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
-    if !line.file.starts_with("au:") {
+    if !(line.file.starts_with("au:") || line.file.starts_with("au3:")) {
         let label = format!("Show {} in its folder", file_name(&line.file));
         let id = Id::unique(("manager-reveal", &line.file));
         if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {

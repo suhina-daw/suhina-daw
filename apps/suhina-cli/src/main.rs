@@ -30,7 +30,7 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli mcp --attach
        suhina-cli audio devices
        suhina-cli plugins (scan [--all] | scan-file <file> | list [--ignored] | folders
-                             | add-folder <dir> [--format (any | vst3 | clap)] | remove-folder <dir>
+                             | add-folder <dir> [--format (any | vst3 | clap | vst2 | au)] | remove-folder <dir>
                              | (folder-on | folder-off) <dir> | (enable | disable) <plug-in>
                              | (own | disown) <plug-in>
                              | check <project.als> | set-hosting <plug-in> (binary | vendor | instance))

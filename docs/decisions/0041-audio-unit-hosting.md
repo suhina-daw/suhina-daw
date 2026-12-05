@@ -8,6 +8,8 @@ last_verified: 2026-12-04
 covers:
   - crates/plugin-host/src/lib.rs
   - crates/plugin-host/src/hosted.rs
+  - crates/plugin-host/src/au.rs
+  - crates/plugin-host/src/au3.rs
   - crates/plugin-host/Cargo.toml
   - crates/plugins/src/scan.rs
   - crates/plugins/src/protocol.rs

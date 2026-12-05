@@ -55,7 +55,11 @@ impl SlotFactory<'_> {
     ) -> Option<Built> {
         if matches!(
             stored.kind,
-            DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Au { .. }
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
         ) {
             let hosted = self.plugin(stored, path);
             if hosted.is_some() || !stored.is_external_instrument() {
@@ -112,7 +116,11 @@ impl SlotFactory<'_> {
                     })
                 })
             }
-            DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Au { .. } => self
+            DeviceKind::Clap { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. } => self
                 .keys
                 .iter()
                 .find(|d| d.channel == self.channel && d.path == path)

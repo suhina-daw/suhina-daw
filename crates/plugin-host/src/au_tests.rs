@@ -15,12 +15,18 @@ fn a_four_character_code_round_trips() {
 
 #[test]
 fn a_spec_names_a_component_description() {
-    let description = parse_spec("au:aufx/lpas/appl").unwrap_or_else(|e| panic!("{e}"));
+    let (description, v3) = parse_spec("au:aufx/lpas/appl").unwrap_or_else(|e| panic!("{e}"));
+    assert!(!v3);
     assert_eq!(description.componentType, 0x6175_6678);
     assert_eq!(description.componentSubType, 0x6C70_6173);
     assert_eq!(description.componentManufacturer, 0x6170_706C);
     assert!(parse_spec("au:aufx/lpas").is_err());
     assert!(parse_spec("au:aufx/lpas/appl/extra").is_err());
+    let (description, v3) = parse_spec("au3:ausp/axsr/appl").unwrap_or_else(|e| panic!("{e}"));
+    assert!(v3);
+    assert_eq!(description.componentType, 0x6175_7370);
+    assert_eq!(description.componentSubType, 0x6178_7372);
+    assert_eq!(description.componentManufacturer, 0x6170_706C);
 }
 
 #[test]
@@ -428,7 +434,7 @@ fn an_auxiliary_bus_is_silent_without_a_key() {
 
 #[test]
 fn an_au_v3_component_is_not_loaded_as_an_au_v2() {
-    let mut description = parse_spec("au:aufx/lpas/appl").unwrap_or_else(|e| panic!("{e}"));
+    let (mut description, _) = parse_spec("au:aufx/lpas/appl").unwrap_or_else(|e| panic!("{e}"));
     assert!(!is_auv3(&description));
     description.componentFlags = AudioComponentFlags::IsV3AudioUnit.bits();
     assert!(is_auv3(&description));
