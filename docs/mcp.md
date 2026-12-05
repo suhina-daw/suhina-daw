@@ -391,7 +391,7 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   ([spec](spec/level-meters.md)). An agent can play a project and check its levels this way.
 
 - **The browser's library.** The server opens the user's browser library (`browser.json` and the
-  folder indexes in Suhina's settings folder) and keeps it up to date while it runs
+  folder indexes in Suhina's data folder, the one the app uses) and keeps it up to date while it runs
   ([ADR 0012](decisions/0012-file-library.md)). `library.search` finds samples, MIDI files,
   presets and projects in it, the built-in effects and instruments, and installed plug-ins; `library.list`,
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,

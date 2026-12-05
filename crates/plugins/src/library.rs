@@ -152,6 +152,56 @@ fn settings_folder_named(name: &str) -> Option<PathBuf> {
     }
 }
 
+/// The file in the default data folder that names the folder in use, when the person chose one
+/// (Settings › Projects and backups › Settings folder). The settings live in that folder, so the
+/// choice cannot be one of them.
+pub const DATA_POINTER: &str = "data-location.txt";
+
+/// Suhina's data folder, where the desktop app keeps its settings and the browser's
+/// `browser.json` and where the CLI reads the same: `SUHINA_DATA`, else the folder
+/// [`DATA_POINTER`] in the default one names, else the default ([`default_data_folder`]). The
+/// app's `--data-dir` and a move made while it runs come before this, in the app alone.
+pub fn data_folder() -> Option<PathBuf> {
+    let chosen = std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+    resolve_data_folder(chosen, default_data_folder())
+}
+
+/// The data folder in use: `chosen` for this run (`SUHINA_DATA`, the app's `--data-dir`), else the
+/// folder `default`'s [`DATA_POINTER`] names, else `default`.
+pub fn resolve_data_folder(chosen: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    chosen.or_else(|| default.map(|d| pointed_data_folder(&d).unwrap_or(d)))
+}
+
+/// Suhina's folder of the user's app data, where the chosen data folder is named, as the window
+/// library (eframe) places an app's storage: `%APPDATA%\Suhina\data` on Windows,
+/// `~/Library/Application Support/Suhina` on macOS, `$XDG_DATA_HOME/suhina` (or
+/// `~/.local/share/suhina`) elsewhere. While only the folder from before the rename exists, that
+/// one, as the app picks its storage. `None` when the system says nothing about where.
+pub fn default_data_folder() -> Option<PathBuf> {
+    prefer_new(data_folder_named("Suhina"), data_folder_named("Loopwerk")) // rename_suhina: keep
+}
+
+fn data_folder_named(name: &str) -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env("APPDATA").map(|p| p.join(name).join("data"))
+    } else if cfg!(target_os = "macos") {
+        std::env::home_dir().map(|p| p.join("Library/Application Support").join(name))
+    } else {
+        let data = env("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share")));
+        data.map(|p| p.join(name.to_lowercase()))
+    }
+}
+
+/// The folder `default`'s [`DATA_POINTER`] names, when it names one that is there.
+pub fn pointed_data_folder(default: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(default.join(DATA_POINTER)).ok()?;
+    let folder = PathBuf::from(text.trim());
+    (!text.trim().is_empty() && folder.is_absolute() && folder.is_dir()).then_some(folder)
+}
+
 /// `new`, or `old` while only `old` exists.
 pub fn prefer_new(new: Option<PathBuf>, old: Option<PathBuf>) -> Option<PathBuf> {
     match (&new, &old) {

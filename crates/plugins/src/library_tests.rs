@@ -36,6 +36,27 @@ fn the_old_settings_folder_is_copied_to_the_new_name_once() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The data folder the app and the CLI read: the one chosen for the run, else the one the default
+/// folder's pointer names while it is there, else the default (#1531).
+#[test]
+fn the_data_folder_follows_the_run_then_the_pointer_then_the_default() {
+    let base = std::path::absolute(scratch("data-folder")).unwrap();
+    let (default, chosen, run) = (base.join("default"), base.join("chosen"), base.join("run"));
+    std::fs::create_dir_all(&default).unwrap();
+    std::fs::create_dir_all(&chosen).unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default.clone()), "no pointer");
+    std::fs::write(default.join(DATA_POINTER), format!("{}\n", chosen.display())).unwrap();
+    assert_eq!(pointed_data_folder(&default), Some(chosen.clone()));
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(chosen.clone()), "the pointer");
+    assert_eq!(resolve_data_folder(Some(run.clone()), Some(default.clone())), Some(run), "the run's own");
+    std::fs::write(default.join(DATA_POINTER), base.join("gone").display().to_string()).unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default.clone()), "a folder that is gone");
+    std::fs::write(default.join(DATA_POINTER), "relative/folder").unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default), "a relative path");
+    assert_eq!(resolve_data_folder(None, None), None);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 fn info(path: &str, vendor: &str) -> PluginInfo {
     PluginInfo {
         path: PathBuf::from(path),

@@ -380,6 +380,24 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
 type Loaded =
     (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess, suhina_session::FrozenFiles);
 
+/// The projects a project the person names on the command line opens in (`render`, `play`,
+/// `plugin run-device`), as the window opens one (`docs/spec/missing-files.md` › Project file
+/// boundaries, #1531): the person's library from the app's data folder `data` (its
+/// `browser.json`: the files they saved projects with, their library folders, the folders a
+/// project's audio came from), and a file the project names anywhere on a local disk read; a
+/// network share or a device path still is not. The MCP server, whose projects and paths can come
+/// from an agent, keeps the stricter rule.
+pub(crate) fn person_projects(data: Option<PathBuf>) -> suhina_session::Projects {
+    let mut projects = suhina_session::Projects::new();
+    projects.set_file_library(suhina_library::Library::new(data));
+    projects.read_local_audio(true);
+    // The library's base is the session's before its loads: a device's file state may say a
+    // library-relative path ([ADR 0036]), which resolves against it — the open takes it, so the
+    // files load once, from the library and not the working folder.
+    projects.set_library_base(suhina_session::documents_base());
+    projects
+}
+
 /// Opens the project named by the arguments and the audio files it uses, printing warnings, and
 /// applies `--scene`.
 /// Opens the project named by the arguments, with its audio decoded or not, printing the
@@ -401,14 +419,9 @@ fn open_session(args: &Args, audio: bool) -> Result<suhina_session::Session, Str
             } else {
                 given
             };
-            // The person's library (browser.json beside the settings), for what they trust outside
-            // the project's folder: the files they saved projects with, their library folders.
-            let mut projects = suhina_session::Projects::new();
-            projects.set_file_library(suhina_library::Library::new(suhina_plugins::library::settings_folder()));
-            // The library's base is the session's before its loads: a device's file state may
-            // say a library-relative path ([ADR 0036]), which resolves against it — the open
-            // takes it, so the files load once, from the library and not the working folder.
-            projects.set_library_base(suhina_session::documents_base());
+            // A Suhina project (.suhina) or a Live Set to import, its audio read as the window
+            // reads it (`person_projects`).
+            let mut projects = person_projects(suhina_plugins::library::data_folder());
             let (mut session, warnings) =
                 projects.open_path(path, suhina_session::OpenOptions { audio }).map_err(|e| e.message().to_owned())?;
             for warning in &warnings {

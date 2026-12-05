@@ -7,21 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
-/// The file in the default data folder that names the folder in use.
-const POINTER: &str = "data-location.txt";
+/// The file in the default data folder that names the folder in use, and the folder it names:
+/// the CLI reads the same (`suhina_plugins::library::data_folder`).
+pub use suhina_plugins::library::{DATA_POINTER as POINTER, pointed_data_folder as pointed};
 /// What is copied into a new folder: the settings, keys, recent projects and themes.
 const FILES: &[&str] = &["settings.txt", "keymap.json", "recent.txt"];
 const THEMES: &str = "themes";
 const EXTENSIONS: &str = "extensions";
 /// The most files and folders a copy walks, so a wrong folder cannot keep it busy.
 const MAX_ENTRIES: usize = 20_000;
-
-/// The folder `default`'s pointer names, when it names one that is there.
-pub fn pointed(default: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(default.join(POINTER)).ok()?;
-    let folder = PathBuf::from(text.trim());
-    (!text.trim().is_empty() && folder.is_absolute() && folder.is_dir()).then_some(folder)
-}
 
 /// Points `default` at `folder` from the next start, or back at itself with `None`.
 pub fn point(default: &Path, folder: Option<&Path>) -> Result<(), String> {
