@@ -23,11 +23,10 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSViewController};
 use objc2_audio_toolbox::{
-    AUAudioUnit, AUAudioUnitBus, AUAudioUnitStatus, AUEventSampleTimeImmediate, AUHostTransportStateFlags, AUParameter,
-    AUParameterAddress, AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock,
-    AUScheduleParameterBlock, AUValue, AudioComponentDescription, AudioComponentFindNext,
-    AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
-    kAudioUnitType_MusicDevice,
+    AUAudioUnit, AUAudioUnitBus, AUAudioUnitStatus, AUHostTransportStateFlags, AUParameter, AUParameterAddress,
+    AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock, AUScheduleParameterBlock,
+    AUValue, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstantiationOptions,
+    AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags, kAudioUnitType_MusicDevice,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -94,6 +93,9 @@ struct ParameterWatch {
     /// The parameters the engine has set since the unit opened, which are put back if the
     /// unit's starting preset resets them.
     touched: Vec<AtomicBool>,
+    /// A value came from the engine (the device panel, automation or a state) since the main
+    /// loop last looked; it starts a short hold against a reset the unit reports back.
+    engine_set: AtomicBool,
     changed: AtomicBool,
 }
 
@@ -105,6 +107,7 @@ impl ParameterWatch {
             values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             touched: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            engine_set: AtomicBool::new(false),
             changed: AtomicBool::new(false),
         }
     }
@@ -131,6 +134,7 @@ impl ParameterWatch {
         if let Some(touched) = self.touched.get(index) {
             touched.store(true, Ordering::Release);
         }
+        self.engine_set.store(true, Ordering::Release);
     }
 
     fn set_observed_value(&self, index: usize, value: f32) {
@@ -1056,7 +1060,9 @@ impl Au3Block {
         if self.schedule_param.is_null() {
             return;
         }
-        let time = AUEventSampleTimeImmediate + i64::from(frame);
+        // The host is outside the render block here, so the event carries an absolute sample
+        // time. `AUEventSampleTimeImmediate` is only for calls made during a render.
+        let time = (self.sample_position + f64::from(frame)) as i64;
         // SAFETY: a live scheduling block; the time is inside this block and the address came
         // from the unit's own tree.
         unsafe { (*self.schedule_param).call((time, 0, address, value)) };
@@ -1070,7 +1076,7 @@ impl Au3Block {
         if self.schedule_midi.is_null() || bytes.is_empty() {
             return;
         }
-        let time = AUEventSampleTimeImmediate + i64::from(frame);
+        let time = (self.sample_position + f64::from(frame)) as i64;
         let data = NonNull::from(&bytes[0]);
         // SAFETY: a live scheduling block; the bytes are this block's own and the length is
         // three or fewer.
@@ -1335,6 +1341,11 @@ impl Au3Plugin {
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
         let now = Instant::now();
+        // A value from the engine (the device panel, automation or a state) also holds against
+        // an older value the unit reports back, wherever in its startup it is.
+        if self.unit.watch.engine_set.swap(false, Ordering::AcqRel) {
+            self.set_hold_until = now + Duration::from_secs(2);
+        }
         if now < self.settle_until || now < self.set_hold_until {
             self.unit.reapply_engine_values();
             Vec::new()
