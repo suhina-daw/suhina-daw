@@ -1665,6 +1665,11 @@ impl AuPlugin {
         if let Some(editor) = &self.editor {
             return Ok(editor.size());
         }
+        // A view of this process cannot attach to the engine's window on macOS. Say so before
+        // making the plug-in's view, so the retry in a window of its own is the first one.
+        if matches!(mode, crate::window::Mode::Embedded { .. }) {
+            return Err("a plug-in's editor opens in a window of its own on this system".into());
+        }
         let editor = AuEditor::open(&self.unit, mode, title.unwrap_or(self.unit.name()))?;
         let size = editor.size();
         self.editor = Some(editor);
