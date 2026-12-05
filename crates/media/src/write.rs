@@ -215,6 +215,111 @@ pub fn write_audio_file(
     }
 }
 
+/// The most bytes of samples a WAV file holds: its sizes are 32-bit, the header's counted too.
+const WAV_MAX_BYTES: u64 = u32::MAX as u64 - 1024;
+
+/// A stereo 32-bit float WAV written block by block, so a long render is never in memory whole.
+/// As with [`write_audio_file`] the bytes go to a staged file beside the destination, and
+/// [`FloatWavWriter::finish`] puts it in place in one step, over what was there
+/// ([`WriteMode::Replace`]). Dropped without it, the staged file is removed and the destination is
+/// as it was.
+pub struct FloatWavWriter {
+    path: std::path::PathBuf,
+    stage: std::path::PathBuf,
+    /// `None` once the file is closed.
+    writer: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>,
+    /// Bytes of samples written so far.
+    bytes: u64,
+}
+
+impl FloatWavWriter {
+    /// Starts the file for `path`, whose folder must be there.
+    pub fn create(path: &Path, sample_rate: u32) -> Result<Self, crate::MediaError> {
+        if !(8000..=384_000).contains(&sample_rate) {
+            return Err(format!("sample rate {sample_rate} is not supported").into());
+        }
+        if let Some(why) = WriteMode::Replace.blocked(path) {
+            return Err(why.into());
+        }
+        let stage = staged(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // From here on a failure drops `file`, which removes the stage.
+        let mut file = Self { path: path.to_path_buf(), stage, writer: None, bytes: 0 };
+        let spec =
+            hound::WavSpec { channels: 2, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        file.writer = Some(hound::WavWriter::create(&file.stage, spec).map_err(|e| file.failed(&e))?);
+        Ok(file)
+    }
+
+    /// Adds interleaved stereo `samples`: whole frames, and no more in all than a WAV file holds.
+    pub fn write(&mut self, samples: &[f32]) -> Result<(), crate::MediaError> {
+        if !samples.len().is_multiple_of(2) {
+            return Err("the audio is not a whole number of stereo frames".into());
+        }
+        let bytes = bytes_after(self.bytes, samples.len())
+            .ok_or_else(|| format!("{}: longer than a WAV file holds (4 GB)", self.path.display()))?;
+        if let Some(writer) = &mut self.writer {
+            for sample in samples {
+                if let Err(e) = writer.write_sample(*sample) {
+                    return Err(self.failed(&e));
+                }
+            }
+        }
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    /// Closes the file and puts it in place.
+    pub fn finish(mut self) -> Result<(), crate::MediaError> {
+        if let Some(writer) = self.writer.take() {
+            writer.finalize().map_err(|e| self.failed(&e))?;
+        }
+        rename_over(&self.stage, &self.path).map_err(|e| format!("{}: {e}", self.path.display()).into())
+    }
+
+    fn failed(&self, error: &hound::Error) -> crate::MediaError {
+        format!("{}: {error}", self.path.display()).into()
+    }
+}
+
+impl Drop for FloatWavWriter {
+    fn drop(&mut self) {
+        // The file is closed before it is removed; after a finished write there is none left.
+        drop(self.writer.take());
+        let _ = std::fs::remove_file(&self.stage);
+    }
+}
+
+/// Reads a file [`FloatWavWriter`] wrote, a block of interleaved stereo at a time, and returns its
+/// sample rate. Stops early, without an error, once `take` returns false. A file of another form,
+/// or one cut short, is an error.
+pub fn read_float_wav(path: &Path, take: &mut dyn FnMut(&[f32]) -> bool) -> Result<u32, crate::MediaError> {
+    let failed = |e: hound::Error| crate::MediaError::from(format!("{}: {e}", path.display()));
+    let mut reader = hound::WavReader::open(path).map_err(failed)?;
+    let spec = reader.spec();
+    if (spec.channels, spec.bits_per_sample, spec.sample_format) != (2, 32, hound::SampleFormat::Float) {
+        return Err(format!("{}: not a stereo 32-bit float WAV file", path.display()).into());
+    }
+    const BLOCK: usize = 8192;
+    let mut block = Vec::with_capacity(BLOCK);
+    for sample in reader.samples::<f32>() {
+        block.push(sample.map_err(failed)?);
+        if block.len() == BLOCK {
+            if !take(&block) {
+                return Ok(spec.sample_rate);
+            }
+            block.clear();
+        }
+    }
+    take(&block);
+    Ok(spec.sample_rate)
+}
+
+/// The bytes of samples after `samples` more on `bytes`; `None` past what a WAV file holds.
+fn bytes_after(bytes: u64, samples: usize) -> Option<u64> {
+    let more = u64::try_from(samples).ok()?.checked_mul(4)?;
+    bytes.checked_add(more).filter(|total| *total <= WAV_MAX_BYTES)
+}
+
 /// The file the bytes are written to first: a hidden name beside the destination, unique to
 /// this process and try, so two writes to one destination never write the same stage.
 fn staged(path: &Path) -> Result<std::path::PathBuf, std::io::Error> {

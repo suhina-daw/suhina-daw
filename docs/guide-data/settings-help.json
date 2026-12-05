@@ -179,6 +179,52 @@
       "docs/spec/backups.md"
     ]
   },
+  "Projects/Frozen tracks/freeze_space": {
+    "sourceFingerprint": "2fd74a78e850fb983ee59f67cbb04fc2c756b64a36afa5774e7541a55509f2bc",
+    "summary": "Limit how much disk space the sound files of frozen tracks take.",
+    "description": "A frozen track plays a sound file that Suhina keeps in a cache shared by all projects. When the files take more than this, Suhina deletes the ones that have gone unused the longest. It never deletes a file a project you have open uses, so the files can take more than the limit while you work.\n\nNothing is lost when a file is deleted: the project keeps the track, its clips and its devices, and Suhina renders the file again the next time you open that project.",
+    "options": [
+      {
+        "name": "2 GB",
+        "description": "Keep few files, for a small disk."
+      },
+      {
+        "name": "5 GB",
+        "description": "Keep up to 5 GB. This is the default."
+      },
+      {
+        "name": "10 GB",
+        "description": "Keep the files of more or longer projects."
+      },
+      {
+        "name": "Custom",
+        "description": "Uses the number of GB set in Custom space."
+      },
+      {
+        "name": "No limit",
+        "description": "Never delete the files automatically."
+      }
+    ],
+    "whenToChange": "Raise it when projects with frozen tracks often have to render them again after opening. Lower it when disk space is short.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/session/src/freeze_cache.rs",
+      "docs/spec/track-freeze.md"
+    ]
+  },
+  "Projects/Frozen tracks/freeze_space_custom": {
+    "sourceFingerprint": "ac2d27b66fa82713f1b92489c496630fc3a48ebe9594adb59221e42a53441ec6",
+    "description": "The room for the sound files of frozen tracks, from 1 to 1000 GB, used when Space for frozen tracks is set to Custom. It has no effect with the other choices, and the row shows only with Custom. It starts at 20 GB. A number you type counts once you press Enter or click elsewhere, and one you drag once you let go, so no files are deleted on the way to it.",
+    "options": [],
+    "whenToChange": "Set it when 2, 5 and 10 GB do not suit your disk or the number of projects with frozen tracks.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/settings_view.rs",
+      "crates/session/src/freeze_cache.rs",
+      "docs/spec/track-freeze.md"
+    ]
+  },
   "Audio/Status/Audio status": {
     "sourceFingerprint": "eb0a60ba1e649ad33f5e2e0229c3ca47bdb5303128d92eac8de6603b6a1659c0",
     "summary": "Inspect the audio device actually running and its timing reports.",

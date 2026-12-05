@@ -159,6 +159,8 @@ pub struct Lane {
     /// knows, not the project, so [`Timeline::build`] leaves it false.
     pub armable: bool,
     pub armed: bool,
+    /// How far the track's freeze is, `None` when it is not frozen; set by the app.
+    pub frozen: Option<suhina_session::FreezeState>,
     /// What the track hears while armed.
     pub midi_input: suhina_engine::model::MidiInput,
     /// The track plays notes, or audio: which of its inputs it has.
@@ -478,6 +480,7 @@ impl Timeline {
                 cue: channel.is_some_and(|c| c.cue),
                 armable: kind == ColumnKind::Track && (track.content.notes || track.content.audio),
                 armed: false,
+                frozen: None,
                 midi_input: track.midi_input.clone(),
                 plays_notes: kind == ColumnKind::Track && track.content.notes,
                 plays_audio: kind == ColumnKind::Track && track.content.audio,

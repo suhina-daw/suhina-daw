@@ -67,6 +67,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
         tracks: vec![Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: track,
             name: source.map(|t| t.name.clone()).unwrap_or_default(),
             color: None,
