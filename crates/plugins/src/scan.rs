@@ -223,6 +223,16 @@ impl PluginInfo {
     }
 }
 
+/// An Audio Unit as the registry scan describes it: the catalog's plug-in entry, the bundle
+/// that installs it when the system gives one (for **Show in folder**), and why it cannot load
+/// here when it is built for another processor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScannedAu {
+    pub plugin: PluginInfo,
+    pub bundle: Option<PathBuf>,
+    pub incompatible: Option<String>,
+}
+
 /// Whether `path` is an Audio Unit's synthetic catalog path: an AUv2 `au:<triple>` or an AUv3
 /// `au3:<triple>`. Neither is a file to walk or load.
 pub fn is_audio_unit_path(path: &Path) -> bool {
@@ -272,6 +282,8 @@ pub enum Scanned {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub path: PathBuf,
+    /// The bundle that installs the Audio Unit, when the registry gives one.
+    pub bundle: Option<PathBuf>,
     /// Modification time (seconds since 1970) and size when it was read.
     pub modified: u64,
     pub size: u64,
@@ -544,7 +556,21 @@ fn audio_unit_entries(value: &Value) -> Vec<Entry> {
                 ara: false,
             };
             let path = plugin.path.clone();
-            Some(Entry { path, modified: 0, size: 0, scanned: Scanned::Plugins(vec![plugin]), tried: 0 })
+            let bundle = text(p, "bundle");
+            let incompatible = text(p, "incompatible");
+            let scanned = if incompatible.is_empty() {
+                Scanned::Plugins(vec![plugin])
+            } else {
+                Scanned::Incompatible(short_reason(&incompatible))
+            };
+            Some(Entry {
+                path,
+                bundle: (!bundle.is_empty()).then(|| PathBuf::from(bundle)),
+                modified: 0,
+                size: 0,
+                scanned,
+                tried: 0,
+            })
         })
         .collect()
 }
@@ -575,6 +601,25 @@ fn now() -> u64 {
 /// What the host prints for a scan that found `plugins` (their paths are not printed).
 pub fn scan_json(plugins: &[PluginInfo]) -> String {
     let list: Vec<Value> = plugins.iter().map(plugin_json).collect();
+    json!({ "plugins": list }).to_string()
+}
+
+/// What `suhina-plugin-host --scan-au` prints: each Audio Unit with its bundle, and the ones
+/// built for another processor with the reason they cannot load here.
+pub fn scan_json_au(found: &[ScannedAu]) -> String {
+    let list: Vec<Value> = found
+        .iter()
+        .map(|au| {
+            let mut value = plugin_json(&au.plugin);
+            if let Some(bundle) = &au.bundle {
+                value["bundle"] = json!(bundle.display().to_string());
+            }
+            if let Some(reason) = &au.incompatible {
+                value["incompatible"] = json!(reason);
+            }
+            value
+        })
+        .collect();
     json!({ "plugins": list }).to_string()
 }
 
@@ -716,7 +761,14 @@ impl Catalog {
     /// way, and tests with the host's own test plug-ins). Replaces what was known about `path`.
     pub fn insert(&mut self, path: PathBuf, plugins: Vec<PluginInfo>) {
         self.entries.retain(|e| e.path != path);
-        self.entries.push(Entry { path, modified: 0, size: 0, scanned: Scanned::Plugins(plugins), tried: 0 });
+        self.entries.push(Entry {
+            path,
+            bundle: None,
+            modified: 0,
+            size: 0,
+            scanned: Scanned::Plugins(plugins),
+            tried: 0,
+        });
     }
 
     /// Marks the plug-in `spec` ([`PluginInfo::spec`]) as one that edits clips over ARA, as its
@@ -746,6 +798,11 @@ impl Catalog {
             })
             .flatten()
             .filter(|plugin| plugin.plugin_format() != PluginFormat::Au || cfg!(target_os = "macos"))
+    }
+
+    /// The bundle that installs `plugin`, when the registry named one: for **Show in folder**.
+    pub fn bundle_for(&self, plugin: &PluginInfo) -> Option<&Path> {
+        self.entries.iter().find(|entry| entry.path == plugin.path).and_then(|entry| entry.bundle.as_deref())
     }
 
     /// The files whose plug-ins failed to load, with the reason.
@@ -865,18 +922,18 @@ impl Catalog {
     /// Reads `file` again now, whatever the catalog knew of it (the manager's **Scan again** on
     /// one file). `Err` when it is not a plug-in file the catalog lists or it is gone.
     pub fn scan_file_again(&mut self, host: &Path, file: &Path, timeout: Duration) -> Result<Report, String> {
+        // An Audio Unit is named by its synthetic `au:` path or by the bundle `plugin.list`
+        // shows; both ask the registry again, which gives its architectures and bundle.
+        let audio_unit = is_audio_unit_path(file)
+            || self
+                .entries
+                .iter()
+                .any(|entry| is_audio_unit_path(&entry.path) && entry.bundle.as_deref() == Some(file));
+        if audio_unit {
+            return Ok(self.scan_audio_units(host, timeout));
+        }
         if !self.entries.iter().any(|e| e.path == file) {
             return Err(format!("{} is not in the plug-in catalog", file.display()));
-        }
-        if is_audio_unit_path(file) {
-            let name = file.display().to_string();
-            let scanned = scan_file(host, &name, timeout);
-            let mut report = Report::default();
-            self.take_in(
-                vec![Entry { path: file.to_path_buf(), modified: 0, size: 0, scanned, tried: 0 }],
-                &mut report,
-            );
-            return Ok(report);
         }
         let (modified, size) = stamp(file).ok_or_else(|| format!("{} is gone", file.display()))?;
         let mut report = Report::default();
@@ -913,6 +970,9 @@ impl Catalog {
                 let mut value = json!({
                     "path": e.path.display().to_string(), "modified": e.modified, "size": e.size, "tried": e.tried,
                 });
+                if let Some(bundle) = &e.bundle {
+                    value["bundle"] = json!(bundle.display().to_string());
+                }
                 match &e.scanned {
                     Scanned::Plugins(plugins) => {
                         value["plugins"] = plugins.iter().map(plugin_json).collect();
@@ -946,6 +1006,7 @@ impl Catalog {
                 list.iter()
                     .filter_map(|e| {
                         let path = PathBuf::from(e.get("path")?.as_str()?);
+                        let bundle = e.get("bundle").and_then(Value::as_str).map(PathBuf::from);
                         let mut modified = e.get("modified")?.as_u64()?;
                         let size = e.get("size")?.as_u64()?;
                         let tried = e.get("tried").and_then(Value::as_u64).unwrap_or(0);
@@ -962,7 +1023,7 @@ impl Catalog {
                         if before_ara && is_vst3(&path) && matches!(scanned, Scanned::Plugins(_)) {
                             modified = 0;
                         }
-                        Some(Entry { path, modified, size, scanned, tried })
+                        Some(Entry { path, bundle, modified, size, scanned, tried })
                     })
                     .collect()
             })
@@ -1006,7 +1067,7 @@ fn read_files(
                 }
             },
         };
-        fresh.push(Entry { path: file, modified, size, scanned, tried: now });
+        fresh.push(Entry { path: file, bundle: None, modified, size, scanned, tried: now });
     }
     load_files(host, native, timeout, now, report, &mut fresh);
     if let Some(bridge) = bridge_host {
@@ -1035,7 +1096,7 @@ fn load_files(
         if let Scanned::Plugins(plugins) = &mut scanned {
             plugins.iter_mut().for_each(|p| p.path = file.clone());
         }
-        fresh.push(Entry { path: file, modified, size, scanned, tried: now });
+        fresh.push(Entry { path: file, bundle: None, modified, size, scanned, tried: now });
     }
 }
 

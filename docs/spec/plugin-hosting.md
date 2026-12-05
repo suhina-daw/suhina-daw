@@ -444,7 +444,12 @@ block; its parameters come from the parameter tree, its state from `fullState`, 
 from the view controller of the same instance. The scanner asks
 `suhina-plugin-host --scan-au` for every registered effect and instrument and lists each as an
 `au:` entry, or an `au3:` one for an extension; the plug-in manager and the browser offer them,
-and a project keeps the component triple. Every input bus is fed: the main one the sound, the
+and a project keeps the component triple. The registry's configuration info gives the
+processors a component is built for, and a unit built only for another is marked *Wrong
+architecture* and never loaded. The bundle that installs it is recorded for **Show in folder**
+when the component's icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names
+one. Generators are instruments; AU MIDI processors are not hosted, since the link carries no
+MIDI back to a following instrument. Every input bus is fed: the main one the sound, the
 others the sidechain key from the link's third and fourth channels. Every output bus is
 rendered, and the main one reaches the link. Notes and controllers reach instruments and music
 effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable window of the host's

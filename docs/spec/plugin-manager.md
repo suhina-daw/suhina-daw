@@ -56,8 +56,8 @@ current theme: switching the theme changes the manager with the rest of the app.
   format and type as tags, **Enabled** and **Owned** switches, its version, its architecture (a
   plug-in that loaded is built for the processor Suhina runs on; a file built for another names
   its processors in its reason) and status,
-  the file's location (the registered component, for an Audio Unit) with **Show in folder** (an
-  Audio Unit has no file the registry gives, so its panel leaves that out), and **Rescan
+  the file's location (the bundle that installs an Audio Unit, when the registry names one) with
+  **Show in folder** (an Audio Unit whose entry names no bundle leaves that out), and **Rescan
   plug-in** (**Scan again** for a file),
   which reads that file again now (`plugin.scanFile`). A plug-in switched off is hidden from the
   browser, which the panel says. With several rows picked, the panel says how many ("14
@@ -215,7 +215,13 @@ Audio Units are not found by walking a folder: macOS registers AUv2 components a
 extensions with the system, so a scan asks the host for the registry and lists each effect or
 instrument under its `au:<type>/<subtype>/<manufacturer>` entry, or its
 `au3:<type>/<subtype>/<manufacturer>` one for an AUv3. **Scan again** on one reads that component
-again. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`,
+again: an Audio Unit asks the registry again, so its architectures and bundle are current. Its
+`AudioComponentCopyConfigurationInfo` gives the processors it is built for: one built only for
+another is *Wrong architecture* with them in its reason, and is never loaded. The bundle that
+installs it (a `.component` from the standard folders, or an AUv3's `.appex` from `pluginkit`)
+is shown with **Show in folder** when it can be found. Generators are instruments;
+a MIDI processor is not listed, since the plug-in link carries no MIDI back to a following
+instrument. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`,
 `/Library/Audio/Plug-Ins/Components` and `/System/Library/Components`) are listed with the
 **AU** format, and so can an added folder be; none of them is walked. While one AU folder is
 switched on, a scan asks the registry, and when every one is switched off the next scan drops

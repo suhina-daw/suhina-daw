@@ -441,3 +441,21 @@ fn an_au_v3_component_is_not_loaded_as_an_au_v2() {
     description.componentFlags = AudioComponentFlags::RequiresAsyncInstantiation.bits();
     assert!(is_auv3(&description));
 }
+
+#[test]
+fn a_generator_is_an_instrument_and_a_music_device_is_too() {
+    assert!(is_instrument_type(kAudioUnitType_MusicDevice));
+    assert!(is_instrument_type(kAudioUnitType_Generator));
+    assert!(!is_instrument_type(kAudioUnitType_Effect));
+    assert!(!is_instrument_type(kAudioUnitType_MusicEffect));
+}
+
+#[test]
+fn a_component_is_checked_against_the_processors_it_lists() {
+    let current = current_arch().to_string();
+    assert!(incompatible_reason(std::slice::from_ref(&current), "Thing").is_none());
+    let other = if current == "arm64" { "x86_64" } else { "arm64" };
+    let reason = incompatible_reason(&[other.to_string()], "Thing").unwrap_or_default();
+    assert!(reason.contains("Thing") && reason.contains(other) && reason.contains(&current), "{reason}");
+    assert!(incompatible_reason(&[], "Thing").is_some(), "an empty list names no supported processor");
+}

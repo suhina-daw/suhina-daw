@@ -355,7 +355,10 @@ impl App {
                     .map(|p| {
                         let file = text(&p["file"]);
                         let format = text(&p["format"]);
-                        let spec = format!("{format}:{file}#{}", text(&p["id"]));
+                        let spec = p["spec"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("{format}:{file}#{}", text(&p["id"])));
                         settings_view::PluginRow {
                             name: text(&p["name"]),
                             vendor: text(&p["vendor"]),

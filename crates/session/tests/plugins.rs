@@ -414,3 +414,25 @@ fn a_search_finds_an_installed_plug_in_by_any_part_of_its_name_or_its_file() {
     assert_eq!(names(&mut p, "grand", Category::All), ["Grand Verb", "GK Piano"]);
     assert!(names(&mut p, "organ", Category::All).is_empty());
 }
+
+#[test]
+fn an_audio_unit_lists_its_bundle_and_spec() {
+    let dir = std::env::temp_dir().join(format!("suhina-plugin-commands-au-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings")).unwrap();
+    let catalog = r#"{"version":3,"entries":[
+        {"path":"au:aufx/lpas/appl","modified":0,"size":0,"tried":0,
+         "bundle":"/System/Library/Components/CoreAudio.component",
+         "plugins":[{"id":"aufx/lpas/appl","name":"AULowpass","vendor":"Apple","version":"1.0",
+                     "features":["audio-effect"],"replaces":[]}]}]}"#;
+    std::fs::write(dir.join("settings").join("plugin-catalog.json"), catalog).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(dir.join("settings")), dir.join("no-such-host")));
+    let listed = run(&mut p, "plugin.list", json!({})).unwrap();
+    let unit = &listed["plugins"][0];
+    assert_eq!(unit["file"], "/System/Library/Components/CoreAudio.component");
+    assert_eq!(unit["spec"], "au:aufx/lpas/appl");
+    assert_eq!(
+        run(&mut p, "plugin.setEnabled", json!({ "plugin": unit["spec"], "enabled": false })).unwrap()["enabled"],
+        false
+    );
+}

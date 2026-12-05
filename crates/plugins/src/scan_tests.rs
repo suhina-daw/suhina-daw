@@ -24,7 +24,14 @@ fn a_bridged_file_is_settled_as_incompatible_once_the_32_bit_host_is_gone() {
     let (modified, size) = stamp(&file).unwrap();
     let mut catalog = Catalog::new();
     let read = PluginInfo { path: file.clone(), ..plugin("4F6C6431") };
-    catalog.entries.push(Entry { path: file.clone(), modified, size, scanned: Scanned::Plugins(vec![read]), tried: 1 });
+    catalog.entries.push(Entry {
+        path: file.clone(),
+        bundle: None,
+        modified,
+        size,
+        scanned: Scanned::Plugins(vec![read]),
+        tried: 1,
+    });
     // No `suhina-plugin-host-32.exe` beside this host. Only a VST2 folder takes a `.dll`.
     let host = dir.join(format!("suhina-plugin-host{}", std::env::consts::EXE_SUFFIX));
     let folders = [(dir.clone(), FolderFormat::Vst2)];
@@ -63,15 +70,18 @@ fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
 fn a_registry_answer_becomes_one_entry_per_audio_unit() {
     let value = serde_json::json!({ "plugins": [
         { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
-          "features": ["audio-effect"] },
+          "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
         { "id": "aumu/ARP3/Artu", "name": "ARP 2600 V3", "vendor": "Arturia", "version": "3.13.4",
           "features": ["instrument"] },
         { "id": "au3:aufx/tsu3/Suhn", "name": "Test AUv3", "vendor": "Suhina", "version": "1.0.0",
           "features": ["audio-effect"] },
+        { "id": "aufx/old1/Old1", "name": "Old", "vendor": "Old", "version": "1",
+          "features": ["audio-effect"], "bundle": "/Library/Audio/Plug-Ins/Components/Old.component",
+          "incompatible": "Old is built for x86_64; this Mac runs arm64" },
         { "id": "", "name": "Broken" },
     ] });
     let entries = audio_unit_entries(&value);
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
     assert_eq!(entries[0].path, PathBuf::from("au:aufx/lpas/appl"));
     assert_eq!(
         entries[0].scanned,
@@ -85,6 +95,10 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
             replaces: Vec::new(),
             ara: false,
         }])
+    );
+    assert_eq!(
+        entries[0].bundle.as_deref(),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
     );
     assert_eq!(entries[1].path, PathBuf::from("au:aumu/ARP3/Artu"));
     assert_eq!(entries[2].path, PathBuf::from("au3:aufx/tsu3/Suhn"));
@@ -100,6 +114,52 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
             replaces: Vec::new(),
             ara: false,
         }])
+    );
+    assert_eq!(entries[3].path, PathBuf::from("au:aufx/old1/Old1"));
+    assert_eq!(
+        entries[3].bundle.as_deref(),
+        Some(std::path::Path::new("/Library/Audio/Plug-Ins/Components/Old.component"))
+    );
+    assert_eq!(entries[3].scanned, Scanned::Incompatible("Old is built for x86_64; this Mac runs arm64".into()));
+}
+
+#[test]
+fn an_audio_unit_scan_names_its_bundle_and_an_incompatible_unit() {
+    let mut plugin = plugin("aufx/lpas/appl");
+    plugin.path = PathBuf::from("au:aufx/lpas/appl");
+    let found = ScannedAu {
+        plugin: plugin.clone(),
+        bundle: Some(PathBuf::from("/Library/Audio/Plug-Ins/Components/Lowpass.component")),
+        incompatible: None,
+    };
+    let old = ScannedAu {
+        plugin: PluginInfo { path: PathBuf::from("au:aufx/old1/Old1"), id: "aufx/old1/Old1".into(), ..plugin },
+        bundle: None,
+        incompatible: Some("Old is built for x86_64; this Mac runs arm64".into()),
+    };
+    let value: Value = serde_json::from_str(&scan_json_au(&[found, old])).unwrap();
+    let plugins = value["plugins"].as_array().unwrap();
+    assert_eq!(plugins[0]["bundle"], "/Library/Audio/Plug-Ins/Components/Lowpass.component");
+    assert_eq!(plugins[1]["incompatible"], "Old is built for x86_64; this Mac runs arm64");
+}
+
+#[test]
+fn an_audio_units_bundle_survives_the_catalog() {
+    let value = serde_json::json!({ "plugins": [
+        { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
+          "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
+    ] });
+    let catalog = Catalog { entries: audio_unit_entries(&value) };
+    let plugin = catalog.plugins().next().unwrap();
+    assert_eq!(
+        catalog.bundle_for(plugin),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
+    );
+    let catalog = Catalog::from_json(&catalog.to_json());
+    let plugin = catalog.plugins().next().unwrap();
+    assert_eq!(
+        catalog.bundle_for(plugin),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
     );
 }
 

@@ -365,6 +365,9 @@ fn folder_of(path: &str) -> String {
 
 /// The format a file is for, from its extension: a `.vst3` or `.clap` bundle, else a VST2 library.
 fn file_format(path: &str) -> String {
+    if path.starts_with("au:") || path.starts_with("au3:") {
+        return "au".into();
+    }
     let extension =
         std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
@@ -1872,11 +1875,9 @@ fn selected(
     y += 8.0;
     rule(y);
     y += 12.0;
-    let location = if line.file.starts_with("au:") || line.file.starts_with("au3:") {
-        "Registered component"
-    } else {
-        "File location"
-    };
+    let registered =
+        plugin.is_some_and(|p| p.format == "au") || line.file.starts_with("au:") || line.file.starts_with("au3:");
+    let location = if registered { "Registered component" } else { "File location" };
     widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location, small, ink().primary);
     y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
     if !(line.file.starts_with("au:") || line.file.starts_with("au3:")) {
@@ -1893,7 +1894,9 @@ fn selected(
     };
     let id = Id::unique(("manager-rescan", &line.file));
     if widgets::button_with_id(ui, painter, line_at(y, 28.0), id, text, &label, false).clicked() && !plugins.scanning {
-        out.request = Some(PluginRequest::ScanFiles(vec![line.file.clone()]));
+        // A plug-in row scans its spec (an AU's synthetic `au:` path); a file row scans its file.
+        let file = if plugin.is_some_and(|p| p.format == "au") { line.key.clone() } else { line.file.clone() };
+        out.request = Some(PluginRequest::ScanFiles(vec![file]));
     }
     y += 40.0;
     rule(y);

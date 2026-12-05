@@ -26,7 +26,7 @@ use objc2_audio_toolbox::{
     AUAudioUnit, AUAudioUnitBus, AUAudioUnitStatus, AUHostTransportStateFlags, AUParameter, AUParameterAddress,
     AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock, AUScheduleParameterBlock,
     AUValue, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstantiationOptions,
-    AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags, kAudioUnitType_MusicDevice,
+    AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -242,7 +242,7 @@ impl Unit3 {
             input_channels: Vec::new(),
             output_channels: Vec::new(),
             receives_midi: au::takes_midi(description.componentType),
-            instrument: description.componentType == kAudioUnitType_MusicDevice,
+            instrument: au::is_instrument_type(description.componentType),
             latency: 0,
             name,
             parameters: Vec::new(),
@@ -1139,8 +1139,13 @@ impl crate::audio::Block for Au3Block {
                 (*render).call((NonNull::from(&mut flags), timestamp, frames as u32, bus as NSInteger, list, pull))
             };
             if status != 0 {
-                output.fill(0.0);
-                return;
+                // A secondary output bus that refuses loses only its own sound; the main bus
+                // still reaches the link.
+                if bus == 0 {
+                    output.fill(0.0);
+                    return;
+                }
+                continue;
             }
         }
         self.sample_position += frames as f64;

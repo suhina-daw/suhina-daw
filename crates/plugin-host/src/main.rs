@@ -269,8 +269,8 @@ fn scan(file: &str) -> ! {
 /// instrument, AUv2 and AUv3 alike, on one line after [`suhina_plugins::scan::SCAN_MARKER`], and exits.
 #[cfg(target_os = "macos")]
 fn scan_au() -> ! {
-    use suhina_plugins::scan::{SCAN_MARKER, scan_json};
-    println!("{SCAN_MARKER}{}", scan_json(&au::scan_all()));
+    use suhina_plugins::scan::{SCAN_MARKER, scan_json_au};
+    println!("{SCAN_MARKER}{}", scan_json_au(&au::scan_all()));
     std::process::exit(0);
 }
 

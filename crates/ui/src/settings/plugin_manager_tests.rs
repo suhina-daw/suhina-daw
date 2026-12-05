@@ -370,3 +370,9 @@ fn the_audio_unit_format_filter_keeps_only_audio_units() {
     state.formats.push("clap".into());
     assert_eq!(names(&plugins, &state), ["Keys", "Lowpass"]);
 }
+
+#[test]
+fn an_audio_units_registered_component_is_not_read_as_a_vst2_file() {
+    assert_eq!(file_format("au:aufx/lpas/appl"), "au");
+    assert_eq!(file_format("au3:aufx/tsu3/Suhn"), "au");
+}

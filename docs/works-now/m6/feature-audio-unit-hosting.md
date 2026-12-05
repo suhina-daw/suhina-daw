@@ -4,4 +4,5 @@
   resizable windows, report parameter moves made in them, follow transport, tempo, beat, bar and
   loop, hear notes and controllers as instruments or music effects, take a sidechain key on
   their auxiliary input buses and restart when their latency changes; scans find them through
-  the system registry, and Settings › Plug-ins lists and switches the AU component folders.
+  the system registry, list the processors each is built for, show where its bundle is
+  installed, and Settings › Plug-ins lists and switches the AU component folders.

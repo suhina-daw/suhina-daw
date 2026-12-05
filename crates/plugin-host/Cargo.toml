@@ -82,7 +82,7 @@ objc2-core-audio-kit = { version = "0.3", default-features = false, features = [
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioChannelLayout", "AVAudioFormat", "AVAudioTypes"] }  # Zlib OR Apache-2.0 OR MIT
 block2 = "0.6"  # MIT
 objc2-core-audio-types = { version = "0.3", features = ["std"] }  # Zlib OR Apache-2.0 OR MIT
-objc2-core-foundation = { version = "0.3", features = ["std", "CFArray", "CFData", "CFError", "CFPropertyList", "CFRunLoop", "CFString", "CFURL"] }  # Zlib OR Apache-2.0 OR MIT
+objc2-core-foundation = { version = "0.3", features = ["std", "CFArray", "CFData", "CFDictionary", "CFError", "CFPropertyList", "CFRunLoop", "CFString", "CFURL"] }  # Zlib OR Apache-2.0 OR MIT
 
 # The workspace lints, except that this crate may use `unsafe` to load plug-ins (ADR 0006). It
 # cannot inherit them with `workspace = true` and change one, so they are repeated here; keep

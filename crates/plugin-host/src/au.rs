@@ -16,9 +16,13 @@
 //! Audio Unit asks for. Latency, parameters and state come from the Audio Unit's own properties.
 
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
+use std::env;
 use std::ffi::{c_char, c_void};
+use std::fs;
 use std::mem::{MaybeUninit, size_of};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -32,19 +36,20 @@ use objc2::{Encoding, RefEncode, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_audio_toolbox::{
     AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterFormatValue, AUParameterListenerRef,
-    AURenderCallbackStruct, AudioComponent, AudioComponentDescription, AudioComponentFindNext, AudioComponentFlags,
-    AudioComponentInstance, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit,
-    AudioUnitAddPropertyListener, AudioUnitElement, AudioUnitGetParameter, AudioUnitGetProperty,
-    AudioUnitGetPropertyInfo, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo,
-    AudioUnitParameterOptions, AudioUnitPropertyID, AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender,
-    AudioUnitRenderActionFlags, AudioUnitReset, AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty,
-    AudioUnitUninitialize, HostCallbackInfo, MusicDeviceMIDIEvent, kAudioUnitErr_CannotDoInCurrentContext,
-    kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo, kAudioUnitProperty_CocoaUI,
-    kAudioUnitProperty_ElementCount, kAudioUnitProperty_HostCallbacks, kAudioUnitProperty_Latency,
-    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_ParameterList,
-    kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat,
-    kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitType_Effect,
-    kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
+    AURenderCallbackStruct, AudioComponent, AudioComponentCopyConfigurationInfo, AudioComponentDescription,
+    AudioComponentFindNext, AudioComponentFlags, AudioComponentInstance, AudioComponentInstanceDispose,
+    AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener, AudioUnitElement, AudioUnitGetParameter,
+    AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID,
+    AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitPropertyID,
+    AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitReset,
+    AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize, HostCallbackInfo,
+    MusicDeviceMIDIEvent, kAudioUnitConfigurationInfo_AvailableArchitectures, kAudioUnitConfigurationInfo_IconURL,
+    kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo,
+    kAudioUnitProperty_CocoaUI, kAudioUnitProperty_ElementCount, kAudioUnitProperty_HostCallbacks,
+    kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
+    kAudioUnitProperty_ParameterList, kAudioUnitProperty_ParameterValueStrings, kAudioUnitProperty_SetRenderCallback,
+    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input, kAudioUnitScope_Output,
+    kAudioUnitType_Effect, kAudioUnitType_Generator, kAudioUnitType_MusicDevice, kAudioUnitType_MusicEffect,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags, SMPTETime,
@@ -52,12 +57,13 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::{
-    CFArray, CFData, CFPropertyList, CFPropertyListFormat, CFRetained, CFString, CFStringBuiltInEncodings, CFURL,
+    CFArray, CFData, CFDictionary, CFPropertyList, CFPropertyListFormat, CFRetained, CFString,
+    CFStringBuiltInEncodings, CFURL,
 };
-use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 use suhina_ipc::{Event, EventKind, Served};
 use suhina_plugins::ParamInfo;
-use suhina_plugins::scan::PluginInfo;
+use suhina_plugins::scan::{PluginInfo, ScannedAu};
 
 use crate::planar::Planar;
 
@@ -1166,8 +1172,13 @@ impl crate::audio::Block for AuBlock {
                 )
             };
             if status != 0 {
-                output.fill(0.0);
-                return;
+                // A secondary output bus that refuses loses only its own sound; the main bus
+                // still reaches the link.
+                if bus == 0 {
+                    output.fill(0.0);
+                    return;
+                }
+                continue;
             }
         }
         self.sample_position += frames as f64;
@@ -1916,14 +1927,17 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
         let kind = if wants_v3 { "an AUv2, not an AUv3" } else { "an AUv3, not an AUv2" };
         return Err(format!("the Audio Unit {spec} is {kind}"));
     }
-    plugin_info(component, Some(spec))
-        .map(|plugin| vec![plugin])
-        .ok_or_else(|| format!("the Audio Unit {spec} is not an effect or an instrument"))
+    let found = plugin_info(component, Some(spec), &HashMap::new())
+        .ok_or_else(|| format!("the Audio Unit {spec} is not an effect or an instrument"))?;
+    if let Some(reason) = found.incompatible {
+        return Err(reason);
+    }
+    Ok(vec![found.plugin])
 }
 
 /// Every Audio Unit registered with the system that is an effect or an instrument, AUv2 and
 /// AUv3 alike. An AUv3 is listed under its `au3:<type>/<subtype>/<manufacturer>` entry.
-pub(crate) fn scan_all() -> Vec<PluginInfo> {
+pub(crate) fn scan_all() -> Vec<ScannedAu> {
     let wildcard = AudioComponentDescription {
         componentType: 0,
         componentSubType: 0,
@@ -1931,6 +1945,8 @@ pub(crate) fn scan_all() -> Vec<PluginInfo> {
         componentFlags: 0,
         componentFlagsMask: 0,
     };
+    let mut bundles = component_bundles();
+    bundles.extend(au3_bundles());
     let mut previous: AudioComponent = null_mut();
     let mut found = Vec::new();
     loop {
@@ -1941,19 +1957,197 @@ pub(crate) fn scan_all() -> Vec<PluginInfo> {
             break;
         }
         previous = component;
-        if let Some(plugin) = plugin_info(component, None) {
-            found.push(plugin);
+        if let Some(au) = plugin_info(component, None, &bundles) {
+            found.push(au);
         }
     }
-    found.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-    found.dedup_by(|a, b| a.id == b.id);
+    found.sort_by(|a, b| a.plugin.name.cmp(&b.plugin.name).then_with(|| a.plugin.id.cmp(&b.plugin.id)));
+    found.dedup_by(|a, b| a.plugin.id == b.plugin.id);
     found
+}
+
+/// Whether the component type is an instrument: a music device, or an audio generator.
+pub(crate) fn is_instrument_type(component_type: u32) -> bool {
+    component_type == kAudioUnitType_MusicDevice || component_type == kAudioUnitType_Generator
+}
+
+/// What the registry says about a component's architectures and bundle.
+#[derive(Default)]
+struct Configuration {
+    architectures: Option<Vec<String>>,
+    bundle: Option<PathBuf>,
+}
+
+/// Reads the component's `AudioComponentCopyConfigurationInfo` dictionary.
+fn configuration(component: AudioComponent) -> Configuration {
+    let mut info: *const CFDictionary = null_mut();
+    // SAFETY: the component comes from AudioComponentFindNext; the out-pointer is this
+    // function's own and points at a dictionary the successful call gives this call.
+    let status = unsafe { AudioComponentCopyConfigurationInfo(component, NonNull::from(&mut info)) };
+    if status != 0 {
+        return Configuration::default();
+    }
+    let Some(info) = NonNull::<CFDictionary>::new(info.cast_mut()) else { return Configuration::default() };
+    // SAFETY: the successful call gave a dictionary this function owns, released once here.
+    let dictionary = unsafe { CFRetained::from_raw(info) };
+    // SAFETY: an Audio Unit configuration dictionary has string keys and values; a value read
+    // as a string is then cast to the type its key promises.
+    let dictionary: &CFDictionary<CFString, CFString> = unsafe { dictionary.cast_unchecked() };
+    let value = |key: &str| dictionary.get(&CFString::from_str(key));
+    let architectures = value(kAudioUnitConfigurationInfo_AvailableArchitectures.to_str().unwrap_or_default())
+        .and_then(|value| {
+            // SAFETY: `AvailableArchitectures` is an array of strings.
+            let array: CFRetained<CFArray<CFString>> = unsafe { CFRetained::cast_unchecked(value) };
+            let architectures: Vec<String> = array.iter().map(|architecture| architecture.to_string()).collect();
+            (!architectures.is_empty()).then_some(architectures)
+        });
+    let bundle = value(kAudioUnitConfigurationInfo_IconURL.to_str().unwrap_or_default()).and_then(|value| {
+        // SAFETY: `IconURL` is a string URL, as `NSURL` takes it.
+        let icon: CFRetained<CFString> = unsafe { CFRetained::cast_unchecked(value) };
+        let url = NSURL::URLWithString(&NSString::from_str(&icon.to_string()))?;
+        let path = url.path()?;
+        bundle_containing(Path::new(&path.to_string()))
+    });
+    Configuration { architectures, bundle }
+}
+
+/// The processor this host runs on, in the words `AvailableArchitectures` uses.
+fn current_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Why a component can't load here, when it is built only for other processors.
+fn incompatible_reason(architectures: &[String], name: &str) -> Option<String> {
+    let current = current_arch();
+    if architectures.iter().any(|architecture| architecture.starts_with(current)) {
+        return None;
+    }
+    Some(format!("{name} is built for {}; this Mac runs {current}", architectures.join(", ")))
+}
+
+/// The `.component`, `.app` or `.appex` bundle a file belongs to.
+fn bundle_containing(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|ancestor| {
+            ancestor
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| matches!(extension, "component" | "app" | "appex"))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The AUv2 component bundles installed on this Mac, by component triple: the folders' own
+/// `Info.plist` files name the components they publish.
+fn component_bundles() -> HashMap<String, PathBuf> {
+    let mut bundles = HashMap::new();
+    let mut folders = Vec::new();
+    if let Some(home) = env::var_os("HOME") {
+        folders.push(PathBuf::from(home).join("Library/Audio/Plug-Ins/Components"));
+    }
+    folders.push(PathBuf::from("/Library/Audio/Plug-Ins/Components"));
+    folders.push(PathBuf::from("/System/Library/Components"));
+    for folder in folders {
+        let Ok(entries) = fs::read_dir(folder) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "component") {
+                continue;
+            }
+            for triple in component_triples(&path) {
+                bundles.entry(triple).or_insert_with(|| path.clone());
+            }
+        }
+    }
+    bundles
+}
+
+/// The component triples a `.component` bundle publishes.
+fn component_triples(path: &Path) -> Vec<String> {
+    let Some(bundle) = NSBundle::bundleWithPath(&NSString::from_str(&path.display().to_string())) else {
+        return Vec::new();
+    };
+    let Some(info) = bundle.infoDictionary() else { return Vec::new() };
+    let Some(components) = info.objectForKey(&NSString::from_str("AudioComponents")) else { return Vec::new() };
+    let Ok(components) = components.downcast::<NSArray>() else { return Vec::new() };
+    // SAFETY: an `Info.plist`'s `AudioComponents` holds dictionaries of strings.
+    let components = unsafe { Retained::cast_unchecked::<NSArray<NSDictionary<NSString, AnyObject>>>(components) };
+    components
+        .iter()
+        .filter_map(|component| {
+            let field = |key: &str| {
+                component
+                    .objectForKey(&NSString::from_str(key))
+                    .and_then(|value| value.downcast::<NSString>().ok())
+                    .map(|value| value.to_string())
+            };
+            Some(format!("{}/{}/{}", field("type")?, field("subtype")?, field("manufacturer")?))
+        })
+        .collect()
+}
+
+/// The AUv3 app extensions installed on this Mac, by `au3:` entry: `pluginkit` lists them, and
+/// each extension's `Info.plist` names the components it publishes.
+fn au3_bundles() -> HashMap<String, PathBuf> {
+    let mut bundles = HashMap::new();
+    let Ok(output) = Command::new("/usr/bin/pluginkit").args(["-m", "-v"]).output() else { return bundles };
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let Some((_, path)) = line.rsplit_once('\t') else { continue };
+        let path = PathBuf::from(path.trim());
+        if path.extension().is_none_or(|extension| extension != "appex") {
+            continue;
+        }
+        for triple in appex_triples(&path) {
+            bundles.entry(triple).or_insert_with(|| path.clone());
+        }
+    }
+    bundles
+}
+
+/// The `au3:` entries the Audio Components an app extension publishes name.
+fn appex_triples(path: &Path) -> Vec<String> {
+    let Some(bundle) = NSBundle::bundleWithPath(&NSString::from_str(&path.display().to_string())) else {
+        return Vec::new();
+    };
+    let Some(info) = bundle.infoDictionary() else { return Vec::new() };
+    let Some(extension) = info.objectForKey(&NSString::from_str("NSExtension")) else { return Vec::new() };
+    let Ok(extension) = extension.downcast::<NSDictionary>() else { return Vec::new() };
+    // SAFETY: `NSExtension` is a dictionary with string keys.
+    let extension = unsafe { Retained::cast_unchecked::<NSDictionary<NSString, AnyObject>>(extension) };
+    let Some(attributes) = extension.objectForKey(&NSString::from_str("NSExtensionAttributes")) else {
+        return Vec::new();
+    };
+    let Ok(attributes) = attributes.downcast::<NSDictionary>() else { return Vec::new() };
+    // SAFETY: `NSExtensionAttributes` is a dictionary with string keys.
+    let attributes = unsafe { Retained::cast_unchecked::<NSDictionary<NSString, AnyObject>>(attributes) };
+    let Some(components) = attributes.objectForKey(&NSString::from_str("AudioComponents")) else {
+        return Vec::new();
+    };
+    let Ok(components) = components.downcast::<NSArray>() else { return Vec::new() };
+    // SAFETY: `AudioComponents` is an array of dictionaries of strings.
+    let components = unsafe { Retained::cast_unchecked::<NSArray<NSDictionary<NSString, AnyObject>>>(components) };
+    components
+        .iter()
+        .filter_map(|component| {
+            let field = |key: &str| {
+                component
+                    .objectForKey(&NSString::from_str(key))
+                    .and_then(|value| value.downcast::<NSString>().ok())
+                    .map(|value| value.to_string())
+            };
+            Some(format!("au3:{}/{}/{}", field("type")?, field("subtype")?, field("manufacturer")?))
+        })
+        .collect()
 }
 
 /// One registered component as the catalog describes it; `None` for a component this host
 /// does not offer (a mixer, a format converter, a panner, an output unit) or one whose AUv2 or
 /// AUv3 form `spec` does not name.
-fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginInfo> {
+fn plugin_info(component: AudioComponent, spec: Option<&str>, bundles: &HashMap<String, PathBuf>) -> Option<ScannedAu> {
     let mut description = AudioComponentDescription {
         componentType: 0,
         componentSubType: 0,
@@ -1973,7 +2167,7 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
     {
         return None;
     }
-    let instrument = description.componentType == kAudioUnitType_MusicDevice;
+    let instrument = is_instrument_type(description.componentType);
     if !instrument
         && description.componentType != kAudioUnitType_Effect
         && description.componentType != kAudioUnitType_MusicEffect
@@ -1989,15 +2183,23 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>) -> Option<PluginIn
     let name = if name.is_empty() { triple.clone() } else { name };
     let id = if v3 { format!("au3:{triple}") } else { triple };
     let path = spec.map_or_else(|| PathBuf::from(&id), PathBuf::from);
-    Some(PluginInfo {
-        path,
-        id,
-        name,
-        vendor,
-        version: component_version(component),
-        features: vec![if instrument { "instrument" } else { "audio-effect" }.to_string()],
-        replaces: Vec::new(),
-        ara: false,
+    let configuration = configuration(component);
+    let bundle = bundles.get(&id).cloned().or(configuration.bundle);
+    let incompatible =
+        configuration.architectures.as_deref().and_then(|architectures| incompatible_reason(architectures, &name));
+    Some(ScannedAu {
+        plugin: PluginInfo {
+            path,
+            id,
+            name,
+            vendor,
+            version: component_version(component),
+            features: vec![if instrument { "instrument" } else { "audio-effect" }.to_string()],
+            replaces: Vec::new(),
+            ara: false,
+        },
+        bundle,
+        incompatible,
     })
 }
 
