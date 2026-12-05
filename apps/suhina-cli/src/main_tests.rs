@@ -303,8 +303,8 @@ fn a_device_command_says_when_the_device_or_its_plug_in_is_not_there() {
 
 /// A project the person names renders the audio it plays from outside its folder, as the window
 /// plays it (#1531): a file on a local disk the project names is read, and the person's library
-/// comes from the app's data folder, followed where its pointer moves it. A network share is
-/// still not read.
+/// comes from the app's data folder, followed where its pointer moves it. A network share (a UNC
+/// path, on Windows) is still not read.
 #[test]
 fn a_named_project_renders_the_audio_it_uses_from_outside_its_folder() {
     let dir = std::path::absolute(std::env::temp_dir().join(format!("suhina-cli-outside-{}", std::process::id())))
@@ -362,8 +362,7 @@ fn a_named_project_renders_the_audio_it_uses_from_outside_its_folder() {
         path
     };
     let outside = song("outside.suhina", "../../Samples/loop.wav", &sample.display().to_string());
-    let share = if cfg!(windows) { r"\server\share\loop.wav" } else { "//server/share/loop.wav" };
-    let shared = song("shared.suhina", "../../share/loop.wav", share);
+    let shared = song("shared.suhina", "../../share/loop.wav", r"\\server\share\loop.wav");
     // The app's data folder, moved by its pointer to a folder the person chose, holds their
     // library with the samples' folder in it.
     let (default, chosen) = (dir.join("data"), dir.join("chosen"));
@@ -399,6 +398,9 @@ fn a_named_project_renders_the_audio_it_uses_from_outside_its_folder() {
     assert_eq!(session.audio().files.len(), 1);
     assert!(rendered.seconds >= 0.9 && rendered.peak > 0.4, "{} s, peak {}", rendered.seconds, rendered.peak);
     assert!(alone_warnings.is_empty() && alone.audio().files.len() == 1, "{alone_warnings:?}");
-    assert!(from_share.audio().files.is_empty(), "a network share is not read");
-    assert!(share_warnings.iter().any(|w| w.contains("not found")), "{share_warnings:?}");
+    // Elsewhere `//server/share` is a path on the local disk, so only Windows has a share to refuse.
+    if cfg!(windows) {
+        assert!(from_share.audio().files.is_empty(), "a network share is not read");
+        assert!(share_warnings.iter().any(|w| w.contains("not found")), "{share_warnings:?}");
+    }
 }
