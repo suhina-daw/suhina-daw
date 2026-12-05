@@ -27,6 +27,7 @@ use objc2_audio_toolbox::{
     AUParameterAddress, AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock,
     AUScheduleParameterBlock, AUValue, AudioComponentDescription, AudioComponentFindNext,
     AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
+    kAudioUnitType_MusicDevice,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -45,6 +46,9 @@ use crate::planar::Planar;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an AUv3 may take to give its view controller.
 const EDITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an instrument may take to publish the parameters of its starting preset. A host
+/// that lets its sliders move before this reset has its changes undone by the preset's load.
+const INSTRUMENT_SETTLE: Duration = Duration::from_millis(1_500);
 
 type ParameterObserver = RcBlock<dyn Fn(AUParameterAddress, AUValue)>;
 type MusicalContext =
@@ -161,6 +165,7 @@ struct Unit3 {
     input_channels: Vec<usize>,
     output_channels: Vec<usize>,
     receives_midi: bool,
+    instrument: bool,
     latency: u32,
     name: String,
     parameters: Vec<ParameterMeta>,
@@ -219,6 +224,7 @@ impl Unit3 {
             input_channels: Vec::new(),
             output_channels: Vec::new(),
             receives_midi: au::takes_midi(description.componentType),
+            instrument: description.componentType == kAudioUnitType_MusicDevice,
             latency: 0,
             name,
             parameters: Vec::new(),
@@ -455,6 +461,25 @@ impl Unit3 {
         self.observer_token = Some(token);
         self.tree = Some(tree);
         Ok(())
+    }
+
+    /// Waits for an instrument's starting preset to finish publishing its parameters, then
+    /// takes those values as the starting point. Called after the audio thread starts, so a
+    /// unit that initializes during its first renders is covered too.
+    fn settle_parameters(&mut self) {
+        let start = Instant::now();
+        while start.elapsed() < INSTRUMENT_SETTLE {
+            crate::window::pump();
+            crate::run_loop::pump_main();
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Whatever the preset set is the unit's own starting state, not a move to report.
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            // SAFETY: a live parameter; its value is read, not changed.
+            let value = unsafe { parameter.parameter.value() };
+            self.watch.set_engine_value(index, value);
+        }
+        self.watch.changed.store(false, Ordering::Release);
     }
 
     fn read_latency(&self) -> u32 {
@@ -1133,6 +1158,10 @@ impl Au3Plugin {
             reported_latency,
         };
         plugin.start_audio(served)?;
+        if plugin.unit.instrument {
+            plugin.unit.settle_parameters();
+            plugin.reported_latency = plugin.unit.latency();
+        }
         Ok(plugin)
     }
 
