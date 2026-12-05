@@ -619,6 +619,26 @@ fn a_sampler_without_values_is_still_a_sampler() {
     assert_eq!(param(&import.params, "playback"), 0.);
 }
 
+/// A warped sample's mode takes the clips' codes (docs/spec/als-format.md › Warp modes) into the
+/// sampler's `warp_mode`, listed in `StretchMode`'s order; an unknown code says so.
+#[test]
+fn a_warped_samples_mode_takes_the_clips_codes() {
+    let warped = |code: &str| {
+        let extra = format!(
+            r#"<SampleWarpProperties><IsWarped Value="true"/><WarpMode Value="{code}"/></SampleWarpProperties>"#
+        );
+        sampler_from(&sampler_xml("OriginalSimpler", &[zone(0, 11452799, 60, &extra)], ""))
+    };
+    for (code, index) in [("0", 1.), ("1", 2.), ("2", 3.), ("3", 0.), ("4", 4.), ("6", 5.)] {
+        let (import, warnings) = warped(code);
+        let import = import.unwrap_or_else(|| panic!("not mapped"));
+        assert_eq!(param(&import.params, "warp_mode"), index, "code {code}");
+        assert!(warnings.iter().all(|w| !w.contains("warp mode")), "{warnings:?}");
+    }
+    let (_, warnings) = warped("5");
+    assert!(warnings.iter().any(|w| w.contains("sampler warp mode Some(\"5\")")), "{warnings:?}");
+}
+
 /// Live's Multiband Dynamics (`MultibandDynamics`) with values like an OTT-style setting: every
 /// physical value as it is, the ratios as slopes, the times in seconds, and notes for what is not
 /// imported (a merged band, the side-chain); a band's solo comes with it.

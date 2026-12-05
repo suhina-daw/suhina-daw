@@ -18,7 +18,7 @@ count-in-menu suhina-studio@light 23121fb6cd7ea8ea
 cpu suhina-studio@light a49ee0b71d9c889c
 detail-beside suhina-studio@light a55c39ade6db2b92
 device-group suhina-studio@light e6d65ce910a36d51
-devices suhina-studio@light a30ba2052406ba4f
+devices suhina-studio@light f79bab5b26577096
 empty-space-menu suhina-studio@light 09e6485b576a16d3
 expanded-delay suhina-studio@light 8ffbf885d7fe295f
 expanded-eq suhina-studio@light bad8b4ed6f33a3ce

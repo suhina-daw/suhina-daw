@@ -9,6 +9,7 @@
 //! (see `devices.rs`). Anything else is skipped or kept as a placeholder and reported in
 //! [`Import::warnings`], so a project still opens with everything else intact.
 
+mod automation;
 mod devices;
 mod scale;
 
@@ -22,13 +23,14 @@ use suhina_model::{
     ClipId, ContentId, ContentKinds, ContentLane, Device, DeviceGroup, DeviceKind, DeviceParam, Extension, Extensions,
     LaneData, LaneId, Launcher, LauncherColumn, LoopRange, MACROS, MAX_BRANCHES, MAX_CHANGE_BEAT, MAX_DENOMINATOR,
     MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_GROUP_DEPTH, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Marker, Note,
-    Project, Scene, SceneId, Send, Slot, StretchMode, TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId,
-    Transport, ValidationError, WarpMarker, max_clip_gain, valid_bpm,
+    Project, Scene, SceneId, Send, SliceAt, SliceTail, Slot, StretchMode, TempoPoint, TimeSignature,
+    TimeSignatureChange, Track, TrackId, Transport, ValidationError, WarpMarker, WarpSettings, max_clip_gain,
+    valid_bpm,
 };
 
 /// Upper bound for the decompressed XML, so a malicious file cannot exhaust memory.
 const MAX_XML_BYTES: u64 = 512 * 1024 * 1024;
-/// Live stores a send turned all the way down ("-inf" in the UI) as -70 dB.
+/// Live stores a send or a volume turned all the way down ("-inf" in the UI) as -70 dB.
 const SEND_OFF: f64 = 0.000_316_3;
 
 /// A project read from a Live Set, with notes about everything that was not imported.
@@ -132,6 +134,8 @@ struct Reader {
     contents: Vec<ClipContent>,
     /// Project tempo, for converting unwarped audio clips from seconds to beats.
     tempo_bpm: f64,
+    /// The envelopes of the track being read that have not become a lane yet.
+    envelopes: automation::Envelopes,
 }
 
 impl Reader {
@@ -181,8 +185,11 @@ impl Reader {
         for entry in &entries {
             let parent = self.parent(entry, &entries);
             let parent_channel = parent.and_then(|p| entries.iter().find(|e| e.track == p)).map(|e| e.channel);
+            let who = format!("track {}", entry.name);
+            self.read_envelopes(entry.node, &who);
             let mut channel = self.channel(entry, &returns, parent_channel);
             channel.devices = self.devices(entry.node, &entry.name);
+            self.unread_envelopes(entry.node, &who);
             channels.push(channel);
             tracks.push(Track {
                 folder: false,
@@ -365,11 +372,23 @@ impl Reader {
         let mixer = path(live_set, &["MainTrack", "DeviceChain", "Mixer"])
             .or_else(|| path(live_set, &["MasterTrack", "DeviceChain", "Mixer"]));
         let mut channel = empty_channel(id, "Main", ChannelRole::Master);
+        let main = child(live_set, "MainTrack").or_else(|| child(live_set, "MasterTrack"));
+        let who = "the main track";
+        if let Some(main) = main {
+            self.read_envelopes(main, who);
+            // The tempo and time signature are the transport's (`Reader::transport`).
+            for name in ["Tempo", "TimeSignature"] {
+                if let Some(id) = mixer.and_then(|m| child(m, name)).and_then(automation::target_id) {
+                    self.envelopes.remove(id);
+                }
+            }
+        }
         if let Some(mixer) = mixer {
             self.mixer(mixer, &mut channel, "Main");
         }
-        if let Some(main) = child(live_set, "MainTrack").or_else(|| child(live_set, "MasterTrack")) {
+        if let Some(main) = main {
             channel.devices = self.devices(main, "Main");
+            self.unread_envelopes(main, who);
         }
         channel
     }
@@ -423,6 +442,9 @@ impl Reader {
         if let Some(on) = boolean(mixer, &["Speaker", "Manual"]) {
             channel.mute = !on;
         }
+        let who =
+            if channel.role == ChannelRole::Master { "the main track".to_string() } else { format!("track {name}") };
+        self.mixer_lanes(mixer, channel, &who);
     }
 
     fn parent(&mut self, entry: &TrackEntry, entries: &[TrackEntry]) -> Option<TrackId> {
@@ -552,7 +574,7 @@ impl Reader {
 
         if let Some((id, name, params)) = devices::builtin(node, &mut |w| self.warn(format!("track {track_name}: {w}")))
         {
-            return Some(Device {
+            let mut device = Device {
                 instrument: false,
                 inputs: Vec::new(),
                 id: suhina_model::DeviceId::NONE,
@@ -564,7 +586,9 @@ impl Reader {
                 automation: Vec::new(),
                 clip_host: false,
                 extensions,
-            });
+            };
+            self.device_lanes(node, &mut device, &format!("track {track_name}"));
+            return Some(device);
         }
         if (node.has_tag_name("AudioEffectGroupDevice") || node.has_tag_name("InstrumentGroupDevice"))
             && let Some(group) = self.rack(node, track_name, depth, room)
@@ -581,6 +605,7 @@ impl Reader {
                         .push(DeviceParam::new(format!("macro.{}", index + 1), (position / 127.0).clamp(0.0, 1.0)));
                 }
             }
+            self.macro_lanes(node, &mut device, &format!("track {track_name}"));
             return Some(device);
         }
         // Live's Simpler and a Sampler with one sample play in Suhina's sampler, with their
@@ -924,16 +949,19 @@ impl Reader {
 
         let coarse = number(clip, &["PitchCoarse"]).unwrap_or(0.0);
         let fine = number(clip, &["PitchFine"]).unwrap_or(0.0);
-        let stretch = match value(clip, &["WarpMode"]) {
-            // Observed: Live showed "Complex" for a clip saved with WarpMode 4 (docs/spec/als-format.md).
-            Some("4") | None => StretchMode::Smooth,
-            Some(code) => {
+        let code = value(clip, &["WarpMode"]);
+        let stretch = match code.map(stretch_mode) {
+            Some(Some(mode)) => mode,
+            None => StretchMode::Smooth,
+            Some(None) => {
+                let code = code.unwrap_or_default();
                 self.warn(format!(
                     "track {track}: audio clip {clip_name:?} uses warp mode {code}, not mapped yet; using Smooth"
                 ));
                 StretchMode::Smooth
             }
         };
+        let warp = self.warp_settings(clip, stretch, clip_name, track);
         let region = AudioRegion {
             file: file.to_string(),
             absolute_file: absolute.map(str::to_string),
@@ -950,9 +978,69 @@ impl Reader {
             // hair over the model's +24 dB, which the project file would then refuse to open.
             gain: number(clip, &["SampleVolume"]).filter(|g| *g >= 0.0).map_or(1.0, |g| g.min(max_clip_gain())),
             transpose: coarse + fine / 100.0,
+            warp,
             ..ClipAudio::default()
         };
         Some((region, state))
+    }
+
+    /// The settings of the clip's own warp mode (docs/spec/als-format.md › Warp modes); the other
+    /// modes' settings keep Suhina's defaults.
+    fn warp_settings(&mut self, clip: Node, stretch: StretchMode, clip_name: &str, track: &str) -> WarpSettings {
+        let mut warp = WarpSettings::default();
+        match stretch {
+            StretchMode::Rhythmic => {
+                // Both are a menu's position, stored as a whole number.
+                match value(clip, &["TransientResolution"]).map(str::trim) {
+                    Some(r @ ("0" | "1")) => {
+                        let shown = if r == "0" { "1 bar" } else { "1/2 bar" };
+                        self.warn(format!(
+                            "track {track}: audio clip {clip_name:?} slices every {shown}, which Suhina has not; using 1/4"
+                        ));
+                        warp.slice = SliceAt::Quarter;
+                    }
+                    Some("2") => warp.slice = SliceAt::Quarter,
+                    Some("3") => warp.slice = SliceAt::Eighth,
+                    Some("4") => warp.slice = SliceAt::Sixteenth,
+                    Some("5") => warp.slice = SliceAt::ThirtySecond,
+                    _ => {}
+                }
+                match value(clip, &["TransientLoopMode"]).map(str::trim) {
+                    Some("0") => warp.tail = SliceTail::Off,
+                    Some("1") => warp.tail = SliceTail::Loop,
+                    Some("2") => warp.tail = SliceTail::BackAndForth,
+                    _ => {}
+                }
+                if let Some(e) = number(clip, &["TransientEnvelope"]) {
+                    warp.envelope = e;
+                }
+            }
+            StretchMode::Tonal => {
+                if let Some(g) = number(clip, &["GranularityTones"]) {
+                    warp.grain = g;
+                }
+            }
+            StretchMode::Texture => {
+                if let Some(g) = number(clip, &["GranularityTexture"]) {
+                    warp.grain = g;
+                }
+                if let Some(f) = number(clip, &["FluctuationTexture"]) {
+                    warp.scatter = f;
+                }
+            }
+            StretchMode::HighQuality => {
+                let formants = number(clip, &["ComplexProFormants"]).is_some_and(|f| f != 100.0);
+                let envelope = number(clip, &["ComplexProEnvelope"]).is_some_and(|e| e != 128.0);
+                if formants || envelope {
+                    self.warn(format!(
+                        "track {track}: audio clip {clip_name:?} sets the formants or envelope of its warp mode, \
+                         which Suhina's High quality mode has not; playing without them"
+                    ));
+                }
+            }
+            StretchMode::Repitch | StretchMode::Smooth => {}
+        }
+        warp.held()
     }
 
     fn notes(&mut self, clip: Node, clip_name: &str, track: &str) -> Vec<Note> {
@@ -978,6 +1066,11 @@ impl Reader {
                 };
                 let velocity = event.attribute("Velocity").and_then(parse_number).unwrap_or(100.0);
                 let release = event.attribute("OffVelocity").and_then(parse_number).unwrap_or(64.0);
+                // Whole steps within ±127, 0 when missing (docs/spec/als-format.md › Notes).
+                let range = event
+                    .attribute("VelocityDeviation")
+                    .and_then(parse_number)
+                    .map_or(0, |r| r.round().clamp(-127.0, 127.0) as i8);
                 notes.push(Note {
                     time,
                     duration: duration.max(0.0),
@@ -986,7 +1079,7 @@ impl Reader {
                     release_velocity: (release / 127.0).clamp(0.0, 1.0) as f32,
                     channel: 0,
                     muted,
-                    velocity_range: 0,
+                    velocity_range: range,
                 });
             }
         }
@@ -1107,6 +1200,20 @@ fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'inp
 
 pub(crate) fn path<'a, 'input>(node: Node<'a, 'input>, names: &[&str]) -> Option<Node<'a, 'input>> {
     names.iter().try_fold(node, |n, name| child(n, name))
+}
+
+/// Suhina's stretch mode for a `.als` warp mode code (docs/spec/als-format.md › Warp modes);
+/// `None` for a code the corpus has not shown.
+pub(crate) fn stretch_mode(code: &str) -> Option<StretchMode> {
+    match code.trim() {
+        "0" => Some(StretchMode::Rhythmic),
+        "1" => Some(StretchMode::Tonal),
+        "2" => Some(StretchMode::Texture),
+        "3" => Some(StretchMode::Repitch),
+        "4" => Some(StretchMode::Smooth),
+        "6" => Some(StretchMode::HighQuality),
+        _ => None,
+    }
 }
 
 /// The `Value` attribute of the element at `names` below `node`.
