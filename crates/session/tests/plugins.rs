@@ -85,6 +85,19 @@ fn bad_folders_and_parameters_are_errors() {
 }
 
 #[test]
+fn audio_unit_folders_follow_the_platform() {
+    let (mut p, dir) = projects("au");
+    let folder = dir.join("plugins");
+    let added = run(&mut p, "plugin.addFolder", json!({ "folder": folder, "format": "au" }));
+    if cfg!(target_os = "macos") {
+        assert_eq!(added.unwrap()["added"], true);
+    } else {
+        let error = added.unwrap_err();
+        assert!(error.contains("macOS only"), "{error}");
+    }
+}
+
+#[test]
 fn nothing_scanned_lists_nothing_and_a_missing_host_is_an_error() {
     let (mut p, _) = projects("empty");
     assert_eq!(

@@ -2639,7 +2639,11 @@ pub(crate) fn plugin_folders(
     *y += 4.0;
     let r = line(y, 20.0);
     let add = Rect::from_min_max(Pos2::new(r.right() - 64.0, r.top()), r.max);
-    let count = FolderFormat::ADDABLE.len() as f32;
+    let addable: Vec<FolderFormat> = FolderFormat::ADDABLE.into_iter().filter(|format| format.supported()).collect();
+    if !plugins.new_format.supported() {
+        plugins.new_format = FolderFormat::Any;
+    }
+    let count = addable.len() as f32;
     let formats = Rect::from_min_max(
         Pos2::new(add.left() - 4.0 - count * 52.0, r.top() + 2.0),
         Pos2::new(add.left() - 4.0, r.bottom() - 2.0),
@@ -2655,7 +2659,7 @@ pub(crate) fn plugin_folders(
     edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plug-in folder to add"));
     widgets::input_line(ui, &edit);
     let width = formats.width() / count;
-    for (index, format) in FolderFormat::ADDABLE.into_iter().enumerate() {
+    for (index, format) in addable.into_iter().enumerate() {
         let title = match format {
             FolderFormat::Any => "All",
             FolderFormat::Vst3 => "VST3",

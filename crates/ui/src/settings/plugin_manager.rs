@@ -908,7 +908,10 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 8.0;
     heading(painter, row(&mut y, 18.0), "Format");
-    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU")] {
+    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU")]
+        .into_iter()
+        .filter(|(format, _)| *format != "au" || cfg!(target_os = "macos"))
+    {
         let item = row(&mut y, ITEM);
         let hidden = !state.formats.iter().any(|f| f == format);
         let check =

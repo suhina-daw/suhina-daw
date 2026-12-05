@@ -82,10 +82,10 @@ PDC, editors in the host's window, scanning in the plug-in manager, and crash/ha
 5. **Identity and scanning.** A unit is identified by its component type/subtype/manufacturer
    triple. Discovery goes through the `AudioComponent` registry, which is the only way to see
    AUv3 extensions inside app bundles; the standard AUv2 folders are not walked for them. The
-   standard AUv2 Component folders (`~/Library/Audio/Plug-Ins/Components` and
-   `/Library/Audio/Plug-Ins/Components`) are listed with the **AU** format, and their switches
-   turn registry discovery on and off; an added folder marked **AU** does the same, and no AU
-   folder is walked. The plug-in manager gets the AU format and a
+   standard AUv2 Component folders (`~/Library/Audio/Plug-Ins/Components`,
+   `/Library/Audio/Plug-Ins/Components` and `/System/Library/Components`) are listed with the
+   **AU** format, and their switches turn registry discovery on and off; an added folder marked
+   **AU** does the same, and no AU folder is walked. The plug-in manager gets the AU format and a
    per-component **Scan again**. A unit's install file and architecture are shown where the
    registry gives them. A unit built only for another processor is *Wrong architecture* and is
    never loaded; this decision adds no Rosetta host.

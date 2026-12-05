@@ -122,6 +122,24 @@ fn audio_units_leave_the_catalog_when_their_folders_are_all_off() {
     assert!(catalog.find("com.example.thing").is_some());
 }
 
+#[test]
+fn audio_units_are_supported_on_macos_only() {
+    assert_eq!(PluginFormat::Au.supported(), cfg!(target_os = "macos"));
+    assert_eq!(FolderFormat::Au.supported(), cfg!(target_os = "macos"));
+    assert!(PluginFormat::ALL.into_iter().all(|format| format == PluginFormat::Au || format.supported()));
+    assert!(FolderFormat::ADDABLE.into_iter().all(|format| format == FolderFormat::Au || format.supported()));
+}
+
+#[test]
+fn an_audio_unit_catalog_entry_is_offered_only_on_macos() {
+    let mut catalog = Catalog::new();
+    let mut thing = plugin("aufx/lpas/appl");
+    thing.path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(thing.path.clone(), vec![thing]);
+    assert_eq!(catalog.plugins().count(), usize::from(cfg!(target_os = "macos")));
+    assert_eq!(catalog.find("aufx/lpas/appl").is_some(), cfg!(target_os = "macos"));
+}
+
 /// An Audio Unit folder is the registry's switch, not somewhere files are read: a `.component`
 /// or a stray `.clap` in it is not taken for scanning.
 #[test]

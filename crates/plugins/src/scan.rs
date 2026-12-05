@@ -86,6 +86,11 @@ impl PluginFormat {
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|f| f.name() == text)
     }
+
+    /// Whether this system hosts it: Audio Units are macOS only.
+    pub fn supported(self) -> bool {
+        self != Self::Au || cfg!(target_os = "macos")
+    }
 }
 
 /// The plug-in formats a folder can be scanned for. Suhina hosts CLAP, VST3 and — behind the
@@ -124,6 +129,11 @@ impl FolderFormat {
     /// The format [`FolderFormat::name`] gives `text`, for a folder the user added.
     pub fn parse(text: &str) -> Option<Self> {
         Self::ADDABLE.into_iter().find(|f| f.name() == text)
+    }
+
+    /// Whether this system hosts it: an Audio Unit folder is macOS only.
+    pub fn supported(self) -> bool {
+        self != Self::Au || cfg!(target_os = "macos")
     }
 
     /// Whether a file named like `path` is a plug-in of this format. A VST2 plug-in is a
@@ -344,6 +354,8 @@ pub fn standard_folders() -> Vec<PathBuf> {
         // file walk, supplies the units; these folders switch that scan on and off.
         folders.extend(env("HOME").map(|p| p.join("Library/Audio/Plug-Ins/Components")));
         folders.push(PathBuf::from("/Library/Audio/Plug-Ins/Components"));
+        // The components macOS ships; the registry lists them too.
+        folders.push(PathBuf::from("/System/Library/Components"));
     } else {
         folders.extend(env("HOME").map(|p| p.join(".clap")));
         folders.push(PathBuf::from("/usr/lib/clap"));
@@ -723,7 +735,8 @@ impl Catalog {
         changed
     }
 
-    /// Every plug-in found, in file order.
+    /// Every plug-in the catalog holds. Audio Units are macOS only: a catalog copied from a
+    /// Mac offers none of them elsewhere.
     pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.entries
             .iter()
@@ -732,6 +745,7 @@ impl Catalog {
                 Scanned::NoPlugins | Scanned::Incompatible(_) | Scanned::Failed(_) => None,
             })
             .flatten()
+            .filter(|plugin| plugin.plugin_format() != PluginFormat::Au || cfg!(target_os = "macos"))
     }
 
     /// The files whose plug-ins failed to load, with the reason.

@@ -480,10 +480,10 @@ selected track header's.
   Samples (MIDI files among them) and Presets. Each turns on or off; with none on, every kind is
   listed, with some on, only those, in the buttons' order. What they are set to stays for the
   next palette while the window is open.
-- **Format buttons** under the field, while Instruments or Effects is on: VST2, VST3, CLAP. With
-  none on every format is listed; with some on, only plug-ins of those formats, the built-in
-  devices still among them. The formats are one list in the code (`PluginFormat`), so a new one
-  is one more button.
+- **Format buttons** under the field, while Instruments or Effects is on: VST2, VST3, CLAP and,
+  on macOS, AU. With none on every format is listed; with some on, only plug-ins of those
+  formats, the built-in devices still among them. The formats are one list in the code
+  (`PluginFormat`), so a new one is one more button.
 - **On a track that plays no notes** (an audio track, a group, a return, Main) no instrument or
   MIDI effect is listed. Main takes effects as a track does, with its header or strip selected; a
   sample or MIDI file chosen there goes on a new track. **Effects go on the target track only:**

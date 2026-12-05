@@ -414,7 +414,7 @@ impl App {
             if shows_formats {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Formats").color(hint).size(theme::TEXT_SMALL));
-                    for format in PluginFormat::ALL {
+                    for format in PluginFormat::ALL.into_iter().filter(|format| format.supported()) {
                         if toggle_button(ui, formats.contains(&format), format.label()) {
                             toggle(formats, format);
                         }
