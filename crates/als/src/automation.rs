@@ -185,12 +185,23 @@ impl Reader {
             .filter(|n| n.has_tag_name("AutomationTarget"))
             .filter_map(|t| Some((t.attribute("Id")?.to_string(), t.parent_element()?)))
             .filter(|(id, _)| self.envelopes.contains_key(id))
+            .filter(|(_, element)| !(element.parent() == Some(node) && element.has_tag_name("On")))
             .collect();
+        // A sampler's lanes that act on each other stay in the warning.
+        let interacting = if devices::plays_in_sampler(node) {
+            let automated: Vec<(Node, Stored)> = targets
+                .iter()
+                .filter_map(|(id, element)| Some((child(*element, "Manual")?, self.envelopes.get(id)?.first()?.value)))
+                .collect();
+            devices::interacting(node, &automated)
+        } else {
+            HashSet::new()
+        };
         for (id, element) in targets {
-            if element.parent() == Some(node) && element.has_tag_name("On") {
+            let Some(manual) = child(element, "Manual") else { continue };
+            if interacting.contains(&manual.id()) {
                 continue;
             }
-            let Some(manual) = child(element, "Manual") else { continue };
             let Some(events) = self.envelopes.remove(&id) else { continue };
             let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
             match devices::automated(node, manual, &stored) {

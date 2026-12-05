@@ -743,7 +743,7 @@ before it anyway); an envelope with only the default event gives no lane.
 Not read, each named in one warning per track: a send's envelope (Suhina has no send lanes yet),
 a device's `On` (no lane for a device's switch), a parameter of a device kept as a placeholder
 or not mapped, a parameter of Simpler or Sampler that moves several of the sampler's at once (the
-loop switch) or is not mapped, a rack chain's volume, pan or switch, a macro after the eighth, and
+loop switch) or is not mapped, two of their parameters that act on each other (below), a rack chain's volume, pan or switch, a macro after the eighth, and
 these parameters of a plug-in, by the names the file has for the plug-in and the parameter:
 
 - **a VST3 parameter in another range than `0`–`1`.** Its points are the plug-in's plain value, and
@@ -763,8 +763,17 @@ and named in a notice; lanes of other parameters play as ever
 (`unmatched_parameters` in `crates/session/src/rack/catalog.rs`). MUtility's VST3 version lists its
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 
-Simpler's and Sampler's filter is read as a filter while its switch, type, frequency or envelope
-amount is automated, where an open or switched-off one is otherwise no filter at all.
+Simpler's and Sampler's filter is read as a filter while its switch, type, frequency, resonance,
+slope or envelope amount is automated, where an open or switched-off one is otherwise no filter at
+all.
+
+Each point of a Simpler or Sampler lane is converted with the device's other values as stored.
+That is right only while two automated parameters act apart, so two that act on each other get
+no lanes and are named in the warning: two that move one of the sampler's parameters (the filter's
+switch and its type both set `filter`), or one that changes what the other converts to (the
+region's `SampleStart` and `SampleLength` together make its `end`). The importer finds such
+pairs by reading the device with both at test values and comparing that with each alone
+(`devices::interacting`).
 
 An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
