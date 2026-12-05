@@ -37,14 +37,14 @@ use objc2::{Encoding, RefEncode, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_audio_toolbox::{
     AUListenerAddParameter, AUListenerCreate, AUListenerDispose, AUParameterFormatValue, AUParameterListenerRef,
-    AURenderCallbackStruct, AudioComponent, AudioComponentCopyConfigurationInfo, AudioComponentDescription,
-    AudioComponentFindNext, AudioComponentFlags, AudioComponentInstance, AudioComponentInstanceDispose,
-    AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener, AudioUnitElement, AudioUnitGetParameter,
-    AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitInitialize, AudioUnitParameter, AudioUnitParameterID,
-    AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitPropertyID,
+    AUParameterSet, AURenderCallbackStruct, AudioComponent, AudioComponentCopyConfigurationInfo,
+    AudioComponentDescription, AudioComponentFindNext, AudioComponentFlags, AudioComponentInstance,
+    AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitAddPropertyListener,
+    AudioUnitElement, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitInitialize,
+    AudioUnitParameter, AudioUnitParameterID, AudioUnitParameterInfo, AudioUnitParameterOptions, AudioUnitPropertyID,
     AudioUnitRemovePropertyListenerWithUserData, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitReset,
-    AudioUnitScope, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize, HostCallbackInfo,
-    MusicDeviceMIDIEvent, kAudioUnitConfigurationInfo_AvailableArchitectures, kAudioUnitConfigurationInfo_IconURL,
+    AudioUnitScope, AudioUnitSetProperty, AudioUnitUninitialize, HostCallbackInfo, MusicDeviceMIDIEvent,
+    kAudioUnitConfigurationInfo_AvailableArchitectures, kAudioUnitConfigurationInfo_IconURL,
     kAudioUnitErr_CannotDoInCurrentContext, kAudioUnitManufacturer_Apple, kAudioUnitProperty_ClassInfo,
     kAudioUnitProperty_CocoaUI, kAudioUnitProperty_ElementCount, kAudioUnitProperty_HostCallbacks,
     kAudioUnitProperty_Latency, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_ParameterInfo,
@@ -699,8 +699,15 @@ impl Unit {
     }
 
     fn set_parameter_value(&mut self, id: AudioUnitParameterID, value: f32) -> Result<(), String> {
-        // SAFETY: a live unit; the value is finite and within the range the unit reported.
-        let status = unsafe { AudioUnitSetParameter(self.raw, id, kAudioUnitScope_Global, 0, value, 0) };
+        let parameter =
+            AudioUnitParameter { mAudioUnit: self.raw, mParameterID: id, mScope: kAudioUnitScope_Global, mElement: 0 };
+        // `AUParameterSet`, not `AudioUnitSetParameter`: only the former notifies the unit's
+        // editor listeners. The host's own listener is the sender, so its callback is skipped;
+        // the watch is updated by the caller.
+        // SAFETY: a live unit and parameter; the listener is this unit's own, and the value is
+        // finite and within the range the unit reported.
+        let status =
+            unsafe { AUParameterSet(self.parameter_listener, null_mut(), NonNull::from(&parameter), value, 0) };
         if status != 0 {
             return Err(format!("the Audio Unit {} did not set parameter {id} ({status})", self.name));
         }
@@ -962,6 +969,8 @@ pub(crate) struct AuBlock {
     unit: AudioUnit,
     context: *mut RenderContext,
     parameters: *mut ParameterWatch,
+    /// The host's parameter listener, so an automation notification skips its own callback.
+    parameter_listener: AUParameterListenerRef,
     receives_midi: bool,
     output_buses: usize,
     max_frames: usize,
@@ -985,6 +994,7 @@ impl AuBlock {
             unit: unit.raw,
             context,
             parameters: std::ptr::from_ref(&*unit.parameter_watch).cast_mut(),
+            parameter_listener: unit.parameter_listener,
             receives_midi: unit.receives_midi,
             output_buses: unit.output_channels.len(),
             max_frames: unit.max_frames,
@@ -1065,10 +1075,20 @@ impl crate::audio::Block for AuBlock {
                 // Automation reaches the unit at its frame, before the block's audio.
                 EventKind::Param { id, value } => {
                     if value.is_finite() {
-                        // SAFETY: a live unit; the value is finite and the offset is inside
-                        // this block.
-                        let status =
-                            unsafe { AudioUnitSetParameter(self.unit, id, kAudioUnitScope_Global, 0, value, frame) };
+                        let parameter = AudioUnitParameter {
+                            mAudioUnit: self.unit,
+                            mParameterID: id,
+                            mScope: kAudioUnitScope_Global,
+                            mElement: 0,
+                        };
+                        // `AUParameterSet` calls `AudioUnitSetParameter` and notifies the unit's
+                        // editor listeners; `AudioUnitSetParameter` alone leaves its view behind.
+                        // The host's own listener is the sender, so it is not told again.
+                        // SAFETY: a live unit and parameter; the value is finite and the offset
+                        // is inside this block; the listener is the unit's own.
+                        let status = unsafe {
+                            AUParameterSet(self.parameter_listener, null_mut(), NonNull::from(&parameter), value, frame)
+                        };
                         if status == 0 && !self.parameters.is_null() {
                             // SAFETY: the watch belongs to the plugin that owns this block,
                             // and the audio thread is the only writer while the block runs.

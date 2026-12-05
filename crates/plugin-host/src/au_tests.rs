@@ -4,6 +4,7 @@
 use super::*;
 use crate::audio::Block;
 use objc2_audio_toolbox::AUParameterSet;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 #[test]
 fn a_four_character_code_round_trips() {
@@ -229,6 +230,56 @@ fn a_parameter_moved_as_an_editor_does_is_reported() {
     );
 }
 
+static EDITOR_CALLS: AtomicUsize = AtomicUsize::new(0);
+static EDITOR_VALUE: AtomicU32 = AtomicU32::new(0);
+
+/// What an open editor's own parameter listener sees, as its view would.
+unsafe extern "C-unwind" fn editor_heard(
+    _user_data: *mut c_void,
+    _object: *mut c_void,
+    _parameter: NonNull<AudioUnitParameter>,
+    value: f32,
+) {
+    EDITOR_VALUE.store(value.to_bits(), Ordering::Relaxed);
+    EDITOR_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A value the host sets must reach a listener the editor made, or an open AUv2 view shows the
+/// old value while the sound follows.
+#[test]
+fn a_host_set_reaches_an_open_editors_listener() {
+    let context = Box::new(RenderContext::new(2, 48_000.0));
+    let context_pointer = (&*context as *const RenderContext).cast_mut();
+    let mut unit = Unit::open("au:aufx/lpas/appl", 48_000.0, 64, context_pointer)
+        .unwrap_or_else(|e| panic!("AULowpass did not open: {e}"));
+    let id = *unit.parameter_ids.first().unwrap_or_else(|| panic!("AULowpass has no parameters"));
+    let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    let before = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    let target =
+        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
+    let parameter =
+        AudioUnitParameter { mAudioUnit: unit.raw, mParameterID: id, mScope: kAudioUnitScope_Global, mElement: 0 };
+    let mut listener: AUParameterListenerRef = null_mut();
+    // SAFETY: the callback is this test's, its data is the static above, and the output is this
+    // function's own storage.
+    let status = unsafe {
+        AUListenerCreate(Some(editor_heard), NonNull::dangling(), None, None, 0.0, NonNull::from(&mut listener))
+    };
+    assert_eq!(status, 0);
+    assert!(!listener.is_null());
+    // SAFETY: a live listener this test owns and one parameter of the live unit.
+    let status = unsafe { AUListenerAddParameter(listener, null_mut(), NonNull::from(&parameter)) };
+    assert_eq!(status, 0);
+    EDITOR_CALLS.store(0, Ordering::Relaxed);
+    unit.set_parameter_value(id, target).unwrap_or_else(|e| panic!("{e}"));
+    // SAFETY: the listener this test made, not yet disposed.
+    let _ = unsafe { AUListenerDispose(listener) };
+    assert_eq!(EDITOR_CALLS.load(Ordering::Relaxed), 1, "the editor's listener heard no set of parameter {id}");
+    assert_eq!(f32::from_bits(EDITOR_VALUE.load(Ordering::Relaxed)), target);
+}
+
+/// An editor that calls `AudioUnitSetParameter` directly bypasses the listener; the poll finds
+/// the value it set.
 #[test]
 fn a_parameter_moved_without_the_listener_is_found_by_the_editor_poll() {
     let context = Box::new(RenderContext::new(2, 48_000.0));
@@ -242,7 +293,7 @@ fn a_parameter_moved_without_the_listener_is_found_by_the_editor_poll() {
         if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
     unit.set_parameter_value(id, target).unwrap_or_else(|e| panic!("{e}"));
     let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
-    assert!(unit.take_parameter_changes().is_empty(), "AudioUnitSetParameter does not tell the listener");
+    assert!(unit.take_parameter_changes().is_empty(), "the host's own set is not reported back through its listener");
     let polled = unit.poll_parameter_changes();
     assert!(
         polled.iter().any(|(changed, value)| *changed == id && (*value - f64::from(target)).abs() < 1e-6),

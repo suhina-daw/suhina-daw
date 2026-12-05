@@ -460,8 +460,10 @@ listener or parameter tree, with a poll while an AUv2 view is open; an AUv3 repo
 its editor as the unit's own parameter automation events). A value the engine scheduled is not
 reported back: the host keeps the engine's recent values and ignores an editor event that
 matches one, and it ignores an editor's events for a parameter a lane is feeding, so a lane
-keeps playing and the unit's editor cannot pull its old value back into the project. The unit's
-own modulation stays in the unit instead of making every open knob and lane twitch. While the
+keeps playing and the unit's editor cannot pull its old value back into the project. An AUv2
+parameter the engine sets goes through `AUParameterSet`, so the unit's own editor listeners
+hear it and the view follows automation as well as a move in the view. The unit's own
+modulation stays in the unit instead of making every open knob and lane twitch. While the
 engine holds a value it set against a preset or an older echo, a move of another parameter
 still goes back. A move in an AUv3's editor takes over once the engine has stopped feeding the
 parameter for a moment (its lane is off, or the transport stopped): a unit that reports no touch
