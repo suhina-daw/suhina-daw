@@ -95,9 +95,11 @@ mod group_tests {
 /// Imported parameter indices cannot be sent to a replacement in another plug-in format.
 /// A saved state being compatible does not establish a parameter-id mapping.
 pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo) -> bool {
-    if !device.extensions.0.iter().any(|e| e.format == "flp" && e.key == "wrapper") {
-        return true;
-    }
+    !device.extensions.0.iter().any(|e| e.format == "flp" && e.key == "wrapper") || same_plugin(device, installed)
+}
+
+/// Whether `installed` is the very plug-in `device` names, not one standing in for it.
+fn same_plugin(device: &Device, installed: &PluginInfo) -> bool {
     match &device.kind {
         DeviceKind::Vst2 { id } => {
             installed.format() == "vst2" && u32::from_str_radix(&installed.id, 16).ok() == Some(*id)
@@ -105,6 +107,61 @@ pub(super) fn parameter_identity_matches(device: &Device, installed: &PluginInfo
         DeviceKind::Vst3 { id } => installed.format() == "vst3" && installed.id.eq_ignore_ascii_case(id),
         _ => true,
     }
+}
+
+/// Most imported parameters read from a device: more lanes than the engine plays.
+const MAX_IMPORTED: usize = 256;
+
+/// The shortest name taken as one cut off: a VST2 plug-in's parameter names may stop after eight
+/// characters.
+const CUT_NAME: usize = 8;
+
+/// The parameters an import gave `device` lanes for, by the id and the name its own plug-in has
+/// for them (extension `als` `ParameterIds`, a line of id, tab and name for each), when
+/// `installed` is another plug-in standing in for it; empty when it is the same one.
+pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<(u32, String)> {
+    if same_plugin(device, installed) {
+        return Vec::new();
+    }
+    let Some(list) = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds") else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&list.data)
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            Some((id.parse().ok()?, name.to_string()))
+        })
+        .take(MAX_IMPORTED)
+        .collect()
+}
+
+/// Those of the `imported` parameters that are not the same in the plug-in standing in, which
+/// lists `listed`: a lane is played on it only when it has a parameter of that id and that name.
+/// All of them when it listed none.
+pub(super) fn unmatched_parameters(
+    imported: Vec<(u32, String)>,
+    listed: Option<&[suhina_plugins::ParamInfo]>,
+) -> Vec<(u32, String)> {
+    let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let same = |saved: &str, installed: &str| {
+        let (saved, installed): (String, String) = (plain(saved), plain(installed));
+        !saved.is_empty()
+            && (saved == installed || (saved.chars().count() >= CUT_NAME && installed.starts_with(&saved)))
+    };
+    let known = |id: u32, name: &str| listed.is_some_and(|l| l.iter().any(|p| p.id == id && same(name, &p.name)));
+    imported.into_iter().filter(|(id, name)| !known(*id, name)).collect()
+}
+
+/// What is said about the `unmatched` parameters of `device`, whose lanes are not played.
+pub(super) fn unmatched_notice(device: &str, unmatched: &[(u32, String)]) -> Option<String> {
+    let names: Vec<&str> = unmatched.iter().map(|(_, name)| name.as_str()).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{device}: the imported automation of {} is not played, because the installed version of the plug-in has no such parameter.",
+            names.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
@@ -130,6 +187,61 @@ mod identity_tests {
         assert!(!parameter_identity_matches(&d, &p));
         d.extensions.0.clear();
         assert!(parameter_identity_matches(&d, &p));
+    }
+
+    fn listed(id: u32, name: &str) -> suhina_plugins::ParamInfo {
+        suhina_plugins::ParamInfo {
+            id,
+            name: name.into(),
+            group: String::new(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            value: 0.0,
+            text: String::new(),
+            steps: 0,
+            list: false,
+            automatable: true,
+            read_only: false,
+            hidden: false,
+        }
+    }
+
+    /// An imported lane plays on a plug-in standing in only for the parameter it was made for: the
+    /// same id and the same name, which a VST2 plug-in may have cut off.
+    #[test]
+    fn an_imported_lane_plays_on_a_stand_in_only_for_the_same_parameter() {
+        let mut d = Device::new("Effect", DeviceKind::Vst2 { id: 0x12345678 });
+        let data = "1\tGain (Basic)\n2\tPanorama l\n3\tMix\n4\tWidth\n5\t\nx\tbroken\nbroken".as_bytes().to_vec();
+        d.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
+        let mut p = PluginInfo {
+            path: PathBuf::from("test:vst2"),
+            id: "12345678".into(),
+            name: "Effect".into(),
+            vendor: String::new(),
+            version: String::new(),
+            features: vec![],
+            replaces: vec![],
+            ara: false,
+        };
+        assert!(imported_parameters(&d, &p).is_empty(), "the plug-in itself takes every lane");
+        p.path = PathBuf::from("/Effect.vst3");
+        let imported = imported_parameters(&d, &p);
+        assert_eq!(imported.iter().map(|i| i.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        let list = [
+            listed(1, "Gain (basic)"),
+            listed(2, "Panorama law (Basic)"),
+            listed(3, "Mix lock"),
+            listed(9, "Width"),
+            listed(5, "Other"),
+        ];
+        let unmatched = unmatched_parameters(imported.clone(), Some(&list));
+        assert_eq!(unmatched.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 5]);
+        assert!(unmatched_notice("Effect", &unmatched).is_some_and(|n| n.contains("Mix, Width")));
+        assert_eq!(unmatched_parameters(imported, None).len(), 5, "without a list nothing is known to match");
+        assert!(unmatched_notice("Effect", &[]).is_none());
+        d.extensions.0.clear();
+        assert!(imported_parameters(&d, &p).is_empty());
     }
 }
 

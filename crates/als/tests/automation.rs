@@ -185,7 +185,7 @@ fn the_main_tracks_volume_is_a_lane_and_its_tempo_the_transports() {
     assert_eq!(p.transport.tempo_changes.len(), 1);
 }
 
-/// What has no lane yet (a send, a device's switch, a placeholder's or a plug-in's parameter) is
+/// What has no lane yet (a send, a device's switch, a placeholder's or an unknown plug-in's parameter) is
 /// named in one warning per track, and the rest still imports.
 #[test]
 fn envelopes_without_a_lane_are_named_in_one_warning() {
@@ -214,6 +214,231 @@ fn envelopes_without_a_lane_are_named_in_one_warning() {
     }
     assert!(about[0].starts_with("track Audio:"), "{}", about[0]);
     assert_eq!(points(lane(&channel(&p, "Audio").automation, "volume")), [(0.0, 1.0)]);
+}
+
+/// A slot of a plug-in's `ParameterList`: the plug-in's name for the parameter and its id, the
+/// range it is stored in, and the id its envelope names it by.
+fn plugin_param(name: &str, id: &str, range: (&str, &str), target: u32) -> String {
+    format!(
+        r#"<PluginFloatParameter Id="0"><ParameterName Value="{name}"/><ParameterId Value="{id}"/><ParameterValue>
+             <Manual Value="0.5"/><MidiControllerRange><Min Value="{}"/><Max Value="{}"/></MidiControllerRange>
+             <AutomationTarget Id="{target}"/></ParameterValue></PluginFloatParameter>"#,
+        range.0, range.1
+    )
+}
+
+/// A `PluginDevice` described by `info`, its switch automated as `on`.
+fn plugin(info: &str, on: u32, parameters: &str) -> String {
+    format!(
+        r#"<PluginDevice Id="2"><On><Manual Value="true"/><AutomationTarget Id="{on}"/></On><UserName Value=""/>
+             <PluginDesc>{info}</PluginDesc><ParameterList>{parameters}</ParameterList></PluginDevice>"#
+    )
+}
+
+const VST3: &str = r#"<Vst3PluginInfo Id="0"><Name Value="Synth"/><Uid><Fields.0 Value="1"/><Fields.1 Value="2"/>
+    <Fields.2 Value="3"/><Fields.3 Value="4"/></Uid></Vst3PluginInfo>"#;
+const VST2: &str = r#"<VstPluginInfo Id="0"><PlugName Value="Effect"/><UniqueId Value="1234"/></VstPluginInfo>"#;
+
+/// Files 333 and 335: a plug-in's parameter becomes the lane of its own id, the points as stored:
+/// a VST2 parameter's are normalized, and so are those of a VST3 parameter whose range is 0 to 1.
+#[test]
+fn a_plugins_parameters_become_lanes_by_their_own_ids() {
+    let devices = [
+        plugin(VST3, 910, &plugin_param("Level", "50797", ("0", "1"), 900)),
+        plugin(VST2, 911, &plugin_param("Gain", "1", ("0", "1"), 901)),
+    ]
+    .concat();
+    let curved = r#"<FloatEvent Id="1" Time="0" Value="0.7071067691" CurveControl1X="0.1015625"
+        CurveControl1Y="0.6953125" CurveControl2X="0.3046875" CurveControl2Y="0.8984375"/>"#;
+    let envelopes = [
+        envelope(900, &[curved, &float("8", "0.5")].concat()),
+        envelope(901, &[float("0", "0.5"), float("8", "0.1000000015"), float("12", "1.5")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&devices, &envelopes, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let devices = &channel(&p, "Audio").devices;
+    let level = lane(&devices[0].automation, "50797");
+    assert_eq!(points(level), [(0.0, 0.7071067691), (8.0, 0.5)]);
+    assert_eq!(level.points[0].curve.to_array(), [0.1015625, 0.6953125, 0.3046875, 0.8984375]);
+    // A value past the range stays at its end.
+    assert_eq!(points(lane(&devices[1].automation, "1")), [(0.0, 0.5), (8.0, 0.1000000015), (12.0, 1.0)]);
+    // The ids are these plug-ins' own: the devices keep their names, for when another plug-in
+    // stands in.
+    for (device, ids) in devices.iter().zip(["50797\tLevel\n", "1\tGain\n"]) {
+        let kept = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds");
+        assert_eq!(kept.map(|e| e.data.as_slice()), Some(ids.as_bytes()));
+    }
+}
+
+/// A plug-in's parameter that cannot be matched gives no lane and is named in the warning: a VST3
+/// one in another range (file 331, its plain value), one without an id, one without a range, a
+/// second slot of one id, and the plug-in's own switch.
+#[test]
+fn a_plugins_parameter_that_cannot_be_matched_is_named() {
+    let parameters = [
+        plugin_param("Gain", "1", ("0.0316227749", "31.622776"), 900),
+        plugin_param("Unused", "-1", ("0", "1"), 901),
+        plugin_param("Huge", "4294967296", ("0", "1"), 902),
+        plugin_param("Rangeless", "5", ("", "1"), 903),
+        plugin_param("Mix", "6", ("0", "1"), 904),
+        plugin_param("Mix again", "6", ("0", "1"), 905),
+    ]
+    .concat();
+    let mut envelopes: String = (900..906).map(|id| envelope(id, &float("0", "0.25"))).collect();
+    envelopes.push_str(&envelope(910, &boolean("4", "false")));
+    let (p, warnings) = import(&set(&plugin(VST3, 910, &parameters), &envelopes, ""));
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.automation.len(), 1, "{:?}", device.automation);
+    assert_eq!(points(lane(&device.automation, "6")), [(0.0, 0.25)]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    for part in [
+        "Synth's Gain (in the plug-in's own range, 0.0316227749 to 31.622776)",
+        "Synth's Unused",
+        "Synth's Huge",
+        "Synth's Rangeless",
+        "Synth's Mix again",
+        "Synth's on/off switch",
+    ] {
+        assert!(warnings[0].contains(part), "{part} in {}", warnings[0]);
+    }
+    // Without a lane the device is not marked: nothing keeps it from playing in another plug-in.
+    let (p, _) = import(&set(&plugin(VST3, 910, ""), "", ""));
+    assert!(channel(&p, "Audio").devices[0].extensions.0.iter().all(|e| e.key != "ParameterIds"));
+}
+
+/// A Simpler or Sampler (`tag`) with one zone at +6 dB, its volume (700), transpose (701),
+/// filter switch (702), cutoff (703, 22 kHz: open), loop switch (704), attack (705), filter type
+/// (706), resonance (707), and the region's start (708) and length (709).
+fn sample_player(tag: &str, filter_on: &str) -> String {
+    format!(
+        r#"<{tag} Id="0"><On><Manual Value="true"/></On><UserName Value=""/>
+             <Player><MultiSampleMap><SampleParts><MultiSamplePart><Volume Value="1.995262315"/>
+               <SampleStart Value="0"/><SampleEnd Value="999"/><SampleRef><DefaultDuration Value="1000"/>
+               <DefaultSampleRate Value="48000"/></SampleRef></MultiSamplePart></SampleParts></MultiSampleMap>
+               <LoopModulators>{}{}{}</LoopModulators></Player>
+             <Pitch>{}</Pitch>
+             <Filter>{}<Slot><Value><SimplerFilter>{}{}{}</SimplerFilter></Value></Slot></Filter>
+             <VolumeAndPan>{}<Envelope>{}</Envelope></VolumeAndPan></{tag}>"#,
+        param("LoopOn", "false", 704),
+        param("SampleStart", "0", 708),
+        param("SampleLength", "1", 709),
+        param("TransposeKey", "0", 701),
+        param("IsOn", filter_on, 702),
+        param("Type", "0", 706),
+        param("Freq", "22000", 703),
+        param("Res", "0", 707),
+        param("Volume", "-12", 700),
+        param("AttackTime", "0.1", 705),
+    )
+}
+
+/// Files 337 and 339: a Simpler's and a Sampler's parameter becomes the sampler's lane, each point
+/// converted as the value itself is (the zone's volume added to the device's).
+#[test]
+fn simplers_and_samplers_parameters_become_the_samplers_lanes() {
+    let envelopes = [
+        envelope(700, &[float("0", "-12"), float("8", "-24")].concat()),
+        envelope(701, &[float("0", "0"), float("8", "7")].concat()),
+        envelope(705, &[float("0", "100"), float("8", "20000")].concat()),
+    ]
+    .concat();
+    for tag in ["OriginalSimpler", "MultiSampler"] {
+        let (p, warnings) = import(&set(&sample_player(tag, "true"), &envelopes, ""));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let device = &channel(&p, "Audio").devices[0];
+        let gain = points(lane(&device.automation, "gain"));
+        assert!((gain[0].1 + 6.0).abs() < 1e-6 && (gain[1].1 + 18.0).abs() < 1e-6, "{gain:?}");
+        assert!(device.params.iter().any(|p| p.id == "gain" && p.value == gain[0].1));
+        assert_eq!(points(lane(&device.automation, "pitch")), [(0.0, 0.0), (8.0, 7.0)]);
+        // Milliseconds; Suhina's attack ends at 10 s.
+        assert_eq!(points(lane(&device.automation, "attack")), [(0.0, 0.1), (8.0, 10.0)]);
+        // With no envelope on the filter, an open low-pass is no filter, as before.
+        assert!(device.params.iter().any(|p| p.id == "filter" && p.value == 0.0));
+    }
+}
+
+/// A sampler's filter that is automated is there for its lane, though its stored values leave it
+/// open (a closing low-pass) or off (one that is switched on).
+#[test]
+fn a_samplers_automated_filter_is_kept() {
+    let value = |p: &Project, id: &str| {
+        let params = &channel(p, "Audio").devices[0].params;
+        params.iter().find(|p| p.id == id).map_or(f64::NAN, |p| p.value)
+    };
+    let closing = envelope(703, &[float("0", "22000"), float("8", "200")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &closing, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((value(&p, "filter"), value(&p, "cutoff")), (1.0, 20_000.0));
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(points(lane(&device.automation, "cutoff")), [(0.0, 20_000.0), (8.0, 200.0)]);
+
+    let switched = envelope(702, &[boolean("4", "false"), boolean("4", "true")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "false"), &switched, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((value(&p, "filter"), value(&p, "cutoff")), (0.0, 20_000.0));
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(points(lane(&device.automation, "filter")), [(4.0, 0.0), (4.0, 1.0)]);
+
+    // Its resonance alone keeps an open low-pass too, so the lane has a filter to move.
+    let resonance = envelope(707, &[float("0", "0"), float("8", "1")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &resonance, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(value(&p, "filter"), 1.0);
+    assert!(has(&channel(&p, "Audio").devices[0], "resonance"));
+}
+
+/// A sampler's parameter that moves several of Suhina's at once (the loop switch: how it plays and
+/// where it loops) has no lane of its own and is named.
+#[test]
+fn a_samplers_parameter_that_drives_several_is_named() {
+    let envelopes = envelope(704, &[boolean("4", "false"), boolean("4", "true")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &envelopes, ""));
+    assert!(channel(&p, "Audio").devices[0].automation.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("OriginalSimpler LoopOn")), "{warnings:?}");
+}
+
+/// Whether `device` has a lane on its parameter `id`.
+fn has(device: &suhina_model::Device, id: &str) -> bool {
+    device.automation.iter().any(|l| l.param == id)
+}
+
+/// Two of a sampler's parameters that act on each other get no lanes and are named: each lane is
+/// converted with the other's value as stored, so together they would play wrong. The region's
+/// start and length make its end; the filter's switch and its type both set the filter. A
+/// parameter beside them that acts alone keeps its lane.
+#[test]
+fn a_samplers_parameters_that_act_on_each_other_are_named() {
+    let region = [
+        envelope(708, &[float("0", "0"), float("8", "0.25")].concat()),
+        envelope(709, &[float("0", "1"), float("8", "0.5")].concat()),
+        envelope(700, &[float("0", "-12"), float("8", "-24")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &region, ""));
+    let device = &channel(&p, "Audio").devices[0];
+    assert!(!has(device, "start") && !has(device, "end"), "{:?}", device.automation);
+    assert!(has(device, "gain"));
+    for name in ["SampleStart", "SampleLength"] {
+        assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+    }
+
+    let filter = [
+        envelope(702, &[boolean("0", "false"), boolean("8", "true")].concat()),
+        envelope(706, &[float("0", "0"), float("4", "1")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &filter, ""));
+    assert!(channel(&p, "Audio").devices[0].automation.is_empty());
+    for name in ["IsOn", "Type"] {
+        assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+    }
+
+    // Each of them alone has its lane.
+    let start = envelope(708, &[float("0", "0"), float("8", "0.25")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &start, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(points(lane(&channel(&p, "Audio").devices[0].automation, "start")), [(0.0, 0.0), (8.0, 0.25)]);
 }
 
 /// An event whose time or value is not a number, or of a kind not known, is left out with a
