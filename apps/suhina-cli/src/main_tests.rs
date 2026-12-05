@@ -291,3 +291,104 @@ fn a_device_command_says_when_the_device_or_its_plug_in_is_not_there() {
     assert!(no_device.ends_with("`suhina-cli plugins check` lists them"), "{no_device}");
     assert_eq!(not_installed, "no installed plug-in stands for \"Some Reverb\"; `suhina-cli plugins check` says why");
 }
+
+/// A project the person names renders the audio it plays from outside its folder, as the window
+/// plays it (#1531): a file on a local disk the project names is read, and the person's library
+/// comes from the app's data folder, followed where its pointer moves it. A network share is
+/// still not read.
+#[test]
+fn a_named_project_renders_the_audio_it_uses_from_outside_its_folder() {
+    let dir = std::path::absolute(std::env::temp_dir().join(format!("suhina-cli-outside-{}", std::process::id())))
+        .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    // A loop in a sample folder beside the projects' folder, as in a sample library.
+    let samples = dir.join("Samples");
+    let sample = samples.join("loop.wav");
+    std::fs::create_dir_all(&samples).unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&sample, spec).unwrap();
+    for _ in 0..48_000 {
+        writer.write_sample(0.5f32).unwrap();
+    }
+    writer.finalize().unwrap();
+    // A project in a folder of its own whose one clip plays `file` (saved as `absolute` too).
+    let song = |name: &str, file: &str, absolute: &str| {
+        let region = AudioRegion { absolute_file: Some(absolute.into()), ..AudioRegion::new(file) };
+        let project = Project {
+            tracks: vec![Track {
+                content: ContentKinds { notes: false, audio: true },
+                channel: Some(ChannelId(1)),
+                ..Track::new(TrackId(1), "Loop")
+            }],
+            channels: vec![Channel::new(ChannelId(1), "Loop")],
+            contents: vec![ClipContent {
+                linked: false,
+                id: ContentId(1),
+                name: "Loop".into(),
+                length: 2.0,
+                lanes: vec![ContentLane { target: None, data: LaneData::Audio(region) }].into(),
+                extensions: Extensions::default(),
+                scale: None,
+            }],
+            arrangement: Arrangement {
+                lanes: vec![ArrangementLane {
+                    id: Default::default(),
+                    name: "Loop".into(),
+                    track: Some(TrackId(1)),
+                    clips: vec![Clip::new(ContentId(1), 0.0, 2.0)],
+                }],
+                markers: Default::default(),
+                takes: Vec::new(),
+            },
+            ..Project::default()
+        };
+        let path = dir.join("Projects").join("Song").join(name);
+        let _ = std::fs::create_dir_all(dir.join("Projects").join("Song"));
+        suhina_project_file::write_file(&path, &project).unwrap();
+        path
+    };
+    let outside = song("outside.suhina", "../../Samples/loop.wav", &sample.display().to_string());
+    let share = if cfg!(windows) { r"\server\share\loop.wav" } else { "//server/share/loop.wav" };
+    let shared = song("shared.suhina", "../../share/loop.wav", share);
+    // The app's data folder, moved by its pointer to a folder the person chose, holds their
+    // library with the samples' folder in it.
+    let (default, chosen) = (dir.join("data"), dir.join("chosen"));
+    let _ = std::fs::create_dir_all(&default);
+    let _ = std::fs::create_dir_all(&chosen);
+    std::fs::write(default.join(suhina_plugins::library::DATA_POINTER), chosen.display().to_string()).unwrap();
+    suhina_library::Library::new(Some(chosen.clone())).add_folder(&samples).unwrap();
+    let data = suhina_plugins::library::resolve_data_folder(None, Some(default));
+    let open = |data: Option<PathBuf>, path: &Path| {
+        person_projects(data).open_path(path, suhina_session::OpenOptions { audio: true }).unwrap()
+    };
+
+    let library_folders = person_projects(data.clone()).trusted_audio().folders;
+    let (session, warnings) = open(data.clone(), &outside);
+    let rendered = render_wavs(
+        session.project(),
+        session.audio(),
+        session.device_assets(),
+        &dir.join("out.wav"),
+        None,
+        48_000,
+        None,
+    )
+    .unwrap();
+    // Without any library, the file on a local disk is read all the same.
+    let (alone, alone_warnings) = open(None, &outside);
+    let (from_share, share_warnings) = open(data, &shared);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(library_folders.contains(&samples), "the library the app recorded: {library_folders:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(session.audio().files.len(), 1);
+    assert!(rendered.seconds >= 0.9 && rendered.peak > 0.4, "{} s, peak {}", rendered.seconds, rendered.peak);
+    assert!(alone_warnings.is_empty() && alone.audio().files.len() == 1, "{alone_warnings:?}");
+    assert!(from_share.audio().files.is_empty(), "a network share is not read");
+    assert!(share_warnings.iter().any(|w| w.contains("not found")), "{share_warnings:?}");
+}
