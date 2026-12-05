@@ -1155,6 +1155,9 @@ pub(crate) struct Au3Plugin {
     /// An instrument's starting preset may finish after its first blocks; until then its
     /// parameter resets are undone rather than reported.
     settle_until: Instant,
+    /// A value set from the device panel is kept for a moment: an open AUv3 editor can send
+    /// its own, older values back when it loses focus or syncs, which would pull the slider back.
+    set_hold_until: Instant,
 }
 
 impl Au3Plugin {
@@ -1178,6 +1181,7 @@ impl Au3Plugin {
             editor: None,
             reported_latency,
             settle_until: Instant::now(),
+            set_hold_until: Instant::now(),
         };
         plugin.start_audio(served)?;
         if plugin.unit.instrument {
@@ -1312,7 +1316,9 @@ impl Au3Plugin {
     }
 
     pub(crate) fn set_param(&mut self, id: u32, value: f64) -> Result<ParamInfo, String> {
-        self.unit.set_param(id, value)
+        let info = self.unit.set_param(id, value)?;
+        self.set_hold_until = Instant::now() + Duration::from_secs(2);
+        Ok(info)
     }
 
     pub(crate) fn param_texts(&mut self, id: u32, values: &[f64]) -> Vec<String> {
@@ -1328,7 +1334,8 @@ impl Au3Plugin {
     }
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
-        if Instant::now() < self.settle_until {
+        let now = Instant::now();
+        if now < self.settle_until || now < self.set_hold_until {
             self.unit.reapply_engine_values();
             Vec::new()
         } else {
