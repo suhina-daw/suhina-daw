@@ -7,7 +7,7 @@
 use std::ptr::NonNull;
 
 use objc2::runtime::Bool;
-use objc2_audio_toolbox::AUHostTransportStateFlags;
+use objc2_audio_toolbox::{AUHostTransportStateFlags, AUParameterAutomationEvent, AUParameterAutomationEventType};
 use objc2_core_audio_types::AudioTimeStamp;
 use objc2_foundation::NSInteger;
 
@@ -15,6 +15,16 @@ use crate::au::{AudioBuffers, RenderContext};
 use crate::planar::Planar;
 
 use super::{ParameterWatch, PullInfo, fill_musical_context, fill_transport_state, pull_input};
+
+fn automation(value: f32) -> AUParameterAutomationEvent {
+    AUParameterAutomationEvent {
+        hostTime: 0,
+        address: 10,
+        value,
+        eventType: AUParameterAutomationEventType::Value,
+        reserved: 0,
+    }
+}
 
 #[test]
 fn an_input_pull_fills_a_null_buffer_from_the_planar_input() {
@@ -66,7 +76,7 @@ fn an_input_pull_fills_a_null_buffer_from_the_planar_input() {
 
 #[test]
 fn a_parameter_moved_while_the_editor_is_idle_is_not_an_edit() {
-    let watch = ParameterWatch::new(vec![1], vec![10], &[0.0]);
+    let watch = ParameterWatch::new(vec![1], vec![10], &[0.0], &[0.0]);
     watch.observe(10, 0.5);
     assert!(watch.take_changes().is_empty(), "the unit's own modulation is not an editor move");
     watch.set_editor_input(true);
@@ -75,8 +85,55 @@ fn a_parameter_moved_while_the_editor_is_idle_is_not_an_edit() {
 }
 
 #[test]
+fn a_move_while_the_engine_holds_the_parameter_is_still_an_edit() {
+    let watch = ParameterWatch::new(vec![1], vec![10], &[0.0], &[0.0]);
+    watch.set_editor_input(true);
+    watch.set_engine_value(0, 0.5);
+    watch.observe(10, 0.7);
+    assert_eq!(watch.take_changes(), [(1, f64::from(0.7f32))], "the user's move is not the engine's echo");
+    // The engine setting the value again is no edit, even right after the editor's input.
+    watch.set_engine_value(0, 0.5);
+    watch.observe(10, 0.5);
+    assert!(watch.take_changes().is_empty());
+}
+
+#[test]
+fn a_lane_scheduling_ignores_the_editors_old_value() {
+    let watch = ParameterWatch::new(vec![1], vec![10], &[0.0], &[0.0]);
+    assert!(watch.schedule_value(0, 0.5));
+    assert!(!watch.schedule_value(0, 0.5), "the same value is not sent again");
+    watch.observe_automation(&automation(-0.25));
+    assert!(watch.take_changes().is_empty(), "the editor's old value is not a move while the lane schedules");
+    // Once the engine stops feeding it and the hold is over, the editor counts again.
+    watch.clear_scheduled();
+    watch.clear_held();
+    watch.observe_automation(&automation(0.7));
+    assert_eq!(watch.take_changes(), [(1, f64::from(0.7f32))]);
+    // A control set ends the lane's feed too.
+    let watch = ParameterWatch::new(vec![1], vec![10], &[0.0], &[0.0]);
+    assert!(watch.schedule_value(0, 0.5));
+    watch.set_engine_value(0, 0.5);
+    watch.clear_held();
+    watch.observe_automation(&automation(0.8));
+    assert_eq!(watch.take_changes(), [(1, f64::from(0.8f32))]);
+}
+
+#[test]
+fn a_stepped_units_rounded_echo_is_not_an_edit() {
+    let watch = ParameterWatch::new(vec![1], vec![10], &[0.3], &[1.0]);
+    watch.set_editor_input(true);
+    watch.set_engine_value(0, 0.3);
+    // The unit reports the step it rounded the engine's value to, within half a step.
+    watch.observe(10, 0.7);
+    assert!(watch.take_changes().is_empty());
+    // A whole step away is the user turning it.
+    watch.observe(10, 1.3);
+    assert_eq!(watch.take_changes(), [(1, f64::from(1.3f32))]);
+}
+
+#[test]
 fn a_held_parameter_does_not_hide_another_ones_change() {
-    let watch = ParameterWatch::new(vec![1, 2], vec![10, 20], &[0.0, 0.0]);
+    let watch = ParameterWatch::new(vec![1, 2], vec![10, 20], &[0.0, 0.0], &[0.0, 0.0]);
     watch.set_editor_input(true);
     watch.set_engine_value(0, 0.5);
     watch.observe(20, 0.75);

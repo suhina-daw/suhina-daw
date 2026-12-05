@@ -432,11 +432,16 @@ fn an_audio_unit_lists_its_bundle_and_spec() {
     std::fs::write(dir.join("settings").join("plugin-catalog.json"), catalog).unwrap();
     let mut p = Projects::with_library(Library::new(Some(dir.join("settings")), dir.join("no-such-host")));
     let listed = run(&mut p, "plugin.list", json!({})).unwrap();
-    let unit = &listed["plugins"][0];
+    // Another test may have added its own entries to a shared list; find this one by its spec.
+    let unit = listed["plugins"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|p| p["spec"] == "au:aufx/lpas/appl"))
+        .expect("the Audio Unit is listed");
     assert_eq!(unit["file"], "/System/Library/Components/CoreAudio.component");
-    assert_eq!(unit["spec"], "au:aufx/lpas/appl");
-    let old = &listed["incompatible"][0];
-    assert_eq!(old["file"], "au:aumu/old1/Old1");
+    let old = listed["incompatible"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|p| p["file"] == "au:aumu/old1/Old1"))
+        .expect("the incompatible Audio Unit is listed");
     assert_eq!(old["bundle"], "/Library/Audio/Plug-Ins/Components/Old.component");
     assert_eq!(
         run(&mut p, "plugin.setEnabled", json!({ "plugin": unit["spec"], "enabled": false })).unwrap()["enabled"],

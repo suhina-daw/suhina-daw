@@ -12,7 +12,7 @@ use std::ffi::c_double;
 use std::mem::size_of;
 use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,9 +24,9 @@ use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSViewController};
 use objc2_audio_toolbox::{
     AUAudioUnit, AUAudioUnitBus, AUAudioUnitStatus, AUHostTransportStateFlags, AUParameter, AUParameterAddress,
-    AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock, AUScheduleParameterBlock,
-    AUValue, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstantiationOptions,
-    AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
+    AUParameterAutomationEvent, AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock,
+    AUScheduleParameterBlock, AUValue, AudioComponentDescription, AudioComponentFindNext,
+    AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -54,8 +54,12 @@ const EDITOR_INPUT_RECENT: Duration = Duration::from_millis(500);
 /// that preset while its first blocks render resets the host's parameter values; until this is
 /// over, a value the engine set is put back rather than reported as a move the unit made.
 const INSTRUMENT_STARTUP: Duration = Duration::from_secs(3);
+/// How many of the engine's recent values one parameter keeps: a unit whose editor syncs late
+/// may report one of them back after the engine has moved on, and it is an echo, not a move.
+const ENGINE_HISTORY: usize = 64;
 
 type ParameterObserver = RcBlock<dyn Fn(AUParameterAddress, AUValue)>;
+type ParameterAutomationObserver = RcBlock<dyn Fn(NSInteger, NonNull<AUParameterAutomationEvent>)>;
 type MusicalContext =
     RcBlock<dyn Fn(*mut c_double, *mut c_double, *mut NSInteger, *mut c_double, *mut NSInteger, *mut c_double) -> Bool>;
 type TransportState =
@@ -95,9 +99,32 @@ struct ParameterWatch {
     values: Vec<AtomicU32>,
     /// What the engine last set, so automation is not reported back as a move by the unit.
     engine_values: Vec<AtomicU32>,
+    /// The engine's recent values for each parameter, [`ENGINE_HISTORY`] each in a ring: an
+    /// editor that syncs late can report one of them back after the engine has moved on.
+    engine_history: Vec<AtomicU32>,
+    engine_history_at: Vec<AtomicUsize>,
     /// The parameters the engine has set since the hold began, which are put back if the
     /// unit's own echo or starting preset resets them while the hold lasts.
     held: Vec<AtomicBool>,
+    /// A held parameter that has already been put back once for the engine's latest value: a
+    /// unit editor that resets it again is left alone rather than fought every tick.
+    reapplied: Vec<AtomicBool>,
+    /// A parameter moved to a value the engine did not set while the editor received input:
+    /// the user turned it, so its hold does not hide the move from the session.
+    moved: Vec<AtomicBool>,
+    /// The parameters the engine plays through the schedule block (a lane, a ramped value): the
+    /// engine feeds them, so the hold must not force its target back into the unit between
+    /// events, which would fight the unit's own editor as it settles.
+    scheduled: Vec<AtomicBool>,
+    /// A value came through the schedule block since the main loop last looked: while it keeps
+    /// coming the engine owns the parameter; a moment after it stops the editor's moves count.
+    scheduled_tick: AtomicBool,
+    /// The last value handed to the unit's schedule block: the same value again is no event,
+    /// and sending it would restart the unit editor's move to it.
+    scheduled_values: Vec<AtomicU32>,
+    /// The width of one step of each parameter that moves in steps, 0 for a continuous one: a
+    /// unit that reports the step it rounded the engine's value to is echoing, not moved.
+    steps: Vec<f32>,
     /// A value came from the engine (the device panel, automation or a state) since the main
     /// loop last looked; it starts a short hold against a reset the unit reports back.
     engine_set: AtomicBool,
@@ -108,13 +135,24 @@ struct ParameterWatch {
 }
 
 impl ParameterWatch {
-    fn new(ids: Vec<u32>, addresses: Vec<AUParameterAddress>, values: &[f32]) -> Self {
+    fn new(ids: Vec<u32>, addresses: Vec<AUParameterAddress>, values: &[f32], steps: &[f32]) -> Self {
         Self {
             ids,
             addresses,
             values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            engine_history: values
+                .iter()
+                .flat_map(|value| (0..ENGINE_HISTORY).map(move |_| AtomicU32::new(value.to_bits())))
+                .collect(),
+            engine_history_at: (0..values.len()).map(|_| AtomicUsize::new(0)).collect(),
             held: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            reapplied: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            moved: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            scheduled: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            scheduled_tick: AtomicBool::new(false),
+            scheduled_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            steps: steps.iter().copied().map(|step| if step.is_finite() && step > 0.0 { step } else { 0.0 }).collect(),
             engine_set: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             editor_input: Arc::new(AtomicBool::new(false)),
@@ -133,8 +171,66 @@ impl ParameterWatch {
             return;
         }
         let Some(index) = self.index(address) else { return };
+        if self.scheduled.get(index).is_some_and(|scheduled| scheduled.load(Ordering::Acquire)) {
+            return;
+        }
         let Some(slot) = self.values.get(index) else { return };
         let value = if value.is_finite() { value } else { 0.0 };
+        // The value the engine last set may still be held against an older echo. A different
+        // value right after editor input is the user's, so the hold must not hide it; a stepped
+        // unit reporting the step it rounded the engine's value to is still an echo.
+        if let Some(engine_slot) = self.engine_values.get(index) {
+            let engine_value = f32::from_bits(engine_slot.load(Ordering::Relaxed));
+            let step = self.steps.get(index).copied().unwrap_or(0.0);
+            let differs = if step > 0.0 {
+                (value - engine_value).abs() > step * 0.5
+            } else {
+                value.to_bits() != engine_value.to_bits()
+            };
+            if differs && let Some(moved) = self.moved.get(index) {
+                moved.store(true, Ordering::Release);
+            }
+        }
+        slot.store(value.to_bits(), Ordering::Relaxed);
+        self.changed.store(true, Ordering::Release);
+    }
+
+    /// An editor's automation event: the unit sends these for a control the user turns, with
+    /// `touch` and `release` around a gesture where it gives them ([`AUParameterAutomationEvent`]).
+    /// They are the host's signal for a move in an out-of-process AUv3 editor, whose mouse events
+    /// never reach this host's windows; its own modulation does not send them.
+    fn observe_automation(&self, event: &AUParameterAutomationEvent) {
+        let Some(index) = self.index(event.address) else { return };
+        let Some(slot) = self.values.get(index) else { return };
+        let Some(engine_slot) = self.engine_values.get(index) else { return };
+        let value = if event.value.is_finite() { event.value } else { 0.0 };
+        let step = self.steps.get(index).copied().unwrap_or(0.0);
+        let same = |candidate: f32| {
+            if step > 0.0 { (value - candidate).abs() <= step * 0.5 } else { value.to_bits() == candidate.to_bits() }
+        };
+        // A value the engine set is an echo, even when the unit's editor reports it a little
+        // later: dragging Suhina's own slider must not be pulled back by its editor's sync.
+        if same(f32::from_bits(engine_slot.load(Ordering::Relaxed))) {
+            return;
+        }
+        if let Some(base) = index.checked_mul(ENGINE_HISTORY) {
+            for offset in 0..ENGINE_HISTORY {
+                if let Some(entry) = self.engine_history.get(base + offset)
+                    && same(f32::from_bits(entry.load(Ordering::Relaxed)))
+                {
+                    return;
+                }
+            }
+        }
+        // The engine is holding this parameter after setting it, or playing it through the
+        // schedule (a lane). The unit's editor syncs its own old value or ramps toward the
+        // target while that lasts; neither is the user turning the control, and reporting the
+        // old value back would send it to the engine and pull the unit's editor there.
+        if self.held.get(index).is_some_and(|held| held.load(Ordering::Acquire))
+            || self.scheduled.get(index).is_some_and(|scheduled| scheduled.load(Ordering::Acquire))
+        {
+            return;
+        }
         slot.store(value.to_bits(), Ordering::Relaxed);
         self.changed.store(true, Ordering::Release);
     }
@@ -151,10 +247,29 @@ impl ParameterWatch {
     }
 
     fn set_engine_value(&self, index: usize, value: f32) {
+        if let Some(scheduled) = self.scheduled.get(index) {
+            scheduled.store(false, Ordering::Release);
+        }
+        if let Some(reapplied) = self.reapplied.get(index) {
+            reapplied.store(false, Ordering::Release);
+        }
+        if let Some(scheduled) = self.scheduled_values.get(index) {
+            scheduled.store(value.to_bits(), Ordering::Relaxed);
+        }
         if let Some(slot) = self.values.get(index) {
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
         if let Some(slot) = self.engine_values.get(index) {
+            let old = slot.load(Ordering::Relaxed);
+            if old != value.to_bits()
+                && let Some(at) = self.engine_history_at.get(index)
+                && let Some(base) = index.checked_mul(ENGINE_HISTORY)
+            {
+                let at = at.fetch_add(1, Ordering::Relaxed) % ENGINE_HISTORY;
+                if let Some(entry) = self.engine_history.get(base + at) {
+                    entry.store(old, Ordering::Relaxed);
+                }
+            }
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
         if let Some(held) = self.held.get(index) {
@@ -167,6 +282,35 @@ impl ParameterWatch {
     fn clear_held(&self) {
         for held in &self.held {
             held.store(false, Ordering::Release);
+        }
+    }
+
+    /// A value the engine schedules for the unit to play (a lane's value). It holds against
+    /// echoes like [`ParameterWatch::set_engine_value`], but the hold does not force it back
+    /// between events: the schedule is already feeding the unit. A value it is already on is
+    /// not sent again, which would restart the unit editor's move to it.
+    fn schedule_value(&self, index: usize, value: f32) -> bool {
+        self.scheduled_tick.store(true, Ordering::Release);
+        let Some(last) = self.scheduled_values.get(index) else { return false };
+        if last.swap(value.to_bits(), Ordering::AcqRel) == value.to_bits() {
+            // No event, but the engine still owns the parameter: the editor's sync stays out.
+            if let Some(scheduled) = self.scheduled.get(index) {
+                scheduled.store(true, Ordering::Release);
+            }
+            return false;
+        }
+        self.set_engine_value(index, value);
+        if let Some(scheduled) = self.scheduled.get(index) {
+            scheduled.store(true, Ordering::Release);
+        }
+        true
+    }
+
+    /// The engine has not fed a scheduled value for a while: the unit's editor owns the
+    /// parameter again, and a move it reports can take over.
+    fn clear_scheduled(&self) {
+        for scheduled in &self.scheduled {
+            scheduled.store(false, Ordering::Release);
         }
     }
 
@@ -184,7 +328,8 @@ impl ParameterWatch {
         }
         let mut changes = Vec::new();
         for index in 0..self.ids.len() {
-            if self.held.get(index).is_some_and(|held| held.load(Ordering::Acquire)) {
+            let moved = self.moved.get(index).is_some_and(|moved| moved.swap(false, Ordering::AcqRel));
+            if !moved && self.held.get(index).is_some_and(|held| held.load(Ordering::Acquire)) {
                 continue;
             }
             let Some(id) = self.ids.get(index).copied() else { continue };
@@ -228,6 +373,8 @@ struct Unit3 {
     tree: Option<Retained<AUParameterTree>>,
     observer: Option<ParameterObserver>,
     observer_token: Option<AUParameterObserverToken>,
+    automation_observer: Option<ParameterAutomationObserver>,
+    automation_observer_token: Option<AUParameterObserverToken>,
     render_resources: bool,
     render: AURenderBlock,
     schedule_param: AUScheduleParameterBlock,
@@ -283,10 +430,12 @@ impl Unit3 {
             latency: 0,
             name,
             parameters: Vec::new(),
-            watch: Arc::new(ParameterWatch::new(Vec::new(), Vec::new(), &[])),
+            watch: Arc::new(ParameterWatch::new(Vec::new(), Vec::new(), &[], &[])),
             tree: None,
             observer: None,
             observer_token: None,
+            automation_observer: None,
+            automation_observer_token: None,
             render_resources: false,
             render: null_mut(),
             schedule_param: null_mut(),
@@ -421,17 +570,24 @@ impl Unit3 {
     /// have replaced it. The previous observer is removed first. The caller must have stopped
     /// the audio thread: a running block points at the watch this replaces.
     fn refresh_parameters(&mut self) -> Result<(), String> {
-        if let (Some(token), Some(tree)) = (self.observer_token.take(), self.tree.take()) {
-            // SAFETY: the token came from this tree and is removed once.
-            unsafe { tree.removeParameterObserver(token) };
-            self.observer = None;
+        if let Some(tree) = self.tree.take() {
+            if let Some(token) = self.observer_token.take() {
+                // SAFETY: the token came from this tree and is removed once.
+                unsafe { tree.removeParameterObserver(token) };
+            }
+            if let Some(token) = self.automation_observer_token.take() {
+                // SAFETY: as above.
+                unsafe { tree.removeParameterObserver(token) };
+            }
         }
+        self.observer = None;
+        self.automation_observer = None;
         let previous: Vec<(u32, f64)> = self.parameters.iter().map(|p| (p.id, p.default)).collect();
         // SAFETY: a live unit; the tree is retained until `self.tree` gives it up.
         let tree = unsafe { self.unit.parameterTree() };
         let Some(tree) = tree else {
             self.parameters.clear();
-            self.watch = Arc::new(ParameterWatch::new(Vec::new(), Vec::new(), &[]));
+            self.watch = Arc::new(ParameterWatch::new(Vec::new(), Vec::new(), &[], &[]));
             return Ok(());
         };
         // SAFETY: the tree is live; its parameters stay valid while it is retained.
@@ -441,6 +597,7 @@ impl Unit3 {
         let mut ids = Vec::with_capacity(count);
         let mut addresses = Vec::with_capacity(count);
         let mut values = Vec::with_capacity(count);
+        let mut step_sizes = Vec::with_capacity(count);
         let mut used = std::collections::HashSet::new();
         for index in 0..count {
             let parameter = all.objectAtIndex(index);
@@ -503,18 +660,33 @@ impl Unit3 {
             ids.push(id);
             addresses.push(address);
             values.push(value);
+            step_sizes.push(if steps > 1 { ((max - min).abs() / f64::from(steps)) as f32 } else { 0.0 });
         }
-        let watch = Arc::new(ParameterWatch::new(ids, addresses, &values));
+        let watch = Arc::new(ParameterWatch::new(ids, addresses, &values, &step_sizes));
         let watched = watch.clone();
         let observer = RcBlock::new(move |address: AUParameterAddress, value: AUValue| {
             watched.observe(address, value);
         });
         // SAFETY: a live tree; the observer is removed before the tree is dropped.
         let token = unsafe { tree.tokenByAddingParameterObserver(RcBlock::as_ptr(&observer).cast()) };
+        let watched = watch.clone();
+        let automation_observer = RcBlock::new(move |count: NSInteger, events: NonNull<AUParameterAutomationEvent>| {
+            let count = usize::try_from(count).unwrap_or(0);
+            // SAFETY: the unit gives `count` events for the length of this call.
+            let events = unsafe { std::slice::from_raw_parts(events.as_ptr(), count) };
+            for event in events {
+                watched.observe_automation(event);
+            }
+        });
+        // SAFETY: a live tree; the observer is removed before the tree is dropped.
+        let automation_token =
+            unsafe { tree.tokenByAddingParameterAutomationObserver(RcBlock::as_ptr(&automation_observer).cast()) };
         self.parameters = parameters;
         self.watch = watch;
         self.observer = Some(observer);
         self.observer_token = Some(token);
+        self.automation_observer = Some(automation_observer);
+        self.automation_observer_token = Some(automation_token);
         self.tree = Some(tree);
         Ok(())
     }
@@ -524,7 +696,10 @@ impl Unit3 {
     /// parameters are not reported then, while every other parameter the unit moves still is.
     fn reapply_engine_values(&mut self) {
         for (index, parameter) in self.parameters.iter().enumerate() {
-            if !self.watch.held.get(index).is_some_and(|held| held.load(Ordering::Acquire)) {
+            if !self.watch.held.get(index).is_some_and(|held| held.load(Ordering::Acquire))
+                || self.watch.scheduled.get(index).is_some_and(|scheduled| scheduled.load(Ordering::Acquire))
+                || self.watch.reapplied.get(index).is_some_and(|reapplied| reapplied.load(Ordering::Acquire))
+            {
                 continue;
             }
             let Some(target) = self.watch.engine_values.get(index) else { continue };
@@ -534,7 +709,10 @@ impl Unit3 {
             if current.to_bits() == target.to_bits() {
                 continue;
             }
-            let originator = self.observer_token.unwrap_or(null_mut());
+            if let Some(reapplied) = self.watch.reapplied.get(index) {
+                reapplied.store(true, Ordering::Release);
+            }
+            let originator = self.automation_observer_token.or(self.observer_token).unwrap_or(null_mut());
             // SAFETY: a live parameter; the target is the finite value the engine set.
             unsafe { parameter.parameter.setValue_originator(target, originator) };
             self.watch.set_observed_value(index, target);
@@ -608,11 +786,13 @@ impl Unit3 {
         let parameter = &self.parameters[index];
         let value = clamped_value(parameter.min, parameter.max, value)
             .ok_or_else(|| format!("the Audio Unit {} parameter {id} has no usable range", self.name))?;
-        let originator = self.observer_token.unwrap_or(null_mut());
+        // The engine's value is known before the unit sees it, so an automation observer that
+        // runs during the set does not mistake it for a move by the user.
+        self.watch.set_engine_value(index, value);
+        let originator = self.automation_observer_token.or(self.observer_token).unwrap_or(null_mut());
         // SAFETY: a live parameter; the value is finite and within its range, and the
         // originator is this unit's own observer token or null.
         unsafe { parameter.parameter.setValue_originator(value, originator) };
-        self.watch.set_engine_value(index, value);
         self.param_info(index).ok_or_else(|| format!("the Audio Unit {} has no parameter {id}", self.name))
     }
 
@@ -703,11 +883,18 @@ impl Unit3 {
 
 impl Drop for Unit3 {
     fn drop(&mut self) {
-        if let (Some(token), Some(tree)) = (self.observer_token.take(), self.tree.take()) {
-            // SAFETY: the token came from this tree and is removed once.
-            unsafe { tree.removeParameterObserver(token) };
+        if let Some(tree) = self.tree.take() {
+            if let Some(token) = self.observer_token.take() {
+                // SAFETY: the token came from this tree and is removed once.
+                unsafe { tree.removeParameterObserver(token) };
+            }
+            if let Some(token) = self.automation_observer_token.take() {
+                // SAFETY: as above.
+                unsafe { tree.removeParameterObserver(token) };
+            }
         }
         self.observer = None;
+        self.automation_observer = None;
         // SAFETY: a live unit; the host's blocks are cleared before it goes.
         unsafe { self.unit.setMusicalContextBlock(null_mut()) };
         // SAFETY: as above.
@@ -1103,13 +1290,17 @@ impl Au3Block {
         // The host is outside the render block here, so the event carries an absolute sample
         // time. `AUEventSampleTimeImmediate` is only for calls made during a render.
         let time = (self.sample_position + f64::from(frame)) as i64;
-        // SAFETY: a live scheduling block; the time is inside this block and the address came
-        // from the unit's own tree.
-        unsafe { (*self.schedule_param).call((time, 0, address, value)) };
         // SAFETY: the watch belongs to the plugin that owns this block, and the audio thread is
         // the only writer while the block runs.
         let watch = unsafe { &*self.parameters };
-        watch.set_engine_value(index, value);
+        // The engine's value is known before the unit sees it, so an automation observer that
+        // runs during the schedule does not mistake the lane's own value for a move by the user.
+        if !watch.schedule_value(index, value) {
+            return;
+        }
+        // SAFETY: a live scheduling block; the time is inside this block and the address came
+        // from the unit's own tree.
+        unsafe { (*self.schedule_param).call((time, 0, address, value)) };
     }
 
     fn schedule_midi(&self, bytes: &[u8], frame: u32) {
@@ -1209,6 +1400,9 @@ pub(crate) struct Au3Plugin {
     /// A value set from the device panel is kept for a moment: an open AUv3 editor can send
     /// its own, older values back when it loses focus or syncs, which would pull the slider back.
     set_hold_until: Instant,
+    /// When the engine last fed a scheduled value: past this plus the hold, the unit's editor
+    /// owns the parameter again.
+    scheduled_until: Instant,
 }
 
 impl Au3Plugin {
@@ -1233,6 +1427,7 @@ impl Au3Plugin {
             reported_latency,
             settle_until: Instant::now(),
             set_hold_until: Instant::now(),
+            scheduled_until: Instant::now(),
         };
         plugin.start_audio(served)?;
         if plugin.unit.instrument {
@@ -1418,9 +1613,17 @@ impl Au3Plugin {
         if self.unit.watch.engine_set.swap(false, Ordering::AcqRel) {
             self.set_hold_until = now + Duration::from_secs(2);
         }
-        if now < self.settle_until || now < self.set_hold_until {
+        if self.unit.watch.scheduled_tick.swap(false, Ordering::AcqRel) {
+            self.scheduled_until = now + Duration::from_secs(2);
+        } else if now >= self.scheduled_until {
+            self.unit.watch.clear_scheduled();
+        }
+        if now < self.settle_until {
+            // The unit's own starting preset may reset parameters the engine set; put them back
+            // while it finishes. After that, a panel set or a lane's schedule reaches the unit
+            // once: writing it again every tick fights the unit's editor as it moves there.
             self.unit.reapply_engine_values();
-        } else {
+        } else if now >= self.set_hold_until {
             // The hold is over: a parameter the unit moves from now on is its own again.
             self.unit.watch.clear_held();
         }
