@@ -137,6 +137,14 @@ fn the_host_clock_follows_a_blocks_transport() {
 }
 
 #[test]
+fn the_host_clock_converts_the_next_beat_at_its_sample_rate() {
+    let clock = HostClock { sample_rate: 48_000.0, tempo: 120.0, beat: 0.5, ..HostClock::default() };
+    assert_eq!(clock.samples_to_next_beat(), 12_000);
+    let clock = HostClock { sample_rate: 96_000.0, ..clock };
+    assert_eq!(clock.samples_to_next_beat(), 24_000, "a new rate reaches the next beat's offset");
+}
+
+#[test]
 fn the_host_callbacks_read_the_clock() {
     let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();

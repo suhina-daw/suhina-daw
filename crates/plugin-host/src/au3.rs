@@ -1498,6 +1498,15 @@ impl Au3Plugin {
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
         let latency = self.unit.reconfigure(sample_rate)?;
         self.reported_latency = latency;
+        // The host callbacks turn the beat into samples with this rate; the audio thread is
+        // stopped, so the change is safe here.
+        let context = (&*self.context as *const RenderContext).cast_mut();
+        // SAFETY: the context belongs to this plugin, and its audio thread has stopped.
+        let clock = unsafe { (*context).clock.get() };
+        // SAFETY: as above; no callback reads the clock until the audio thread starts again.
+        unsafe {
+            (*clock).sample_rate = sample_rate;
+        }
         self.start_audio(served)?;
         Ok(latency)
     }

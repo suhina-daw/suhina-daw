@@ -79,6 +79,9 @@ pub(crate) const MAX_BUSES: usize = 32;
 pub(crate) const MAX_STATE: usize = 256 * 1024 * 1024;
 /// The name a unit gives, read through `AudioComponentCopyName`.
 const MAX_NAME: usize = 256;
+/// Most view classes one Audio Unit's Cocoa UI info may name. A unit that asks for more is not
+/// trusted to size this host's allocation.
+const MAX_VIEW_CLASSES: usize = 64;
 /// How often an open editor's parameters are read for changes its listener did not report.
 const PARAMETER_POLL: Duration = Duration::from_millis(50);
 
@@ -870,6 +873,9 @@ impl Unit {
             return Err(format!("the Audio Unit {} refused its state ({status})", self.name));
         }
         self.capture_parameters();
+        // A full state may change the latency the unit reports. Ask the main loop to read it
+        // again rather than keeping the delay the unit had before the state.
+        self.latency_watch.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1470,9 +1476,21 @@ impl AuEditor {
             // SAFETY: a class the bundle just made; `alloc` returns a new object this function
             // releases after the factory call.
             let allocated: *mut AnyObject = unsafe { msg_send![class, alloc] };
-            // SAFETY: the `alloc` reference is this function's to own; `Retained` releases it
-            // when the factory has made the view.
-            let Some(factory) = (unsafe { Retained::from_raw(allocated) }) else { continue };
+            if allocated.is_null() {
+                continue;
+            }
+            // The protocol's factory is an instance method, so the allocated object must be
+            // initialized before it is asked for a view. A failed `init` has already let the
+            // allocation go.
+            // SAFETY: `allocated` is the live +1 object `alloc` returned; `init` consumes that
+            // reference and returns this function's own +1 object or nil.
+            let initialized: *mut AnyObject = unsafe { msg_send![allocated, init] };
+            if initialized.is_null() {
+                continue;
+            }
+            // SAFETY: `init` returned this +1 object; `Retained` releases it when the factory
+            // has made the view.
+            let Some(factory) = (unsafe { Retained::from_raw(initialized) }) else { continue };
             // Apple's factories take the binding's `OpaqueAudioComponentInstance`; some other
             // AUs (Arturia's, for one) take the C `ComponentInstanceRecord` the typedef names.
             let record = class.verify_sel::<(*mut ComponentInstanceRecord, NSSize), *mut NSView>(selector).is_ok();
@@ -1559,6 +1577,9 @@ fn cocoa_view_info(unit: AudioUnit) -> Result<(String, Vec<String>), String> {
         return Err("the plug-in's editor has no view classes".into());
     }
     let count = usize::try_from(size / pointer as u32).unwrap_or(0);
+    if !(2..=MAX_VIEW_CLASSES).contains(&count) {
+        return Err("the plug-in's editor names too many view classes".into());
+    }
     let mut info = vec![null_mut::<c_void>(); count];
     let mut written = size;
     // SAFETY: a live unit; the buffer holds `count` pointers and the size says how many bytes
@@ -1581,6 +1602,9 @@ fn cocoa_view_info(unit: AudioUnit) -> Result<(String, Vec<String>), String> {
         return Err("the plug-in's editor has no view classes".into());
     }
     let count = written / pointer;
+    if !(2..=MAX_VIEW_CLASSES).contains(&count) {
+        return Err("the plug-in's editor names too many view classes".into());
+    }
     // SAFETY: the property gave +1 references to the URL and each class name.
     let url = unsafe { CFRetained::from_raw(NonNull::new(info[0].cast::<CFURL>()).ok_or("no editor bundle")?) };
     let mut classes = Vec::new();
@@ -1770,7 +1794,19 @@ impl AuPlugin {
     }
 
     pub(crate) fn set_state(&mut self, data: &[u8], _controller: Option<&[u8]>) -> Result<(), String> {
-        self.unit.set_state(data)
+        // Setting a full state changes values and properties the render thread reads. Stop it
+        // first, as the AUv3 path does; a running unit must not see half a state.
+        if !self.stop_audio(crate::UNLOAD_WAIT) {
+            return Err(format!("{}: its audio thread does not stop", self.unit.name()));
+        }
+        let served =
+            self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
+        let loaded = self.unit.set_state(data);
+        let started = self.start_audio(served);
+        match loaded {
+            Err(e) => Err(e),
+            Ok(()) => started,
+        }
     }
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {

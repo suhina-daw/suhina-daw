@@ -77,6 +77,27 @@ fn an_audio_unit_editor_opens_in_a_window_and_closes() {
     plugin.close_editor().unwrap_or_else(|e| panic!("{e}"));
 }
 
+#[test]
+fn an_audio_unit_state_loads_on_a_running_instance_and_renders_again() {
+    let (mut plugin, mut audio) = suhina_plugins::Plugin::start(Launch {
+        host: host(),
+        plugin: "au:aufx/lpas/appl".into(),
+        channels: 2,
+        max_frames: 512,
+        sample_rate: 48_000.0,
+        timeout: Duration::from_secs(30),
+        group: None,
+        ara: None,
+    })
+    .unwrap_or_else(|e| panic!("AULowpass did not start: {e}"));
+    let state = plugin.save_state().unwrap_or_else(|e| panic!("{e}"));
+    plugin.load_state(state).unwrap_or_else(|e| panic!("{e}"));
+    // The host stops and restarts the audio thread around the state; the link still answers.
+    let mut output = [0.0f32; 256];
+    let outcome = audio.process(&[0.25f32; 256], &mut output, Duration::from_secs(30));
+    assert_eq!(outcome, suhina_ipc::Outcome::Done, "the audio thread did not start again after the state");
+}
+
 /// AUMIDISynth is a system instrument, not just an effect: notes and their releases reach it,
 /// and it makes sound from them.
 #[test]
