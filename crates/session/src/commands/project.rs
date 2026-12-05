@@ -8,9 +8,14 @@ use super::*;
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "project.save",
-        label: "Save the project as a Suhina project (.suhina) with its plug-ins' state as it is now; without a path, to the project file it was opened from or last saved to",
+        label: "Save the project as a Suhina project (.suhina) or a DAWproject file (.dawproject) with its plug-ins' state as it is now; without a path, to the project file it was opened from or last saved to",
         params: &[
             optional("path", ParamType::Path(PathKind::WriteFile), "file to save to; .suhina is added when missing"),
+            optional(
+                "format",
+                ParamType::Text,
+                "suhina (default) or dawproject; a path ending .dawproject picks it too, and a DAWproject copy always leaves the project with its own file",
+            ),
             optional(
                 "copy",
                 ParamType::Bool,
@@ -157,16 +162,71 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("copy must be true or false".into()),
     };
-    let path = match Args::new(params).value("path") {
-        Some(Value::String(path)) if !path.trim().is_empty() => std::path::PathBuf::from(path.trim()),
+    let format = match Args::new(params).value("format") {
+        None => None,
+        Some(Value::String(format)) if !format.trim().is_empty() => Some(format.trim().to_ascii_lowercase()),
+        Some(Value::String(_)) => return Err("format must be suhina or dawproject".into()),
+        Some(_) => return Err("format must be text".into()),
+    };
+    let (path, from_extension) = match Args::new(params).value("path") {
+        Some(Value::String(path)) if !path.trim().is_empty() => {
+            let path = std::path::PathBuf::from(path.trim());
+            let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            (path, extension)
+        }
         Some(Value::String(_)) | None => match session.source() {
-            Some(source) if suhina_project_file::is_project_file(source) => source.to_path_buf(),
+            Some(source) if suhina_project_file::is_project_file(source) => (source.to_path_buf(), None),
             _ => return Err("the project has no .suhina file yet; give a path to save it to".into()),
         },
         Some(_) => return Err("path must be text".into()),
     };
+    let format = match format.as_deref().or(from_extension.as_deref()) {
+        Some("dawproject") => "dawproject",
+        Some("suhina") | None => "suhina",
+        Some(other) => {
+            return Err(format!("format must be suhina or dawproject, not {other}").into());
+        }
+    };
+    if format == "suhina" && from_extension.as_deref() == Some("dawproject") {
+        return Err("a .dawproject path needs format dawproject".into());
+    }
+    if format == "dawproject" {
+        let mut path = path;
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
+            let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            if name.is_empty() {
+                return Err("give the file a name".into());
+            }
+            name.push(".dawproject");
+            path.set_file_name(name);
+        }
+        let mut project = session.project_as_heard();
+        // A project imported from another format may not say which plug-ins are instruments
+        // (an old `.als` import left them all `false`). DAWproject decides the track's kind
+        // from the role, so ask the installed plug-ins before writing it.
+        if let Some(env) = session.plugins.env() {
+            for channel in &mut project.channels {
+                suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+                    if !device.instrument
+                        && let Some((found, _)) = crate::device_plugin(&env.catalog, device)
+                    {
+                        device.instrument = crate::is_instrument(found.plugin);
+                    }
+                });
+            }
+        }
+        let base = session.audio_folder().map(std::path::Path::to_path_buf);
+        let warnings = suhina_dawproject::write_file(&path, &project, base.as_deref())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(json!({
+            "path": path.display().to_string(),
+            "copy": true,
+            "format": "dawproject",
+            "warnings": warnings,
+        }));
+    }
     let written = session.save(&path, copy)?;
-    Ok(json!({ "path": written.display().to_string(), "copy": copy }))
+    Ok(json!({ "path": written.display().to_string(), "copy": copy, "format": "suhina" }))
 }
 
 fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError> {

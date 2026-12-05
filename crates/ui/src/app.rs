@@ -54,8 +54,8 @@ use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
 use crate::app::folder_drop_dialog::FolderDropChoice;
 use crate::app::name_clash_dialog::NameClashChoice;
 use crate::app::project_dialog::{
-    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SavePrompt,
-    UnsavedChoice,
+    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SaveFormat,
+    SavePrompt, UnsavedChoice,
 };
 use crate::app::start_panel::{AudioSummary, StartChoice, StartState};
 use crate::arrangement::arrangement_view::{self, ArrangementViewState};
@@ -1205,7 +1205,10 @@ impl App {
             match suhina_session::zipped_project(&path) {
                 Ok(Some(found)) => self.zip_prompt = Some(tabs::ZipPrompt::new(path, found)),
                 Ok(None) => {
-                    self.status = Status::Error(format!("{} holds no project (.flp, .als or .suhina)", path.display()))
+                    self.status = Status::Error(format!(
+                        "{} holds no project (.flp, .als, .suhina or .dawproject)",
+                        path.display()
+                    ))
                 }
                 Err(e) => self.status = Status::Error(e),
             }
@@ -2354,6 +2357,8 @@ impl App {
                     folder: folder.display().to_string(),
                     focus: true,
                     collect,
+                    format: SaveFormat::Suhina,
+                    replace: None,
                 });
             }
         }
@@ -2369,7 +2374,15 @@ impl App {
         let Some(id) = self.projects.active() else { return };
         let name = self.projects.name(id).unwrap_or("Template").to_string();
         let folder = self.templates_folder().display().to_string();
-        self.save_prompt = Some(SavePrompt { template: true, name, folder, focus: true, collect: false });
+        self.save_prompt = Some(SavePrompt {
+            template: true,
+            name,
+            folder,
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            replace: None,
+        });
     }
 
     /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
@@ -2379,8 +2392,25 @@ impl App {
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
                 let written = saved["path"].as_str().map_or_else(|| path.to_path_buf(), PathBuf::from);
-                let what = if template { "Saved the template" } else { "Saved" };
-                self.status = Status::Done(format!("{what} {}", written.display()));
+                // A DAWproject save is always a copy; the open project keeps its own file.
+                let what = if template {
+                    "Saved the template"
+                } else if saved["format"].as_str() == Some("dawproject") {
+                    "Saved a copy"
+                } else {
+                    "Saved"
+                };
+                // A DAWproject save reports what its format or the host cannot take, such as a
+                // device that only exists in another program; say it, as an export does.
+                let warnings: Vec<&str> = saved["warnings"]
+                    .as_array()
+                    .map(|warnings| warnings.iter().filter_map(|warning| warning.as_str()).collect())
+                    .unwrap_or_default();
+                self.status = if warnings.is_empty() {
+                    Status::Done(format!("{what} {}", written.display()))
+                } else {
+                    Status::Hint(format!("{what} {}. Warnings: {}", written.display(), warnings.join("; ")))
+                };
                 if !template {
                     self.saved_path = Some(written);
                 }

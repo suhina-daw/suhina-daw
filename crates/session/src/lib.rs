@@ -276,6 +276,9 @@ pub struct ParamEdit {
 pub struct Session {
     project: Project,
     source: Option<PathBuf>,
+    /// Media extracted from an imported DAWproject package, which this session vouches for
+    /// reading (`docs/spec/missing-files.md` › Project file boundaries).
+    imported_media: Vec<PathBuf>,
     history: history::History,
     clipboards: clipboards::Clipboards,
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
@@ -361,6 +364,7 @@ impl Session {
         Self {
             project,
             source: None,
+            imported_media: Vec::new(),
             history: history::History::default(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
@@ -1423,7 +1427,7 @@ impl Session {
         })
     }
 
-    /// Opens a project (`.suhina`) or imports a project (`.als`, `.flp`). Returns
+    /// Opens a project (`.suhina`) or imports a project (`.als`, `.flp`, `.dawproject`). Returns
     /// the session and the importer's warnings. Any other file is refused by its extension.
     /// The NAM devices' files are read here, so the session is ready for the planned audio
     /// before a player is attached.
@@ -1452,6 +1456,7 @@ impl Session {
         trusted: &suhina_media::Trusted,
         resolve: impl FnOnce(&[String]) -> Vec<Option<PathBuf>>,
     ) -> Result<(Self, Vec<String>), CommandError> {
+        let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
             let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
@@ -1460,6 +1465,10 @@ impl Session {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             // FL Studio has no scenes: the Launcher gets a new project's empty ones.
             crate::blank::give_empty_scenes(&mut import.project);
+            (import.project, import.warnings)
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
+            let import = suhina_dawproject::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            imported_media = import.media;
             (import.project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose
@@ -1471,7 +1480,7 @@ impl Session {
             .into());
         } else if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("als")) {
             return Err(format!(
-                "{}: Suhina opens a project (.{}) or imports .als and .flp files, not this file",
+                "{}: Suhina opens a project (.{}) or imports .als, .flp and .dawproject files, not this file",
                 path.display(),
                 suhina_project_file::EXTENSION
             )
@@ -1482,6 +1491,7 @@ impl Session {
         };
         let mut session = Self::new(project);
         session.source = Some(path.to_path_buf());
+        session.imported_media = imported_media;
         session.audio.folder = path.parent().map(Path::to_path_buf);
         if let Some(base) = base {
             session.set_library_base(base.to_path_buf());
@@ -1528,6 +1538,13 @@ impl Session {
     /// The folder the project's relative audio paths start from, as the audio is loaded.
     pub fn audio_folder(&self) -> Option<&Path> {
         self.audio.folder.as_deref()
+    }
+
+    /// The media files extracted from an imported DAWproject package, which this session
+    /// vouches for reading, beyond what the project folder and the browser's library allow
+    /// (`docs/spec/missing-files.md` › Project file boundaries).
+    pub fn imported_media(&self) -> &[PathBuf] {
+        &self.imported_media
     }
 
     /// Whether the project changed since it was opened or last saved, by a command or in a
