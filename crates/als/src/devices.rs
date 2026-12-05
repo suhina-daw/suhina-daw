@@ -26,9 +26,13 @@ pub(crate) enum Stored {
 }
 
 thread_local! {
-    /// While a mapping is probed: the `Manual` element whose value is replaced, and by what.
-    static PROBE: Cell<Option<(NodeId, Stored)>> = const { Cell::new(None) };
+    /// While a mapping is probed: the `Manual` elements whose values are replaced, and by what
+    /// (two at once to see whether they act on each other, [`interacting`]).
+    static PROBE: Cell<Probe> = const { Cell::new([None, None]) };
 }
+
+/// The values a probe replaces, by their `Manual` elements.
+type Probe = [Option<(NodeId, Stored)>; 2];
 
 /// Stored numbers that tell a parameter apart: across every range a mapped device stores (0 to 1,
 /// −1 to 1, choices from 0, decibels, milliseconds, hertz), at least two of them convert to
@@ -49,8 +53,8 @@ const PROBE_NUMBERS: [Stored; 10] = [
 /// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
 /// element being probed.
 fn probed(node: Node, name: &str) -> Option<Stored> {
-    let (id, stored) = PROBE.with(Cell::get)?;
-    (path(node, &[name, "Manual"])?.id() == id).then_some(stored)
+    let element = path(node, &[name, "Manual"])?.id();
+    PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == element).map(|(_, stored)| stored)
 }
 
 /// A Suhina parameter an envelope drives: its id, and its value for each of the envelope's.
@@ -68,23 +72,20 @@ pub(crate) type Driven = (String, Vec<Option<f64>>);
 /// of its own and is `None` too.
 pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(Vec<Driven>, Vec<String>)> {
     let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
-        PROBE.with(|p| p.set(Some((manual.id(), stored))));
+        PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
         let params = if plays_in_sampler(device) {
             sampler(device, true, warn).map(|import| import.params)
         } else {
             builtin(device, warn).map(|(_, _, params)| params)
         };
-        PROBE.with(|p| p.set(None));
+        PROBE.with(|p| p.set([None, None]));
         params
     };
     // The fixed test values are not the file's: what they warn about is nobody's concern.
     let read = |stored: Stored| convert(stored, &mut |_| {});
     // The parameters this one drives are those that change between fixed test values, never
     // the envelope's own: those can all convert alike (a constant envelope at a limit).
-    let probes: &[Stored] = match values.first()? {
-        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
-        Stored::Number(_) => &PROBE_NUMBERS,
-    };
+    let probes = probes(*values.first()?);
     let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| read(*probe)).collect();
     let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
     let mut driven: Vec<Driven> = Vec::new();
@@ -118,6 +119,77 @@ pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option
         }
     }
     Some((driven, warnings))
+}
+
+/// The fixed test values for a parameter that stores values like `stored`.
+fn probes(stored: Stored) -> &'static [Stored] {
+    match stored {
+        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
+        Stored::Number(_) => &PROBE_NUMBERS,
+    }
+}
+
+/// The `Manual` elements among the sampler `device`'s `automated` ones (each with a value its
+/// envelope stores) whose lanes would play wrong beside another one's. Each lane is converted with
+/// the device's other values as stored, which holds only while the two act on separate
+/// parameters: not when both move one of the sampler's (the filter's switch and its type), nor
+/// when one changes what the other converts to (the region's start and length make its end).
+/// Such pairs get no lanes and stay in the warning. Probed in pairs, so a third parameter
+/// acting on both is not seen.
+pub(crate) fn interacting(device: Node, automated: &[(Node, Stored)]) -> HashSet<NodeId> {
+    let read = |probe: Probe| {
+        PROBE.with(|p| p.set(probe));
+        let params = sampler(device, true, &mut |_| {}).map(|import| import.params);
+        PROBE.with(|p| p.set([None, None]));
+        params
+    };
+    let mut found = HashSet::new();
+    let Some(stored) = read([None, None]) else { return found };
+    // Each parameter alone at each of its test values, read once.
+    let alone: Vec<Vec<Option<Vec<DeviceParam>>>> = automated
+        .iter()
+        .map(|(manual, kind)| probes(*kind).iter().map(|v| read([Some((manual.id(), *v)), None])).collect())
+        .collect();
+    for (i, (a, kind_a)) in automated.iter().enumerate() {
+        for (j, (b, kind_b)) in automated.iter().enumerate().skip(i + 1) {
+            let apart = probes(*kind_a).iter().enumerate().all(|(x, va)| {
+                probes(*kind_b).iter().enumerate().all(|(y, vb)| {
+                    let both = read([Some((a.id(), *va)), Some((b.id(), *vb))]);
+                    let one = alone.get(i).and_then(|r| r.get(x)).and_then(Option::as_deref);
+                    let other = alone.get(j).and_then(|r| r.get(y)).and_then(Option::as_deref);
+                    separate(&stored, one, other, both.as_deref())
+                })
+            });
+            if !apart {
+                found.insert(a.id());
+                found.insert(b.id());
+            }
+        }
+    }
+    found
+}
+
+/// Whether `both`, read with two parameters at test values, is what each makes alone (`one`,
+/// `other`) with the device as `stored` otherwise: no parameter moved by both, and each one's
+/// change the same with the other moved.
+fn separate(
+    stored: &[DeviceParam],
+    one: Option<&[DeviceParam]>,
+    other: Option<&[DeviceParam]>,
+    both: Option<&[DeviceParam]>,
+) -> bool {
+    let (Some(one), Some(other), Some(both)) = (one, other, both) else { return false };
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let ids: HashSet<&str> = [stored, one, other, both].into_iter().flatten().map(|p| p.id.as_str()).collect();
+    ids.into_iter().all(|id| {
+        let (given, by_one, by_other) = (find(stored, id), find(one, id), find(other, id));
+        let expected = match (by_one != given, by_other != given) {
+            (true, true) => return false,
+            (true, false) => by_one,
+            (false, _) => by_other,
+        };
+        find(both, id) == expected
+    })
 }
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default
@@ -538,10 +610,12 @@ pub(crate) fn plays_in_sampler(node: Node) -> bool {
 
 /// The elements that move a sampler's filter: while one of them is automated, the filter is there
 /// even where its stored values leave it open or off.
-const SAMPLER_FILTER: [&[&str]; 4] = [
+const SAMPLER_FILTER: [&[&str]; 6] = [
     &["Filter", "IsOn"],
     &["Filter", "Slot", "Value", "SimplerFilter", "Type"],
     &["Filter", "Slot", "Value", "SimplerFilter", "Freq"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Res"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Slope"],
     &["Filter", "Slot", "Value", "SimplerFilter", "Envelope", "Amount"],
 ];
 
@@ -582,7 +656,7 @@ fn level(node: Node, base: &[&str], name: &str) -> Option<f64> {
 pub(crate) fn sampler(node: Node, filter_moves: bool, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
     // No automatable value changes the slices or the sample's tempo: they are not read again for
     // every point of an envelope.
-    let probing = PROBE.with(Cell::get).is_some();
+    let probing = PROBE.with(Cell::get).iter().any(Option::is_some);
     let parts: Vec<Node> = path(node, &["Player", "MultiSampleMap", "SampleParts"])
         .map(|p| p.children().filter(|n| n.has_tag_name("MultiSamplePart")).collect())
         .unwrap_or_default();

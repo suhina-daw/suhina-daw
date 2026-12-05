@@ -434,9 +434,9 @@ instrument is in the bounce.
 | 330 | `330-vst3-effect.als` | A VST3 effect with a plain gain control (first run: kHs Gain) onto the audio track. |
 | 331 | `331-vst3-effect-gain.als` | Its gain: bar 1 `0` dB, bar 3 `-12` dB. |
 | 332 | `332-vst2-effect.als` | From `300`: a VST2 effect with a gain control (first run: MUtility). Live lists VST2 plug-ins only from its VST2 folder (Preferences › Plug-Ins). |
-| 333 | `333-vst2-effect-gain.als` | Its gain: bar 1 as it is, bar 3 lower. |
+| 333 | `333-vst2-effect-gain.als` | Its gain (MUtility: Gain (Basic), id `1`): bar 1 as it is, stored `0.5`; bar 3 stored `0.1000000015`. The corpus test expects these. |
 | 334 | `334-vst3-instrument.als` | From `300`: Create › Insert MIDI Track, a VST3 instrument on it with its default sound (first run: Vital), and a clip from bar 1 to bar 5 with one note, C3, held for its whole length. |
-| 335 | `335-vst3-instrument-volume.als` | A level control of the instrument (first run: Oscillator 1 Level): bar 1 as it is, bar 3 lower. |
+| 335 | `335-vst3-instrument-volume.als` | A level control of the instrument (first run: Vital's Oscillator 1 Level, id `50797`): bar 1 as it is, stored `0.7071067691`; bar 3 stored `0.5`. The corpus test expects these. |
 | 336 | `336-simpler.als` | From `300`: a MIDI track with Simpler holding `test-signal.wav`, and the clip of `334`. Dropping the sample on the empty track area makes an audio track in Live 12.1, so add Simpler first and drop the sample into it. |
 | 337 | `337-simpler-volume.als` | Simpler › Volume: bar 1 `-12` dB, bar 3 `-24` dB. |
 | 338 | `338-sampler.als` | As `336`, with Sampler. |

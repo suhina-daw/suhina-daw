@@ -346,18 +346,21 @@ fn a_plugins_parameter_that_cannot_be_matched_is_named() {
 }
 
 /// A Simpler or Sampler (`tag`) with one zone at +6 dB, its volume (700), transpose (701),
-/// filter switch (702), cutoff (703, 22 kHz: open), loop switch (704) and attack (705).
+/// filter switch (702), cutoff (703, 22 kHz: open), loop switch (704), attack (705), filter type
+/// (706), resonance (707), and the region's start (708) and length (709).
 fn sample_player(tag: &str, filter_on: &str) -> String {
     format!(
         r#"<{tag} Id="0"><On><Manual Value="true"/></On><UserName Value=""/>
              <Player><MultiSampleMap><SampleParts><MultiSamplePart><Volume Value="1.995262315"/>
                <SampleStart Value="0"/><SampleEnd Value="999"/><SampleRef><DefaultDuration Value="1000"/>
                <DefaultSampleRate Value="48000"/></SampleRef></MultiSamplePart></SampleParts></MultiSampleMap>
-               <LoopModulators>{}</LoopModulators></Player>
+               <LoopModulators>{}{}{}</LoopModulators></Player>
              <Pitch>{}</Pitch>
              <Filter>{}<Slot><Value><SimplerFilter>{}{}{}</SimplerFilter></Value></Slot></Filter>
              <VolumeAndPan>{}<Envelope>{}</Envelope></VolumeAndPan></{tag}>"#,
         param("LoopOn", "false", 704),
+        param("SampleStart", "0", 708),
+        param("SampleLength", "1", 709),
         param("TransposeKey", "0", 701),
         param("IsOn", filter_on, 702),
         param("Type", "0", 706),
@@ -414,6 +417,13 @@ fn a_samplers_automated_filter_is_kept() {
     assert_eq!((value(&p, "filter"), value(&p, "cutoff")), (0.0, 20_000.0));
     let device = &channel(&p, "Audio").devices[0];
     assert_eq!(points(lane(&device.automation, "filter")), [(4.0, 0.0), (4.0, 1.0)]);
+
+    // Its resonance alone keeps an open low-pass too, so the lane has a filter to move.
+    let resonance = envelope(707, &[float("0", "0"), float("8", "1")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &resonance, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(value(&p, "filter"), 1.0);
+    assert!(has(&channel(&p, "Audio").devices[0], "resonance"));
 }
 
 /// A sampler's parameter that moves several of Suhina's at once (the loop switch: how it plays and
@@ -424,6 +434,49 @@ fn a_samplers_parameter_that_drives_several_is_named() {
     let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &envelopes, ""));
     assert!(channel(&p, "Audio").devices[0].automation.is_empty());
     assert!(warnings.iter().any(|w| w.contains("OriginalSimpler LoopOn")), "{warnings:?}");
+}
+
+/// Whether `device` has a lane on its parameter `id`.
+fn has(device: &suhina_model::Device, id: &str) -> bool {
+    device.automation.iter().any(|l| l.param == id)
+}
+
+/// Two of a sampler's parameters that act on each other get no lanes and are named: each lane is
+/// converted with the other's value as stored, so together they would play wrong. The region's
+/// start and length make its end; the filter's switch and its type both set the filter. A
+/// parameter beside them that acts alone keeps its lane.
+#[test]
+fn a_samplers_parameters_that_act_on_each_other_are_named() {
+    let region = [
+        envelope(708, &[float("0", "0"), float("8", "0.25")].concat()),
+        envelope(709, &[float("0", "1"), float("8", "0.5")].concat()),
+        envelope(700, &[float("0", "-12"), float("8", "-24")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &region, ""));
+    let device = &channel(&p, "Audio").devices[0];
+    assert!(!has(device, "start") && !has(device, "end"), "{:?}", device.automation);
+    assert!(has(device, "gain"));
+    for name in ["SampleStart", "SampleLength"] {
+        assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+    }
+
+    let filter = [
+        envelope(702, &[boolean("0", "false"), boolean("8", "true")].concat()),
+        envelope(706, &[float("0", "0"), float("4", "1")].concat()),
+    ]
+    .concat();
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &filter, ""));
+    assert!(channel(&p, "Audio").devices[0].automation.is_empty());
+    for name in ["IsOn", "Type"] {
+        assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+    }
+
+    // Each of them alone has its lane.
+    let start = envelope(708, &[float("0", "0"), float("8", "0.25")].concat());
+    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &start, ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(points(lane(&channel(&p, "Audio").devices[0].automation, "start")), [(0.0, 0.0), (8.0, 0.25)]);
 }
 
 /// An event whose time or value is not a number, or of a kind not known, is left out with a
