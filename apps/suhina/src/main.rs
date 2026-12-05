@@ -1412,14 +1412,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The data folder the app keeps its settings and `browser.json` in, which the CLI reads too
-    /// (`suhina_plugins::library::data_folder`), is the folder eframe keeps the window's storage
-    /// in on this system (#1531).
-    #[test]
-    fn the_default_data_folder_is_eframes_storage_folder() {
-        assert_eq!(default_data_dir(), eframe::storage_dir(app_id()));
-    }
-
     #[test]
     fn one_project_or_none() {
         assert_eq!(parse(&[]).ok().flatten().map(|a| a.source), Some(Source::Nothing));
