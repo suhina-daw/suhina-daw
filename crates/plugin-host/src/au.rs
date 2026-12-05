@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::{c_char, c_void};
 use std::fs;
+use std::io::Read;
 use std::mem::{MaybeUninit, size_of};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2019,6 +2020,27 @@ fn current_arch() -> &'static str {
     }
 }
 
+/// The processors the executable inside `bundle` is built for, read from its own header. The
+/// registry's configuration info gives the same answer, but asking it for every Audio Unit can
+/// take seconds each; a bundle that is already found answers from its file. `None` when the
+/// bundle's executable cannot be read, so the caller asks the registry instead.
+fn bundle_architectures(bundle: &Path) -> Option<Vec<suhina_plugins::arch::Arch>> {
+    let executable = suhina_plugins::arch::executable(bundle)?;
+    let mut header = Vec::new();
+    fs::File::open(executable).ok()?.take(4096).read_to_end(&mut header).ok()?;
+    suhina_plugins::arch::read(&header)
+}
+
+/// Why the code built for `architectures` cannot load here, when it is built only for others.
+fn incompatible_architectures(architectures: &[suhina_plugins::arch::Arch], name: &str) -> Option<String> {
+    let here = suhina_plugins::arch::Arch::this_program()?;
+    if architectures.contains(&here) {
+        return None;
+    }
+    let built: Vec<&str> = architectures.iter().map(|architecture| architecture.name()).collect();
+    Some(format!("{name} is built for {}; this Mac runs {}", built.join(", "), here.name()))
+}
+
 /// Why a component can't load here, when it is built only for other processors.
 fn incompatible_reason(architectures: &[String], name: &str) -> Option<String> {
     let current = current_arch();
@@ -2183,10 +2205,25 @@ fn plugin_info(component: AudioComponent, spec: Option<&str>, bundles: &HashMap<
     let name = if name.is_empty() { triple.clone() } else { name };
     let id = if v3 { format!("au3:{triple}") } else { triple };
     let path = spec.map_or_else(|| PathBuf::from(&id), PathBuf::from);
-    let configuration = configuration(component);
-    let bundle = bundles.get(&id).cloned().or(configuration.bundle);
-    let incompatible =
-        configuration.architectures.as_deref().and_then(|architectures| incompatible_reason(architectures, &name));
+    let known = bundles.get(&id).cloned();
+    let (bundle, incompatible) = match &known {
+        // The registry's configuration info can take a moment for each unit. A component whose
+        // bundle the standard folders (or pluginkit for an AUv3) already named is read from the
+        // bundle's own executable instead, and only an unreadable one asks the registry.
+        Some(bundle) => match bundle_architectures(bundle) {
+            Some(architectures) => (known, incompatible_architectures(&architectures, &name)),
+            None => {
+                let configuration = configuration(component);
+                let incompatible = configuration.architectures.as_deref().and_then(|a| incompatible_reason(a, &name));
+                (known, incompatible)
+            }
+        },
+        None => {
+            let configuration = configuration(component);
+            let incompatible = configuration.architectures.as_deref().and_then(|a| incompatible_reason(a, &name));
+            (configuration.bundle, incompatible)
+        }
+    };
     Some(ScannedAu {
         plugin: PluginInfo {
             path,

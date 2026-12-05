@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-05
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -444,12 +444,13 @@ block; its parameters come from the parameter tree, its state from `fullState`, 
 from the view controller of the same instance. The scanner asks
 `suhina-plugin-host --scan-au` for every registered effect and instrument and lists each as an
 `au:` entry, or an `au3:` one for an extension; the plug-in manager and the browser offer them,
-and a project keeps the component triple. The registry's configuration info gives the
-processors a component is built for, and a unit built only for another is marked *Wrong
-architecture* and never loaded. The bundle that installs it is recorded for **Show in folder**
-when the component's icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names
-one. Generators are instruments; AU MIDI processors are not hosted, since the link carries no
-MIDI back to a following instrument. Every input bus is fed: the main one the sound, the
+and a project keeps the component triple. The processors a component is built for are read from
+its bundle's own executable, and from the registry's configuration info when the bundle cannot
+be found or read; a unit built only for another is marked *Wrong architecture* and never
+loaded. The bundle that installs it is recorded for **Show in folder** when the component's
+icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names one. Generators are
+instruments; AU MIDI processors are not hosted, since the link carries no MIDI back to a
+following instrument. Every input bus is fed: the main one the sound, the
 others the sidechain key from the link's third and fourth channels. Every output bus is
 rendered, and the main one reaches the link. Notes and controllers reach instruments and music
 effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable window of the host's
@@ -550,7 +551,9 @@ Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paire
 crashes or hangs on a file is ended, the file is marked failed with the reason, and a new
 worker takes the rest. With no files left a worker is ended at once: it has nothing to save, and a
 normal exit would run the exit code of every plug-in it has loaded. Shells (files with many
-plug-ins, such as a vendor's shell plug-in) go first and get 180 s, other files 30 s.
+plug-ins, such as a vendor's shell plug-in) go first and get 180 s, other files 30 s. The
+Audio Unit registry answer is asked for on its own and gets 120 s, since asking every
+component for its configuration can be slower than reading a file.
 - Measured on a Windows machine with 443 plug-in files: a process per file took 11.5 min and
 timed the shells out; this takes 86 s and finds every plug-in (733). Starting a process
 cost about a second there (antivirus checks each start), more than most plug-ins take to

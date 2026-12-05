@@ -40,6 +40,10 @@ const CATALOG_VERSION: u64 = 4;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
 pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long the Audio Unit registry scan may take. Asking a Mac with many installed units for
+/// each component's configuration is slower than reading one file, so it is not held to a
+/// per-file timeout.
+pub const AU_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Why a file gave [`Scanned::NoPlugins`], in words.
 pub const NO_PLUGINS: &str = "the file holds no plug-ins";
 /// How every hang reason starts ([`hung_message`]).
@@ -930,7 +934,7 @@ impl Catalog {
                 .iter()
                 .any(|entry| is_audio_unit_path(&entry.path) && entry.bundle.as_deref() == Some(file));
         if audio_unit {
-            return Ok(self.scan_audio_units(host, timeout));
+            return Ok(self.scan_audio_units(host, timeout.max(AU_SCAN_TIMEOUT)));
         }
         if !self.entries.iter().any(|e| e.path == file) {
             return Err(format!("{} is not in the plug-in catalog", file.display()));

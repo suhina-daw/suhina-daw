@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scan::{Catalog, FolderFormat, PluginInfo, Report, standard_folders};
+use crate::scan::{AU_SCAN_TIMEOUT, Catalog, FolderFormat, PluginInfo, Report, standard_folders};
 
 /// How long loading one plug-in file may take before it counts as hung (shells get longer).
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -562,7 +562,7 @@ impl Library {
         let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
         let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
         if audio_units_on(self.standard, listed_au, au_on) {
-            self.catalog.scan_audio_units(&self.host, SCAN_TIMEOUT);
+            self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
         } else {
             self.catalog.forget_audio_units();
         }

@@ -459,3 +459,36 @@ fn a_component_is_checked_against_the_processors_it_lists() {
     assert!(reason.contains("Thing") && reason.contains(other) && reason.contains(&current), "{reason}");
     assert!(incompatible_reason(&[], "Thing").is_some(), "an empty list names no supported processor");
 }
+
+/// The header of a one-architecture Mach-O file, as `suhina_plugins::arch` reads it.
+fn macho(cputype: u32) -> Vec<u8> {
+    let mut bytes = 0xCAFE_BABE_u32.to_be_bytes().to_vec();
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(cputype.to_be_bytes());
+    bytes.extend([0u8; 16]);
+    bytes
+}
+
+#[test]
+fn a_known_bundle_names_its_processors_without_the_registry() {
+    let here = suhina_plugins::arch::Arch::this_program().unwrap_or(suhina_plugins::arch::Arch::Arm64);
+    let (cputype, other) = match here {
+        suhina_plugins::arch::Arch::Arm64 => (0x0100_000C, 0x0100_0007),
+        _ => (0x0100_0007, 0x0100_000C),
+    };
+    let dir = std::env::temp_dir().join(format!("suhina-au-bundle-arch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bundle = dir.join("Thing.component");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    std::fs::write(bundle.join("Contents/MacOS/Thing"), macho(cputype)).unwrap();
+    let architectures = bundle_architectures(&bundle).unwrap_or_default();
+    assert_eq!(architectures, [here], "the bundle's own executable says what it runs on");
+    assert!(incompatible_architectures(&architectures, "Thing").is_none());
+
+    std::fs::write(bundle.join("Contents/MacOS/Thing"), macho(other)).unwrap();
+    let foreign = bundle_architectures(&bundle).unwrap_or_default();
+    let reason = incompatible_architectures(&foreign, "Thing").unwrap_or_default();
+    assert!(reason.contains("Thing") && reason.contains("this Mac runs"), "{reason}");
+    assert!(bundle_architectures(&dir.join("Missing.component")).is_none(), "the registry is asked instead");
+    let _ = std::fs::remove_dir_all(&dir);
+}

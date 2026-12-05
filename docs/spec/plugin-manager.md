@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-05
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -216,10 +216,11 @@ extensions with the system, so a scan asks the host for the registry and lists e
 instrument under its `au:<type>/<subtype>/<manufacturer>` entry, or its
 `au3:<type>/<subtype>/<manufacturer>` one for an AUv3. **Scan again** on one reads that component
 again: an Audio Unit asks the registry again, so its architectures and bundle are current. Its
-`AudioComponentCopyConfigurationInfo` gives the processors it is built for: one built only for
-another is *Wrong architecture* with them in its reason, and is never loaded. The bundle that
-installs it (a `.component` from the standard folders, or an AUv3's `.appex` from `pluginkit`)
-is shown with **Show in folder** when it can be found. Generators are instruments;
+bundle's own executable gives the processors it is built for, with
+`AudioComponentCopyConfigurationInfo` answering when the bundle cannot be found or read; one
+built only for another is *Wrong architecture* with them in its reason, and is never loaded. The
+bundle that installs it (a `.component` from the standard folders, or an AUv3's `.appex` from
+`pluginkit`) is shown with **Show in folder** when it can be found. Generators are instruments;
 a MIDI processor is not listed, since the plug-in link carries no MIDI back to a following
 instrument. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`,
 `/Library/Audio/Plug-Ins/Components` and `/System/Library/Components`) are listed with the
