@@ -177,14 +177,14 @@ remains the surest wake, and the reason it has not landed: Mach semaphores live 
 and cannot be shared with another process by name (their send rights would have to go over
 Mach IPC), and named POSIX semaphores answer `sem_open` across processes but Darwin has no
 `sem_timedwait` to end a wait by its deadline. The host's
-audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows; the
-engine's audio workgroup on macOS). The engine waits at most the rest of the block's time.
+audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
+`SCHED_FIFO` on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
 *crashed* or *hung*; the engine kills the process and offers a restart. Offline renders wait
 without a deadline (with a long timeout), so they run as fast as the plug-in allows; a block
 left unanswered there says whether the process died (the plug-in crashed) or is still stuck.
-the host's audio threads and the desktop app's render thread take their priority
+The host's audio threads and the desktop app's render thread take their priority
 from `suhina-realtime`, which says what each system gives. **Windows:** MMCSS "Pro Audio"
 (`audio_thread_priority`, MPL-2.0), which also bounds a thread's share of a core;
 `THREAD_PRIORITY_HIGHEST` only where MMCSS refuses. **Linux:** `SCHED_FIFO` at priority 10
@@ -202,14 +202,18 @@ project too heavy to render in time), and leaves real-time scheduling for good w
 block alone takes a quarter of it, so an overloaded project drops out instead of ending
 Suhina. The hosts' audio threads wait for every block, so only a plug-in stuck in one block
 that long hits the limit, and the host process ending is then a crash the engine already
-reports and restarts. **macOS:** the highest priority (the audio workgroup is to come).
-Measured on an M3, what a priority alone does not get: macOS refuses QoS on a thread whose
-priority another call has already raised (set the class first); the user-interactive class
-alone did not keep a waiting thread off the efficiency cores; and the time-constraint policy
-(`THREAD_TIME_CONSTRAINT_POLICY`) on a thread that waits by yielding defers its work to the
-policy's period — 81 % of blocks late in the same bench — so a scheduling class is worth it
-only once the waits sleep. Until then the napped wait (above) keeps a mac thread's timeshare
-band clean without either.
+reports and restarts. **macOS:** `SCHED_FIFO` at 47, the top of the range the kernel gives an
+ordinary user's process (`thread-priority`); otherwise the highest normal priority. This is
+the class that keeps AUv3's second process boundary inside the deadline: with a 128-frame
+buffer and Mighty Synth, 116 blocks in a four-second run missed (an instrument's block is
+silence, heard as crackle) before the change and 0 to 3 after it, usually none, while the
+host's own part of a block had a p99 under 0.3 ms. What a priority alone did not get: macOS
+refuses QoS on a thread whose priority another call has already raised (set the class first);
+the user-interactive class alone did not keep a waiting thread off the efficiency cores; and
+the time-constraint policy (`THREAD_TIME_CONSTRAINT_POLICY`) on a thread that waits by
+yielding defers its work to the policy's period — 81 % of blocks late in the same bench — and
+with the napped wait in place it still had long tails here. The audio workgroup is still to
+come (#1511).
 Nothing fails over it: when real-time scheduling is refused the first stream in a process
 adds a notice (the app shows it, `suhina-cli play` prints it), and the hosts' threads, which
 ask the same system, play on silently. `SUHINA_NO_REALTIME=1` turns it off, to compare.
@@ -566,9 +570,9 @@ read through it, once it is gone).
 The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
-- Each added folder is for one format (VST3, CLAP, VST2 or AU) or for every format Suhina hosts,
-and any folder, standard or added, can be switched off without removing it; its plug-ins leave
-the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
+- Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
+  Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
+  plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
 (and `.vst` bundles on macOS); a plain library (`.dll`, `.so`) can be anything and loading it
 runs its code, so those are taken from a VST2 folder only. A folder `CLAP_PATH` names is a folder for every
 format, whatever its name. The standard Audio Unit Component folders are listed with the AU

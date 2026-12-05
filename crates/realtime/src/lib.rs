@@ -15,6 +15,8 @@
 //!   service that grants real-time scheduling (`SCHED_RR`) to unprivileged processes, asked over
 //!   the system D-Bus (rtkit requires `RLIMIT_RTTIME`, which is set to its maximum first);
 //!   otherwise the highest normal priority, and otherwise the normal one. Both at priority 10.
+//! - **macOS:** `SCHED_FIFO` at the top of the range the kernel gives an ordinary user's process
+//!   (priority 47), which needs no extra rights; otherwise the highest normal priority.
 //! - **Elsewhere:** the highest priority the system gives.
 //!
 //! rtkit's grant comes with a limit: a thread that runs longer than `RLIMIT_RTTIME` (200 ms by
@@ -31,13 +33,18 @@
 //! In detail: Real-time priority for the threads that make sound, the render thread and the plug-in
 //! hosts' audio threads (`RealTime::join`): MMCSS "Pro Audio" on Windows; on Linux `SCHED_FIFO`
 //! where the user has real-time rights, otherwise rtkit over the system D-Bus (`zbus`, pure Rust,
-//! so no libdbus), otherwise the highest normal priority; the highest priority elsewhere. Says what
-//! it got, and why real-time scheduling was refused; never fails. Under rtkit, whose grant ends the
-//! process when a thread runs `RLIMIT_RTTIME` without waiting, it paces a rendering thread
-//! (`waited`, `worked`): a short rest before the limit, and normal priority after a block that
-//! takes a quarter of it. No `unsafe`.
+//! so no libdbus), otherwise the highest normal priority; `SCHED_FIFO` at 47 on macOS; the highest
+//! priority elsewhere. Says what it got, and why real-time scheduling was refused; never fails.
+//! Under rtkit, whose grant ends the process when a thread runs `RLIMIT_RTTIME` without waiting,
+//! it paces a rendering thread (`waited`, `worked`): a short rest before the limit, and normal
+//! priority after a block that takes a quarter of it. No `unsafe`.
 
 use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+use thread_priority::{
+    RealtimeThreadSchedulePolicy, ThreadPriority, ThreadSchedulePolicy, set_thread_priority_and_policy,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -60,7 +67,8 @@ pub enum Priority {
     Highest,
     /// The MMCSS "Pro Audio" task (Windows).
     Mmcss,
-    /// `SCHED_FIFO`, set by the process itself with the user's real-time rights (Linux).
+    /// `SCHED_FIFO`, set by the process itself with the user's real-time rights (Linux), or
+    /// the priority the Mach kernel grants an ordinary user's thread (macOS).
     Fifo,
     /// `SCHED_RR`, granted by rtkit (Linux).
     Rtkit,
@@ -119,6 +127,18 @@ impl RealTime {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn raise(buffer_frames: usize, sample_rate: u32) -> Self {
+        let _ = (buffer_frames, sample_rate);
+        // macOS gives an ordinary process a real-time thread through POSIX `SCHED_FIFO`, at a
+        // priority inside the range the kernel publishes (15 to 47); `Max` is that range's top.
+        let policy = ThreadSchedulePolicy::Realtime(RealtimeThreadSchedulePolicy::Fifo);
+        match set_thread_priority_and_policy(thread_priority::thread_native_id(), ThreadPriority::Max, policy) {
+            Ok(()) => Self::with(Priority::Fifo, None),
+            Err(e) => Self::highest(Some(format!("SCHED_FIFO: {e}"))),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn raise(buffer_frames: usize, sample_rate: u32) -> Self {
         let _ = (buffer_frames, sample_rate);
@@ -132,7 +152,7 @@ impl RealTime {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn raise(buffer_frames: usize, sample_rate: u32) -> Self {
         let _ = (buffer_frames, sample_rate);
         Self::highest(None)
