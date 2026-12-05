@@ -157,6 +157,11 @@ pub(crate) fn resize(id: WindowId, size: Size) {
     });
 }
 
+/// Whether window `id` is its process's key window (the one taking the keyboard).
+pub(crate) fn is_key(id: WindowId) -> bool {
+    with_state(id, |s| s.window.isKeyWindow()).unwrap_or(false)
+}
+
 /// Whether the user asked window `id` to close since the last call: its close button made
 /// it leave the screen.
 pub(crate) fn take_close_request(id: WindowId) -> bool {

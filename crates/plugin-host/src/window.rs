@@ -371,6 +371,8 @@ mod imp;
 
 #[cfg(not(windows))]
 pub(crate) use imp::any_open;
+#[cfg(target_os = "macos")]
+pub(crate) use imp::is_key;
 #[cfg(windows)]
 pub(crate) use imp::{Waker, wait};
 pub(crate) use imp::{Window, client_size, place, pump, resize, set_title, take_close_request};

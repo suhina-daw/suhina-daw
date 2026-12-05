@@ -99,6 +99,9 @@ struct ParameterWatch {
     /// loop last looked; it starts a short hold against a reset the unit reports back.
     engine_set: AtomicBool,
     changed: AtomicBool,
+    /// Whether the unit's editor window is the key window. Only changes while it is can be a
+    /// user's; its own modulation while the editor is in the background stays in the unit.
+    editor_key: AtomicBool,
 }
 
 impl ParameterWatch {
@@ -111,6 +114,7 @@ impl ParameterWatch {
             held: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             engine_set: AtomicBool::new(false),
             changed: AtomicBool::new(false),
+            editor_key: AtomicBool::new(false),
         }
     }
 
@@ -119,11 +123,22 @@ impl ParameterWatch {
     }
 
     fn observe(&self, address: AUParameterAddress, value: AUValue) {
+        // A unit moving a parameter while its editor is in the background is its own modulation
+        // (an LFO on pitch, say), not a control the user turned. Reporting it makes every open
+        // knob and lane twitch; only changes while the editor is key are edits.
+        if !self.editor_key.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(index) = self.index(address) else { return };
         let Some(slot) = self.values.get(index) else { return };
         let value = if value.is_finite() { value } else { 0.0 };
         slot.store(value.to_bits(), Ordering::Relaxed);
         self.changed.store(true, Ordering::Release);
+    }
+
+    /// Whether the unit's editor window is the key window, as the main loop last saw it.
+    fn set_editor_key(&self, key: bool) {
+        self.editor_key.store(key, Ordering::Relaxed);
     }
 
     fn set_engine_value(&self, index: usize, value: f32) {
@@ -528,6 +543,12 @@ impl Unit3 {
 
     fn latency(&self) -> u32 {
         self.read_latency()
+    }
+
+    /// Tells the watch whether the unit's editor window is the key window, so only changes a
+    /// user makes there become edits.
+    fn set_editor_key(&self, key: bool) {
+        self.watch.set_editor_key(key);
     }
 
     fn param_info(&self, index: usize) -> Option<ParamInfo> {
@@ -1291,6 +1312,7 @@ impl Au3Plugin {
         let editor = Au3Editor::open(&self.unit, mode, title.unwrap_or(&self.unit.name))?;
         let size = editor.size();
         self.editor = Some(editor);
+        self.unit.set_editor_key(true);
         Ok(size)
     }
 
@@ -1316,6 +1338,7 @@ impl Au3Plugin {
         if let Some(mut editor) = self.editor.take() {
             editor.close();
         }
+        self.unit.set_editor_key(false);
     }
 
     pub(crate) fn editor_tick(&mut self) -> bool {
@@ -1368,6 +1391,10 @@ impl Au3Plugin {
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
         let now = Instant::now();
+        // Only an edit in the unit's keyed editor window is a user's move; a unit that is not
+        // in front may modulate its own parameters as it plays.
+        let key = self.editor.as_ref().is_some_and(|editor| crate::window::is_key(editor.window.id()));
+        self.unit.set_editor_key(key);
         // A value from the engine (the device panel, automation or a state) also holds against
         // an older value the unit reports back, wherever in its startup it is.
         if self.unit.watch.engine_set.swap(false, Ordering::AcqRel) {

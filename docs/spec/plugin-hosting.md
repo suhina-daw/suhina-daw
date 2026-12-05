@@ -456,8 +456,11 @@ Every output bus is rendered, and the main one reaches the link. Notes and contr
 instruments and music effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable
 window of the host's own, using the first published class that makes a view or the controller
 the unit gives; parameters moved in the view go back to the session (through the unit's
-listener or parameter tree, with a poll while an AUv2 view is open). While the engine holds a
-value it set against a preset or an older echo, a move of another parameter still goes back.
+listener or parameter tree, with a poll while an AUv2 view is open). Only changes the unit makes
+while its editor window is the key window are reported: the unit's own modulation while its
+editor is in the background stays in the unit instead of making every open knob and lane twitch.
+While the engine holds a value it set against a preset or an older echo, a move of another
+parameter still goes back.
 An AUv3 state load reads the parameter tree again, since a unit may change the parameters with
 its state, and stops its audio thread while the watch the block uses is replaced. Transport,
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
