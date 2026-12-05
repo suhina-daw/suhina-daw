@@ -57,7 +57,9 @@ before ringing the doorbell. The waiter observes that counter before checking th
 and stop flag, so a cancellation between checking and sleeping cannot be lost. Cancellation
 never changes a request or acknowledges a block. **ARA audio source**
 (`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 3 keeps when each file was last
-read; a catalog in format 2 is read as it is.
+read; a catalog in format 2 is read as it is; 4, a VST3 plug-in says whether it supports ARA
+(the VST3 files of an older catalog are read again); 5, a VST2 effect's features say `mono` or
+`stereo` (the VST2 files of an older catalog are read again).
 
 ## Messages
 

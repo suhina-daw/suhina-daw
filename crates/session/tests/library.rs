@@ -320,6 +320,33 @@ fn a_plugins_view_is_kept_and_plug_ins_are_pinned_and_tagged_like_files() {
     let _ = std::fs::remove_dir_all(&settings);
 }
 
+/// A mono build that reports its stereo twin's name is listed and found as `<name> (mono)`, so
+/// the browser tells the two apart (#1816); its key stays the plug-in's own spec.
+#[test]
+fn the_browser_lists_a_mono_plugin_with_mono_after_its_name() {
+    let settings = temp("mono");
+    let text = json!({
+        "version": 5,
+        "entries": [
+            { "path": "/VST3/Comp.vst3", "modified": 1_760_000_000, "size": 10, "plugins": [
+                { "id": "ABCDEF019182FAEB49746D78426E6401", "name": "Comp", "vendor": "Maker", "version": "1.0", "features": ["Fx", "Stereo"], "replaces": [] }] },
+            { "path": "/VST3/Comp M.vst3", "modified": 1_760_000_000, "size": 10, "plugins": [
+                { "id": "ABCDEF019182FAEB49746D78426E6402", "name": "Comp", "vendor": "Maker", "version": "1.0", "features": ["Fx", "Mono"], "replaces": [] }] },
+        ],
+    });
+    std::fs::create_dir_all(settings.join("plugins")).unwrap();
+    std::fs::write(settings.join("plugins").join("plugin-catalog.json"), text.to_string()).unwrap();
+    let mut p = projects(&settings);
+    let all = run(&mut p, "library.search", json!({ "category": "plugins" })).unwrap();
+    let mut listed = names(&all);
+    listed.sort();
+    assert_eq!(listed, ["Comp", "Comp (mono)"]);
+    let found = run(&mut p, "library.search", json!({ "text": "comp mono", "category": "plugins" })).unwrap();
+    assert_eq!(names(&found), ["Comp (mono)"], "the word mono finds the mono build");
+    assert_eq!(found["items"][0]["item"], json!("plugin:vst3:/VST3/Comp M.vst3#ABCDEF019182FAEB49746D78426E6402"));
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
 #[test]
 fn library_commands_are_listed_and_need_no_project() {
     let settings = temp("listed");

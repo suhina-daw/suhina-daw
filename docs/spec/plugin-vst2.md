@@ -375,7 +375,10 @@ ADR's 2026-10-31 amendment) and checks that a build without it still compiles.
 The scan reads a VST2 file the same way the host loads it — entry, magic, identity, counts,
 category, then close — in the disposable scan worker the other formats use
 ([`crates/plugin-host/src/vst2/host.rs`](../../crates/plugin-host/src/vst2/host.rs) ›
-`describe`). A VST2 plug-in is a `.vst` bundle on macOS, a `.dll` on Windows or a `.so` on
+`describe`). Of the counts, an effect's input count names its channels in the features it is
+listed with: `mono` for one input, `stereo` for two, nothing for another width or an instrument
+(a vendor's mono build that reports its stereo twin's name is told apart by it, #1816;
+[plug-in hosting](plugin-hosting.md) › Scanning). A VST2 plug-in is a `.vst` bundle on macOS, a `.dll` on Windows or a `.so` on
 Linux; the system's VST folders are standard ones and any folder can be added for the
 format (`plugin.addFolder { folder, format: "vst2" }`). A `.dll` or a `.so` can be any library
 and loading one runs its code, so only a folder for VST2 takes those; a folder for every format
