@@ -371,11 +371,11 @@ mod imp;
 
 #[cfg(not(windows))]
 pub(crate) use imp::any_open;
-#[cfg(target_os = "macos")]
-pub(crate) use imp::is_key;
 #[cfg(windows)]
 pub(crate) use imp::{Waker, wait};
 pub(crate) use imp::{Window, client_size, place, pump, resize, set_title, take_close_request};
+#[cfg(target_os = "macos")]
+pub(crate) use imp::{input_recent, watch_input};
 
 /// Where an editor opens: a window of its own (owned by the engine's, when it named one with
 /// [`set_owner`]), or embedded inside the engine's window `parent`.

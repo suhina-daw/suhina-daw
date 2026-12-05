@@ -65,19 +65,19 @@ fn an_input_pull_fills_a_null_buffer_from_the_planar_input() {
 }
 
 #[test]
-fn a_parameter_moved_while_the_editor_is_not_key_is_not_an_edit() {
+fn a_parameter_moved_while_the_editor_is_idle_is_not_an_edit() {
     let watch = ParameterWatch::new(vec![1], vec![10], &[0.0]);
     watch.observe(10, 0.5);
     assert!(watch.take_changes().is_empty(), "the unit's own modulation is not an editor move");
-    watch.set_editor_key(true);
+    watch.set_editor_input(true);
     watch.observe(10, 0.7);
-    assert_eq!(watch.take_changes(), [(1, f64::from(0.7f32))], "a move in the keyed editor is");
+    assert_eq!(watch.take_changes(), [(1, f64::from(0.7f32))], "a move right after editor input is");
 }
 
 #[test]
 fn a_held_parameter_does_not_hide_another_ones_change() {
     let watch = ParameterWatch::new(vec![1, 2], vec![10, 20], &[0.0, 0.0]);
-    watch.set_editor_key(true);
+    watch.set_editor_input(true);
     watch.set_engine_value(0, 0.5);
     watch.observe(20, 0.75);
     assert_eq!(watch.take_changes(), [(2, 0.75)], "the held parameter stays the engine's");
