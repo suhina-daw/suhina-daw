@@ -762,10 +762,8 @@ impl Unit {
     fn set_param(&mut self, id: AudioUnitParameterID, value: f64) -> Result<ParamInfo, String> {
         let info = self.parameter_info(id)?;
         let (min, max) = (f64::from(info.minValue), f64::from(info.maxValue));
-        if !value.is_finite() {
-            return Err(format!("parameter {id} needs a finite value"));
-        }
-        let value = value.clamp(min.min(max), min.max(max)) as f32;
+        let value = clamped_value(min, max, value)
+            .ok_or_else(|| format!("the Audio Unit {} parameter {id} has no usable range", self.name))?;
         self.set_parameter_value(id, value)?;
         if let Some(index) = self.parameter_ids.iter().position(|candidate| *candidate == id) {
             if let Some(slot) = self.parameter_watch.values.get(index) {
@@ -2275,6 +2273,17 @@ pub(crate) fn component_version(component: AudioComponent) -> String {
         return String::new();
     }
     format!("{}.{}.{}", (version >> 16) & 0xFFFF, (version >> 8) & 0xFF, version & 0xFF)
+}
+
+/// A parameter value within `min`..`max`, or `None` when the value is not a number or the range
+/// itself is not one. A unit that reports a NaN bound is refused rather than panicking in
+/// `clamp`, since bounds are the unit's input.
+pub(crate) fn clamped_value(min: f64, max: f64, value: f64) -> Option<f32> {
+    if !value.is_finite() || min.is_nan() || max.is_nan() {
+        return None;
+    }
+    let value = value.clamp(min.min(max), min.max(max));
+    value.is_finite().then_some(value as f32)
 }
 
 /// The steps and list flag of a parameter whose unit gave `choices` value names: a list only

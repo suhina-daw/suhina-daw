@@ -448,17 +448,20 @@ and a project keeps the component triple. The processors a component is built fo
 its bundle's own executable, and from the registry's configuration info when the bundle cannot
 be found or read; a unit built only for another is marked *Wrong architecture* and never
 loaded. The bundle that installs it is recorded for **Show in folder** when the component's
-icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names one. Generators are
-instruments; AU MIDI processors are not hosted, since the link carries no MIDI back to a
-following instrument. Every input bus is fed: the main one the sound, the
-others the sidechain key from the link's third and fourth channels. Every output bus is
-rendered, and the main one reaches the link. Notes and controllers reach instruments and music
-effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable window of the host's
-own, using the first published class that makes a view or the controller the unit gives;
-parameters moved in the view go back to the session (through the unit's listener or parameter
-tree, with a poll while an AUv2 view is open). Transport, tempo, beat, bar and loop are served
-through `kAudioUnitProperty_HostCallbacks` for AUv2 and the musical context and transport
-blocks for AUv3, and a latency change restarts it for PDC.
+icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names one, including when
+the unit is *Wrong architecture*. Generators are instruments; AU MIDI processors are not
+hosted, since the link carries no MIDI back to a following instrument. Every input bus is fed:
+the main one the sound, the others the sidechain key from the link's third and fourth channels.
+Every output bus is rendered, and the main one reaches the link. Notes and controllers reach
+instruments and music effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable
+window of the host's own, using the first published class that makes a view or the controller
+the unit gives; parameters moved in the view go back to the session (through the unit's
+listener or parameter tree, with a poll while an AUv2 view is open). While the engine holds a
+value it set against a preset or an older echo, a move of another parameter still goes back.
+An AUv3 state load reads the parameter tree again, since a unit may change the parameters with
+its state, and stops its audio thread while the watch the block uses is replaced. Transport,
+tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
+the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
 
 ## VST2 projects
 
@@ -553,7 +556,8 @@ worker takes the rest. With no files left a worker is ended at once: it has noth
 normal exit would run the exit code of every plug-in it has loaded. Shells (files with many
 plug-ins, such as a vendor's shell plug-in) go first and get 180 s, other files 30 s. The
 Audio Unit registry answer is asked for on its own and gets 120 s, since asking every
-component for its configuration can be slower than reading a file.
+component for its configuration can be slower than reading a file. If it does not answer, the
+previous Audio Units stay and a failed `au:registry` row says so until the next scan.
 - Measured on a Windows machine with 443 plug-in files: a process per file took 11.5 min and
 timed the shells out; this takes 86 s and finds every plug-in (733). Starting a process
 cost about a second there (antivirus checks each start), more than most plug-ins take to

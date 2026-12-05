@@ -35,7 +35,7 @@ fn launch(max_frames: u32) -> Launch {
 
 #[test]
 fn an_au_v3_extension_lists_its_parameters_and_round_trips_its_state() {
-    let (mut plugin, _audio) =
+    let (mut plugin, mut audio) =
         suhina_plugins::Plugin::start(launch(512)).unwrap_or_else(|e| panic!("{SPEC} did not start: {e}"));
     let params = plugin.params().unwrap_or_else(|e| panic!("{e}"));
     assert!(!params.is_empty(), "SiriAUSP has parameters");
@@ -45,6 +45,11 @@ fn an_au_v3_extension_lists_its_parameters_and_round_trips_its_state() {
     plugin.load_state(state).unwrap_or_else(|e| panic!("{e}"));
     let again = plugin.params().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(again.len(), params.len());
+    // The state was loaded with the audio thread stopped to replace the host's watch; it runs
+    // again afterwards.
+    let mut output = [0.0f32; 512];
+    let outcome = audio.process(&[0.0f32; 512], &mut output, Duration::from_secs(30));
+    assert_eq!(outcome, suhina_ipc::Outcome::Done, "the audio thread did not start again after the state");
 }
 
 #[test]

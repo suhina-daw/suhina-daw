@@ -14,7 +14,7 @@ use objc2_foundation::NSInteger;
 use crate::au::{AudioBuffers, RenderContext};
 use crate::planar::Planar;
 
-use super::{PullInfo, fill_musical_context, fill_transport_state, pull_input};
+use super::{ParameterWatch, PullInfo, fill_musical_context, fill_transport_state, pull_input};
 
 #[test]
 fn an_input_pull_fills_a_null_buffer_from_the_planar_input() {
@@ -62,6 +62,19 @@ fn an_input_pull_fills_a_null_buffer_from_the_planar_input() {
         // SAFETY: the pointer names this test's channel, eight samples long.
         assert_eq!(unsafe { *data.add(frame) }, frame as f32);
     }
+}
+
+#[test]
+fn a_held_parameter_does_not_hide_another_ones_change() {
+    let watch = ParameterWatch::new(vec![1, 2], vec![10, 20], &[0.0, 0.0]);
+    watch.set_engine_value(0, 0.5);
+    watch.observe(20, 0.75);
+    assert_eq!(watch.take_changes(), [(2, 0.75)], "the held parameter stays the engine's");
+    assert!(watch.take_changes().is_empty(), "reported once");
+
+    watch.clear_held();
+    watch.observe(10, 0.6);
+    assert_eq!(watch.take_changes(), [(1, f64::from(0.6f32))], "once the hold ends the unit's move counts again");
 }
 
 #[test]

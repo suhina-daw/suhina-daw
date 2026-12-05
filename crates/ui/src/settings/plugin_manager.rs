@@ -349,8 +349,11 @@ struct Line {
     kind: Kind,
     state: State,
     key: String,
-    /// The file's path.
+    /// The file's path, or an Audio Unit's synthetic `au:`/`au3:` name.
     file: String,
+    /// The path **Show in folder** reveals: a real file, or the bundle that installs an Audio
+    /// Unit. `None` for a synthetic Audio Unit path the registry gave no bundle for.
+    reveal: Option<String>,
     cells: [String; COLUMN_COUNT],
 }
 
@@ -361,6 +364,14 @@ fn file_name(path: &str) -> String {
 /// The folder a file is in, for a label that tells two files of the same name apart.
 fn folder_of(path: &str) -> String {
     std::path::Path::new(path).parent().map(|p| p.display().to_string()).unwrap_or_default()
+}
+
+/// What **Show in folder** reveals for a row: the bundle that installs an Audio Unit, or the
+/// file itself when it is a real path. A synthetic `au:`/`au3:` path with no bundle has none.
+fn reveal_path(file: &str, bundle: Option<&str>) -> Option<String> {
+    bundle
+        .map(str::to_owned)
+        .or_else(|| (!file.starts_with("au:") && !file.starts_with("au3:")).then(|| file.to_string()))
 }
 
 /// The format a file is for, from its extension: a `.vst3` or `.clap` bundle, else a VST2 library.
@@ -392,12 +403,24 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             p.file.clone(),
             String::new(),
         ];
-        lines.push(Line { kind: Kind::Plugin(index), state, key: p.spec.clone(), file: p.file.clone(), cells });
+        lines.push(Line {
+            kind: Kind::Plugin(index),
+            state,
+            key: p.spec.clone(),
+            file: p.file.clone(),
+            reveal: reveal_path(&p.file, None),
+            cells,
+        });
     }
-    let others = plugins.failed.iter().enumerate().map(|(i, f)| (Kind::Failed(i), f, State::Failed)).chain(
-        plugins.incompatible.iter().enumerate().map(|(i, f)| (Kind::Incompatible(i), f, State::WrongArchitecture)),
-    );
-    for (kind, (file, why), state) in others {
+    let failed = plugins
+        .failed
+        .iter()
+        .enumerate()
+        .map(|(index, (file, why))| (Kind::Failed(index), file, why, None, State::Failed));
+    let incompatible = plugins.incompatible.iter().enumerate().map(|(index, (file, why, bundle))| {
+        (Kind::Incompatible(index), file, why, bundle.as_deref(), State::WrongArchitecture)
+    });
+    for (kind, file, why, bundle, state) in failed.chain(incompatible) {
         let cells = [
             String::new(),
             file_name(file),
@@ -409,7 +432,14 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             why.clone(),
             String::new(),
         ];
-        lines.push(Line { kind, state, key: file_key(file), file: file.clone(), cells });
+        lines.push(Line {
+            kind,
+            state,
+            key: file_key(file),
+            file: file.clone(),
+            reveal: reveal_path(file, bundle),
+            cells,
+        });
     }
     lines
 }
@@ -1475,10 +1505,10 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 ui.close();
             }
         }
-        if !(line.file.starts_with("au:") || line.file.starts_with("au3:")) {
+        if let Some(reveal) = &line.reveal {
             crate::kit::menu::separator(ui);
             if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
-                asked.show = Some(line.file.clone());
+                asked.show = Some(reveal.clone());
                 ui.close();
             }
         }
@@ -1877,14 +1907,15 @@ fn selected(
     y += 12.0;
     let registered =
         plugin.is_some_and(|p| p.format == "au") || line.file.starts_with("au:") || line.file.starts_with("au3:");
-    let location = if registered { "Registered component" } else { "File location" };
-    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location, small, ink().primary);
-    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
-    if !(line.file.starts_with("au:") || line.file.starts_with("au3:")) {
-        let label = format!("Show {} in its folder", file_name(&line.file));
-        let id = Id::unique(("manager-reveal", &line.file));
+    let location_label = if registered { "Registered component" } else { "File location" };
+    let location = line.reveal.as_deref().unwrap_or(&line.file);
+    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location_label, small, ink().primary);
+    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), location, ink().secondary) + 8.0;
+    if let Some(reveal) = &line.reveal {
+        let label = format!("Show {} in its folder", file_name(reveal));
+        let id = Id::unique(("manager-reveal", reveal));
         if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
-            out.request = Some(PluginRequest::ShowFile(line.file.clone()));
+            out.request = Some(PluginRequest::ShowFile(reveal.clone()));
         }
     }
     y += 32.0;

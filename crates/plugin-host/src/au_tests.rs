@@ -325,6 +325,15 @@ fn the_view_factory_instance_has_the_component_instance_record_type() {
 }
 
 #[test]
+fn a_parameter_value_is_clamped_without_trusting_its_bounds() {
+    assert_eq!(clamped_value(0.0, 1.0, 2.0), Some(1.0));
+    assert_eq!(clamped_value(1.0, 0.0, -1.0), Some(0.0), "reversed bounds still name a range");
+    assert_eq!(clamped_value(f64::NAN, f64::NAN, 0.5), None, "NaN bounds never reach clamp");
+    assert_eq!(clamped_value(0.0, f64::NAN, 0.5), None);
+    assert_eq!(clamped_value(0.0, 1.0, f64::INFINITY), None, "a value must be a number");
+}
+
+#[test]
 fn only_a_matching_value_name_list_steps_a_parameter() {
     assert_eq!(value_steps(2, 0.0, 1.0), (1, true), "a two-value 0..1 parameter is a switch");
     assert_eq!(value_steps(4, 0.0, 3.0), (3, true), "four values over 0..3");

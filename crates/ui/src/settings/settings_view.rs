@@ -128,8 +128,9 @@ pub struct PluginsView {
     pub found: Vec<PluginRow>,
     /// Files that failed to load, and why.
     pub failed: Vec<(String, String)>,
-    /// Files built for another processor, and why they do not load here.
-    pub incompatible: Vec<(String, String)>,
+    /// Files built for another processor, why they do not load here, and the bundle that
+    /// installs an Audio Unit when the registry names one.
+    pub incompatible: Vec<(String, String, Option<String>)>,
     /// A scan is running in the background.
     pub scanning: bool,
     /// The folder typed into the add field, and the format chosen for it.

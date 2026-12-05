@@ -38,7 +38,9 @@ use objc2_foundation::{
 use suhina_ipc::{Event, EventKind, Served};
 use suhina_plugins::ParamInfo;
 
-use crate::au::{self, AudioBuffers, HostClock, MAX_BUSES, MAX_CHANNELS, MAX_PARAMS, MAX_STATE, RenderContext};
+use crate::au::{
+    self, AudioBuffers, HostClock, MAX_BUSES, MAX_CHANNELS, MAX_PARAMS, MAX_STATE, RenderContext, clamped_value,
+};
 use crate::planar::Planar;
 
 /// How long an AUv3 may take to instantiate before loading gives up.
@@ -90,9 +92,9 @@ struct ParameterWatch {
     values: Vec<AtomicU32>,
     /// What the engine last set, so automation is not reported back as a move by the unit.
     engine_values: Vec<AtomicU32>,
-    /// The parameters the engine has set since the unit opened, which are put back if the
-    /// unit's starting preset resets them.
-    touched: Vec<AtomicBool>,
+    /// The parameters the engine has set since the hold began, which are put back if the
+    /// unit's own echo or starting preset resets them while the hold lasts.
+    held: Vec<AtomicBool>,
     /// A value came from the engine (the device panel, automation or a state) since the main
     /// loop last looked; it starts a short hold against a reset the unit reports back.
     engine_set: AtomicBool,
@@ -106,7 +108,7 @@ impl ParameterWatch {
             addresses,
             values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
-            touched: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            held: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             engine_set: AtomicBool::new(false),
             changed: AtomicBool::new(false),
         }
@@ -131,10 +133,17 @@ impl ParameterWatch {
         if let Some(slot) = self.engine_values.get(index) {
             slot.store(value.to_bits(), Ordering::Relaxed);
         }
-        if let Some(touched) = self.touched.get(index) {
-            touched.store(true, Ordering::Release);
+        if let Some(held) = self.held.get(index) {
+            held.store(true, Ordering::Release);
         }
         self.engine_set.store(true, Ordering::Release);
+    }
+
+    /// Forgets every parameter the engine last held: the unit's own moves count again.
+    fn clear_held(&self) {
+        for held in &self.held {
+            held.store(false, Ordering::Release);
+        }
     }
 
     fn set_observed_value(&self, index: usize, value: f32) {
@@ -143,13 +152,17 @@ impl ParameterWatch {
         }
     }
 
-    /// The parameters the unit moved itself since the last call, as the engine's values.
+    /// The parameters the unit moved itself since the last call, as the engine's values. A
+    /// parameter the engine last set is held, so its older echo is not reported.
     fn take_changes(&self) -> Vec<(u32, f64)> {
         if !self.changed.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
         let mut changes = Vec::new();
         for index in 0..self.ids.len() {
+            if self.held.get(index).is_some_and(|held| held.load(Ordering::Acquire)) {
+                continue;
+            }
             let Some(id) = self.ids.get(index).copied() else { continue };
             let Some(slot) = self.values.get(index) else { continue };
             let Some(engine_slot) = self.engine_values.get(index) else { continue };
@@ -381,7 +394,8 @@ impl Unit3 {
     }
 
     /// Reads the unit's parameter tree again: after instantiation and after a state that may
-    /// have replaced it. The previous observer is removed first.
+    /// have replaced it. The previous observer is removed first. The caller must have stopped
+    /// the audio thread: a running block points at the watch this replaces.
     fn refresh_parameters(&mut self) -> Result<(), String> {
         if let (Some(token), Some(tree)) = (self.observer_token.take(), self.tree.take()) {
             // SAFETY: the token came from this tree and is removed once.
@@ -481,12 +495,12 @@ impl Unit3 {
         Ok(())
     }
 
-    /// Puts back each value the engine set that an instrument's starting preset has reset.
-    /// The main loop calls this only while the instrument is starting; the unit's own moves
-    /// are not reported then, so a preset that loads late does not pull the panel's sliders back.
+    /// Puts back each value the engine set that an instrument's starting preset or the unit's
+    /// own older echo has reset. The main loop calls this only while the hold lasts; the held
+    /// parameters are not reported then, while every other parameter the unit moves still is.
     fn reapply_engine_values(&mut self) {
         for (index, parameter) in self.parameters.iter().enumerate() {
-            if !self.watch.touched.get(index).is_some_and(|touched| touched.load(Ordering::Acquire)) {
+            if !self.watch.held.get(index).is_some_and(|held| held.load(Ordering::Acquire)) {
                 continue;
             }
             let Some(target) = self.watch.engine_values.get(index) else { continue };
@@ -501,7 +515,6 @@ impl Unit3 {
             unsafe { parameter.parameter.setValue_originator(target, originator) };
             self.watch.set_observed_value(index, target);
         }
-        self.watch.changed.store(false, Ordering::Release);
     }
 
     fn read_latency(&self) -> u32 {
@@ -559,10 +572,8 @@ impl Unit3 {
             .position(|parameter| parameter.id == id)
             .ok_or_else(|| format!("the Audio Unit {} has no parameter {id}", self.name))?;
         let parameter = &self.parameters[index];
-        if !value.is_finite() {
-            return Err(format!("parameter {id} needs a finite value"));
-        }
-        let value = value.clamp(parameter.min.min(parameter.max), parameter.min.max(parameter.max)) as f32;
+        let value = clamped_value(parameter.min, parameter.max, value)
+            .ok_or_else(|| format!("the Audio Unit {} parameter {id} has no usable range", self.name))?;
         let originator = self.observer_token.unwrap_or(null_mut());
         // SAFETY: a live parameter; the value is finite and within its range, and the
         // originator is this unit's own observer token or null.
@@ -629,14 +640,9 @@ impl Unit3 {
         let dictionary: Retained<NSDictionary<NSString, AnyObject>> = unsafe { Retained::cast_unchecked(dictionary) };
         // SAFETY: a live unit and a property-list dictionary of its own state.
         unsafe { self.unit.setFullState(Some(&dictionary)) };
-        // The state set the unit's parameters itself; keep them as the engine's values so the
-        // next tick does not report a state load as a move the unit made.
-        for (index, parameter) in self.parameters.iter().enumerate() {
-            // SAFETY: a live parameter; its value is read, not changed.
-            let value = unsafe { parameter.parameter.value() };
-            self.watch.set_engine_value(index, value);
-        }
-        self.watch.changed.store(false, Ordering::Release);
+        // A state may replace the parameter tree (Apple documents units that produce variants
+        // of it), so read the tree and its values again, as the unit now gives them.
+        self.refresh_parameters()?;
         self.latency = self.read_latency();
         Ok(())
     }
@@ -1341,7 +1347,23 @@ impl Au3Plugin {
     }
 
     pub(crate) fn set_state(&mut self, data: &[u8], _controller: Option<&[u8]>) -> Result<(), String> {
-        self.unit.set_state(data)
+        if data.is_empty() {
+            return Ok(());
+        }
+        // A state may replace the parameter tree, which means a new watch for the audio block.
+        // Stop that block first, as for a reset: the old watch must not be dropped under it.
+        if !self.stop_audio(crate::UNLOAD_WAIT) {
+            return Err(format!("{}: its audio thread does not stop", self.unit.name));
+        }
+        let served =
+            self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
+        let loaded = self.unit.set_state(data);
+        self.reported_latency = self.unit.latency();
+        let started = self.start_audio(served);
+        match loaded {
+            Err(e) => Err(e),
+            Ok(()) => started,
+        }
     }
 
     pub(crate) fn tick(&mut self) -> Vec<(u32, f64)> {
@@ -1353,10 +1375,13 @@ impl Au3Plugin {
         }
         if now < self.settle_until || now < self.set_hold_until {
             self.unit.reapply_engine_values();
-            Vec::new()
         } else {
-            self.unit.watch.take_changes()
+            // The hold is over: a parameter the unit moves from now on is its own again.
+            self.unit.watch.clear_held();
         }
+        // Parameters still held are skipped; a move of any other parameter goes on to the
+        // session, even when another parameter on the same unit is being automated.
+        self.unit.watch.take_changes()
     }
 
     pub(crate) fn unload(mut self: Box<Self>) {

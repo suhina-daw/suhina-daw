@@ -220,10 +220,11 @@ bundle's own executable gives the processors it is built for, with
 `AudioComponentCopyConfigurationInfo` answering when the bundle cannot be found or read; one
 built only for another is *Wrong architecture* with them in its reason, and is never loaded. The
 bundle that installs it (a `.component` from the standard folders, or an AUv3's `.appex` from
-`pluginkit`) is shown with **Show in folder** when it can be found. Generators are instruments;
-a MIDI processor is not listed, since the plug-in link carries no MIDI back to a following
-instrument. The standard Component folders (`~/Library/Audio/Plug-Ins/Components`,
-`/Library/Audio/Plug-Ins/Components` and `/System/Library/Components`) are listed with the
-**AU** format, and so can an added folder be; none of them is walked. While one AU folder is
-switched on, a scan asks the registry, and when every one is switched off the next scan drops
-the Audio Units.
+`pluginkit`) is shown with **Show in folder** when it can be found, a wrong-architecture unit
+included. Generators are instruments; a MIDI processor is not listed, since the plug-in link
+carries no MIDI back to a following instrument. The standard Component folders
+(`~/Library/Audio/Plug-Ins/Components`, `/Library/Audio/Plug-Ins/Components` and
+`/System/Library/Components`) are listed with the **AU** format, and so can an added folder be;
+none of them is walked. While one AU folder is switched on, a scan asks the registry, and when
+every one is switched off the next scan drops the Audio Units. An answer the host does not give
+leaves the previous units and, until the next scan, a failed `au:registry` row saying so.

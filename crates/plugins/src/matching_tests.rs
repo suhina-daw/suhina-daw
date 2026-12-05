@@ -39,6 +39,7 @@ fn found(m: Option<Match<'_>>) -> Option<(&str, How)> {
     m.map(|m| (m.plugin.name.as_str(), m.how))
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_audio_unit_matches_by_its_component_triple_or_name() {
     let catalog = catalog();
@@ -47,6 +48,7 @@ fn an_audio_unit_matches_by_its_component_triple_or_name() {
     assert!(catalog.match_au("aufx/none/appl", "Missing").is_none());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_au_v3_matches_by_its_prefixed_component_triple_or_name() {
     let catalog = catalog();

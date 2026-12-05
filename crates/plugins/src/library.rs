@@ -554,7 +554,7 @@ impl Library {
         }
         let folders = self.folders();
         let listed = self.folder_list();
-        let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let mut report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
         // Audio Units come from the system registry, not from a folder: the standard Component
         // folders switch that scan on. A library without standard folders does not ask; with
         // standard folders but none listed there is no switch to turn off, so it still asks;
@@ -562,7 +562,9 @@ impl Library {
         let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
         let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
         if audio_units_on(self.standard, listed_au, au_on) {
-            self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+            let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+            // A registry that did not answer is the scan's failure too, not a silent empty list.
+            report.failed.extend(au.failed);
         } else {
             self.catalog.forget_audio_units();
         }

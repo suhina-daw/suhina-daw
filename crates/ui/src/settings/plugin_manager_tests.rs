@@ -53,7 +53,7 @@ fn view() -> PluginsView {
             plugin("Keys", "Alpha", "instrument", "clap", true),
         ],
         failed: vec![("/vst3/Broken.vst3".into(), "the plug-in has no factory".into())],
-        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into())],
+        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into(), None)],
         ..PluginsView::default()
     }
 }
@@ -174,13 +174,37 @@ fn files_of_the_same_name_in_two_folders_get_a_scan_again_each() {
 }
 
 #[test]
+fn an_incompatible_audio_units_bundle_can_be_revealed() {
+    assert_eq!(
+        reveal_path("au:aumu/old1/Old1", Some("/Library/Audio/Plug-Ins/Components/Old.component")),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into())
+    );
+    assert_eq!(reveal_path("au:aumu/old1/Old1", None), None, "a registered component with no bundle has no folder");
+    assert_eq!(
+        reveal_path("/Library/Audio/Plug-Ins/VST3/Old.vst3", None),
+        Some("/Library/Audio/Plug-Ins/VST3/Old.vst3".into())
+    );
+    let mut plugins = view();
+    plugins.incompatible = vec![(
+        "au:aumu/old1/Old1".into(),
+        "built for x86_64 only; Suhina runs on arm64".into(),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into()),
+    )];
+    let line = lines(&plugins, &ManagerState::default())
+        .into_iter()
+        .find(|line| line.file == "au:aumu/old1/Old1")
+        .unwrap_or_else(|| panic!("the incompatible Audio Unit is listed"));
+    assert_eq!(line.reveal.as_deref(), Some("/Library/Audio/Plug-Ins/Components/Old.component"));
+}
+
+#[test]
 fn each_of_two_same_named_files_is_scanned_again_by_its_own_button() {
     use egui_kittest::{Harness, kittest::Queryable};
     let one = "/one/d3dcompiler_47.dll".to_string();
     let two = "/two/d3dcompiler_47.dll".to_string();
     let plugins = PluginsView {
         failed: vec![(one.clone(), "could not load".into())],
-        incompatible: vec![(two.clone(), "built for x86 only".into())],
+        incompatible: vec![(two.clone(), "built for x86 only".into(), None)],
         ..PluginsView::default()
     };
     // Wide enough for the table to show every column up to Scan again without scrolling.

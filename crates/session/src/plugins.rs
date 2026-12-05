@@ -185,7 +185,7 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
             })
         })
         .collect();
-    let failed = file_reasons(catalog.failed());
+    let failed = file_reasons(catalog.failed().map(|(file, why)| (file, why, None)));
     let incompatible = file_reasons(catalog.incompatible());
     let mut listed = json!({ "plugins": plugins, "failed": failed, "incompatible": incompatible });
     if ignored {
@@ -208,9 +208,17 @@ fn report(report: &Report, found: usize) -> Value {
     })
 }
 
-/// Files with why each gave no plug-ins, as `plugin.list` lists them.
-fn file_reasons<'a>(list: impl Iterator<Item = (&'a Path, &'a str)>) -> Vec<Value> {
-    list.map(|(file, why)| json!({ "file": file.display().to_string(), "reason": why })).collect()
+/// Files with why each gave no plug-ins, and the bundle that installs an Audio Unit, as
+/// `plugin.list` lists them.
+fn file_reasons<'a>(list: impl Iterator<Item = (&'a Path, &'a str, Option<&'a Path>)>) -> Vec<Value> {
+    list.map(|(file, why, bundle)| {
+        let mut value = json!({ "file": file.display().to_string(), "reason": why });
+        if let Some(bundle) = bundle {
+            value["bundle"] = json!(bundle.display().to_string());
+        }
+        value
+    })
+    .collect()
 }
 
 /// Files with why each gave no plug-ins, as the reports list them.

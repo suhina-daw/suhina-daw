@@ -46,6 +46,8 @@ pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const AU_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Why a file gave [`Scanned::NoPlugins`], in words.
 pub const NO_PLUGINS: &str = "the file holds no plug-ins";
+/// The catalog's row for a registry scan that did not answer, so the manager can say so.
+const AU_REGISTRY_PATH: &str = "au:registry";
 /// How every hang reason starts ([`hung_message`]).
 const HUNG: &str = "hung: ";
 /// Longest failure reason kept; a loader's message can list every path it tried.
@@ -817,10 +819,11 @@ impl Catalog {
         })
     }
 
-    /// The files built only for another processor, with the reason.
-    pub fn incompatible(&self) -> impl Iterator<Item = (&Path, &str)> {
+    /// The files built only for another processor, with the reason and the bundle that installs
+    /// one (an Audio Unit has a synthetic path, so its install file comes from `bundle`).
+    pub fn incompatible(&self) -> impl Iterator<Item = (&Path, &str, Option<&Path>)> {
         self.entries.iter().filter_map(|e| match &e.scanned {
-            Scanned::Incompatible(why) => Some((e.path.as_path(), why.as_str())),
+            Scanned::Incompatible(why) => Some((e.path.as_path(), why.as_str(), e.bundle.as_deref())),
             Scanned::Plugins(_) | Scanned::NoPlugins | Scanned::Failed(_) => None,
         })
     }
@@ -907,12 +910,26 @@ impl Catalog {
 
     /// Reads the Audio Units macOS has registered (`suhina-plugin-host --scan-au`) and replaces
     /// the catalog's `au:` and `au3:` entries with them. The folders are not involved: the registry is the
-    /// source. `None` from the host leaves the entries as they were, for the next scan.
+    /// source. When the host does not answer the previous entries stay, and a failed
+    /// `au:registry` row says so until the next scan.
     pub fn scan_audio_units(&mut self, host: &Path, timeout: Duration) -> Report {
         let mut report = Report::default();
         if let Some(entries) = scan_audio_units(host, timeout) {
             self.forget_audio_units();
             self.take_in(entries, &mut report);
+        } else {
+            let path = PathBuf::from(AU_REGISTRY_PATH);
+            let reason = format!("the Audio Unit registry scan did not answer within {} s", timeout.as_secs());
+            self.entries.retain(|entry| entry.path != path);
+            report.failed.push((path.clone(), reason.clone()));
+            self.entries.push(Entry {
+                path,
+                bundle: None,
+                modified: 0,
+                size: 0,
+                scanned: Scanned::Failed(reason),
+                tried: 0,
+            });
         }
         report
     }

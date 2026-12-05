@@ -377,8 +377,21 @@ impl App {
                 let reasons = |list: &serde_json::Value| -> Vec<(String, String)> {
                     list.as_array().unwrap_or(&empty).iter().map(|f| (text(&f["file"]), text(&f["reason"]))).collect()
                 };
+                let incompatible = |list: &serde_json::Value| -> Vec<(String, String, Option<String>)> {
+                    list.as_array()
+                        .unwrap_or(&empty)
+                        .iter()
+                        .map(|f| {
+                            (
+                                text(&f["file"]),
+                                text(&f["reason"]),
+                                f.get("bundle").and_then(serde_json::Value::as_str).map(str::to_owned),
+                            )
+                        })
+                        .collect()
+                };
                 self.plugins.failed = reasons(&found["failed"]);
-                self.plugins.incompatible = reasons(&found["incompatible"]);
+                self.plugins.incompatible = incompatible(&found["incompatible"]);
             }
             Err(e) => self.status = Status::Error(e.message().to_owned()),
         }

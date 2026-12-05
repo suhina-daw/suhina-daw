@@ -415,6 +415,7 @@ fn a_search_finds_an_installed_plug_in_by_any_part_of_its_name_or_its_file() {
     assert!(names(&mut p, "organ", Category::All).is_empty());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_audio_unit_lists_its_bundle_and_spec() {
     let dir = std::env::temp_dir().join(format!("suhina-plugin-commands-au-{}", std::process::id()));
@@ -424,13 +425,19 @@ fn an_audio_unit_lists_its_bundle_and_spec() {
         {"path":"au:aufx/lpas/appl","modified":0,"size":0,"tried":0,
          "bundle":"/System/Library/Components/CoreAudio.component",
          "plugins":[{"id":"aufx/lpas/appl","name":"AULowpass","vendor":"Apple","version":"1.0",
-                     "features":["audio-effect"],"replaces":[]}]}]}"#;
+                     "features":["audio-effect"],"replaces":[]}]},
+        {"path":"au:aumu/old1/Old1","modified":0,"size":0,"tried":0,
+         "bundle":"/Library/Audio/Plug-Ins/Components/Old.component",
+         "incompatible":"Old is built for x86_64; this Mac runs arm64"}]}"#;
     std::fs::write(dir.join("settings").join("plugin-catalog.json"), catalog).unwrap();
     let mut p = Projects::with_library(Library::new(Some(dir.join("settings")), dir.join("no-such-host")));
     let listed = run(&mut p, "plugin.list", json!({})).unwrap();
     let unit = &listed["plugins"][0];
     assert_eq!(unit["file"], "/System/Library/Components/CoreAudio.component");
     assert_eq!(unit["spec"], "au:aufx/lpas/appl");
+    let old = &listed["incompatible"][0];
+    assert_eq!(old["file"], "au:aumu/old1/Old1");
+    assert_eq!(old["bundle"], "/Library/Audio/Plug-Ins/Components/Old.component");
     assert_eq!(
         run(&mut p, "plugin.setEnabled", json!({ "plugin": unit["spec"], "enabled": false })).unwrap()["enabled"],
         false

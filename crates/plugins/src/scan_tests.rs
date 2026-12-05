@@ -123,6 +123,21 @@ fn a_registry_answer_becomes_one_entry_per_audio_unit() {
     assert_eq!(entries[3].scanned, Scanned::Incompatible("Old is built for x86_64; this Mac runs arm64".into()));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_registry_scan_that_does_not_answer_leaves_a_failed_row() {
+    let mut catalog = Catalog::new();
+    let report = catalog.scan_audio_units(Path::new("/no/such/suhina-plugin-host"), Duration::from_secs(1));
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("registry"), "{report:?}");
+    assert!(
+        catalog.failed().any(|(path, reason)| path == Path::new(AU_REGISTRY_PATH) && reason.contains("registry")),
+        "the manager can say the registry did not answer"
+    );
+    catalog.forget_audio_units();
+    assert!(catalog.failed().next().is_none(), "a later successful registry scan replaces it");
+}
+
 #[test]
 fn an_audio_unit_scan_names_its_bundle_and_an_incompatible_unit() {
     let mut plugin = plugin("aufx/lpas/appl");
@@ -143,6 +158,7 @@ fn an_audio_unit_scan_names_its_bundle_and_an_incompatible_unit() {
     assert_eq!(plugins[1]["incompatible"], "Old is built for x86_64; this Mac runs arm64");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_audio_units_bundle_survives_the_catalog() {
     let value = serde_json::json!({ "plugins": [
@@ -163,6 +179,7 @@ fn an_audio_units_bundle_survives_the_catalog() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn audio_units_leave_the_catalog_when_their_folders_are_all_off() {
     let mut catalog = Catalog::new();
