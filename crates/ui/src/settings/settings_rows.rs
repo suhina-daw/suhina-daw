@@ -15,7 +15,7 @@ use crate::settings::settings_view::{Entry, Page, block, row};
 use crate::settings::track_sizes::TrackSize;
 use crate::settings::view_settings::{AutomationColor, DetailLayout, FolderDrop, WaveformColor};
 use crate::settings::{
-    AtStart, DeviceLayout, EditorPlacement, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
+    AtStart, DeviceLayout, EditorPlacement, FreezeSpace, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
     PianoKeyStyle, PianoRollTop, PlayFrom, Side, StopReturn, ToolbarSize, WarpMode,
 };
 use suhina_update::Channel;
@@ -152,11 +152,25 @@ pub(crate) static ROWS: &[Entry] = &[
         "How much room the sound files of frozen tracks may take before the longest unused ones are deleted",
         &["freeze_space"],
         |cx, r| {
-            cx.choose(r, &[("2 GB", 2u32), ("5 GB", 5), ("10 GB", 10), ("20 GB", 20), ("No limit", 0)], |s| {
-                &mut s.freeze_space
-            });
+            let options = [
+                ("2 GB", FreezeSpace::Gb2),
+                ("5 GB", FreezeSpace::Gb5),
+                ("10 GB", FreezeSpace::Gb10),
+                ("Custom", FreezeSpace::Custom),
+                ("No limit", FreezeSpace::NoLimit),
+            ];
+            cx.choose(r, &options, |s| &mut s.freeze_space);
         },
     ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Custom space",
+        "The room for the sound files of frozen tracks when Space for frozen tracks is Custom",
+        &["freeze_space_custom"],
+        |cx, r| cx.freeze_space_custom(r),
+    )
+    .when(|s| s.freeze_space == FreezeSpace::Custom),
     block(
         Page::Audio,
         "Status",

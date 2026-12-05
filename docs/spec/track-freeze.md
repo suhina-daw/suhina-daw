@@ -169,7 +169,7 @@ is derived data and never lives in the project or beside its samples
   5 GB by default, about 70 three-minute tracks at 48 kHz). The files that were not read or
   written for the longest go first, never one a frozen track of an open project plays, also when
   those alone take more. The app does it when it starts, after a file was written and when the
-  setting changes, once it is known which files the open projects use. With *No limit*, and in the
+  setting changes (a custom number counts once it is typed or its drag has ended), once it is known which files the open projects use. With *No limit*, and in the
   CLI and the MCP server without the app, nothing is removed. A file that went is rendered again
   when it is needed. Unfinished files of a Suhina that was ended go after a day; other files in the
   folder are left alone.

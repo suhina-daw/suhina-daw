@@ -1025,6 +1025,11 @@ impl Projects {
         }
     }
 
+    /// What [`Self::set_freeze_limit`] set.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        self.freeze_cleanup.limit
+    }
+
     /// The cleanup to run now, off this thread: there is a limit, there may be too many files,
     /// and it is known which ones the open projects use.
     pub(crate) fn freeze_cleanup(&mut self, settings: &Path) -> Option<impl FnOnce() -> usize + Send + 'static> {

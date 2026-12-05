@@ -2474,6 +2474,56 @@ fn an_edit_of_a_frozen_track_asks_to_unfreeze_it() {
     assert_eq!(harness.state().session().unwrap().project(), &live);
 }
 
+/// The files over a limit that a drag or a typed number only passes must not be deleted.
+#[test]
+fn a_custom_space_for_frozen_tracks_counts_once_it_is_settled() {
+    use egui_kittest::kittest::Queryable;
+    const GB: u64 = 1_000_000_000;
+    let mut harness = freeze_window();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(8);
+    harness.get_by_label("Settings page: Projects and backups").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Custom space").is_none());
+    harness.get_by_label("Space for frozen tracks: Custom").scroll_to_me();
+    harness.run_steps(8);
+    harness.get_by_label("Space for frozen tracks: Custom").click();
+    harness.run_steps(8);
+    let limit = |h: &egui_kittest::Harness<'static, App>| h.state().projects.freeze_limit();
+    assert_eq!(limit(&harness), Some(20 * GB));
+
+    harness.get_by_label("Custom space").scroll_to_me();
+    harness.run_steps(8);
+    let at = harness.get_by_label("Custom space").rect().center();
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.step();
+    for x in [-5.0, -10.0, -15.0] {
+        harness.hover_at(at + Vec2::new(x, 0.0));
+        harness.step();
+    }
+    let dragged = harness.state().settings().freeze_space_custom;
+    assert!(dragged < 20, "{dragged}");
+    assert_eq!(limit(&harness), Some(20 * GB), "still dragged");
+    harness.drop_at(at + Vec2::new(-15.0, 0.0));
+    harness.run_steps(8);
+    let dragged = harness.state().settings().freeze_space_custom;
+    assert_eq!(limit(&harness), Some(u64::from(dragged) * GB));
+
+    harness.get_by_label("Custom space").click();
+    harness.run_steps(8);
+    for digit in ["5", "0"] {
+        harness.event(egui::Event::Text(digit.to_owned()));
+        harness.run_steps(2);
+        assert_eq!(limit(&harness), Some(u64::from(dragged) * GB), "still typed");
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(8);
+    assert_eq!(harness.state().settings().freeze_space_custom, 50);
+    assert_eq!(limit(&harness), Some(50 * GB));
+}
+
 #[test]
 fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
     use egui_kittest::kittest::Queryable;
