@@ -169,6 +169,7 @@ fn au_project() -> Project {
     Project {
         tracks: vec![Track {
             folder: false,
+            frozen: false,
             crossfade_assign: Default::default(),
             id: TrackId(1),
             name: "T".into(),

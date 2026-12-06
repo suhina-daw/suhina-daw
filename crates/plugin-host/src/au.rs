@@ -253,6 +253,9 @@ struct ParameterWatch {
     values: Vec<AtomicU32>,
     /// What the engine last set, so automation is not reported back as a move by the unit.
     engine_values: Vec<AtomicU32>,
+    /// A generation for each parameter, odd while the engine writes it and even when the two
+    /// values below agree. A reader that sees a change between two reads did not see one state.
+    generation: Vec<AtomicU32>,
     changed: AtomicBool,
 }
 
@@ -262,6 +265,7 @@ impl ParameterWatch {
             ids,
             values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             engine_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
+            generation: (0..values.len()).map(|_| AtomicU32::new(0)).collect(),
             changed: AtomicBool::new(false),
         }
     }
@@ -403,9 +407,10 @@ impl Unit {
                 output_ok = set;
             }
         }
-        let mut input_ok = false;
         for bus in 0..self.input_buses {
-            let set = set_property(
+            // An instrument or generator has no input side and may refuse it; the output side
+            // is what every unit must take.
+            let _ = set_property(
                 self.raw,
                 kAudioUnitProperty_StreamFormat,
                 kAudioUnitScope_Input,
@@ -413,11 +418,8 @@ impl Unit {
                 &format,
             );
             self.input_channels.push(self.channels(kAudioUnitScope_Input, bus));
-            if bus == 0 {
-                input_ok = set;
-            }
         }
-        if !output_ok && !input_ok {
+        if !output_ok {
             return Err(format!("the Audio Unit {} refused the host's audio format", self.name));
         }
         let maximum = u32::try_from(self.max_frames).unwrap_or(u32::MAX);
@@ -521,11 +523,16 @@ impl Unit {
         if size == 0 || !size.is_multiple_of(size_of::<AudioUnitParameterID>() as u32) {
             return Vec::new();
         }
-        let count = usize::try_from(size / size_of::<AudioUnitParameterID>() as u32).unwrap_or(0).min(MAX_PARAMS);
+        let count = usize::try_from(size / size_of::<AudioUnitParameterID>() as u32).unwrap_or(0);
+        // A unit with more parameters than this host keeps is not one to guess at; the getter
+        // must never be told it may write past the allocation below.
+        if count == 0 || count > MAX_PARAMS {
+            return Vec::new();
+        }
         let mut ids = vec![0 as AudioUnitParameterID; count];
-        let mut size = size;
-        // SAFETY: a live unit; the buffer holds `count` ids and the size says how many bytes
-        // the call may write.
+        let mut writable = size;
+        // SAFETY: a live unit; the buffer holds `count` ids and `writable` is exactly the
+        // buffer's byte length, so the call cannot write past it.
         let status = unsafe {
             AudioUnitGetProperty(
                 self.raw,
@@ -533,13 +540,13 @@ impl Unit {
                 kAudioUnitScope_Global,
                 0,
                 NonNull::new(ids.as_mut_ptr().cast()).unwrap_or(NonNull::dangling()),
-                NonNull::from(&mut size),
+                NonNull::from(&mut writable),
             )
         };
         if status != 0 {
             return Vec::new();
         }
-        let written = usize::try_from(size / size_of::<AudioUnitParameterID>() as u32).unwrap_or(0).min(count);
+        let written = usize::try_from(writable / size_of::<AudioUnitParameterID>() as u32).unwrap_or(0).min(count);
         ids.truncate(written);
         ids
     }
@@ -607,8 +614,18 @@ impl Unit {
             let Some(id) = self.parameter_ids.get(index).copied() else { continue };
             let Some(slot) = self.parameter_watch.values.get(index) else { continue };
             let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
+            let Some(generation) = self.parameter_watch.generation.get(index) else { continue };
+            let before = generation.load(Ordering::Acquire);
+            // Odd: the engine is halfway through setting this parameter. If it changed between
+            // the two reads, the pair does not describe one state either.
+            if before & 1 == 1 {
+                continue;
+            }
             let value = f32::from_bits(slot.load(Ordering::Relaxed));
             let known = f32::from_bits(engine_slot.load(Ordering::Relaxed));
+            if generation.load(Ordering::Acquire) != before {
+                continue;
+            }
             if value.is_finite() && value != known {
                 engine_slot.store(value.to_bits(), Ordering::Relaxed);
                 changes.push((id, f64::from(value)));
@@ -625,9 +642,20 @@ impl Unit {
         let mut changes = Vec::new();
         for index in 0..self.parameter_ids.len() {
             let Some(id) = self.parameter_ids.get(index).copied() else { continue };
-            let Ok(value) = self.parameter_value(id) else { continue };
             let Some(slot) = self.parameter_watch.values.get(index) else { continue };
             let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
+            let Some(generation) = self.parameter_watch.generation.get(index) else { continue };
+            let before = generation.load(Ordering::Acquire);
+            // The unit is read on one thread while the engine may be setting the parameter on
+            // another; a read across that write is not a value anyone asked for.
+            if before & 1 == 1 {
+                continue;
+            }
+            let Ok(value) = self.parameter_value(id) else { continue };
+            let known = f32::from_bits(engine_slot.load(Ordering::Relaxed));
+            if generation.load(Ordering::Acquire) != before {
+                continue;
+            }
             let observed = f32::from_bits(slot.load(Ordering::Relaxed));
             if !value.is_finite() {
                 continue;
@@ -635,7 +663,6 @@ impl Unit {
             if value != observed {
                 slot.store(value.to_bits(), Ordering::Relaxed);
             }
-            let known = f32::from_bits(engine_slot.load(Ordering::Relaxed));
             if value != known {
                 engine_slot.store(value.to_bits(), Ordering::Relaxed);
                 changes.push((id, f64::from(value)));
@@ -776,11 +803,20 @@ impl Unit {
             .ok_or_else(|| format!("the Audio Unit {} parameter {id} has no usable range", self.name))?;
         self.set_parameter_value(id, value)?;
         if let Some(index) = self.parameter_ids.iter().position(|candidate| *candidate == id) {
-            if let Some(slot) = self.parameter_watch.values.get(index) {
-                slot.store(value.to_bits(), Ordering::Relaxed);
+            // Odd while the write is in progress, so a reader does not compare the engine value
+            // with the previous value halfway through this update.
+            let generation = self.parameter_watch.generation.get(index);
+            if let Some(generation) = generation {
+                generation.fetch_add(1, Ordering::Release);
             }
             if let Some(slot) = self.parameter_watch.engine_values.get(index) {
                 slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+            if let Some(slot) = self.parameter_watch.values.get(index) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
+            if let Some(generation) = generation {
+                generation.fetch_add(1, Ordering::Release);
             }
         }
         self.param_info(id)
@@ -1093,12 +1129,22 @@ impl crate::audio::Block for AuBlock {
                             // SAFETY: the watch belongs to the plugin that owns this block,
                             // and the audio thread is the only writer while the block runs.
                             let watch = unsafe { &*self.parameters };
-                            if let Some(index) = watch.ids.iter().position(|candidate| *candidate == id)
-                                && let Some(slot) = watch.values.get(index)
-                            {
-                                slot.store(value.to_bits(), Ordering::Relaxed);
+                            if let Some(index) = watch.ids.iter().position(|candidate| *candidate == id) {
+                                // Keep the two values consistent for a reader: make the
+                                // generation odd, store the engine value before the latest
+                                // value, then make it even.
+                                let generation = watch.generation.get(index);
+                                if let Some(generation) = generation {
+                                    generation.fetch_add(1, Ordering::Release);
+                                }
                                 if let Some(known) = watch.engine_values.get(index) {
                                     known.store(value.to_bits(), Ordering::Relaxed);
+                                }
+                                if let Some(slot) = watch.values.get(index) {
+                                    slot.store(value.to_bits(), Ordering::Relaxed);
+                                }
+                                if let Some(generation) = generation {
+                                    generation.fetch_add(1, Ordering::Release);
                                 }
                             }
                         }
@@ -1769,7 +1815,22 @@ impl AuPlugin {
     }
 
     pub(crate) fn latency_changed(&mut self) -> Option<u32> {
-        self.unit.take_latency_change()
+        let latency = self.unit.take_latency_change()?;
+        // ADR 0041: a latency change restarts the unit for PDC, as the other formats do.
+        if let Err(why) = self.restart_audio() {
+            eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+        }
+        Some(latency)
+    }
+
+    /// Restarts the audio thread on the same link after the unit's state changed.
+    fn restart_audio(&mut self) -> Result<(), String> {
+        if !self.stop_audio(crate::UNLOAD_WAIT) {
+            return Err("its audio thread does not stop".into());
+        }
+        let served =
+            self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
+        self.start_audio(served)
     }
 
     pub(crate) fn reset_audio(&mut self) -> Result<u32, String> {
@@ -1778,8 +1839,12 @@ impl AuPlugin {
         }
         let served =
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
-        self.unit.reset()?;
-        self.start_audio(served)?;
+        // Reset the unit, then restart its audio thread even when the reset failed: the thread
+        // belongs to the instance, not to the reset.
+        let reset = self.unit.reset();
+        let started = self.start_audio(served);
+        reset?;
+        started?;
         Ok(self.unit.latency())
     }
 
@@ -1792,9 +1857,27 @@ impl AuPlugin {
         }
         let served =
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
-        let latency = self.unit.reconfigure(sample_rate)?;
-        self.start_audio(served)?;
-        Ok(latency)
+        let previous = self.unit.sample_rate;
+        match self.unit.reconfigure(sample_rate) {
+            Ok(latency) => {
+                self.start_audio(served)?;
+                Ok(latency)
+            }
+            Err(why) => {
+                // The instance stays in the host, so give it back the rate it had and run it
+                // again; a failed change must not leave it without an audio thread.
+                if let Err(restore) = self.unit.reconfigure(previous) {
+                    eprintln!(
+                        "Audio Unit {}: could not return to {previous} Hz after a failed rate change: {restore}",
+                        self.unit.name()
+                    );
+                }
+                if let Err(start) = self.start_audio(served) {
+                    eprintln!("Audio Unit {}: could not restart after a failed rate change: {start}", self.unit.name());
+                }
+                Err(why)
+            }
+        }
     }
 
     pub(crate) fn params(&mut self) -> Result<Vec<ParamInfo>, String> {
@@ -2149,18 +2232,26 @@ fn component_triples(path: &Path) -> Vec<String> {
     let Some(info) = bundle.infoDictionary() else { return Vec::new() };
     let Some(components) = info.objectForKey(&NSString::from_str("AudioComponents")) else { return Vec::new() };
     let Ok(components) = components.downcast::<NSArray>() else { return Vec::new() };
-    // SAFETY: an `Info.plist`'s `AudioComponents` holds dictionaries of strings.
-    let components = unsafe { Retained::cast_unchecked::<NSArray<NSDictionary<NSString, AnyObject>>>(components) };
+    audio_component_triples(&components, "")
+}
+
+/// The component triples in one `AudioComponents` array. An entry of another type is skipped:
+/// an `Info.plist` is not this host's, so it may hold anything.
+fn audio_component_triples(components: &NSArray, prefix: &str) -> Vec<String> {
     components
         .iter()
         .filter_map(|component| {
+            let component = component.downcast::<NSDictionary>().ok()?;
+            // SAFETY: `AudioComponents` entries are dictionaries with string keys; an entry of
+            // another type was skipped above.
+            let component = unsafe { Retained::cast_unchecked::<NSDictionary<NSString, AnyObject>>(component) };
             let field = |key: &str| {
                 component
                     .objectForKey(&NSString::from_str(key))
                     .and_then(|value| value.downcast::<NSString>().ok())
                     .map(|value| value.to_string())
             };
-            Some(format!("{}/{}/{}", field("type")?, field("subtype")?, field("manufacturer")?))
+            Some(format!("{prefix}{}/{}/{}", field("type")?, field("subtype")?, field("manufacturer")?))
         })
         .collect()
 }
@@ -2204,20 +2295,7 @@ fn appex_triples(path: &Path) -> Vec<String> {
         return Vec::new();
     };
     let Ok(components) = components.downcast::<NSArray>() else { return Vec::new() };
-    // SAFETY: `AudioComponents` is an array of dictionaries of strings.
-    let components = unsafe { Retained::cast_unchecked::<NSArray<NSDictionary<NSString, AnyObject>>>(components) };
-    components
-        .iter()
-        .filter_map(|component| {
-            let field = |key: &str| {
-                component
-                    .objectForKey(&NSString::from_str(key))
-                    .and_then(|value| value.downcast::<NSString>().ok())
-                    .map(|value| value.to_string())
-            };
-            Some(format!("au3:{}/{}/{}", field("type")?, field("subtype")?, field("manufacturer")?))
-        })
-        .collect()
+    audio_component_triples(&components, "au3:")
 }
 
 /// One registered component as the catalog describes it; `None` for a component this host

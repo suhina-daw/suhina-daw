@@ -31,6 +31,27 @@ fn a_spec_names_a_component_description() {
 }
 
 #[test]
+fn an_audio_components_entry_that_is_not_a_dictionary_is_skipped() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDictionary, NSString};
+    let keys: Vec<Retained<NSString>> =
+        ["type", "subtype", "manufacturer"].iter().map(|key| NSString::from_str(key)).collect();
+    let values: Vec<Retained<NSString>> =
+        ["aufx", "lpas", "appl"].iter().map(|value| NSString::from_str(value)).collect();
+    let key_refs: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+    let value_refs: Vec<&NSString> = values.iter().map(|value| &**value).collect();
+    let dict = NSDictionary::from_slices(&key_refs, &value_refs);
+    let bad = NSString::from_str("not a dictionary");
+    // SAFETY: both objects are Foundation objects; the array only needs `AnyObject`.
+    let bad: Retained<AnyObject> = unsafe { Retained::cast_unchecked(bad) };
+    // SAFETY: as above; the dictionary is a dictionary at runtime.
+    let dict: Retained<AnyObject> = unsafe { Retained::cast_unchecked(dict) };
+    let components = NSArray::from_retained_slice(&[bad, dict]);
+    assert_eq!(audio_component_triples(&components, ""), ["aufx/lpas/appl"]);
+}
+
+#[test]
 fn a_system_audio_unit_renders_and_lists_its_parameters() {
     let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();
