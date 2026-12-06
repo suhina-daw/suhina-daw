@@ -92,10 +92,12 @@ fn living_process() -> (HostProcess, Sender<Message>) {
     let control = listener.accept().unwrap();
     drop(remote);
     // A child that lives on and ends by itself. `timeout` waits for a key and errors when
-    // there is no console to take it from; a ping to no host waits without input.
-    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
+    // there is no console to take it from; eleven pings of this machine, one a second, wait
+    // ten seconds without input. The child is the program itself, with no shell around it,
+    // so killing it leaves nothing running (#1744).
+    let mut child = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
     if cfg!(windows) {
-        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
+        child.args(["-n", "11", "127.0.0.1"]);
     } else {
         child.arg("10");
     }
