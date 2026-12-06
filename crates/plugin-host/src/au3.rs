@@ -8,6 +8,7 @@
 //! and `fullState`. The audio still runs in this host process, out of the engine's, and the
 //! extension itself is asked to load out of process where macOS allows it.
 
+use std::collections::HashMap;
 use std::ffi::c_double;
 use std::mem::size_of;
 use std::ptr::{NonNull, null_mut};
@@ -24,9 +25,10 @@ use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSViewController};
 use objc2_audio_toolbox::{
     AUAudioUnit, AUAudioUnitBus, AUAudioUnitStatus, AUHostTransportStateFlags, AUParameter, AUParameterAddress,
-    AUParameterAutomationEvent, AUParameterObserverToken, AUParameterTree, AURenderBlock, AUScheduleMIDIEventBlock,
-    AUScheduleParameterBlock, AUValue, AudioComponentDescription, AudioComponentFindNext,
-    AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit, AudioUnitRenderActionFlags,
+    AUParameterAutomationEvent, AUParameterAutomationEventType, AUParameterObserverToken, AUParameterTree,
+    AURenderBlock, AUScheduleMIDIEventBlock, AUScheduleParameterBlock, AUValue, AudioComponentDescription,
+    AudioComponentFindNext, AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit,
+    AudioUnitRenderActionFlags,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -54,6 +56,8 @@ const EDITOR_INPUT_RECENT: Duration = Duration::from_millis(500);
 /// that preset while its first blocks render resets the host's parameter values; until this is
 /// over, a value the engine set is put back rather than reported as a move the unit made.
 const INSTRUMENT_STARTUP: Duration = Duration::from_secs(3);
+/// How long one parameter stays the engine's after its own lane stops feeding it.
+const SCHEDULED_HOLD: Duration = Duration::from_secs(2);
 /// How many of the engine's recent values one parameter keeps: a unit whose editor syncs late
 /// may report one of them back after the engine has moved on, and it is an echo, not a move.
 const ENGINE_HISTORY: usize = 64;
@@ -90,6 +94,54 @@ struct ParameterMeta {
     read_only: bool,
 }
 
+/// Gives each AU address its stable host ID: a previous address keeps its ID, then native IDs
+/// are reserved for the addresses that fit, and only then do wide addresses take fallbacks from
+/// the top of the range. A wide address therefore never takes address 0's ID, and a reordered
+/// tree keeps every saved lane on its control.
+fn assign_parameter_ids(
+    addresses: &[AUParameterAddress],
+    previous: &[(u32, AUParameterAddress)],
+    fallback_ids: &mut HashMap<AUParameterAddress, u32>,
+    next_fallback: &mut u32,
+) -> HashMap<AUParameterAddress, u32> {
+    let mut assigned = HashMap::with_capacity(addresses.len());
+    let mut used = std::collections::HashSet::new();
+    for (id, address) in previous {
+        assigned.entry(*address).or_insert(*id);
+        used.insert(*id);
+    }
+    for address in addresses {
+        if assigned.contains_key(address) {
+            continue;
+        }
+        if let Ok(id) = u32::try_from(*address)
+            && used.insert(id)
+        {
+            assigned.insert(*address, id);
+        }
+    }
+    for address in addresses {
+        if assigned.contains_key(address) {
+            continue;
+        }
+        let known = fallback_ids.get(address).copied().filter(|id| !used.contains(id));
+        let id = if let Some(id) = known {
+            id
+        } else {
+            let mut candidate = *next_fallback;
+            while used.contains(&candidate) {
+                candidate = candidate.wrapping_sub(1);
+            }
+            *next_fallback = candidate.wrapping_sub(1);
+            candidate
+        };
+        fallback_ids.insert(*address, id);
+        used.insert(id);
+        assigned.insert(*address, id);
+    }
+    assigned
+}
+
 /// The parameters an AUv3's parameter tree reports, kept for the main thread and for parameter
 /// moves the unit makes itself (its editor, for one). The callback runs on whichever thread
 /// changed the parameter, so this allocates and locks nothing.
@@ -116,9 +168,12 @@ struct ParameterWatch {
     /// engine feeds them, so the hold must not force its target back into the unit between
     /// events, which would fight the unit's own editor as it settles.
     scheduled: Vec<AtomicBool>,
-    /// A value came through the schedule block since the main loop last looked: while it keeps
-    /// coming the engine owns the parameter; a moment after it stops the editor's moves count.
-    scheduled_tick: AtomicBool,
+    /// A scheduled value came for this parameter since the main loop last looked. Each parameter
+    /// expires on its own feed, so a lane on another parameter cannot keep this one held.
+    fed: Vec<AtomicBool>,
+    /// An AUv3 editor reported a touch for this parameter and no release yet: its value events
+    /// are the user's, even when they match an older engine value.
+    touching: Vec<AtomicBool>,
     /// The last value handed to the unit's schedule block: the same value again is no event,
     /// and sending it would restart the unit editor's move to it.
     scheduled_values: Vec<AtomicU32>,
@@ -150,7 +205,8 @@ impl ParameterWatch {
             reapplied: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             moved: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             scheduled: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
-            scheduled_tick: AtomicBool::new(false),
+            fed: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
+            touching: (0..values.len()).map(|_| AtomicBool::new(false)).collect(),
             scheduled_values: values.iter().map(|value| AtomicU32::new(value.to_bits())).collect(),
             steps: steps.iter().copied().map(|step| if step.is_finite() && step > 0.0 { step } else { 0.0 }).collect(),
             engine_set: AtomicBool::new(false),
@@ -208,16 +264,32 @@ impl ParameterWatch {
         let same = |candidate: f32| {
             if step > 0.0 { (value - candidate).abs() <= step * 0.5 } else { value.to_bits() == candidate.to_bits() }
         };
+        let touching = self.touching.get(index);
+        let release = event.eventType == AUParameterAutomationEventType::Release;
+        if event.eventType == AUParameterAutomationEventType::Touch
+            && let Some(touching) = touching
+        {
+            touching.store(true, Ordering::Release);
+        }
+        // A unit that gives touch and release says which values are the user's. A gesture may
+        // return to a value the engine used before, so the echo history must not eat it.
+        let gesture = touching.is_some_and(|touching| touching.load(Ordering::Acquire));
         // A value the engine set is an echo, even when the unit's editor reports it a little
         // later: dragging Suhina's own slider must not be pulled back by its editor's sync.
-        if same(f32::from_bits(engine_slot.load(Ordering::Relaxed))) {
+        if !gesture && same(f32::from_bits(engine_slot.load(Ordering::Relaxed))) {
+            if release && let Some(touching) = touching {
+                touching.store(false, Ordering::Release);
+            }
             return;
         }
-        if let Some(base) = index.checked_mul(ENGINE_HISTORY) {
+        if !gesture && let Some(base) = index.checked_mul(ENGINE_HISTORY) {
             for offset in 0..ENGINE_HISTORY {
                 if let Some(entry) = self.engine_history.get(base + offset)
                     && same(f32::from_bits(entry.load(Ordering::Relaxed)))
                 {
+                    if release && let Some(touching) = touching {
+                        touching.store(false, Ordering::Release);
+                    }
                     return;
                 }
             }
@@ -229,10 +301,16 @@ impl ParameterWatch {
         if self.held.get(index).is_some_and(|held| held.load(Ordering::Acquire))
             || self.scheduled.get(index).is_some_and(|scheduled| scheduled.load(Ordering::Acquire))
         {
+            if release && let Some(touching) = touching {
+                touching.store(false, Ordering::Release);
+            }
             return;
         }
         slot.store(value.to_bits(), Ordering::Relaxed);
         self.changed.store(true, Ordering::Release);
+        if release && let Some(touching) = touching {
+            touching.store(false, Ordering::Release);
+        }
     }
 
     /// Whether the editor window just received input, as the main loop last saw it.
@@ -275,6 +353,10 @@ impl ParameterWatch {
         if let Some(held) = self.held.get(index) {
             held.store(true, Ordering::Release);
         }
+        // The engine owns the parameter again; a gesture that was in flight is over.
+        if let Some(touching) = self.touching.get(index) {
+            touching.store(false, Ordering::Release);
+        }
         self.engine_set.store(true, Ordering::Release);
     }
 
@@ -290,7 +372,9 @@ impl ParameterWatch {
     /// between events: the schedule is already feeding the unit. A value it is already on is
     /// not sent again, which would restart the unit editor's move to it.
     fn schedule_value(&self, index: usize, value: f32) -> bool {
-        self.scheduled_tick.store(true, Ordering::Release);
+        if let Some(fed) = self.fed.get(index) {
+            fed.store(true, Ordering::Release);
+        }
         let Some(last) = self.scheduled_values.get(index) else { return false };
         if last.swap(value.to_bits(), Ordering::AcqRel) == value.to_bits() {
             // No event, but the engine still owns the parameter: the editor's sync stays out.
@@ -308,9 +392,47 @@ impl ParameterWatch {
 
     /// The engine has not fed a scheduled value for a while: the unit's editor owns the
     /// parameter again, and a move it reports can take over.
+    #[cfg(test)]
     fn clear_scheduled(&self) {
-        for scheduled in &self.scheduled {
+        for (index, scheduled) in self.scheduled.iter().enumerate() {
             scheduled.store(false, Ordering::Release);
+            // The next feed must be sent even when it repeats the value the lane last sent.
+            if let Some(value) = self.scheduled_values.get(index) {
+                value.store(f32::NAN.to_bits(), Ordering::Release);
+            }
+            if let Some(fed) = self.fed.get(index) {
+                fed.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    /// Expires each parameter's scheduled ownership on its own last feed. A lane on another
+    /// parameter keeps refreshing only its own deadline, so the first parameter's editor can
+    /// take it back while the other lane plays.
+    fn expire_scheduled(&self, now: Instant, last_fed: &mut [Instant]) {
+        for (index, scheduled) in self.scheduled.iter().enumerate() {
+            if !scheduled.load(Ordering::Acquire) {
+                continue;
+            }
+            let Some(fed) = self.fed.get(index) else { continue };
+            if fed.swap(false, Ordering::AcqRel) {
+                if let Some(last) = last_fed.get_mut(index) {
+                    *last = now;
+                }
+                continue;
+            }
+            let Some(last) = last_fed.get(index) else { continue };
+            if now.checked_duration_since(*last).is_some_and(|elapsed| elapsed >= SCHEDULED_HOLD) {
+                scheduled.store(false, Ordering::Release);
+                // The lane's hold ends for this parameter too, even while another lane keeps
+                // the shared engine-set hold alive.
+                if let Some(held) = self.held.get(index) {
+                    held.store(false, Ordering::Release);
+                }
+                if let Some(value) = self.scheduled_values.get(index) {
+                    value.store(f32::NAN.to_bits(), Ordering::Release);
+                }
+            }
         }
     }
 
@@ -353,6 +475,8 @@ struct PullInfo {
     pointers: Vec<*mut *mut f32>,
     channels: Vec<usize>,
     frames: usize,
+    /// The block's first sample time, which a pull's timestamp is relative to.
+    start: f64,
 }
 
 /// A loaded AUv3 and what its host reads from it between blocks.
@@ -369,6 +493,10 @@ struct Unit3 {
     latency: u32,
     name: String,
     parameters: Vec<ParameterMeta>,
+    /// IDs for addresses too wide for a `u32`, kept across refreshes so a reordered tree does
+    /// not move a saved automation lane to another control.
+    fallback_ids: HashMap<AUParameterAddress, u32>,
+    next_fallback: u32,
     watch: Arc<ParameterWatch>,
     tree: Option<Retained<AUParameterTree>>,
     observer: Option<ParameterObserver>,
@@ -430,6 +558,8 @@ impl Unit3 {
             latency: 0,
             name,
             parameters: Vec::new(),
+            fallback_ids: HashMap::new(),
+            next_fallback: u32::MAX,
             watch: Arc::new(ParameterWatch::new(Vec::new(), Vec::new(), &[], &[])),
             tree: None,
             observer: None,
@@ -582,7 +712,8 @@ impl Unit3 {
         }
         self.observer = None;
         self.automation_observer = None;
-        let previous: Vec<(u32, f64)> = self.parameters.iter().map(|p| (p.id, p.default)).collect();
+        let previous: Vec<(u32, AUParameterAddress, f64)> =
+            self.parameters.iter().map(|p| (p.id, p.address, p.default)).collect();
         // SAFETY: a live unit; the tree is retained until `self.tree` gives it up.
         let tree = unsafe { self.unit.parameterTree() };
         let Some(tree) = tree else {
@@ -598,20 +729,21 @@ impl Unit3 {
         let mut addresses = Vec::with_capacity(count);
         let mut values = Vec::with_capacity(count);
         let mut step_sizes = Vec::with_capacity(count);
-        let mut used = std::collections::HashSet::new();
+        let mut tree_addresses = Vec::with_capacity(count);
+        for index in 0..count {
+            let parameter = all.objectAtIndex(index);
+            // SAFETY: a live parameter of the tree.
+            tree_addresses.push(unsafe { parameter.address() });
+        }
+        let previous_ids: Vec<(u32, AUParameterAddress)> =
+            previous.iter().map(|(id, address, _)| (*id, *address)).collect();
+        let assigned =
+            assign_parameter_ids(&tree_addresses, &previous_ids, &mut self.fallback_ids, &mut self.next_fallback);
         for index in 0..count {
             let parameter = all.objectAtIndex(index);
             // SAFETY: a live parameter of the tree.
             let address = unsafe { parameter.address() };
-            let mut id = u32::try_from(address).ok().filter(|id| used.insert(*id));
-            if id.is_none() {
-                let mut candidate = u32::try_from(index).unwrap_or(u32::MAX);
-                while !used.insert(candidate) {
-                    candidate = candidate.wrapping_add(1);
-                }
-                id = Some(candidate);
-            }
-            let Some(id) = id else { continue };
+            let Some(id) = assigned.get(&address).copied() else { continue };
             // SAFETY: a live parameter; its name and range are read, not changed.
             let name = unsafe { parameter.displayName() }.to_string();
             // SAFETY: as above.
@@ -649,7 +781,7 @@ impl Unit3 {
                 max,
                 default: previous
                     .iter()
-                    .find_map(|(known, value)| (*known == id).then_some(*value))
+                    .find_map(|(_, known, value)| (*known == address).then_some(*value))
                     .unwrap_or(f64::from(value)),
                 has_strings,
                 steps,
@@ -730,6 +862,10 @@ impl Unit3 {
 
     fn latency(&self) -> u32 {
         self.read_latency()
+    }
+
+    fn name(&self) -> &str {
+        &self.name
     }
 
     /// Tells the watch whether the editor window just received input.
@@ -1099,7 +1235,7 @@ fn fill_transport_state(
 unsafe extern "C-unwind" fn pull_input(
     info: *const PullInfo,
     _flags: NonNull<AudioUnitRenderActionFlags>,
-    _timestamp: NonNull<AudioTimeStamp>,
+    timestamp: NonNull<AudioTimeStamp>,
     frames: u32,
     bus: NSInteger,
     mut data: NonNull<AudioBufferList>,
@@ -1113,7 +1249,20 @@ unsafe extern "C-unwind" fn pull_input(
     let bus = usize::try_from(bus).unwrap_or(usize::MAX);
     let Some(pointers) = info.pointers.get(bus) else { return 0 };
     let Some(channels) = info.channels.get(bus) else { return 0 };
-    let frames = usize::try_from(frames).unwrap_or(0).min(info.frames);
+    // The timestamp is the first sample the unit asks for; a pull may start inside this block,
+    // as Apple defines it. A pull outside the block (or one with no time) gets no samples.
+    // SAFETY: Core Audio gives the callback a valid timestamp for this render.
+    let timestamp = unsafe { timestamp.as_ref() };
+    let offset = if timestamp.mFlags.contains(AudioTimeStampFlags::SampleTimeValid) && timestamp.mSampleTime.is_finite()
+    {
+        let delta = timestamp.mSampleTime - info.start;
+        (delta >= 0.0 && delta < info.frames as f64).then_some(delta as usize)
+    } else {
+        // A unit that gives no sample time takes the block from its start, as before.
+        Some(0)
+    };
+    let (start, available) = offset.map_or((0, 0), |offset| (offset, info.frames - offset));
+    let requested = usize::try_from(frames).unwrap_or(0);
     // SAFETY: Core Audio gives the callback a valid, writable buffer list for this render.
     let list = unsafe { data.as_mut() };
     let buffers = usize::try_from(list.mNumberBuffers).unwrap_or(0).min(*channels);
@@ -1131,18 +1280,28 @@ unsafe extern "C-unwind" fn pull_input(
         }
         if buffer.mData.is_null() {
             // The buffer is ours to point at the planar input this host filled.
-            buffer.mData = source.cast();
-            buffer.mDataByteSize = u32::try_from(frames.saturating_mul(size_of::<f32>())).unwrap_or(0);
+            if available > 0 {
+                // SAFETY: `start` is inside the `info.frames` samples the host filled.
+                buffer.mData = unsafe { source.add(start) }.cast();
+                buffer.mDataByteSize =
+                    u32::try_from(requested.min(available).saturating_mul(size_of::<f32>())).unwrap_or(0);
+            } else {
+                buffer.mDataByteSize = 0;
+            }
             continue;
         }
         let capacity = usize::try_from(buffer.mDataByteSize).unwrap_or(0) / size_of::<f32>();
-        let block_frames = frames.min(capacity);
+        let block_frames = requested.min(capacity);
         let destination = buffer.mData.cast::<f32>();
         for frame in 0..block_frames {
-            // SAFETY: the source is one channel of `info.frames` samples the host filled.
-            let source = unsafe { source.add(frame) };
-            // SAFETY: `source` is inside that channel's samples.
-            let sample = unsafe { *source };
+            let sample = if frame < available {
+                // SAFETY: `start + frame` is inside the `info.frames` samples the host filled.
+                let source = unsafe { source.add(start + frame) };
+                // SAFETY: `source` is inside that channel's samples.
+                unsafe { *source }
+            } else {
+                0.0
+            };
             // SAFETY: the destination buffer is the unit's, with room for `block_frames`.
             let destination = unsafe { destination.add(frame) };
             // SAFETY: `destination` is inside the unit's buffer for this block.
@@ -1187,7 +1346,7 @@ impl Au3Block {
     fn new(unit: &Unit3, context: *mut RenderContext, link_channels: usize) -> Self {
         let mut input = Box::new(Planar::new(unit.input_channels.iter().copied(), unit.max_frames));
         let pointers: Vec<*mut *mut f32> = (0..unit.input_buses).map(|bus| input.pointers(bus)).collect();
-        let pull_info = Box::new(PullInfo { pointers, channels: unit.input_channels.clone(), frames: 0 });
+        let pull_info = Box::new(PullInfo { pointers, channels: unit.input_channels.clone(), frames: 0, start: 0.0 });
         let pull_pointer = (&*pull_info as *const PullInfo) as usize;
         let pull_block = RcBlock::new(
             move |flags: NonNull<AudioUnitRenderActionFlags>,
@@ -1268,6 +1427,7 @@ impl Au3Block {
             }
         }
         self.pull_info.frames = frames;
+        self.pull_info.start = self.sample_position;
     }
 
     fn follow_transport(&self, events: &[Event], frames: usize) {
@@ -1374,6 +1534,9 @@ impl crate::audio::Block for Au3Block {
                 // still reaches the link.
                 if bus == 0 {
                     output.fill(0.0);
+                    // The block is spent even though it is silent: the next one starts after
+                    // it, not at the failed block's timestamp again.
+                    self.sample_position += frames as f64;
                     return;
                 }
                 continue;
@@ -1400,9 +1563,9 @@ pub(crate) struct Au3Plugin {
     /// A value set from the device panel is kept for a moment: an open AUv3 editor can send
     /// its own, older values back when it loses focus or syncs, which would pull the slider back.
     set_hold_until: Instant,
-    /// When the engine last fed a scheduled value: past this plus the hold, the unit's editor
-    /// owns the parameter again.
-    scheduled_until: Instant,
+    /// When the engine last fed each parameter's scheduled value: past this plus the hold, the
+    /// unit's editor owns that parameter again.
+    scheduled_last_fed: Vec<Instant>,
 }
 
 impl Au3Plugin {
@@ -1416,6 +1579,7 @@ impl Au3Plugin {
         let context_pointer = (&*context as *const RenderContext).cast_mut();
         let unit = Unit3::open(spec, sample_rate, served.max_frames() as usize, context_pointer)?;
         let reported_latency = unit.latency;
+        let scheduled_last_fed = (0..unit.parameters.len()).map(|_| Instant::now()).collect();
         let mut plugin = Self {
             unit,
             context,
@@ -1427,7 +1591,7 @@ impl Au3Plugin {
             reported_latency,
             settle_until: Instant::now(),
             set_hold_until: Instant::now(),
-            scheduled_until: Instant::now(),
+            scheduled_last_fed,
         };
         plugin.start_audio(served)?;
         if plugin.unit.instrument {
@@ -1469,10 +1633,24 @@ impl Au3Plugin {
         let now = self.unit.latency();
         if now != self.reported_latency {
             self.reported_latency = now;
+            // ADR 0041: a latency change restarts the unit for PDC, as the other formats do.
+            if let Err(why) = self.restart_audio() {
+                eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+            }
             Some(now)
         } else {
             None
         }
+    }
+
+    /// Restarts the audio thread on the same link after the unit's state changed.
+    fn restart_audio(&mut self) -> Result<(), String> {
+        if !self.stop_audio(crate::UNLOAD_WAIT) {
+            return Err("its audio thread does not stop".into());
+        }
+        let served =
+            self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
+        self.start_audio(served)
     }
 
     pub(crate) fn reset_audio(&mut self) -> Result<u32, String> {
@@ -1496,19 +1674,38 @@ impl Au3Plugin {
         }
         let served =
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
-        let latency = self.unit.reconfigure(sample_rate)?;
-        self.reported_latency = latency;
-        // The host callbacks turn the beat into samples with this rate; the audio thread is
-        // stopped, so the change is safe here.
-        let context = (&*self.context as *const RenderContext).cast_mut();
-        // SAFETY: the context belongs to this plugin, and its audio thread has stopped.
-        let clock = unsafe { (*context).clock.get() };
-        // SAFETY: as above; no callback reads the clock until the audio thread starts again.
-        unsafe {
-            (*clock).sample_rate = sample_rate;
+        let previous = self.unit.sample_rate;
+        match self.unit.reconfigure(sample_rate) {
+            Ok(latency) => {
+                self.reported_latency = latency;
+                // The host callbacks turn the beat into samples with this rate; the audio
+                // thread is stopped, so the change is safe here.
+                let context = (&*self.context as *const RenderContext).cast_mut();
+                // SAFETY: the context belongs to this plugin, and its audio thread has stopped.
+                let clock = unsafe { (*context).clock.get() };
+                // SAFETY: as above; no callback reads the clock until the audio thread starts
+                // again.
+                unsafe {
+                    (*clock).sample_rate = sample_rate;
+                }
+                self.start_audio(served)?;
+                Ok(latency)
+            }
+            Err(why) => {
+                // The instance stays in the host, so give it back the rate it had and run it
+                // again; a failed change must not leave it without an audio thread.
+                if let Err(restore) = self.unit.reconfigure(previous) {
+                    eprintln!(
+                        "Audio Unit {}: could not return to {previous} Hz after a failed rate change: {restore}",
+                        self.unit.name()
+                    );
+                }
+                if let Err(start) = self.start_audio(served) {
+                    eprintln!("Audio Unit {}: could not restart after a failed rate change: {start}", self.unit.name());
+                }
+                Err(why)
+            }
         }
-        self.start_audio(served)?;
-        Ok(latency)
     }
 
     pub(crate) fn open_editor(
@@ -1600,7 +1797,10 @@ impl Au3Plugin {
         let served =
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
         let loaded = self.unit.set_state(data);
-        self.reported_latency = self.unit.latency();
+        // The state may replace the parameter tree and with it the watch the schedule fed.
+        self.scheduled_last_fed = (0..self.unit.parameters.len()).map(|_| Instant::now()).collect();
+        // Leave `reported_latency` at the value the engine has; the next poll reports a state
+        // load that changed the unit's latency, rather than swallowing it here.
         let started = self.start_audio(served);
         match loaded {
             Err(e) => Err(e),
@@ -1622,11 +1822,7 @@ impl Au3Plugin {
         if self.unit.watch.engine_set.swap(false, Ordering::AcqRel) {
             self.set_hold_until = now + Duration::from_secs(2);
         }
-        if self.unit.watch.scheduled_tick.swap(false, Ordering::AcqRel) {
-            self.scheduled_until = now + Duration::from_secs(2);
-        } else if now >= self.scheduled_until {
-            self.unit.watch.clear_scheduled();
-        }
+        self.unit.watch.expire_scheduled(now, &mut self.scheduled_last_fed);
         if now < self.settle_until {
             // The unit's own starting preset may reset parameters the engine set; put them back
             // while it finishes. After that, a panel set or a lane's schedule reaches the unit
