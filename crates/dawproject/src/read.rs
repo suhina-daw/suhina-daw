@@ -16,7 +16,7 @@ use suhina_model::{
     TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, db_to_gain, valid_bpm,
 };
 
-use crate::state::{MAX_STATE_BYTES, vst2_bank, vst3_split};
+use crate::state::{MAX_STATE_BYTES, vst2_bank, vst3_parts};
 use crate::{Container, DawProjectError, Import, MAX_STATE_TOTAL, MAX_XML};
 
 /// Caps on what one file may add, so a hostile package cannot exhaust memory. A song is far
@@ -116,8 +116,8 @@ enum ParamOwner {
 /// A `Points` timeline read from the arrangement, applied after the structure it targets is known.
 struct PendingPoints {
     target: String,
-    /// The value unit the timeline writes, which a pan lane reads as 0 … 1.
-    unit: Unit,
+    /// The unit the timeline declares, which wins over the target parameter's own unit.
+    unit: Option<Unit>,
     /// The beat and value of each point, with `hold` segments already written as a jump.
     points: Vec<(f64, f64)>,
 }
@@ -142,6 +142,8 @@ struct Reader<'c> {
     container: &'c mut Container,
     warnings: Vec<String>,
     contents: Vec<ClipContent>,
+    /// Where each defined content sits in `contents`, for duplicate and reference checks.
+    content_indices: HashMap<ContentId, usize>,
     content_audio: HashMap<ContentId, ClipAudio>,
     track_ids: HashMap<String, TrackId>,
     channel_ids: HashMap<String, ChannelId>,
@@ -151,7 +153,7 @@ struct Reader<'c> {
     shared: HashSet<ContentId>,
     param_owners: HashMap<String, ParamOwner>,
     destinations: Vec<(ChannelId, String)>,
-    pending_sends: Vec<(ChannelId, String, f64, bool, bool)>,
+    pending_sends: Vec<(ChannelId, String, f64, bool)>,
     column_tracks: Vec<TrackId>,
     clips_read: usize,
     pending: Vec<PendingPoints>,
@@ -170,6 +172,7 @@ impl<'c> Reader<'c> {
             container,
             warnings: Vec::new(),
             contents: Vec::new(),
+            content_indices: HashMap::new(),
             content_audio: HashMap::new(),
             track_ids: HashMap::new(),
             channel_ids: HashMap::new(),
@@ -276,10 +279,9 @@ impl<'c> Reader<'c> {
         }
 
         let Some(arrangement) = child(root, "Arrangement") else { return transport };
-        let initial = transport.tempo_map(1.0);
         if let Some(points) = child(arrangement, "TempoAutomation") {
             let mut previous_linear = false;
-            for (beat, value, linear) in self.sorted_points(points, &initial, Time::Beats) {
+            for (beat, value, linear) in self.tempo_points(points, &transport) {
                 if beat <= 0.0 {
                     if valid_bpm(value) {
                         transport.tempo_bpm = value;
@@ -367,7 +369,7 @@ impl<'c> Reader<'c> {
             if let Some(mute) = child(master, "Mute") {
                 channel.mute = bool_of(mute).unwrap_or(false);
             }
-            channel.solo = master.attribute("solo") == Some("true");
+            channel.solo = master.attribute("solo").and_then(xml_bool).unwrap_or(false);
             if let Some(devices) = child(master, "Devices") {
                 channel.devices = self.devices(devices, id);
             }
@@ -407,7 +409,7 @@ impl<'c> Reader<'c> {
         let children: Vec<Node> = node.children().filter(|n| n.has_tag_name("Track")).collect();
         let channel_node = child(node, "Channel");
         let folder = channel_node.is_none() && !children.is_empty();
-        if node.attribute("loaded") == Some("false") {
+        if node.attribute("loaded").and_then(xml_bool) == Some(false) {
             self.warn(format!("track {name}: saved unloaded; imported loaded"));
         }
         let channel = channel_node.map(|c| self.read_channel(c, &name, channels));
@@ -487,7 +489,7 @@ impl<'c> Reader<'c> {
         };
         let mut channel = Channel::new(id, name);
         channel.role = role;
-        channel.solo = node.attribute("solo") == Some("true");
+        channel.solo = node.attribute("solo").and_then(xml_bool).unwrap_or(false);
         if let Some(volume) = child(node, "Volume")
             && let Some(value) = self.real_value(volume)
         {
@@ -533,7 +535,19 @@ impl<'c> Reader<'c> {
             let level = child(send, "Volume").and_then(|v| self.real_value(v)).unwrap_or(0.0).max(0.0);
             let enabled = child(send, "Enable").and_then(bool_of).unwrap_or(true);
             let pre = send.attribute("type") == Some("pre");
-            self.pending_sends.push((channel, destination.to_string(), level, pre, enabled));
+            if !enabled {
+                // The model has no turned-off send: keeping it as a live route would change the
+                // mix. Keep its XML with the project instead.
+                self.warn(format!("channel {}: a turned-off send is not imported as a live route", channel.0));
+                let text = send.document().input_text();
+                self.extensions.0.push(suhina_model::Extension {
+                    format: "dawproject".into(),
+                    key: "send".into(),
+                    data: text.get(send.range()).unwrap_or_default().as_bytes().to_vec(),
+                });
+                continue;
+            }
+            self.pending_sends.push((channel, destination.to_string(), level, pre));
         }
     }
 
@@ -553,10 +567,7 @@ impl<'c> Reader<'c> {
                 found.output = Some(target);
             }
         }
-        for (channel, destination, level, pre_fader, enabled) in sends {
-            if !enabled {
-                self.warn(format!("channel {}: a turned-off send imported at its level", channel.0));
-            }
+        for (channel, destination, level, pre_fader) in sends {
             let Some(target) = self.channel_ids.get(&destination).copied() else {
                 self.warn(format!("channel {}: a send to an unknown channel skipped", channel.0));
                 continue;
@@ -636,35 +647,78 @@ impl<'c> Reader<'c> {
             }
         };
         let state = match &kind {
-            DeviceKind::Vst2 { .. } => self.device_state(node, &name).map(|bytes| match vst2_bank(&bytes) {
-                Some(bank) => Bytes::from(bank),
-                None => {
-                    self.warn(format!("device {name}: VST2 state is not a bank or program; kept as it is"));
-                    Bytes::from(bytes)
-                }
-            }),
-            DeviceKind::Vst3 { .. } => match self.device_state(node, &name) {
-                Some(bytes) => match vst3_split(&bytes) {
-                    Some((_class, component, controller)) => {
-                        if let Some(controller) = controller {
-                            extensions.0.push(suhina_model::Extension {
-                                format: "dawproject".into(),
-                                // The key the session restores a controller from; the other
-                                // importers use it too.
-                                key: "Vst3ControllerState".into(),
-                                data: controller,
-                            });
+            DeviceKind::Vst2 { .. } => match self.device_state(node, &name) {
+                Some(bytes) => {
+                    let converted = vst2_bank(&bytes);
+                    let retained = converted.as_ref().map_or(bytes.len(), Vec::len);
+                    if !self.charge_state(&name, retained) {
+                        None
+                    } else {
+                        if converted.is_none() {
+                            self.warn(format!("device {name}: VST2 state is not a bank or program; kept as it is"));
                         }
-                        Some(Bytes::from(component))
+                        Some(Bytes::from(converted.unwrap_or(bytes)))
+                    }
+                }
+                None => None,
+            },
+            DeviceKind::Vst3 { id } => match self.device_state(node, &name) {
+                Some(bytes) => match vst3_parts(&bytes) {
+                    Some(parts) => {
+                        if vst3_id(&parts.class) != vst3_id(id) {
+                            if !self.charge_state(&name, bytes.len()) {
+                                None
+                            } else {
+                                self.warn(format!(
+                                    "device {name}: its preset names VST3 class {}, not the XML's {id}; kept as uninterpreted state",
+                                    parts.class
+                                ));
+                                extensions.0.push(suhina_model::Extension {
+                                    format: "dawproject".into(),
+                                    key: "VstPresetBuffer".into(),
+                                    data: bytes,
+                                });
+                                None
+                            }
+                        } else {
+                            let retained = parts.component.len() + parts.controller.map_or(0, <[u8]>::len);
+                            if !self.charge_state(&name, retained) {
+                                None
+                            } else {
+                                if let Some(controller) = parts.controller {
+                                    extensions.0.push(suhina_model::Extension {
+                                        format: "dawproject".into(),
+                                        // The key the session restores a controller from; the
+                                        // other importers use it too.
+                                        key: "Vst3ControllerState".into(),
+                                        data: controller.to_vec(),
+                                    });
+                                }
+                                Some(Bytes::from(parts.component))
+                            }
+                        }
                     }
                     None => {
-                        self.warn(format!("device {name}: VST3 state is not a .vstpreset; kept as it is"));
-                        Some(Bytes::from(bytes))
+                        if self.charge_state(&name, bytes.len()) {
+                            self.warn(format!("device {name}: VST3 state is not a .vstpreset; kept as it is"));
+                            Some(Bytes::from(bytes))
+                        } else {
+                            None
+                        }
                     }
                 },
                 None => None,
             },
-            DeviceKind::Clap { .. } => self.device_state(node, &name).map(Bytes::from),
+            DeviceKind::Clap { .. } => match self.device_state(node, &name) {
+                Some(bytes) => {
+                    if self.charge_state(&name, bytes.len()) {
+                        Some(Bytes::from(bytes))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            },
             _ => None,
         };
         let mut device = Device {
@@ -689,7 +743,7 @@ impl<'c> Reader<'c> {
     fn device_state(&mut self, node: Node, name: &str) -> Option<Vec<u8>> {
         let state = child(node, "State")?;
         let path = state.attribute("path").filter(|p| !p.is_empty())?;
-        if state.attribute("external") == Some("true") {
+        if state.attribute("external").and_then(xml_bool) == Some(true) {
             self.warn(format!("device {name}: state stored outside the package; left out"));
             return None;
         }
@@ -699,18 +753,7 @@ impl<'c> Reader<'c> {
         let left = MAX_STATE_TOTAL.saturating_sub(self.state_bytes);
         let max = left.min(MAX_STATE_BYTES as u64);
         match self.container.entry(path, max) {
-            Ok(Some(bytes)) => {
-                let size = bytes.len() as u64;
-                if size > left {
-                    self.warn(format!(
-                        "device {name}: the plug-in states of the package exceed {} MiB; this one is left out",
-                        MAX_STATE_TOTAL >> 20
-                    ));
-                    return None;
-                }
-                self.state_bytes += size;
-                Some(bytes)
-            }
+            Ok(Some(bytes)) => Some(bytes),
             Ok(None) => {
                 self.warn(format!("device {name}: state file {path:?} is missing; left out"));
                 None
@@ -719,6 +762,20 @@ impl<'c> Reader<'c> {
                 self.warn(format!("device {name}: {why}"));
                 None
             }
+        }
+    }
+
+    /// Charges what a state conversion will retain, not the source entry it was read from.
+    fn charge_state(&mut self, name: &str, retained: usize) -> bool {
+        if retained as u64 > MAX_STATE_TOTAL.saturating_sub(self.state_bytes) {
+            self.warn(format!(
+                "device {name}: the plug-in states of the package exceed {} MiB; this one is left out",
+                MAX_STATE_TOTAL >> 20
+            ));
+            false
+        } else {
+            self.state_bytes += retained as u64;
+            true
         }
     }
 
@@ -808,8 +865,12 @@ impl<'c> Reader<'c> {
                 "Lanes" => self.lanes(node, unit, track, depth + 1, tempo, arrangement),
                 "Notes" | "Warps" | "Audio" | "ClipSlot" | "Markers" | "Video" | "Timeline" => {
                     self.warn(format!("arrangement timeline {} is not imported yet", node.tag_name().name()));
+                    retain_xml(node, "arrangement-timeline", &mut self.extensions);
                 }
-                other => self.warn(format!("unknown arrangement element {other} skipped")),
+                other => {
+                    self.warn(format!("unknown arrangement element {other} skipped"));
+                    retain_xml(node, "arrangement-timeline", &mut self.extensions);
+                }
             }
         }
         if !clips.is_empty() {
@@ -852,7 +913,10 @@ impl<'c> Reader<'c> {
         }
         let fade_unit = fade_unit(node, parent);
         let fade_in = number(node, "fadeInTime").map(|t| length_in_beats(t, fade_unit, tempo, start)).unwrap_or(0.0);
-        let fade_out = number(node, "fadeOutTime").map(|t| length_in_beats(t, fade_unit, tempo, start)).unwrap_or(0.0);
+        // A fade-out is measured backward from the clip's end, where its tempo applies.
+        let fade_out = number(node, "fadeOutTime")
+            .map(|t| length_in_beats_before(t, fade_unit, tempo, start + length))
+            .unwrap_or(0.0);
         if fade_in < 0.0 {
             self.warn(format!("clip {name:?}: a negative fade-in (a crossfade) is clipped to 0"));
         }
@@ -874,7 +938,7 @@ impl<'c> Reader<'c> {
         let mut clip = Clip::new(content, start, length);
         clip.offset = play;
         clip.loop_range = loop_range;
-        clip.enabled = node.attribute("enable") != Some("false");
+        clip.enabled = node.attribute("enable").and_then(xml_bool).unwrap_or(true);
         clip.fade_in = fade_in.max(0.0);
         clip.fade_out = fade_out.max(0.0);
         clip.fit_fades();
@@ -923,6 +987,17 @@ impl<'c> Reader<'c> {
                     self.warn(format!("clip {name:?} holds {} nested clips; only the first is imported", nested.len()));
                 }
                 let first = *nested.first()?;
+                let nested_start = number(first, "time").map(|start| position(start, time, tempo));
+                let nested_length = number(first, "duration")
+                    .map(|length| length_in_beats(length, time, tempo, nested_start.unwrap_or(0.0)));
+                if nested_start.is_some_and(|start| start.abs() > 1e-9)
+                    || nested_length.is_some_and(|length| (length - fallback).abs() > 1e-6)
+                    || number(first, "playStart").is_some_and(|play| play.abs() > 1e-9)
+                {
+                    self.warn(format!(
+                        "clip {name:?}: a nested event's start or length is approximated by the outer clip"
+                    ));
+                }
                 if let Some(reference) = first.attribute("reference") {
                     return self.content_reference(reference);
                 }
@@ -934,6 +1009,7 @@ impl<'c> Reader<'c> {
             }
             "Lanes" => {
                 let scope = node.attribute("track").and_then(|id| self.track_ids.get(id).copied());
+                let mut audio_lanes = 0usize;
                 for child in node.children().filter(Node::is_element) {
                     let child_time = time_unit(child, time);
                     match child.tag_name().name() {
@@ -948,7 +1024,16 @@ impl<'c> Reader<'c> {
                         }
                         "Warps" | "Audio" => {
                             if let Some((region, state, media_length)) = self.audio(child, tempo, child_time) {
-                                audio = state;
+                                if audio_lanes > 0 && state != audio {
+                                    self.warn(format!(
+                                        "clip {name:?}: an audio lane has its own warp map, which Suhina keeps once per clip; the first map is used"
+                                    ));
+                                    retain_xml(child, "content-lane", &mut extensions);
+                                }
+                                if audio_lanes == 0 {
+                                    audio = state;
+                                }
+                                audio_lanes += 1;
                                 length = length.max(media_length);
                                 lanes.push(ContentLane {
                                     target: lane_target(child, &self.track_ids).or(scope),
@@ -958,7 +1043,7 @@ impl<'c> Reader<'c> {
                         }
                         other => {
                             self.warn(format!("clip {name:?}: content lane {other} is not imported yet"));
-                            self.retain_xml(child, "content-lane", &mut extensions);
+                            retain_xml(child, "content-lane", &mut extensions);
                         }
                     }
                 }
@@ -967,7 +1052,7 @@ impl<'c> Reader<'c> {
                 self.warn(format!("clip {name:?}: content {other} is not imported yet"));
                 // The placement cannot be played, but its clip and content stay with the project
                 // so a later export can write them back.
-                self.retain_xml(clip, "clip", &mut extensions);
+                retain_xml(clip, "clip", &mut extensions);
             }
         }
         if lanes.is_empty() && extensions.0.is_empty() {
@@ -989,12 +1074,13 @@ impl<'c> Reader<'c> {
             }
         };
         // A second definition of one content id is the same content; the first one stays.
-        if self.contents.iter().any(|content| content.id == id) {
+        if self.content_indices.contains_key(&id) {
             self.mark_shared(id);
             return Some(id);
         }
         self.content_audio.insert(id, audio);
         let linked = self.shared.contains(&id);
+        self.content_indices.insert(id, self.contents.len());
         self.contents.push(ClipContent {
             id,
             name,
@@ -1040,19 +1126,11 @@ impl<'c> Reader<'c> {
 
     fn mark_shared(&mut self, id: ContentId) {
         self.shared.insert(id);
-        if let Some(content) = self.contents.iter_mut().find(|content| content.id == id) {
+        if let Some(index) = self.content_indices.get(&id).copied()
+            && let Some(content) = self.contents.get_mut(index)
+        {
             content.linked = true;
         }
-    }
-
-    /// Keeps an element Suhina cannot play, so a native save does not lose it.
-    fn retain_xml(&self, node: Node, key: &str, extensions: &mut Extensions) {
-        let text = node.document().input_text();
-        extensions.0.push(suhina_model::Extension {
-            format: "dawproject".into(),
-            key: key.into(),
-            data: text.get(node.range()).unwrap_or_default().as_bytes().to_vec(),
-        });
     }
 
     /// A note's expression timelines are not modeled; their XML is kept so a later exporter can
@@ -1073,12 +1151,8 @@ impl<'c> Reader<'c> {
     /// Drops clips whose `reference` names a content the file never defines, and gives every
     /// remaining clip the warp map its content was read with (a reference may precede it).
     fn resolve_content_references(&mut self, arrangement: &mut Arrangement, launcher: &mut Launcher) {
-        let missing: HashSet<ContentId> = self
-            .referenced
-            .iter()
-            .copied()
-            .filter(|id| !self.contents.iter().any(|content| content.id == *id))
-            .collect();
+        let missing: HashSet<ContentId> =
+            self.referenced.iter().copied().filter(|id| !self.content_indices.contains_key(id)).collect();
         for id in &missing {
             self.warn(format!("content {} is referenced but not defined; the clips playing it are left out", id.0));
         }
@@ -1165,7 +1239,7 @@ impl<'c> Reader<'c> {
             if node.has_tag_name("Audio") { node } else { node.children().find(|n| n.has_tag_name("Audio"))? };
         let file = child(audio, "File")?;
         let path = file.attribute("path").filter(|p| !p.is_empty())?;
-        let external = file.attribute("external") == Some("true");
+        let external = file.attribute("external").and_then(xml_bool) == Some(true);
         let (file_path, absolute) = if external {
             let absolute = self.container.external(path);
             if absolute.is_none() {
@@ -1180,7 +1254,12 @@ impl<'c> Reader<'c> {
                     let extracted = extracted.to_string_lossy().into_owned();
                     (extracted.clone(), Some(extracted))
                 }
-                None => (path.to_string(), None),
+                None => {
+                    // A failed extraction must not resolve to a same-named file beside the
+                    // package: keep an absolute, never-written cache path as its identity.
+                    let unresolved = self.container.unresolved(path).to_string_lossy().into_owned();
+                    (unresolved, None)
+                }
             }
         };
         let sample_rate =
@@ -1272,8 +1351,14 @@ impl<'c> Reader<'c> {
             launcher.columns.push(LauncherColumn { track: *track, slots: vec![Slot::default(); scene_nodes.len()] });
         }
         for (index, scene) in scene_nodes.iter().enumerate() {
-            let Some(lanes) = child(*scene, "Lanes") else { continue };
-            for slot in lanes.children().filter(|n| n.has_tag_name("ClipSlot")) {
+            let lanes = child(*scene, "Lanes");
+            // A Scene may hold its slots directly or inside a Lanes; both mean the same thing.
+            let units = lanes.map(|lanes| time_unit(lanes, Time::Beats)).unwrap_or(Time::Beats);
+            let slots = scene
+                .children()
+                .filter(|n| n.has_tag_name("ClipSlot"))
+                .chain(lanes.into_iter().flat_map(|lanes| lanes.children().filter(|n| n.has_tag_name("ClipSlot"))));
+            for slot in slots {
                 let Some(track) = slot.attribute("track").and_then(|id| self.track_ids.get(id).copied()) else {
                     self.warn("a clip slot names no known track; skipped");
                     continue;
@@ -1289,14 +1374,51 @@ impl<'c> Reader<'c> {
                 }
                 let Some(column) = launcher.columns.iter_mut().find(|c| c.track == track) else { continue };
                 let Some(target) = column.slots.get_mut(index) else { continue };
-                target.has_stop = slot.attribute("hasStop") == Some("true");
+                target.has_stop = slot.attribute("hasStop").and_then(xml_bool).unwrap_or(false);
                 if let Some(clip) = child(slot, "Clip") {
-                    let unit = time_unit(slot, Time::Beats);
+                    let unit = time_unit(slot, units);
                     target.clip = self.clip(clip, unit, Some(track), tempo);
                 }
             }
         }
         launcher
+    }
+
+    /// Tempo points in time order. A point in seconds is converted with the tempo segments
+    /// before it, not with the start tempo alone, so a change after another change lands on the
+    /// beat its time names.
+    fn tempo_points(&mut self, points: Node, base: &Transport) -> Vec<(f64, f64, bool)> {
+        let unit = Time::read(points.attribute("timeUnit"));
+        let mut raw = Vec::new();
+        for node in points.children().filter(Node::is_element) {
+            if raw.len() >= MAX_POINTS {
+                self.warn(format!("more than {MAX_POINTS} tempo points; the rest are left out"));
+                break;
+            }
+            if !matches!(node.tag_name().name(), "RealPoint" | "Point") {
+                continue;
+            }
+            let (Some(time), Some(value)) = (number(node, "time"), number(node, "value")) else { continue };
+            raw.push((time, value, node.attribute("interpolation") == Some("linear")));
+        }
+        raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut probe = base.clone();
+        let mut converted = Vec::with_capacity(raw.len());
+        let mut previous_linear = false;
+        for (time, value, linear) in raw {
+            let beat = position(time, unit, &probe.tempo_map(1.0));
+            converted.push((beat, value, linear));
+            if beat <= 0.0 {
+                if valid_bpm(value) {
+                    probe.tempo_bpm = value;
+                }
+                previous_linear = linear;
+            } else if valid_bpm(value) {
+                probe.tempo_changes.push(TempoPoint { beat, bpm: value, ramp: previous_linear });
+                previous_linear = linear;
+            }
+        }
+        converted
     }
 
     /// Every point of a `Points` timeline, in time order, as `(beat, value, interpolation was
@@ -1338,7 +1460,7 @@ impl<'c> Reader<'c> {
         if raw.is_empty() {
             return;
         }
-        let unit = Unit::read(node.attribute("unit"));
+        let unit = node.attribute("unit").map(|unit| Unit::read(Some(unit)));
         let mut points = Vec::with_capacity(raw.len());
         for (index, (at, value, _)) in raw.iter().enumerate() {
             if index > 0
@@ -1360,24 +1482,32 @@ impl<'c> Reader<'c> {
                 continue;
             };
             let mut points: Vec<AutomationPoint> = match &owner {
-                ParamOwner::Mixer { param, .. } => block
-                    .points
-                    .iter()
-                    .map(|(beat, value)| AutomationPoint {
-                        beat: *beat,
-                        value: mixer_value(param, *value, &block.unit),
-                        curve: automation::Curve::STRAIGHT,
-                    })
-                    .collect(),
-                ParamOwner::Device { unit, min, max, plain, .. } => block
-                    .points
-                    .iter()
-                    .map(|(beat, value)| AutomationPoint {
-                        beat: *beat,
-                        value: if *plain { *value } else { device_value(*value, unit, *min, *max) },
-                        curve: automation::Curve::STRAIGHT,
-                    })
-                    .collect(),
+                ParamOwner::Mixer { param, .. } => {
+                    let unit = block.unit.as_ref().unwrap_or(&Unit::Linear);
+                    block
+                        .points
+                        .iter()
+                        .map(|(beat, value)| AutomationPoint {
+                            beat: *beat,
+                            value: mixer_value(param, *value, unit),
+                            curve: automation::Curve::STRAIGHT,
+                        })
+                        .collect()
+                }
+                ParamOwner::Device { unit, min, max, plain, .. } => {
+                    // A timeline's explicit unit wins over the parameter element's unit; the
+                    // element's unit is the fallback for a timeline that does not name one.
+                    let unit = block.unit.as_ref().unwrap_or(unit);
+                    block
+                        .points
+                        .iter()
+                        .map(|(beat, value)| AutomationPoint {
+                            beat: *beat,
+                            value: if *plain { *value } else { device_value(*value, unit, *min, *max) },
+                            curve: automation::Curve::STRAIGHT,
+                        })
+                        .collect()
+                }
             };
             if points.len() > automation::MAX_POINTS {
                 self.warn(format!(
@@ -1444,6 +1574,13 @@ fn mixer_value(param: &str, value: f64, unit: &Unit) -> f64 {
             Unit::Normalized => (value * 2.0 - 1.0).clamp(-1.0, 1.0),
             _ => value.clamp(-1.0, 1.0),
         },
+        // A volume lane follows the static Volume element: a decibel timeline is gain, not
+        // decibels, in the model.
+        "volume" => match unit {
+            Unit::Decibel => db_to_gain(value),
+            Unit::Percent => value / 100.0,
+            _ => value,
+        },
         "mute" => {
             if value != 0.0 {
                 1.0
@@ -1502,6 +1639,24 @@ fn length_in_beats(value: f64, unit: Time, tempo: &suhina_model::TempoMap, at: f
     }
 }
 
+/// The length in beats of a span in `unit` ending at `at` beats, converted backward.
+fn length_in_beats_before(value: f64, unit: Time, tempo: &suhina_model::TempoMap, at: f64) -> f64 {
+    match unit {
+        Time::Beats => value,
+        Time::Seconds => at - tempo.beat_at(tempo.time_at(at) - value),
+    }
+}
+
+/// Keeps an element Suhina cannot play, so a native save does not lose it.
+fn retain_xml(node: Node, key: &str, extensions: &mut Extensions) {
+    let text = node.document().input_text();
+    extensions.0.push(suhina_model::Extension {
+        format: "dawproject".into(),
+        key: key.into(),
+        data: text.get(node.range()).unwrap_or_default().as_bytes().to_vec(),
+    });
+}
+
 fn time_unit(node: Node, inherited: Time) -> Time {
     node.attribute("timeUnit").map(|u| Time::read(Some(u))).unwrap_or(inherited)
 }
@@ -1533,9 +1688,14 @@ fn parse_number(text: &str) -> Option<f64> {
 }
 
 fn bool_of(node: Node) -> Option<bool> {
-    match node.attribute("value")? {
-        "true" => Some(true),
-        "false" => Some(false),
+    node.attribute("value").and_then(xml_bool)
+}
+
+/// An XML Schema boolean: `true`/`false` and the numeric `1`/`0` spellings.
+fn xml_bool(text: &str) -> Option<bool> {
+    match text.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
         _ => None,
     }
 }

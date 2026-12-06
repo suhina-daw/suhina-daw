@@ -32,6 +32,16 @@ fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
     writer.finish().unwrap();
 }
 
+fn zip_of_stored(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
 fn read_entry(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut text = String::new();
@@ -579,11 +589,17 @@ fn malformed_containers_are_refused_without_a_panic() {
     let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="audio" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="4"><Warps contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="../escape.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="1"/></Warps></Clip></Clips></Lanes></Lanes></Arrangement></Project>"#;
     zip_of(&escape, &[("project.xml", xml), ("../escape.wav", b"RIFF")]);
     let import = read_file(&escape).unwrap_or_else(|e| panic!("{e}"));
-    let audio = import.project.contents.iter().flat_map(|c| &c.lanes).find_map(|l| match &l.data {
-        LaneData::Audio(region) => Some(region),
-        _ => None,
-    });
-    assert_eq!(audio.and_then(|a| a.absolute_file.as_ref()), None);
+    let audio = import
+        .project
+        .contents
+        .iter()
+        .flat_map(|content| &content.lanes)
+        .find_map(|lane| match &lane.data {
+            LaneData::Audio(region) => Some(region),
+            _ => None,
+        })
+        .expect("the unresolvable region stays in the project");
+    assert_eq!(audio.absolute_file, None);
     assert!(import.warnings.iter().any(|w| w.contains("leaves the package")), "{:?}", import.warnings);
 
     let _clean = std::fs::remove_dir_all(&dir);
@@ -841,6 +857,238 @@ fn tracks_nested_beyond_the_limit_are_left_out_with_a_warning() {
     let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
     assert!(import.project.tracks.len() <= 17, "{} tracks", import.project.tracks.len());
     assert!(import.warnings.iter().any(|warning| warning.contains("nested deeper")), "{:?}", import.warnings);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seconds_tempo_points_use_the_tempo_before_them() {
+    let dir = folder("tempo-seconds");
+    let file = dir.join("Tempo.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Transport><Tempo value="60" unit="bpm"/><TimeSignature numerator="4" denominator="4"/></Transport><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><TempoAutomation timeUnit="seconds"><RealPoint time="0" value="60" interpolation="hold"/><RealPoint time="4" value="120" interpolation="hold"/></TempoAutomation><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="8" fadeTimeUnit="seconds" fadeOutTime="1"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></Clips></Lanes></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let change = &import.project.transport.tempo_changes[0];
+    assert_eq!((change.beat, change.bpm), (4.0, 120.0), "the 4-second change is beat 4 at 60 BPM");
+    // The clip ends at 6 seconds (4 beats at 60, 2 at 120); its last second is beats 6 to 8.
+    assert_eq!(import.project.arrangement.lanes[0].clips[0].fade_out, 2.0);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_turned_off_send_is_kept_as_xml_not_as_a_live_route() {
+    let dir = folder("send-off");
+    let file = dir.join("Send.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="notes" id="t1" name="A"><Channel id="c1" role="regular"><Devices/><Volume unit="linear" value="1"/><Sends><Send destination="c2"><Enable value="false"/><Volume unit="linear" value="0.5"/></Send></Sends></Channel></Track><Track contentType="notes" id="t2" name="B"><Channel id="c2" role="regular"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let channel = import.project.channels.iter().find(|channel| channel.name == "A").unwrap();
+    assert!(channel.sends.is_empty(), "a disabled send is not a live route: {:?}", channel.sends);
+    assert!(
+        import.project.extensions.0.iter().any(|extension| extension.key == "send"),
+        "{:?}",
+        import.project.extensions
+    );
+    assert!(import.warnings.iter().any(|warning| warning.contains("turned-off send")), "{:?}", import.warnings);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unsupported_arrangement_timeline_is_kept_as_xml() {
+    let dir = folder("arrangement-video");
+    let file = dir.join("Video.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="video" id="t1" name="Video"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Video timeUnit="beats"><File path="movie.mp4"/></Video></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        import.project.extensions.0.iter().any(|extension| extension.key == "arrangement-timeline"),
+        "{:?}",
+        import.project.extensions
+    );
+    assert!(import.warnings.iter().any(|warning| warning.contains("not imported yet")), "{:?}", import.warnings);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_nested_event_with_its_own_timing_is_reported() {
+    let dir = folder("nested-timing");
+    let file = dir.join("Nested.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="8"><Clips timeUnit="beats"><Clip time="4" duration="2"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></Clips></Clip></Clips></Lanes></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        import.warnings.iter().any(|warning| warning.contains("nested event") && warning.contains("approximated")),
+        "{:?}",
+        import.warnings
+    );
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_audio_lane_with_its_own_warps_is_reported() {
+    let dir = folder("two-audio-lanes");
+    let file = dir.join("Lanes.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="audio" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="8"><Lanes timeUnit="beats"><Warps timeUnit="beats" contentTimeUnit="seconds"><Audio duration="2" channels="1" sampleRate="48000"><File path="a.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="8" contentTime="2"/></Warps><Warps timeUnit="beats" contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="b.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="8" contentTime="1"/></Warps></Lanes></Clip></Clips></Lanes></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml), ("a.wav", b"a"), ("b.wav", b"b")]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        import.warnings.iter().any(|warning| warning.contains("warp map")),
+        "a lane whose map differs is reported: {:?}",
+        import.warnings
+    );
+    let clip = &import.project.arrangement.lanes[0].clips[0];
+    assert_eq!(clip.audio.warp_markers[1].audio_time, 2.0, "the first lane's map is the clip's");
+    let content = import.project.content(clip.content).unwrap();
+    assert_eq!(content.lanes.len(), 2, "both audio lanes are kept");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_embedded_extraction_does_not_use_a_sibling_file() {
+    let dir = folder("failed-embedded");
+    let file = dir.join("Broken.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="audio" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="4"><Warps contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="audio/kick.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="1"/></Warps></Clip></Clips></Lanes></Lanes></Arrangement></Project>"#;
+    zip_of_stored(&file, &[("project.xml", xml), ("audio/kick.wav", b"RIFF-ORIGINAL")]);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let at = bytes.windows(b"RIFF-ORIGINAL".len()).position(|window| window == b"RIFF-ORIGINAL").unwrap();
+    bytes[at + 4] ^= 0xff;
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::create_dir_all(dir.join("audio")).unwrap();
+    std::fs::write(dir.join("audio").join("kick.wav"), b"sibling").unwrap();
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let region = import
+        .project
+        .contents
+        .iter()
+        .flat_map(|content| &content.lanes)
+        .find_map(|lane| match &lane.data {
+            LaneData::Audio(region) => Some(region),
+            _ => None,
+        })
+        .unwrap();
+    assert!(std::path::Path::new(&region.file).is_absolute(), "{} is not an unresolved cache identity", region.file);
+    assert_eq!(region.absolute_file, None);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scene_holds_its_slots_directly_or_in_lanes() {
+    let dir = folder("scene-slots");
+    let file = dir.join("Scenes.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Transport><Tempo value="120" unit="bpm"/><TimeSignature numerator="4" denominator="4"/></Transport><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Scenes><Scene name="Direct"><ClipSlot track="t1"><Clip time="0" duration="4"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></ClipSlot></Scene><Scene name="Seconds"><Lanes timeUnit="seconds"><ClipSlot track="t1"><Clip time="0" duration="4"><Notes><Note time="0" duration="1" key="62"/></Notes></Clip></ClipSlot></Lanes></Scene></Scenes></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let column = &import.project.launcher.columns[0];
+    assert_eq!(column.slots[0].clip.as_ref().map(|clip| clip.length), Some(4.0));
+    assert_eq!(column.slots[1].clip.as_ref().map(|clip| clip.length), Some(8.0), "a 4-second slot is 8 beats");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_vst_timeline_unit_wins_and_booleans_accept_zero_and_one() {
+    let dir = folder("unit-bool");
+    let file = dir.join("Bool.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1" role="regular" solo="0"><Devices><Vst3Plugin deviceID="0123456789ABCDEF0123456789ABCDEF" deviceName="Synth" deviceRole="audioFX" id="d1"><Parameters><RealParameter parameterID="7" value="50" min="0" max="100" unit="linear" id="p7" name="Cutoff"/></Parameters><Enabled value="0"/></Vst3Plugin></Devices><Volume unit="decibel" value="-6" id="vol"/></Channel></Track></Structure><Arrangement><Lanes><Lanes track="t1"><Clips><Clip time="0" duration="4" enable="0"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></Clips><Points timeUnit="beats" unit="normalized"><Target parameter="p7"/><RealPoint time="0" value="0.5" interpolation="linear"/></Points><Points timeUnit="beats" unit="decibel"><Target parameter="vol"/><RealPoint time="0" value="-6" interpolation="linear"/></Points></Lanes></Lanes></Arrangement></Project>"#;
+    zip_of(&file, &[("project.xml", xml)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let channel = import.project.channels.iter().find(|channel| channel.name == "T").unwrap();
+    assert!(!channel.solo);
+    let clip = &import.project.arrangement.lanes[0].clips[0];
+    assert!(!clip.enabled);
+    assert!(!channel.devices[0].enabled);
+    assert_eq!(channel.devices[0].params[0].value, 0.5);
+    let cutoff = &channel.devices[0].automation[0];
+    assert_eq!(cutoff.points[0].value, 0.5, "the timeline's normalized unit wins");
+    let volume = channel.automation.iter().find(|lane| lane.param == "volume").unwrap();
+    assert!((volume.points[0].value - 10f64.powf(-6.0 / 20.0)).abs() < 1e-9, "{:?}", volume.points[0]);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_preset_for_another_vst3_class_is_kept_uninterpreted() {
+    let dir = folder("class-mismatch");
+    let file = dir.join("Class.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1" role="regular"><Devices><Vst3Plugin deviceID="0123456789ABCDEF0123456789ABCDEF" deviceName="Synth" deviceRole="audioFX" id="d1"><State path="state/synth.vstpreset"/></Vst3Plugin></Devices><Volume unit="linear" value="1"/></Channel></Track></Structure></Project>"#;
+    let preset = vst3_preset("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", b"component", b"controller");
+    zip_of(&file, &[("project.xml", xml), ("state/synth.vstpreset", &preset)]);
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let channel = import.project.channels.iter().find(|channel| channel.name == "T").unwrap();
+    let device = &channel.devices[0];
+    assert_eq!(device.state, None, "another class's state is not attached");
+    assert!(
+        device.extensions.0.iter().any(|extension| extension.key == "VstPresetBuffer" && extension.data == preset),
+        "the original preset is kept"
+    );
+    assert!(import.warnings.iter().any(|warning| warning.contains("not the XML's")), "{:?}", import.warnings);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_loop_past_the_pass_cap_keeps_its_loop_points() {
+    let dir = folder("loop-cap");
+    let wav = dir.join("kick.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
+    let mut project = sample_project(&wav);
+    let clip = &mut project.arrangement.lanes[0].clips[0];
+    clip.length = 100_002.0;
+    clip.loop_range = Some(LoopRange { start: 0.0, end: 1.0 });
+    let file = dir.join("Long.dawproject");
+    write_file(&file, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(import.project.arrangement.lanes[0].clips[0].loop_range, Some(LoopRange { start: 0.0, end: 1.0 }));
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_mute_lane_does_not_grow_on_each_round_trip() {
+    let dir = folder("mute-pairs");
+    let wav = dir.join("kick.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
+    let mut project = sample_project(&wav);
+    let channel = project.channels.iter_mut().find(|channel| channel.name == "Synth").unwrap();
+    channel.automation.push(suhina_model::AutomationLane {
+        param: "mute".into(),
+        points: vec![
+            AutomationPoint { beat: 0.0, value: 0.0, curve: automation::Curve::STRAIGHT },
+            AutomationPoint { beat: 4.0, value: 0.0, curve: automation::Curve::STRAIGHT },
+            AutomationPoint { beat: 4.0, value: 1.0, curve: automation::Curve::STRAIGHT },
+        ]
+        .into(),
+        enabled: true,
+    });
+    let first = dir.join("First.dawproject");
+    write_file(&first, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let once = read_file(&first).unwrap_or_else(|e| panic!("{e}"));
+    let second = dir.join("Second.dawproject");
+    write_file(&second, &once.project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let twice = read_file(&second).unwrap_or_else(|e| panic!("{e}"));
+    let count = |project: &Project| {
+        project
+            .channels
+            .iter()
+            .flat_map(|channel| &channel.automation)
+            .find(|lane| lane.param == "mute")
+            .map(|lane| lane.points.len())
+            .unwrap_or(0)
+    };
+    assert_eq!(count(&once.project), count(&twice.project), "a hold pair does not grow on export");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clips_gain_transpose_and_envelope_are_reported() {
+    let dir = folder("clip-audio-settings");
+    let wav = dir.join("kick.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
+    let mut project = sample_project(&wav);
+    let clip = &mut project.arrangement.lanes[1].clips[0];
+    clip.audio.gain = 0.5;
+    clip.audio.transpose = 2.0;
+    clip.audio.gain_envelope.push(suhina_model::GainPoint { beat: 0.0, db: 3.0, curve: automation::Curve::STRAIGHT });
+    let file = dir.join("Settings.dawproject");
+    let warnings = write_file(&file, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.iter().any(|warning| warning.contains("gain envelope")), "{warnings:?}");
+    assert!(warnings.iter().any(|warning| warning.contains("transpose")), "{warnings:?}");
+    assert!(warnings.iter().any(|warning| warning.contains("its gain")), "{warnings:?}");
     let _clean = std::fs::remove_dir_all(&dir);
 }
 

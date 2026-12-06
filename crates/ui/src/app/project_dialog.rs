@@ -276,9 +276,19 @@ fn save_path(folder: &str, name: &str, format: SaveFormat) -> Option<std::path::
     let lower = name.to_ascii_lowercase();
     let selected = format!(".{}", format.extension());
     let file = if lower.ends_with(&selected) {
+        if name.len() == selected.len() {
+            // `.dawproject` alone names no file: Rust reads it as no extension, and the save
+            // would fall back to the Suhina format.
+            return None;
+        }
+        // Keep the case the person typed.
         name.to_string()
-    } else if let Some(suffix) = [".suhina", ".dawproject"].into_iter().find(|s| lower.ends_with(s)) {
-        format!("{}{selected}", &name[..name.len() - suffix.len()])
+    } else if let Some(suffix) = [".suhina", ".dawproject"].into_iter().find(|suffix| lower.ends_with(suffix)) {
+        let stem = &name[..name.len() - suffix.len()];
+        if stem.is_empty() {
+            return None;
+        }
+        format!("{stem}{selected}")
     } else {
         format!("{name}{selected}")
     };

@@ -218,10 +218,11 @@ The writer produces one self-contained file:
   such as Cubase, reads the arrangement and ignores the scenes.
 - Every point and value at full `f64` precision.
 
-Left out, each with a warning: the loop region and loop switch, swing, the crossfader,
-controller mappings, take lanes, lane layouts, collapsed devices, MIDI and audio inputs,
-crossfade assignments, device groups and Suhina's built-in devices (no DAWproject element),
-clip gain/transpose/envelope, follow actions and launch settings, ARA state, note velocity
-ranges, marker colors and scene tempo/time signature. Muted notes are left out too (the format
-cannot mute a note), as are automation lanes the person turned off (a `Points` timeline has no
-enabled attribute; writing its points would turn the lane back on); both are reported.
+Left out. The writer reports what it sees while writing: the loop region, scene tempo and time
+signature, muted notes (the format cannot mute one), automation lanes the person turned off (a
+`Points` timeline has no enabled attribute; writing its points would turn the lane back on), note
+expressions, bent automation curves, missing or untrusted audio, a clip's gain, gain envelope
+and transpose, device groups and Suhina's built-in devices. The rest are omitted silently
+because the writer does not read them: swing, the crossfader, controller mappings, take lanes,
+lane layouts, collapsed devices, MIDI and audio inputs, crossfade assignments, follow actions
+and launch settings, ARA state, note velocity ranges and marker colors.

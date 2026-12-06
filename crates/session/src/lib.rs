@@ -348,6 +348,26 @@ pub struct ParamEdit {
     pub value: f64,
 }
 
+/// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
+/// ([`Session::prepare_dawproject`]).
+pub struct PreparedDawproject {
+    path: PathBuf,
+    project: Project,
+}
+
+impl PreparedDawproject {
+    /// The file [`PreparedDawproject::write`] writes.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes the package, away from the session thread. Returns what the format could not keep.
+    pub fn write(self) -> Result<Vec<String>, String> {
+        suhina_dawproject::write_file(&self.path, &self.project, None)
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
 pub struct Session {
     project: Project,
     source: Option<PathBuf>,
@@ -704,6 +724,12 @@ impl Session {
             return Some(path.clone());
         }
         suhina_media::locate(file, absolute, &self.audio_from(), &self.audio.trusted)
+    }
+
+    /// Where the audio under `file` was actually decoded from, when that is known: saving uses
+    /// it rather than a file that appeared at the name's path since (#617).
+    pub(crate) fn recorded_origin(&self, file: &str) -> Option<PathBuf> {
+        self.audio.origins.get(file).cloned()
     }
 
     /// Whether audio is decoded for the file a clip or device names as `file` (all of a Stems
@@ -1696,6 +1722,49 @@ impl Session {
     /// state is neither a change nor an undo step.
     pub fn project_as_heard(&mut self) -> Project {
         self.heard().0
+    }
+
+    /// A DAWproject copy taken on the session's thread: the project as heard, its instrument
+    /// roles resolved and its audio references checked against the session's trust. [`write`]
+    /// packages it, so a window can do the disk work on a worker.
+    pub fn prepare_dawproject(&mut self, path: PathBuf) -> Result<PreparedDawproject, CommandError> {
+        let mut project = self.project_as_heard();
+        // A project imported from another format may not say which plug-ins are instruments
+        // (an old `.als` import left them all `false`). DAWproject decides the track's kind
+        // from the role, so ask the installed plug-ins before writing it.
+        if let Some(env) = self.plugins.env() {
+            for channel in &mut project.channels {
+                suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+                    if !device.instrument
+                        && let Some((found, _)) = crate::device_plugin(&env.catalog, device)
+                    {
+                        device.instrument = crate::is_instrument(found.plugin);
+                    }
+                });
+            }
+        }
+        // Embed only audio the session would read: resolve every reference with the same trust
+        // the playback uses, and leave an untrusted one with no absolute file, so the writer
+        // keeps it as an external reference instead of copying bytes out of the project.
+        let folder = self.audio_folder().map(Path::to_path_buf).unwrap_or_default();
+        let trusted = self.trusted();
+        for content in &mut project.contents {
+            for lane in &mut content.lanes {
+                let suhina_model::LaneData::Audio(region) = &mut lane.data else { continue };
+                if region.file.is_empty() {
+                    continue;
+                }
+                // The file playback decoded from wins; only a name with no recorded origin is
+                // looked up again with the session's trust.
+                let key = region.pool_key().into_owned();
+                let found = match self.recorded_origin(&key) {
+                    Some(origin) => Some(origin),
+                    None => suhina_media::locate(&region.file, region.absolute_file.as_deref(), &folder, trusted),
+                };
+                region.absolute_file = found.map(|path| path.display().to_string());
+            }
+        }
+        Ok(PreparedDawproject { path, project })
     }
 
     /// [`Session::project_as_heard`] for a copy of `tracks`: only their plug-ins and those in the

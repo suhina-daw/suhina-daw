@@ -20,7 +20,20 @@ pub(crate) const MAX_STATE_BYTES: usize = 1024 * 1024 * 1024;
 /// The component and controller states inside VST3 `.vstpreset` bytes, and the class id.
 /// The layout is Steinberg's: the header names the list offset, and the `List` chunk that sits
 /// there maps `Comp` and `Cont` to their offsets and sizes.
+#[cfg(test)]
 pub(crate) fn vst3_split(preset: &[u8]) -> Option<(String, Vec<u8>, Option<Vec<u8>>)> {
+    vst3_parts(preset).map(|parts| (parts.class, parts.component.to_vec(), parts.controller.map(<[u8]>::to_vec)))
+}
+
+/// The chunks inside a `.vstpreset`, borrowed from the input so the caller can check what a
+/// conversion will retain before copying it.
+pub(crate) struct Vst3Parts<'a> {
+    pub(crate) class: String,
+    pub(crate) component: &'a [u8],
+    pub(crate) controller: Option<&'a [u8]>,
+}
+
+pub(crate) fn vst3_parts(preset: &[u8]) -> Option<Vst3Parts<'_>> {
     if preset.get(..4)? != b"VST3" {
         return None;
     }
@@ -59,7 +72,7 @@ pub(crate) fn vst3_split(preset: &[u8]) -> Option<(String, Vec<u8>, Option<Vec<u
             _ => {}
         }
     }
-    component.map(|component| (class, component.to_vec(), controller.map(<[u8]>::to_vec)))
+    component.map(|component| Vst3Parts { class, component, controller })
 }
 
 /// The `.vstpreset` bytes of a component state, its optional controller state and a class id

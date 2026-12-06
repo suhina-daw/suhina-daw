@@ -167,6 +167,16 @@ fn the_save_prompt_makes_the_path_from_name_and_folder() {
 }
 
 #[test]
+fn a_name_that_is_only_the_extension_is_refused() {
+    assert_eq!(save_path("songs", ".dawproject", SaveFormat::Dawproject), None);
+    assert_eq!(save_path("songs", ".suhina", SaveFormat::Suhina), None);
+    assert_eq!(
+        save_path("songs", "Night drive", SaveFormat::Dawproject),
+        Some(Path::new("songs").join("Night drive.dawproject"))
+    );
+}
+
+#[test]
 fn the_type_field_saves_a_dawproject() {
     let prompt = SavePrompt {
         template: false,

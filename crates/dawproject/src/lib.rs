@@ -37,8 +37,9 @@ pub const EXTENSION: &str = "dawproject";
 const MAX_CONTAINER: u64 = 8 * 1024 * 1024 * 1024;
 /// At most this many entries in the container.
 pub(crate) const MAX_ENTRIES: usize = 10_000;
-/// The largest decompressed `project.xml`; the format is text, and a song is far smaller.
-const MAX_XML: usize = 512 * 1024 * 1024;
+/// The largest decompressed `project.xml` or `metadata.xml`; the format is text, and a song is
+/// far smaller.
+pub(crate) const MAX_XML: usize = 512 * 1024 * 1024;
 /// At most this many bytes of embedded media are extracted, all files together.
 const MAX_MEDIA: u64 = 8 * 1024 * 1024 * 1024;
 /// The largest single media file the reader extracts.
@@ -64,6 +65,8 @@ pub enum DawProjectError {
     TooLarge,
     /// The package would hold more entries than the reader accepts.
     TooManyEntries(usize),
+    /// An entry would be larger than the reader accepts.
+    EntryTooLarge(&'static str, usize, usize),
     NotAZip(String),
     MissingProject,
     NotUtf8,
@@ -83,6 +86,9 @@ impl fmt::Display for DawProjectError {
             Self::TooLarge => write!(f, "the DAWproject file is larger than {} GiB", MAX_CONTAINER >> 30),
             Self::TooManyEntries(count) => {
                 write!(f, "the DAWproject package would hold {count} entries; at most {MAX_ENTRIES} are read")
+            }
+            Self::EntryTooLarge(name, size, max) => {
+                write!(f, "{name} would be {size} bytes; the reader accepts {max}")
             }
             Self::NotAZip(why) => write!(f, "the file is not a readable zip container ({why})"),
             Self::MissingProject => write!(f, "the container holds no project.xml"),
@@ -311,11 +317,23 @@ impl Container {
         found
     }
 
-    fn extract(&mut self, name: &str) -> Option<PathBuf> {
+    /// The cache path an embedded entry is extracted to, or `None` when its name leaves the
+    /// package.
+    fn target(&self, name: &str) -> Option<PathBuf> {
         // Each entry gets a folder of its own, so two names that differ only by letter case do
         // not land on one file on a case-insensitive filesystem.
         let folder = self.folder.join(entry_folder(name));
-        let Some(target) = inside(&folder, name) else {
+        inside(&folder, name)
+    }
+
+    /// An absolute path that is never written: the identity of an embedded reference whose
+    /// extraction failed, so it cannot resolve to a same-named file beside the package.
+    fn unresolved(&self, name: &str) -> PathBuf {
+        self.folder.join(entry_folder(name)).join(".unresolved")
+    }
+
+    fn extract(&mut self, name: &str) -> Option<PathBuf> {
+        let Some(target) = self.target(name) else {
             self.warnings.push(format!("embedded file {name:?} leaves the package; left out"));
             return None;
         };

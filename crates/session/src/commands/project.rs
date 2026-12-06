@@ -174,38 +174,7 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     };
     let (path, format) = crate::save_destination(session.source(), path_param.as_deref(), format.as_deref())?;
     if format == "dawproject" {
-        let mut project = session.project_as_heard();
-        // A project imported from another format may not say which plug-ins are instruments
-        // (an old `.als` import left them all `false`). DAWproject decides the track's kind
-        // from the role, so ask the installed plug-ins before writing it.
-        if let Some(env) = session.plugins.env() {
-            for channel in &mut project.channels {
-                suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
-                    if !device.instrument
-                        && let Some((found, _)) = crate::device_plugin(&env.catalog, device)
-                    {
-                        device.instrument = crate::is_instrument(found.plugin);
-                    }
-                });
-            }
-        }
-        // Embed only audio the session would read: resolve every reference with the same trust
-        // the playback uses, and leave an untrusted one with no absolute file, so the writer
-        // keeps it as an external reference instead of copying bytes out of the project.
-        let folder = session.audio_folder().map(std::path::Path::to_path_buf).unwrap_or_default();
-        let trusted = session.trusted();
-        for content in &mut project.contents {
-            for lane in &mut content.lanes {
-                let suhina_model::LaneData::Audio(region) = &mut lane.data else { continue };
-                if region.file.is_empty() {
-                    continue;
-                }
-                let found = suhina_media::locate(&region.file, region.absolute_file.as_deref(), &folder, trusted);
-                region.absolute_file = found.map(|path| path.display().to_string());
-            }
-        }
-        let warnings =
-            suhina_dawproject::write_file(&path, &project, None).map_err(|e| format!("{}: {e}", path.display()))?;
+        let warnings = session.prepare_dawproject(path.clone())?.write().map_err(CommandError::from)?;
         return Ok(json!({
             "path": path.display().to_string(),
             "copy": true,

@@ -326,6 +326,77 @@ fn an_import_with_audio_off_trusts_its_extracted_media() {
 }
 
 #[test]
+fn a_dawproject_copy_embeds_the_audio_playback_decoded() {
+    use suhina_model::{
+        AudioRegion, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
+        LaneData, Project, Track, TrackId,
+    };
+
+    let dir = folder("decode-origin");
+    let origin = dir.join("origin.wav");
+    let decoy = dir.join("decoy.wav");
+    std::fs::write(&origin, b"ORIGIN").unwrap();
+    std::fs::write(&decoy, b"DECOY").unwrap();
+    let mut project = Project::default();
+    let mut master = Channel::new(ChannelId(1), "Main");
+    master.role = ChannelRole::Master;
+    project.channels.push(master);
+    project.channels.push(Channel::new(ChannelId(2), "Audio"));
+    project.tracks.push(Track {
+        content: ContentKinds { notes: false, audio: true },
+        channel: Some(ChannelId(2)),
+        ..Track::new(TrackId(1), "Audio")
+    });
+    project.contents.push(ClipContent {
+        id: ContentId(1),
+        name: "Loop".into(),
+        length: 2.0,
+        lanes: vec![ContentLane {
+            target: None,
+            data: LaneData::Audio(AudioRegion {
+                file: "loop.wav".into(),
+                absolute_file: Some(decoy.display().to_string()),
+                sample_rate: Some(48_000),
+                channels: Some(2),
+                duration_seconds: Some(1.0),
+                stream: None,
+            }),
+        }]
+        .into(),
+        extensions: Default::default(),
+        scale: None,
+        linked: false,
+    });
+    project.arrangement.lanes.push(suhina_model::ArrangementLane {
+        id: Default::default(),
+        name: String::new(),
+        track: Some(TrackId(1)),
+        clips: vec![Clip::new(ContentId(1), 0.0, 2.0)],
+    });
+    let mut session = Session::new(project);
+    session.set_audio_found(
+        suhina_engine::AudioPool::new(),
+        std::collections::HashMap::from([("loop.wav".to_string(), origin)]),
+    );
+    session
+        .execute("project.save", &json!({ "path": dir.join("Out").display().to_string(), "format": "dawproject" }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let file = dir.join("Out.dawproject");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+    let mut found = None;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        if entry.name().unwrap_or_default().starts_with("audio/") {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            found = Some(bytes);
+        }
+    }
+    assert_eq!(found.as_deref(), Some(b"ORIGIN".as_slice()), "the decoded origin is embedded, not the decoy");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_suhina_project_saves_a_dawproject_copy_beside_itself() {
     let dir = folder("suhina-copy");
     let mut session = Session::new(blank_project());

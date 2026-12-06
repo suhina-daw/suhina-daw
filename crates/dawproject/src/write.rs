@@ -6,7 +6,7 @@
 //! out.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use suhina_model::{
@@ -14,8 +14,8 @@ use suhina_model::{
     LaneData, LoopRange, Note, Project, StretchMode, Track, TrackId, Transport,
 };
 
-use crate::state::{state_extension, vst3_join};
-use crate::{DawProjectError, MAX_ENTRIES, MAX_MEDIA_FILE, MAX_STATE_TOTAL, staging_file};
+use crate::state::{MAX_STATE_BYTES, state_extension, vst3_join};
+use crate::{DawProjectError, MAX_ENTRIES, MAX_MEDIA_FILE, MAX_STATE_TOTAL, MAX_XML, staging_file};
 
 /// A larger container than this is not written.
 const MAX_WRITTEN: u64 = 8 * 1024 * 1024 * 1024;
@@ -103,9 +103,10 @@ impl<'a> Writer<'a> {
         }
         // Every content a clip plays gets its id up front, so a clip written earlier can be
         // referenced by one written later.
+        let known: HashSet<ContentId> = project.contents.iter().map(|content| content.id).collect();
         let mut seen = HashSet::new();
         for clip in project.all_clips() {
-            if seen.insert(clip.content) && project.contents.iter().any(|c| c.id == clip.content) {
+            if seen.insert(clip.content) && known.contains(&clip.content) {
                 let id = writer.id();
                 writer.content_ids.insert(clip.content, id);
             }
@@ -423,6 +424,9 @@ impl<'a> Writer<'a> {
             self.xml.close("Parameters");
         }
         self.xml.empty("Enabled", &[("value", if device.enabled { "true" } else { "false" })]);
+        if device.state.is_none() && device.extensions.0.iter().any(|extension| extension.key == "VstPresetBuffer") {
+            self.warn(format!("device {}: a preserved preset for another VST3 class is not written", device.name));
+        }
         if let Some(state) = &device.state {
             if state.len() as u64 > MAX_STATE_TOTAL.saturating_sub(self.state_bytes) {
                 self.warn(format!(
@@ -459,6 +463,15 @@ impl<'a> Writer<'a> {
                 }
                 _ => state.to_vec(),
             };
+            if bytes.len() > MAX_STATE_BYTES {
+                self.warn(format!(
+                    "device {}: its state entry is larger than the {} MiB the reader accepts; left out",
+                    device.name,
+                    MAX_STATE_BYTES >> 20
+                ));
+                self.xml.close(tag);
+                return;
+            }
             if bytes.len() as u64 > MAX_STATE_TOTAL.saturating_sub(self.state_bytes) {
                 self.warn(format!(
                     "device {}: the package would hold more than {} MiB of plug-in state, which a reader keeps; its state is left out",
@@ -624,11 +637,19 @@ impl<'a> Writer<'a> {
             self.xml.open("Points", &[("timeUnit", "beats"), ("unit", unit)]);
             self.xml.empty("Target", &[("parameter", &target)]);
             if kind == "mute" {
+                // The reader writes a hold as a jump: a repeated beat before the new value.
+                // Writing both again would grow the pair on every import/export cycle.
+                let mut values: Vec<(f64, bool)> = Vec::new();
                 for point in lane.points.iter() {
-                    self.xml.empty(
-                        "BoolPoint",
-                        &[("time", &num(point.beat)), ("value", if point.value >= 0.5 { "true" } else { "false" })],
-                    );
+                    let value = point.value >= 0.5;
+                    match values.last_mut() {
+                        Some((beat, last)) if *beat == point.beat => *last = value,
+                        _ => values.push((point.beat, value)),
+                    }
+                }
+                for (beat, value) in values {
+                    self.xml
+                        .empty("BoolPoint", &[("time", &num(beat)), ("value", if value { "true" } else { "false" })]);
                 }
             } else {
                 for point in lane.points.iter() {
@@ -829,6 +850,15 @@ impl<'a> Writer<'a> {
     }
 
     fn audio(&mut self, region: &AudioRegion, clip: &Clip, content_length: f64) {
+        if clip.audio.gain != 1.0 {
+            self.warn(format!("audio file {:?}: its gain is not written", region.file));
+        }
+        if !clip.audio.gain_envelope.is_empty() {
+            self.warn(format!("audio file {:?}: its gain envelope is not written", region.file));
+        }
+        if clip.audio.transpose != 0.0 {
+            self.warn(format!("audio file {:?}: its transpose is not written", region.file));
+        }
         let (path, embedded) = self.audio_file(region);
         let duration = region.duration_seconds.unwrap_or_else(|| {
             let bpm = self.project.transport.tempo_map(1.0).bpm_at(clip.start);
@@ -890,7 +920,10 @@ impl<'a> Writer<'a> {
                 region.file,
                 MAX_MEDIA_FILE >> 30
             ));
-            return (found.display().to_string(), false);
+            // The external reference must still resolve after the copy: use the file's real
+            // absolute path, not a path relative to the old project.
+            let absolute = found.canonicalize().unwrap_or_else(|_| found.clone());
+            return (absolute.display().to_string(), false);
         }
         if let Some(path) = self.audio_seen.get(&found) {
             return (path.clone(), true);
@@ -968,6 +1001,13 @@ impl<'a> Writer<'a> {
             .find(|e| e.format == "dawproject" && e.key == "metadata.xml")
             .map(|e| e.data.as_slice())
             .unwrap_or(b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<MetaData/>\n");
+        // The reader refuses an XML entry over this size; a copy it cannot open is not written.
+        if !xml_fits(xml.len()) {
+            return Err(DawProjectError::EntryTooLarge("project.xml", xml.len(), MAX_XML));
+        }
+        if !xml_fits(metadata_xml.len()) {
+            return Err(DawProjectError::EntryTooLarge("metadata.xml", metadata_xml.len(), MAX_XML));
+        }
         // Every entry counts, not just audio: XML, metadata, plug-in state and audio share one
         // budget, and the entry count includes both XML entries.
         let entries = 2usize
@@ -1003,7 +1043,13 @@ impl<'a> Writer<'a> {
         for (name, audio) in std::mem::take(&mut self.audio) {
             zip.start_file(&name, options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
             let mut source = std::fs::File::open(&audio)?;
-            std::io::copy(&mut source, &mut zip).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+            // The file can grow after its size was checked: never write more than the reader
+            // extracts, and fail the copy rather than leave an entry it drops.
+            let mut limited = (&mut source).take(MAX_MEDIA_FILE + 1);
+            let copied = std::io::copy(&mut limited, &mut zip).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+            if copied > MAX_MEDIA_FILE {
+                return Err(DawProjectError::EntryTooLarge("an audio entry", copied as usize, MAX_MEDIA_FILE as usize));
+            }
         }
         zip.finish().map_err(|e| DawProjectError::Zip(e.to_string()))?;
         Ok(())
@@ -1013,6 +1059,11 @@ impl<'a> Writer<'a> {
 /// Whether a file is at or over the size a reader extracts.
 fn over_media_limit(size: u64) -> bool {
     size > MAX_MEDIA_FILE
+}
+
+/// Whether an XML entry is within the size the reader parses.
+fn xml_fits(size: usize) -> bool {
+    size <= MAX_XML
 }
 
 fn has_automation(channel: &Channel) -> bool {
@@ -1075,8 +1126,11 @@ fn can_unroll(content: &ClipContent, clip: &Clip) -> bool {
             LaneData::Audio(_) => 0,
         })
         .sum();
-    let passes = unrolled_passes(clip, range).min(MAX_UNROLLED_PASSES.saturating_add(1)) as usize;
-    passes.checked_mul(notes).is_some_and(|count| count <= MAX_UNROLLED_NOTES)
+    let passes = unrolled_passes(clip, range);
+    if passes > MAX_UNROLLED_PASSES {
+        return false;
+    }
+    (passes as usize).checked_mul(notes).is_some_and(|count| count <= MAX_UNROLLED_NOTES)
 }
 
 /// `notes` repeated across `clip`'s length, starting at 0, with no loop points needed. Only
@@ -1187,6 +1241,11 @@ fn escape_into(out: &mut String, text: &str, attribute: bool, replaced: &mut usi
             '>' => out.push_str("&gt;"),
             '"' if attribute => out.push_str("&quot;"),
             '\'' if attribute => out.push_str("&apos;"),
+            // Attribute-value normalization turns a literal tab, newline or carriage return
+            // into a space; a character reference keeps the value.
+            '\t' if attribute => out.push_str("&#9;"),
+            '\n' if attribute => out.push_str("&#10;"),
+            '\r' if attribute => out.push_str("&#13;"),
             c if xml_char(c) => out.push(c),
             _ => {
                 // A control character a rename or a paste can carry; left in, the file would
@@ -1228,8 +1287,8 @@ mod tests {
     #[test]
     fn characters_xml_cannot_hold_are_replaced() {
         let mut xml = Xml::default();
-        xml.empty("T", &[("name", "a\u{1}b\tc")]);
-        assert_eq!(xml.out, "<T name=\"a\u{FFFD}b\tc\"/>");
+        xml.empty("T", &[("name", "a\u{1}b\tc\nd\re")]);
+        assert_eq!(xml.out, "<T name=\"a\u{FFFD}b&#9;c&#10;d&#13;e\"/>");
         assert_eq!(xml.replaced_chars, 1);
     }
 
@@ -1237,6 +1296,12 @@ mod tests {
     fn the_per_file_media_limit_matches_the_reader() {
         assert!(!over_media_limit(MAX_MEDIA_FILE));
         assert!(over_media_limit(MAX_MEDIA_FILE + 1));
+    }
+
+    #[test]
+    fn the_xml_limit_matches_the_reader() {
+        assert!(xml_fits(MAX_XML));
+        assert!(!xml_fits(MAX_XML + 1));
     }
 
     #[cfg(unix)]
@@ -1259,7 +1324,7 @@ mod tests {
         };
         let (path, embedded) = writer.audio_file(&region);
         assert!(!embedded);
-        assert_eq!(path, file.display().to_string());
+        assert_eq!(path, file.canonicalize().unwrap().display().to_string(), "the external path is absolute");
         assert!(writer.warnings.iter().any(|warning| warning.contains("larger than")), "{:?}", writer.warnings);
         let _clean = std::fs::remove_dir_all(&dir);
     }
@@ -1289,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_longer_than_playback_is_unrolled_only_to_the_pass_cap() {
+    fn a_loop_past_the_pass_cap_keeps_its_loop_points() {
         let content = ClipContent {
             id: ContentId(1),
             name: "Long".into(),
@@ -1305,11 +1370,7 @@ mod tests {
         };
         let mut clip = Clip::new(ContentId(1), 0.0, 100_002.0);
         clip.loop_range = Some(LoopRange { start: 0.0, end: 1.0 });
-        assert!(can_unroll(&content, &clip));
-        let LaneData::Notes(notes) = &content.lanes[0].data else { panic!("notes") };
-        let unrolled = unrolled_notes(notes, &clip);
-        assert_eq!(unrolled.len(), MAX_UNROLLED_PASSES as usize + 1);
-        assert_eq!(unrolled.last().map(|note| note.time), Some(MAX_UNROLLED_PASSES as f64));
+        assert!(!can_unroll(&content, &clip), "past the pass cap, the clip keeps its loop points");
     }
 
     #[test]
