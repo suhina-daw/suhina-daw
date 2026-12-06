@@ -162,6 +162,42 @@ fn a_deactivated_note_is_read_as_muted() {
     assert_eq!((notes[1].time, notes[1].duration, notes[1].key), (1.0, 1.0, 60));
 }
 
+/// A note's `VelocityDeviation` becomes its velocity range, whole steps within ±127; a note
+/// without one, or with an unreadable one, has none (`docs/spec/als-format.md` › Notes).
+#[test]
+fn a_notes_velocity_deviation_becomes_its_velocity_range() {
+    let events = [
+        ("0", r#"VelocityDeviation="-40""#),
+        ("1", r#"VelocityDeviation="20""#),
+        ("2", r#"VelocityDeviation="-127""#),
+        ("3", r#"VelocityDeviation="127""#),
+        ("4", ""),
+        ("5", r#"VelocityDeviation="0""#),
+        ("6", r#"VelocityDeviation="12.6""#),
+        ("7", r#"VelocityDeviation="-500""#),
+        ("8", r#"VelocityDeviation="nan""#),
+        ("9", r#"VelocityDeviation="wide""#),
+    ]
+    .iter()
+    .map(|(time, range)| {
+        format!(r#"<MidiNoteEvent Time="{time}" Duration="1" Velocity="100" {range} OffVelocity="64" NoteId="1"/>"#)
+    })
+    .collect::<String>();
+    let clip = midi_clip("0", "0", "16", "false", "16", &key_track(60, &events));
+    let xml = format!(
+        r#"<Ableton><LiveSet><Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Keys"/></Name>
+           <DeviceChain><MainSequencer><ClipSlotList>
+             <ClipSlot Id="0"><ClipSlot><Value>{clip}</Value></ClipSlot><HasStop Value="true"/></ClipSlot>
+           </ClipSlotList></MainSequencer></DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>"#
+    );
+    let p = read_xml(&xml).unwrap().project;
+    let content = p.contents.first().expect("the clip's content");
+    let LaneData::Notes(notes) = &content.lanes[0].data else { panic!("expected notes") };
+    let ranges: Vec<i8> = notes.iter().map(|n| n.velocity_range).collect();
+    assert_eq!(ranges, [-40, 20, -127, 127, 0, 0, 13, -127, 0, 0]);
+    assert!(notes.iter().all(|n| (n.velocity - 100.0 / 127.0).abs() < 1e-6), "the velocity stays");
+}
+
 /// One MIDI track with `devices` and an arrangement clip holding D3 (key 62) for a beat, with
 /// the scale elements a Live 12 clip stores (`docs/spec/als-format.md` › MIDI clips › Scale).
 fn scaled_clip_set(in_key: &str, root: &str, name: &str, devices: &str) -> String {

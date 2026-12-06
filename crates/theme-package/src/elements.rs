@@ -334,6 +334,8 @@ pub const ELEMENTS: &[Element] = &[
         .settings(&["track-artwork"]),
     element("mapping-overlay", Drawn, "The tint over a control while keys are mapped to the Launcher, `[selected]` on the one picked; its `color` is the keys' text.")
         .attributes(&["selected"]),
+    element("frozen", Drawn, "What shows a frozen track: the mark in its header (`kind=\"mark\"`, in its `color` where a theme gives one), the veil over each of its clips (`kind=\"clip\"`) and over its devices (`kind=\"devices\"`, its `color` for the words on it), each in its `background-color`.")
+        .attributes(&["kind"]),
     element("slot-record", Control, "The record button in an armed track's empty slot, `[recording]` while that slot records: its `color` for the dot and the word, its `background-color` over the slot while it records.")
         .attributes(&["recording"]),
     element("slot-mark", Drawn, "The mark in an empty slot that holds a stop button."),
@@ -645,7 +647,7 @@ pub const ELEMENTS: &[Element] = &[
     // Pages and dialogs.
     element("settings", Region, "The Settings page; docked over the views, `backdrop-filter: blur(<length>)` blurs them behind it.").parts(&["settings-nav"]).settings(FLOATING),
     element("settings-nav", Control, "An entry of the Settings page's list, `[checked]` for the page shown.").attributes(&["checked"]),
-    element("dialog", Region, "A dialog, named by its `name`: `about`, `agent`, `ara-edits` (Another track), `backup`, `closing`, `color-picker` (the track color window), `export`, `folder-drop`, `group-removal`, `loading`, `missing-files`, `move-folder`, `name-clash`, `plugin-configure` (a plug-in's parameters), `project` (New or open), `reset-warp` (the audio editor's Reset warp), `save`, `splash`, `theme-exists`, `unsaved` and `updates`. Its `padding` is the room between its edge and what it holds; its title row runs along its top inside its border, outside the padding.")
+    element("dialog", Region, "A dialog, named by its `name`: `about`, `agent`, `ara-edits` (Another track), `backup`, `closing`, `color-picker` (the track color window), `export`, `folder-drop`, `group-removal`, `loading`, `missing-files`, `move-folder`, `name-clash`, `plugin-configure` (a plug-in's parameters), `project` (New or open), `reset-warp` (the audio editor's Reset warp), `save`, `splash`, `theme-exists`, `unfreeze`, `unsaved` and `updates`. Its `padding` is the room between its edge and what it holds; its title row runs along its top inside its border, outside the padding.")
         .parts(&["dialog-title", "dialog-actions", "list-row"])
         .attributes(&["name"])
         .settings(FLOATING),

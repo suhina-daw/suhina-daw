@@ -208,6 +208,9 @@ pub(crate) struct Chain {
     pub(crate) key_reads: Vec<KeyRead>,
     /// The chains that read a key from this one: each waits for it in a block.
     pub(crate) key_readers: Vec<usize>,
+    /// A frozen track's chain plays its file here instead of running devices
+    /// (`docs/spec/track-freeze.md` › The player); its slots are empty then.
+    pub(crate) frozen: Option<crate::frozen::FrozenPlayer>,
     /// Its signal at each tap point another chain reads ([`tap_index`]): empty unless read,
     /// else `MAX_BLOCK` frames of interleaved stereo, filled as the block runs.
     pub(crate) taps: [Vec<f32>; 3],
@@ -514,6 +517,7 @@ impl Chain {
             crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
         })
     }
@@ -580,7 +584,37 @@ impl Chain {
             crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
+        }
+    }
+
+    /// The chain of a frozen track, which plays `audio` where its devices would run. Allocates.
+    pub(crate) fn frozen(
+        track: TrackId,
+        column: u32,
+        sample_rate: u32,
+        audio: std::sync::Arc<crate::FrozenAudio>,
+    ) -> Self {
+        Self { frozen: Some(crate::frozen::FrozenPlayer::new(audio)), ..Self::passthrough(track, column, sample_rate) }
+    }
+
+    /// Puts a frozen track's block in the buffer, over whatever played into it. Never allocates.
+    fn put_frozen(&mut self, frames: usize) {
+        if let Some(frozen) = &self.frozen
+            && let Some(buffer) = self.buffer.get_mut(..frames.min(MAX_BLOCK) * 2)
+        {
+            frozen.put(buffer);
+        }
+    }
+
+    /// Fills the delays after a frozen track's player as if it had played up to arrangement frame
+    /// `time` ([`crate::frozen::FrozenPlayer::prime`]). Never allocates.
+    pub(crate) fn prime_frozen(&mut self, time: u64) {
+        let Some(frozen) = &self.frozen else { return };
+        frozen.prime(&mut self.delay, time);
+        for send in &mut self.sends {
+            frozen.prime(&mut send.delay, time);
         }
     }
 
@@ -814,6 +848,7 @@ impl Chain {
         if self.waiting.is_some() {
             return true;
         }
+        self.put_frozen(frames);
         let to = frames.min(MAX_BLOCK);
         let capture = self.spectrum.as_deref().map(|spectrum| Capture {
             watched: spectrum.watched(self.track),
@@ -1473,6 +1508,7 @@ impl Chain {
     /// Runs only the devices, leaving the mixer and compensation delay for playback.
     pub(crate) fn run_devices(&mut self, frames: usize, context: &ProcessContext) {
         self.context = *context;
+        self.put_frozen(frames);
         self.run(frames);
     }
 
@@ -1607,6 +1643,16 @@ impl Chain {
         }
         // The track's late render blocks are its own, whatever its devices (ADR 0038 › 3).
         self.missed_blocks = old.missed_blocks;
+        // To a frozen track's file, from it, or on in it: no devices carry over, and the sound
+        // in the delays after them does.
+        if self.frozen.is_some() || old.frozen.is_some() {
+            if let (Some(frozen), Some(old)) = (&mut self.frozen, &old.frozen) {
+                frozen.adopt(old);
+            }
+            self.delay.adopt(&mut old.delay);
+            self.adopt_sends(old);
+            return true;
+        }
         // Identified notes reach the instrument through the MIDI effects in front of it. When
         // those change, a held note's later off would pass through effects that never saw its
         // on (a new Pitch drops it), so it is ended at the instrument at the edit instead.

@@ -164,7 +164,7 @@ fn main() -> ExitCode {
             let result = parse_args(args.get(1..).unwrap_or_default(), command).and_then(|a| match command {
                 Command::Render => render(&a),
                 Command::Play => {
-                    let (project, audio, assets, access) = load_project(&a)?;
+                    let (project, audio, assets, access, _) = load_project(&a)?;
                     if a.launcher {
                         play::launcher(project, &audio, &assets, access, &a.audio_output)
                     } else {
@@ -363,18 +363,20 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
 }
 
 /// A project opened to play or render: the project, its decoded audio and devices' files, and
-/// where its files are read from.
-type Loaded = (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess);
+/// where its files are read from, and its frozen tracks' files.
+type Loaded =
+    (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess, suhina_session::FrozenFiles);
 
 /// Opens the project named by the arguments and the audio files it uses, printing warnings, and
 /// applies `--scene`.
 fn load_project(args: &Args) -> Result<Loaded, String> {
-    let (project, audio, assets, access) = match &args.source {
+    let (project, audio, assets, access, frozen) = match &args.source {
         Source::Demo => (
             suhina_session::demo_project(),
             AudioPool::new(),
             suhina_engine::DeviceAssets::new(),
             suhina_session::FileAccess::default(),
+            suhina_session::FrozenFiles::default(),
         ),
         Source::Als(given) => {
             // A zipped project is unpacked first, into the folder --extract-to names; it then
@@ -402,7 +404,7 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
             // say a library-relative path ([ADR 0036]), which resolves against it — the open
             // takes it, so the files load once, from the library and not the working folder.
             projects.set_library_base(suhina_session::documents_base());
-            let (session, warnings) = projects.open_path(path, options).map_err(|e| e.message().to_owned())?;
+            let (mut session, warnings) = projects.open_path(path, options).map_err(|e| e.message().to_owned())?;
             for warning in &warnings {
                 eprintln!("warning: {warning}");
             }
@@ -410,7 +412,11 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
             if !audio.files.is_empty() {
                 eprintln!("audio: {} files decoded in {:.1} s", audio.files.len(), started.elapsed().as_secs_f64());
             }
-            (session.project().clone(), audio, session.device_assets().clone(), session.file_access())
+            if let Some(settings) = suhina_plugins::library::settings_folder() {
+                session.set_freeze_folder(&settings);
+            }
+            let frozen = session.frozen_files();
+            (session.project().clone(), audio, session.device_assets().clone(), session.file_access(), frozen)
         }
     };
     let mut project = match args.scene {
@@ -422,7 +428,7 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
         eprintln!("FM synth: {}", if patch.name().is_empty() { "(no name)".to_string() } else { patch.name() });
         put_fm_synth_on_note_tracks(&mut project, &patch);
     }
-    Ok((project, audio, assets, access))
+    Ok((project, audio, assets, access, frozen))
 }
 
 /// The voice `--fm` asks for: from a DX7 voice or bank file, or the initial voice.
@@ -508,7 +514,7 @@ fn fm_synth(args: &[String]) -> Result<(), String> {
 
 fn render(args: &Args) -> Result<(), String> {
     let path = args.output.as_ref().ok_or("missing --output")?;
-    let (project, audio, assets, _) = load_project(args)?;
+    let (project, audio, assets, _, frozen) = load_project(args)?;
     let mut library = suhina_plugins::library::Library::default();
     let env = suhina_session::PluginEnv::from_library(&mut library);
     if let Some(node) = &args.node {
@@ -531,6 +537,7 @@ fn render(args: &Args) -> Result<(), String> {
             // A track with no instrument is silent, as in the app by default (#1384); the
             // built-in demo is made of such tracks and plays their sine tones.
             implicit_tones: matches!(args.source, Source::Demo),
+            frozen,
         };
         let params = serde_json::json!({
             "path": path.display().to_string(),
@@ -555,7 +562,8 @@ fn render(args: &Args) -> Result<(), String> {
         }
         return Ok(());
     }
-    let summary = render_wavs(&project, &audio, &assets, path, args.cue.as_deref(), args.sample_rate, Some(&env))?;
+    let summary =
+        render_wavs(&project, &audio, &assets, path, args.cue.as_deref(), args.sample_rate, Some(&env), &frozen)?;
     for notice in &summary.plugins {
         eprintln!("plug-ins: {notice}");
     }

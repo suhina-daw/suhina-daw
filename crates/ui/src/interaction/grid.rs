@@ -85,6 +85,8 @@ pub struct Column {
     /// whether it is: the session knows, not the project, so [`TrackGrid::build`] leaves it false.
     pub armable: bool,
     pub armed: bool,
+    /// How far the track's freeze is, `None` when it is not frozen; set by the app.
+    pub frozen: Option<suhina_session::FreezeState>,
     /// The scene whose slot records a take now (`docs/spec/recording.md`); set by the app.
     pub recording: Option<usize>,
     /// What the track hears while armed.
@@ -353,6 +355,7 @@ impl TrackGrid {
                 cue: channel.is_some_and(|c| c.cue),
                 armable: kind == ColumnKind::Track && (track.content.notes || track.content.audio),
                 armed: false,
+                frozen: None,
                 recording: None,
                 midi_input: track.midi_input.clone(),
                 plays_notes: kind == ColumnKind::Track && track.content.notes,

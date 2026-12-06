@@ -395,6 +395,10 @@ fn track_value(t: &Track) -> Value {
         if t.folder {
             map.insert("folder".into(), json!(true));
         }
+        // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
+        if t.frozen {
+            map.insert("frozen".into(), json!(true));
+        }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
             let port = match &t.midi_input.port {
@@ -1451,6 +1455,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             },
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
+        frozen: flag(t, "frozen", false, at)?,
         extensions,
     })
 }

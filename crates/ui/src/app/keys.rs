@@ -17,6 +17,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.missing.open
             || !self.agent_asks.is_empty()
             || self.plugin_configure.is_some();
@@ -85,6 +86,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.missing.open
             || self.audio_reset_shown
             || self.about_open

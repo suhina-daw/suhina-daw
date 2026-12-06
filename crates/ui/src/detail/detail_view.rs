@@ -120,12 +120,48 @@ pub fn show_row(
     Picked::default()
 }
 
+/// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
+/// button to unfreeze it (`docs/spec/track-freeze.md` › A frozen track in the app).
+fn chain_row(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &Chain,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+) -> Picked {
+    let before = actions.len();
+    let picked = chain_panels(ui, painter, area, chain, selected, actions, places);
+    if !chain.frozen || chain.devices.is_empty() {
+        return picked;
+    }
+    // A wheel or a key reaches a panel's control under the veil too.
+    actions.truncate(before);
+    let veil = crate::kit::element::FROZEN.attribute("kind", "devices").look();
+    painter.rect_filled(area, 0.0, veil.background());
+    let says = format!("{} is frozen", chain.name);
+    let response = ui.interact(area, Id::unique(("frozen-devices", chain.track.0)), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &says));
+    // The words stand on a plate of the veil's color, so a panel's own do not run into them.
+    let words = painter.layout_no_wrap(says.clone(), theme::ui_font(theme::TEXT), veil.color()).size().x;
+    let plate = Rect::from_center_size(area.center(), Vec2::new(words.max(96.0) + 4.0 * PAD, 68.0)).intersect(area);
+    painter.rect_filled(plate, 0.0, veil.background().to_opaque());
+    let line = Rect::from_center_size(area.center() - Vec2::new(0.0, 14.0), Vec2::new(plate.width(), 20.0));
+    widgets::text_in(painter, line, Align2::CENTER_CENTER, &says, theme::ui_font(theme::TEXT), veil.color());
+    let button = Rect::from_center_size(area.center() + Vec2::new(0.0, 14.0), Vec2::new(96.0, 24.0));
+    if widgets::button(ui, painter, button, "Unfreeze", &format!("Unfreeze {}", chain.name)) {
+        actions.push(Action::new("track.unfreeze", json!({ "track": chain.track.0 })));
+    }
+    picked
+}
+
 /// A chain's devices side by side in `area`; one with an embedded editor is as wide as it. The
 /// panels are as tall as the tallest of them shows, at least a compact panel's height and at most
 /// the area's, their contents at the top (#1238); one the theme gives a height (`device { height }`)
 /// keeps it, and one with an embedded editor takes the area's height. A chain wider than the area
 /// scrolls sideways with the wheel's sideways turn (Shift and the wheel) or the bar along its bottom.
-fn chain_row(
+fn chain_panels(
     ui: &mut Ui,
     painter: &egui::Painter,
     area: Rect,
