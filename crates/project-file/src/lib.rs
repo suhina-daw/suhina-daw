@@ -45,7 +45,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 20;
+pub const VERSION: u64 = 21;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -328,7 +328,7 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
-    // From version 20; left out while every device's panel shows its first page.
+    // From version 21; left out while every device's panel shows its first page.
     if !p.panel_pages.is_empty() {
         let pages: Vec<Value> =
             p.panel_pages.iter().map(|page| json!({ "device": page.device.0, "page": page.page })).collect();
@@ -401,6 +401,10 @@ fn track_value(t: &Track) -> Value {
         // Only a presentation folder says so (#1416).
         if t.folder {
             map.insert("folder".into(), json!(true));
+        }
+        // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
+        if t.frozen {
+            map.insert("frozen".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -1320,7 +1324,7 @@ fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
 }
 
-/// The project's `panel_pages` (version 20 on): `{device, page}` each, a page from 1 to 15, a
+/// The project's `panel_pages` (version 21 on): `{device, page}` each, a page from 1 to 15, a
 /// device once.
 fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
     let listed = list(p, "panel_pages", "project")?;
@@ -1452,6 +1456,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             },
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
+        frozen: flag(t, "frozen", false, at)?,
         extensions,
     })
 }

@@ -915,12 +915,6 @@
       ]
     },
     "next_id": 24,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
     "tracks": [
       {
         "audio": true,
@@ -933,6 +927,7 @@
         "channel": 4,
         "color": null,
         "crossfade_assign": "b",
+        "frozen": true,
         "id": 1,
         "name": "Track 1",
         "notes": false,

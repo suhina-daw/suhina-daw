@@ -2566,6 +2566,8 @@ fn sidechain_to_searches_the_keyed_devices() {
                 audio: None,
                 tracks_copied: false,
                 key_readers: &readers,
+                frozen: Some(false),
+                freeze_with: &[],
             };
             // Inside a right-click menu, as the views open it.
             ui.button("Kick").context_menu(|ui| track_menu(ui, &menu, actions));
@@ -2670,6 +2672,124 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     assert!((mark.center().x - cell.center().x).abs() < 0.5, "{mark:?} in {cell:?}");
     assert!((mark.center().y - cell.center().y).abs() < 0.5, "{mark:?} in {cell:?}");
     assert!(hit.unwrap().contains(mark.center()));
+}
+
+/// The chain's scroll bar takes the pointer as a scroll area's does: a drag on it moves the chain
+/// with the pointer, and a click in its track brings the thumb there. A bar only painted, or one
+/// under the panels, takes no press (#867).
+#[test]
+fn the_chain_scroll_bar_is_clicked_and_dragged() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Scroll {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    // The chain's scroll is its own state, moved by the bar and read back by the view.
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    assert_eq!(offset(&harness), 0.0);
+    // The thumb is at the bar's left end: drag it to the right, and the chain follows.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let from = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for x in [20.0, 60.0, 100.0] {
+        harness.hover_at(from + egui::vec2(x, 0.0));
+        harness.step();
+    }
+    harness.drop_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    let dragged = offset(&harness);
+    assert!(dragged > 20.0, "a drag moves the chain: {dragged}");
+    // A click in the track, left of the thumb, brings the thumb to the pointer.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let at = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+    let clicked = offset(&harness);
+    assert!(clicked < dragged - 20.0, "a click moves the chain back: {dragged} to {clicked}");
+}
+
+/// A bar narrower than a thumb's least width has nowhere for the thumb to travel: a press keeps
+/// the chain where it is, rather than jumping it to an end.
+#[test]
+fn a_chain_scroll_bar_with_no_travel_keeps_the_chain_where_it_is() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..2).map(|i| Device::new(format!("Narrow {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(20.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    harness.hover_at(bar.center());
+    harness.step();
+    harness.drag_at(bar.center());
+    harness.drop_at(bar.center());
+    harness.run();
+    assert_eq!(offset(&harness), 0.0, "a thumb that fills the bar leaves the scroll alone");
+}
+
+/// A press on the chain's scroll bar does not pick the device panel it lies over: the bar is the
+/// view's, not the panel's. A press on the panel just above the bar still picks that device.
+#[test]
+fn a_press_on_the_chain_scroll_bar_picks_no_device() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Bar {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let first = chain.devices[0].at.clone();
+    let detail = Detail::Devices(chain);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui_state(
+            move |ui, pressed: &mut Option<(TrackId, DeviceAt)>| {
+                *pressed = show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new()).pressed;
+            },
+            None,
+        );
+    harness.run_steps(3);
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let panel = harness.get_by_label("Device Bar 0").rect();
+    let x = panel.left() + 20.0;
+    // Just above the bar, inside the first panel, the press picks that device.
+    let at_panel = egui::pos2(x, bar.top() - 2.0);
+    harness.hover_at(at_panel);
+    harness.step();
+    harness.drag_at(at_panel);
+    harness.step();
+    assert_eq!(*harness.state(), Some((TrackId(1), first)), "a press on the panel picks it");
+    harness.drop_at(at_panel);
+    harness.run();
+    // The bar lies over the panels' bottom edge: a press there is the bar's, not a panel's.
+    let at_bar = egui::pos2(x, bar.center().y);
+    harness.hover_at(at_bar);
+    harness.step();
+    harness.drag_at(at_bar);
+    harness.step();
+    assert_eq!(*harness.state(), None, "a press on the bar picks no device");
+    harness.drop_at(at_bar);
+    harness.run();
 }
 
 /// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole

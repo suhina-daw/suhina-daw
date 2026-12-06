@@ -1940,6 +1940,9 @@ pub(super) fn paint_clip(
             }
         }
     }
+    if lane.frozen.is_some() {
+        painter.rect_filled(rect, 0.0, crate::kit::mixer_controls::frozen_veil("clip"));
+    }
     if selected {
         painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, motion::mix(body, ink, 0.45)), StrokeKind::Inside);
     }

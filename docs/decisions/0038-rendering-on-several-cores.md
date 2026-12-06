@@ -4,7 +4,7 @@ read_when: multicore, several cores, worker pool, worker threads, render threads
 type: decision
 status: accepted
 built: no
-last_verified: 2026-11-17
+last_verified: 2026-12-04
 covers:
   - crates/output/src/lib.rs
   - crates/engine/src/sends.rs

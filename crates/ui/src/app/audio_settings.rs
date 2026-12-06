@@ -468,6 +468,10 @@ impl App {
             ui.ctx().data_mut(|data| data.insert_temp(Id::unique("settings-panel-position"), position));
             ui.ctx().request_repaint();
         }
+        // Only once a drag has ended: the files over a limit it passes would be deleted.
+        if !outcome.adjusting {
+            self.projects.set_freeze_limit(self.settings.freeze_limit());
+        }
         outcome.adjusting
     }
 }

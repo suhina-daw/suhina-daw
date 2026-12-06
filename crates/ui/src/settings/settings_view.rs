@@ -838,6 +838,22 @@ impl Cx<'_> {
         }
     }
 
+    /// The custom room for the files of frozen tracks, in GB. A number being typed is not a value
+    /// yet: "5" on the way to "50" would delete files.
+    pub fn freeze_space_custom(&mut self, row: Rect) {
+        let mut value = self.settings.freeze_space_custom;
+        let (least, most) = crate::settings::FREEZE_SPACE_CUSTOM;
+        let rect = Rect::from_min_size(Pos2::new(row.right() - 190.0, row.top()), Vec2::new(190.0, SEGMENT));
+        let number = egui::DragValue::new(&mut value).range(least..=most).speed(1).suffix(" GB");
+        let response = crate::kit::widgets::number_input_at(self.ui, rect, number.update_while_editing(false));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, self.name));
+        self.outcome.adjusting |= response.dragged() || response.is_pointer_button_down_on();
+        if response.changed() {
+            self.settings.freeze_space_custom = value;
+            self.outcome.changed = true;
+        }
+    }
+
     /// A switch for the yes/no setting `field` gives.
     pub fn on_off(&mut self, row: Rect, field: impl FnOnce(&mut Settings) -> &mut bool) {
         let value = field(self.settings);

@@ -203,6 +203,8 @@ slot-record[recording] { background-color: var(--recording-background); color: v
 session clip[muted] { background-color: var(--control-background); color: var(--text-hint); }
 session clip[selected] { border-color: var(--text-primary); }
 session clip[queued] { border-color: var(--accent); }
+frozen[kind="clip"] { background-color: color-mix(in srgb, var(--window-background) 45%, transparent); }
+frozen[kind="devices"] { background-color: color-mix(in srgb, var(--window-background) 70%, transparent); color: var(--text-primary); }
 mapping-overlay { accent-color: var(--accent); border-color: var(--accent); color: var(--text-primary); }
 session track-header[kind="main"] { background-color: var(--control-background); color: var(--text-primary); border-color: var(--accent); }
 label[kind="scene-number"] { color: var(--text-hint); }

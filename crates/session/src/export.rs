@@ -53,6 +53,8 @@ pub struct ExportData {
     pub title: String,
     /// A track with no instrument plays its notes as sine tones (#1384), as the session plays it.
     pub implicit_tones: bool,
+    /// Where the frozen tracks' files are (`docs/spec/track-freeze.md` › Exports).
+    pub frozen: crate::FrozenFiles,
 }
 
 /// Runs an export against data taken off the session ([`Session::export_data`]): what a worker
@@ -194,14 +196,15 @@ pub fn export_from(data: &ExportData, params: &Value) -> Result<Value, CommandEr
     // `started` stays whole (its controls end the host processes), with the fields taken out
     // one by one: dropping it here would end the hosts and every block would miss its
     // plug-in's answer.
-    let started = match data.plugins.as_deref() {
-        Some(env) => crate::rack::start_offline(&data.project, &data.audio, env, sample_rate),
-        None => crate::rack::OfflinePlugins::none(),
-    };
+    let env = data.plugins.as_deref();
+    let (frozen, started) = data.frozen.start(&data.project, &data.audio, env, sample_rate, data.implicit_tones);
     let notices = started.notices.clone();
     let mut renderer = Renderer::build(
         &data.project,
-        RenderInputs::from_audio(&data.audio, crate::devices()).with_assets(&data.assets).with_plugins(started.plugins),
+        RenderInputs::from_audio(&data.audio, crate::devices())
+            .with_assets(&data.assets)
+            .with_plugins(started.plugins)
+            .with_frozen(frozen),
         sample_rate,
         RenderOptions { source, ..RenderOptions::PLAYING },
     )
@@ -424,6 +427,7 @@ impl Session {
             folder: self.audio_folder().map(Path::to_path_buf),
             trusted: self.audio.trusted.clone(),
             title: self.export_title(),
+            frozen: self.frozen_files(),
         }
     }
 
@@ -463,6 +467,7 @@ impl Session {
             folder: self.audio_folder().map(Path::to_path_buf),
             trusted: self.audio.trusted.clone(),
             title: self.export_title(),
+            frozen: self.frozen_files(),
         }
     }
 

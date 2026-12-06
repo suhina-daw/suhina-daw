@@ -182,7 +182,14 @@ pub const ENTRIES: [Entry; 18] = [
     Entry {
         info: &suhina_device_nam_cab_loader::INFO,
         make: |rate| boxed(suhina_device_nam_cab_loader::CabLoader::with_rate(rate)),
-        layout: LayoutSource::Json(include_str!("../../../devices/nam-cab-loader/panel.json")),
+        layout: LayoutSource::JsonWithImages(
+            include_str!("../../../devices/nam-cab-loader/panel.json"),
+            &[
+                ("background-dark", include_bytes!("../../../devices/nam-cab-loader/panel/background-dark.jpg")),
+                ("background-light", include_bytes!("../../../devices/nam-cab-loader/panel/background-light.jpg")),
+                ("knob", include_bytes!("../../../devices/nam-cab-loader/panel/knob.png")),
+            ],
+        ),
         file: Some(FileKind {
             extension: "wav",
             read: read_ir,
