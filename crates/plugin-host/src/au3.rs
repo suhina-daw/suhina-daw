@@ -353,9 +353,13 @@ impl ParameterWatch {
         if let Some(held) = self.held.get(index) {
             held.store(true, Ordering::Release);
         }
-        // The engine owns the parameter again; a gesture that was in flight is over.
+        // The engine owns the parameter again; a gesture that was in flight is over, and this
+        // set starts a fresh hold even when it came through the schedule path.
         if let Some(touching) = self.touching.get(index) {
             touching.store(false, Ordering::Release);
+        }
+        if let Some(fed) = self.fed.get(index) {
+            fed.store(true, Ordering::Release);
         }
         self.engine_set.store(true, Ordering::Release);
     }
