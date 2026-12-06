@@ -86,7 +86,9 @@ Suhina (October 2026) the extension followed: files are `.suhina` from 2026-10-1
    The start panel shows whenever no project is open: New, a template, Open, the recent
    projects with when each was saved, searchable, and one can be taken off `recent.txt`. A
    project given on the command line opens instead; Save (Ctrl+S), Save as (Ctrl+Shift+S) and
-   Save as template ask for a name and folder. The projects and templates folders are settings.
+   Save as template ask for a name and folder; Save as also asks for the file type and asks
+   before replacing a file that is there (Amendment: Save as type and replacement). The
+   projects and templates folders are settings.
    Every path field (the folders, the start template, Save as › Folder, Open, the browser's
    + Add folder) can be typed, or filled with **Browse…** from the system's own file or folder
    dialog (#319): the window only asks for one, and the desktop app shows it with `rfd` (MIT;
@@ -176,6 +178,22 @@ A blank project need not have returns. With Settings › Arrangement › Returns
 None (`new_project_returns = none`) it has none, so no track shows sends until a return is
 inserted (`suhina_session::blank_project_with`); New or open offers the other kind for one
 project too. A project that has returns always shows them, whatever the setting.
+
+## Amendment: Save as type and replacement (2026-12-02, #1787)
+
+The save prompt keeps its name and folder fields and gains a **Type** field: Suhina project
+(`.suhina`) or DAWproject (`.dawproject`), the formats the session can write. The type decides
+the extension, and a name typed with the other project extension follows the field. Import-only
+formats such as `.als` and `.flp` are not offered until they have a writer. A template stays a
+Suhina project, so Save as template has no type field.
+
+When the file named is there already, **Save** asks **Replace file?** with **Replace** and
+**Cancel** instead of writing over it; Cancel returns to the name and folder. The question is
+inside the prompt, so the path shown, the chosen type and what is written always agree.
+
+A DAWproject save always writes the launcher's scenes beside the arrangement. A host with a
+session view (Bitwig) shows them; a host without one (Cubase) reads the arrangement and
+ignores them.
 
 ## Not decided yet
 

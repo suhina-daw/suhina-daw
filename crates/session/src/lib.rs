@@ -151,6 +151,60 @@ pub fn devices() -> suhina_engine::Devices {
     suhina_device_registry::factory()
 }
 
+/// The exact file `project.save` writes for `path` (absent means the project's own `.suhina`
+/// file) and an optional explicit `format`, and the format it writes. The command and the MCP
+/// confinement share this, so the file confinement checks is the file the writer replaces.
+pub fn save_destination(
+    source: Option<&Path>,
+    path: Option<&str>,
+    format: Option<&str>,
+) -> Result<(PathBuf, &'static str), String> {
+    let explicit = match format {
+        None => None,
+        Some(format) if !format.trim().is_empty() => match format.trim().to_ascii_lowercase().as_str() {
+            "suhina" => Some("suhina"),
+            "dawproject" => Some("dawproject"),
+            _ => return Err("format must be suhina or dawproject".into()),
+        },
+        Some(_) => return Err("format must be suhina or dawproject".into()),
+    };
+    let mut path = match path.filter(|path| !path.trim().is_empty()) {
+        Some(path) => PathBuf::from(path.trim()),
+        None => match source {
+            Some(source) if is_project_file(source) => source.to_path_buf(),
+            _ => return Err("the project has no .suhina file yet; give a path to save it to".into()),
+        },
+    };
+    let extension = path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+    let format = match explicit {
+        Some("suhina") if extension.as_deref() == Some("dawproject") => {
+            return Err("a .dawproject path needs format dawproject".into());
+        }
+        Some(format) => format,
+        // A .dawproject suffix picks the format; every other suffix, including one that only
+        // looks like a format, keeps the Suhina default (`Song.v2` becomes `Song.v2.suhina`).
+        None if extension.as_deref() == Some("dawproject") => "dawproject",
+        None => "suhina",
+    };
+    if format == "dawproject" && extension.as_deref() != Some("dawproject") {
+        let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+        if name.is_empty() {
+            return Err("give the file a name".into());
+        }
+        name.push(".dawproject");
+        path.set_file_name(name);
+    } else if format == "suhina" && !is_project_file(&path) {
+        let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+        if name.is_empty() {
+            return Err("give the project a file name".into());
+        }
+        name.push(".");
+        name.push(PROJECT_EXTENSION);
+        path.set_file_name(name);
+    }
+    Ok((path, format))
+}
+
 /// Where projects are saved and templates kept until the settings say otherwise: `Suhina`
 /// in the user's documents folder, or the folder made under the program's old name while only
 /// that one exists (projects there stay where recent lists and links expect them).
@@ -294,9 +348,32 @@ pub struct ParamEdit {
     pub value: f64,
 }
 
+/// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
+/// ([`Session::prepare_dawproject`]).
+pub struct PreparedDawproject {
+    path: PathBuf,
+    project: Project,
+}
+
+impl PreparedDawproject {
+    /// The file [`PreparedDawproject::write`] writes.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes the package, away from the session thread. Returns what the format could not keep.
+    pub fn write(self) -> Result<Vec<String>, String> {
+        suhina_dawproject::write_file(&self.path, &self.project, None)
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
 pub struct Session {
     project: Project,
     source: Option<PathBuf>,
+    /// Media extracted from an imported DAWproject package, which this session vouches for
+    /// reading (`docs/spec/missing-files.md` › Project file boundaries).
+    imported_media: Vec<PathBuf>,
     history: history::History,
     clipboards: clipboards::Clipboards,
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
@@ -384,6 +461,7 @@ impl Session {
         Self {
             project,
             source: None,
+            imported_media: Vec::new(),
             history: history::History::default(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
@@ -646,6 +724,12 @@ impl Session {
             return Some(path.clone());
         }
         suhina_media::locate(file, absolute, &self.audio_from(), &self.audio.trusted)
+    }
+
+    /// Where the audio under `file` was actually decoded from, when that is known: saving uses
+    /// it rather than a file that appeared at the name's path since (#617).
+    pub(crate) fn recorded_origin(&self, file: &str) -> Option<PathBuf> {
+        self.audio.origins.get(file).cloned()
     }
 
     /// Whether audio is decoded for the file a clip or device names as `file` (all of a Stems
@@ -1451,7 +1535,7 @@ impl Session {
         })
     }
 
-    /// Opens a project (`.suhina`) or imports a project (`.als`, `.flp`). Returns
+    /// Opens a project (`.suhina`) or imports a project (`.als`, `.flp`, `.dawproject`). Returns
     /// the session and the importer's warnings. Any other file is refused by its extension.
     /// The NAM devices' files are read here, so the session is ready for the planned audio
     /// before a player is attached.
@@ -1480,6 +1564,7 @@ impl Session {
         trusted: &suhina_media::Trusted,
         resolve: impl FnOnce(&[String]) -> Vec<Option<PathBuf>>,
     ) -> Result<(Self, Vec<String>), CommandError> {
+        let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
             let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
@@ -1488,6 +1573,10 @@ impl Session {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             // FL Studio has no scenes: the Launcher gets a new project's empty ones.
             crate::blank::give_empty_scenes(&mut import.project);
+            (import.project, import.warnings)
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
+            let import = suhina_dawproject::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            imported_media = import.media;
             (import.project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose
@@ -1499,7 +1588,7 @@ impl Session {
             .into());
         } else if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("als")) {
             return Err(format!(
-                "{}: Suhina opens a project (.{}) or imports .als and .flp files, not this file",
+                "{}: Suhina opens a project (.{}) or imports .als, .flp and .dawproject files, not this file",
                 path.display(),
                 suhina_project_file::EXTENSION
             )
@@ -1510,6 +1599,7 @@ impl Session {
         };
         let mut session = Self::new(project);
         session.source = Some(path.to_path_buf());
+        session.imported_media = imported_media;
         session.audio.folder = path.parent().map(Path::to_path_buf);
         if let Some(base) = base {
             session.set_library_base(base.to_path_buf());
@@ -1556,6 +1646,13 @@ impl Session {
     /// The folder the project's relative audio paths start from, as the audio is loaded.
     pub fn audio_folder(&self) -> Option<&Path> {
         self.audio.folder.as_deref()
+    }
+
+    /// The media files extracted from an imported DAWproject package, which this session
+    /// vouches for reading, beyond what the project folder and the browser's library allow
+    /// (`docs/spec/missing-files.md` › Project file boundaries).
+    pub fn imported_media(&self) -> &[PathBuf] {
+        &self.imported_media
     }
 
     /// Whether the project changed since it was opened or last saved, by a command or in a
@@ -1625,6 +1722,49 @@ impl Session {
     /// state is neither a change nor an undo step.
     pub fn project_as_heard(&mut self) -> Project {
         self.heard().0
+    }
+
+    /// A DAWproject copy taken on the session's thread: the project as heard, its instrument
+    /// roles resolved and its audio references checked against the session's trust. [`write`]
+    /// packages it, so a window can do the disk work on a worker.
+    pub fn prepare_dawproject(&mut self, path: PathBuf) -> Result<PreparedDawproject, CommandError> {
+        let mut project = self.project_as_heard();
+        // A project imported from another format may not say which plug-ins are instruments
+        // (an old `.als` import left them all `false`). DAWproject decides the track's kind
+        // from the role, so ask the installed plug-ins before writing it.
+        if let Some(env) = self.plugins.env() {
+            for channel in &mut project.channels {
+                suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+                    if !device.instrument
+                        && let Some((found, _)) = crate::device_plugin(&env.catalog, device)
+                    {
+                        device.instrument = crate::is_instrument(found.plugin);
+                    }
+                });
+            }
+        }
+        // Embed only audio the session would read: resolve every reference with the same trust
+        // the playback uses, and leave an untrusted one with no absolute file, so the writer
+        // keeps it as an external reference instead of copying bytes out of the project.
+        let folder = self.audio_folder().map(Path::to_path_buf).unwrap_or_default();
+        let trusted = self.trusted();
+        for content in &mut project.contents {
+            for lane in &mut content.lanes {
+                let suhina_model::LaneData::Audio(region) = &mut lane.data else { continue };
+                if region.file.is_empty() {
+                    continue;
+                }
+                // The file playback decoded from wins; only a name with no recorded origin is
+                // looked up again with the session's trust.
+                let key = region.pool_key().into_owned();
+                let found = match self.recorded_origin(&key) {
+                    Some(origin) => Some(origin),
+                    None => suhina_media::locate(&region.file, region.absolute_file.as_deref(), &folder, trusted),
+                };
+                region.absolute_file = found.map(|path| path.display().to_string());
+            }
+        }
+        Ok(PreparedDawproject { path, project })
     }
 
     /// [`Session::project_as_heard`] for a copy of `tracks`: only their plug-ins and those in the

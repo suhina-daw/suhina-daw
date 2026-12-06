@@ -55,8 +55,8 @@ use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
 use crate::app::folder_drop_dialog::FolderDropChoice;
 use crate::app::name_clash_dialog::NameClashChoice;
 use crate::app::project_dialog::{
-    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SavePrompt,
-    UnsavedChoice,
+    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SaveFormat,
+    SavePrompt, UnsavedChoice,
 };
 use crate::app::start_panel::{AudioSummary, StartChoice, StartState};
 use crate::arrangement::arrangement_view::{self, ArrangementViewState};
@@ -418,6 +418,21 @@ struct AutoArm {
     armed: std::collections::BTreeMap<ProjectId, TrackId>,
 }
 
+/// What a save did: wrote the file, started a worker for a DAWproject copy, or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveResult {
+    Saved,
+    Pending,
+    Failed,
+}
+
+/// A DAWproject copy being packaged off the window thread.
+struct SaveWorker {
+    path: PathBuf,
+    result: std::sync::mpsc::Receiver<Result<Vec<String>, String>>,
+    handle: std::thread::JoinHandle<()>,
+}
+
 pub struct App {
     color_window: color_window::ColorWindow,
     background: background::Background,
@@ -701,6 +716,8 @@ pub struct App {
     /// the project's id, the job, the deadline the one-second read wait keeps, and the
     /// project's name at the launch, for the feedback that outlives the tab.
     export_gather: Option<(suhina_session::ProjectId, ExportJob, std::time::Instant, String)>,
+    /// A DAWproject copy packaging on its worker; its result is taken each frame.
+    save_worker: Option<SaveWorker>,
     /// Help › About Suhina is open.
     about_open: bool,
     /// A theme package whose theme is here already, by its file and the theme's name, waiting
@@ -959,6 +976,7 @@ impl App {
             export: None,
             export_project: None,
             export_gather: None,
+            save_worker: None,
             about_open: false,
             theme_import: None,
             folder_move: None,
@@ -1213,7 +1231,10 @@ impl App {
             match suhina_session::zipped_project(&path) {
                 Ok(Some(found)) => self.zip_prompt = Some(tabs::ZipPrompt::new(path, found)),
                 Ok(None) => {
-                    self.status = Status::Error(format!("{} holds no project (.flp, .als or .suhina)", path.display()))
+                    self.status = Status::Error(format!(
+                        "{} holds no project (.flp, .als, .suhina or .dawproject)",
+                        path.display()
+                    ))
                 }
                 Err(e) => self.status = Status::Error(e),
             }
@@ -1386,6 +1407,11 @@ impl App {
     /// Every project was answered for: their backups are written, and they are let go of while
     /// the window says so ([`closing_dialog`]); it closes once they are, or after [`QUIT_WAIT`].
     fn start_quitting(&mut self, ctx: &egui::Context) {
+        // A DAWproject copy already being packaged finishes before the process goes; its
+        // temporary file is renamed whole or not at all.
+        if let Some(worker) = self.save_worker.take() {
+            let _ = worker.handle.join();
+        }
         let _finished_in_time = self.finish_backups();
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
@@ -1406,7 +1432,7 @@ impl App {
         }
         match self.own_file(leaving.project) {
             Some(path) => {
-                if self.save_to(&path, false) {
+                if matches!(self.save_to(&path, false, None), SaveResult::Saved) {
                     self.leave(leaving);
                 }
             }
@@ -2350,7 +2376,7 @@ impl App {
         match self.own_file(id) {
             Some(path) if !ask => {
                 if !collect || self.collect_into(&path) {
-                    self.save_to(&path, false);
+                    let _ = self.save_to(&path, false, None);
                 }
             }
             own => {
@@ -2363,6 +2389,8 @@ impl App {
                     folder: folder.display().to_string(),
                     focus: true,
                     collect,
+                    format: SaveFormat::Suhina,
+                    replace: None,
                 });
             }
         }
@@ -2378,12 +2406,55 @@ impl App {
         let Some(id) = self.projects.active() else { return };
         let name = self.projects.name(id).unwrap_or("Template").to_string();
         let folder = self.templates_folder().display().to_string();
-        self.save_prompt = Some(SavePrompt { template: true, name, folder, focus: true, collect: false });
+        self.save_prompt = Some(SavePrompt {
+            template: true,
+            name,
+            folder,
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            replace: None,
+        });
     }
 
-    /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
-    /// saved.
-    fn save_to(&mut self, path: &Path, template: bool) -> bool {
+    /// Runs `project.save` on the active project; a template is a copy. A DAWproject copy's
+    /// packaging runs on a worker, so the window keeps painting while its audio is deflated.
+    fn save_to(&mut self, path: &Path, template: bool, format: Option<&str>) -> SaveResult {
+        let dawproject = format == Some("dawproject")
+            || (format.is_none()
+                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dawproject")));
+        if dawproject {
+            if template {
+                self.status = Status::Error("a template is a Suhina project, not a DAWproject copy".into());
+                return SaveResult::Failed;
+            }
+            if self.save_worker.is_some() {
+                self.status = Status::Hint("A save is already running".into());
+                return SaveResult::Failed;
+            }
+            let Some(id) = self.projects.active() else {
+                self.status = Status::Error("no project is open".into());
+                return SaveResult::Failed;
+            };
+            let Some(session) = self.projects.get_mut(id) else {
+                self.status = Status::Error("no project is open".into());
+                return SaveResult::Failed;
+            };
+            let prepared = match session.prepare_dawproject(path.to_path_buf()) {
+                Ok(prepared) => prepared,
+                Err(e) => {
+                    self.status = Status::Error(e.message().to_owned());
+                    return SaveResult::Failed;
+                }
+            };
+            let (sender, result) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let _ = sender.send(prepared.write());
+            });
+            self.save_worker = Some(SaveWorker { path: path.to_path_buf(), result, handle });
+            self.status = Status::Hint(format!("Saving {}…", path.display()));
+            return SaveResult::Pending;
+        }
         let params = json!({ "path": path.display().to_string(), "copy": template });
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
@@ -2393,17 +2464,47 @@ impl App {
                 if !template {
                     self.saved_path = Some(written);
                 }
-                true
+                SaveResult::Saved
             }
             Err(e) => {
                 self.status = Status::Error(e.message().to_owned());
-                false
+                SaveResult::Failed
+            }
+        }
+    }
+
+    /// Takes the result of a DAWproject copy's worker, if it has finished.
+    fn poll_save_worker(&mut self) {
+        let Some(worker) = self.save_worker.take() else { return };
+        match worker.result.try_recv() {
+            Ok(Ok(warnings)) => {
+                let _ = worker.handle.join();
+                let what = format!("Saved a copy {}", worker.path.display());
+                self.status = if warnings.is_empty() {
+                    Status::Done(what)
+                } else {
+                    Status::Hint(format!("{what}. Warnings: {}", warnings.join("; ")))
+                };
+            }
+            Ok(Err(e)) => {
+                let _ = worker.handle.join();
+                self.status = Status::Error(e);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.save_worker = Some(worker),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let _ = worker.handle.join();
+                self.status = Status::Error("the save worker stopped before it wrote the file".into());
             }
         }
     }
 
     /// The project dialog and the save prompt, over the window, and what was chosen in them.
     fn project_dialogs(&mut self, ui: &Ui, window: Rect) {
+        self.poll_save_worker();
+        // Keep painting while a copy packages, so its result is taken as soon as it is there.
+        if self.save_worker.is_some() {
+            ui.ctx().request_repaint();
+        }
         let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("the project").to_string();
         match self.missing.panel(ui, window, &name) {
             Some(crate::app::missing_files::Outcome::Apply(files)) => self.relink(files),
@@ -2428,12 +2529,29 @@ impl App {
         if let Some(mut prompt) = self.save_prompt.take() {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
-                    let collected = !prompt.collect || self.collect_into(&path);
-                    let saved = collected && self.save_to(&path, prompt.template);
-                    if let Some(leaving) = self.save_then.take()
-                        && saved
-                    {
-                        self.leave(leaving);
+                    // A DAWproject write is a copy and cannot satisfy Save-before-quit; ask for
+                    // the Suhina file before spending a packaging pass on it.
+                    if prompt.format == SaveFormat::Dawproject && self.save_then.is_some() {
+                        prompt.format = SaveFormat::Suhina;
+                        project_dialog::retarget_name(&mut prompt.name, SaveFormat::Suhina);
+                        prompt.replace = None;
+                        self.save_prompt = Some(prompt);
+                        self.status = Status::Hint("Save the project as a Suhina project to quit.".into());
+                    } else {
+                        let collected = !prompt.collect || self.collect_into(&path);
+                        let result = if collected {
+                            self.save_to(&path, prompt.template, Some(prompt.format.extension()))
+                        } else {
+                            SaveResult::Failed
+                        };
+                        match result {
+                            SaveResult::Saved => {
+                                if let Some(leaving) = self.save_then.take() {
+                                    self.leave(leaving);
+                                }
+                            }
+                            SaveResult::Pending | SaveResult::Failed => self.save_then = None,
+                        }
                     }
                 }
                 // Cancelling the name also cancels closing or quitting.
@@ -2889,6 +3007,9 @@ impl App {
     pub fn wait_for_workers(&mut self) {
         self.background.wait();
         self.sample_map.wait_for_workers();
+        if let Some(worker) = self.save_worker.take() {
+            let _ = worker.handle.join();
+        }
     }
 
     /// A theme file read again after it changed on disk; the window redraws in it if it is the
