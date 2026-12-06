@@ -461,6 +461,9 @@ Live's EQ Eight is the element `Eq8` ([`als-format.md`](als-format.md) › Devic
 | `…/Mode/Manual` | 0 … 7: Low Cut 48, Low Cut 12, Low Shelf, Bell, Notch, High Shelf, High Cut 12, High Cut 48 | `…Type`, and a cut's `…Slope` (12 or 48 dB/octave): `eq_legacy_type` |
 | `…/Freq/Manual`, `…/Gain/Manual`, `…/Q/Manual` | Hz, dB, Q | `…Frequency`, `…Gain`, `…Q` |
 
+An envelope on a band's `Mode` becomes a lane of its Type, and of its Slope where the cuts differ in
+steepness ([als-format.md](als-format.md) › Automation › Suhina).
+
 A type or mode outside its list is left at the default with a warning. `Precision` other than 0
 (Live's oversampling option) is noted with a warning and not used (Decisions 3). The Edit
 switch, Audition, the analyser's settings and `SelectedBand` are about the panel and are not

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use roxmltree::Node;
 use suhina_model::automation::{self, Curve, MAX_VOLUME, MUTE, PAN, VOLUME};
-use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, MACROS};
+use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, DeviceParam, MACROS};
 
 use crate::devices::{self, Stored};
 use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, parse_number, path, value};
@@ -23,6 +23,7 @@ const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
 
 /// One point of an envelope.
+#[derive(Clone, Copy)]
 pub(crate) struct Event {
     beat: f64,
     value: Stored,
@@ -184,7 +185,7 @@ impl Reader {
             let Some(events) = self.envelopes.remove(&id) else { continue };
             let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
             match devices::automated(node, manual, &stored) {
-                Some((param, values, warnings)) => {
+                Some((driven, warnings)) => {
                     // Every point is converted with the device's other values as stored, so what
                     // those warn about is already in the track's warnings once.
                     if !warnings.is_empty() {
@@ -196,14 +197,46 @@ impl Reader {
                             }
                         }
                     }
-                    if let Some(lane) = self.lane(who, &param, &events, &values) {
+                    let mut driven = driven.into_iter();
+                    if let Some((param, values)) = driven.next()
+                        && let Some(lane) = self.lane(who, &param, &events, &values)
+                    {
                         device.automation.push(lane);
+                    }
+                    for (param, values) in driven {
+                        self.second_lane(who, device, &param, &events, &values);
                     }
                 }
                 None => {
                     self.envelopes.insert(id, events);
                 }
             }
+        }
+    }
+
+    /// What `events` make of `param`, a parameter they drive beside their first one (a cut's Slope
+    /// beside the filter's Type). A point without a value for it needs none, as the first one says
+    /// nothing of it there, so it is left out in silence. One value the whole time needs no lane:
+    /// it is the device's already, or becomes it when the device has none of its own (a band that
+    /// is no cut by itself), as for a saved EQ (`docs/spec/eq.md` › Projects saved before the cut
+    /// slopes).
+    fn second_lane(&mut self, who: &str, device: &mut Device, param: &str, events: &[Event], values: &[Option<f64>]) {
+        let mut given = values.iter().flatten();
+        let Some(first) = given.next().copied() else { return };
+        if given.all(|v| *v == first) {
+            match device.params.iter().find(|p| p.id == param) {
+                Some(own) if own.value == first => return,
+                Some(_) => {}
+                None => {
+                    device.params.push(DeviceParam::new(param, first));
+                    return;
+                }
+            }
+        }
+        let (events, values): (Vec<Event>, Vec<Option<f64>>) =
+            events.iter().zip(values).filter(|(_, v)| v.is_some()).map(|(e, v)| (*e, *v)).unzip();
+        if let Some(lane) = self.lane(who, param, &events, &values) {
+            device.automation.push(lane);
         }
     }
 
