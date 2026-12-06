@@ -2501,6 +2501,10 @@ impl App {
     /// The project dialog and the save prompt, over the window, and what was chosen in them.
     fn project_dialogs(&mut self, ui: &Ui, window: Rect) {
         self.poll_save_worker();
+        // Keep painting while a copy packages, so its result is taken as soon as it is there.
+        if self.save_worker.is_some() {
+            ui.ctx().request_repaint();
+        }
         let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("the project").to_string();
         match self.missing.panel(ui, window, &name) {
             Some(crate::app::missing_files::Outcome::Apply(files)) => self.relink(files),
