@@ -81,6 +81,39 @@ pub(super) fn midi_input(
     egui::Popup::menu(&response).show(|ui| menus::midi_input_choices(ui, lane.track, &lane.midi_input, ports, actions));
 }
 
+/// The MIDI To dropdown (`docs/spec/midi-output.md`): "To" and where the track's notes also go;
+/// its menu runs `track.setMidiOutput`.
+pub(super) fn midi_output(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    lane: &Lane,
+    ports: &[String],
+    background: Color32,
+    actions: &mut Vec<Action>,
+) {
+    let current = menus::midi_output_text(&lane.midi_output, &lane.midi_targets);
+    let label = Rect::from_min_size(rect.min, Vec2::new(20.0, rect.height()));
+    widgets::text_in(
+        painter,
+        label,
+        Align2::LEFT_CENTER,
+        "To",
+        theme::ui_font(theme::TEXT_SMALL),
+        theme::text_on(background),
+    );
+    let field = Rect::from_min_max(Pos2::new(label.right(), rect.top()), rect.max);
+    let response = widgets::button_area(
+        ui,
+        field,
+        Id::unique(("midi-output", lane.track.0)),
+        format!("{} MIDI To: {current}", lane.name),
+    );
+    widgets::subtle_dropdown(ui, painter, field, &response, &current, background);
+    let to = menus::MidiTo { output: &lane.midi_output, ports, tracks: &lane.midi_targets };
+    egui::Popup::menu(&response).show(|ui| menus::midi_output_choices(ui, lane.track, to, actions));
+}
+
 /// The audio input dropdown (ADR 0017): "In" and the track's input channels and monitoring;
 /// its menu runs `track.setAudioInput`.
 pub(super) fn audio_input(
@@ -285,6 +318,11 @@ pub(super) fn track_header(
             into: &into,
             out: nesting::out_of_group(nest.places, lane.track),
             midi: lane.plays_notes.then_some((&lane.midi_input, timeline.midi_ports.as_slice())),
+            midi_out: lane.plays_notes.then_some(menus::MidiTo {
+                output: &lane.midi_output,
+                ports: timeline.midi_output_ports.as_slice(),
+                tracks: &lane.midi_targets,
+            }),
             audio: lane.plays_audio.then_some((&lane.audio_input, timeline.input_channels)),
             tracks_copied: state.tracks_copied,
             key_readers: &timeline.key_readers,
@@ -738,7 +776,10 @@ pub(super) fn track_header(
     }
     if let Some(input) = parts.input.filter(|input| input.intersects(clip)) {
         if lane.plays_notes {
-            midi_input(ui, painter, input, lane, &timeline.midi_ports, header_fill, actions);
+            // MIDI From on the left half, MIDI To on the right, as one I/O row.
+            let (from, to) = input.split_left_right_at_fraction(0.5);
+            midi_input(ui, painter, from, lane, &timeline.midi_ports, header_fill, actions);
+            midi_output(ui, painter, to, lane, &timeline.midi_output_ports, header_fill, actions);
         } else if lane.plays_audio {
             audio_input(ui, painter, input, lane, timeline.input_channels, header_fill, actions);
         }
