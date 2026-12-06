@@ -13,7 +13,7 @@
 //! When the control connection closes, the engine is gone and the process exits.
 //!
 //! What it can load: CLAP plug-ins ([`clap`]), VST3 plug-ins, on macOS Audio Units (AUv2 in
-//! [`au`], AUv3 in [`au3`]), the CLAP test plug-ins built in for tests
+//! `au`, AUv3 in `au3`), the CLAP test plug-ins built in for tests
 //! ([`test_clap`], [`test_clap_delay`], [`test_clap_ports`]), and simple test processors
 //! ([`processors`]) that crash or hang on purpose. With the `vst2` feature (ADR 0022) it
 //! gains the VST2 interface layer (`vst2`, under the feature, so no link here): the ported VeSTige definitions, the mock
