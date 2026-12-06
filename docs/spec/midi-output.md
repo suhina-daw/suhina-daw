@@ -3,7 +3,7 @@ description: A track's MIDI output (MIDI To): where a MIDI track's notes also go
 read_when: MIDI output, MIDI To, external synth, hardware synth, track.setMidiOutput, MIDI out port, sequencer track driving another track, note routing between tracks, all notes off
 type: spec
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-06
 covers:
   - crates/engine/src/midi_out.rs
   - crates/engine/src/midi_out_tests.rs
