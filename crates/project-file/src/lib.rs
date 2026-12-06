@@ -47,7 +47,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 20;
+pub const VERSION: u64 = 21;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -397,6 +397,10 @@ fn track_value(t: &Track) -> Value {
         // Only a presentation folder says so (#1416).
         if t.folder {
             map.insert("folder".into(), json!(true));
+        }
+        // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
+        if t.frozen {
+            map.insert("frozen".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -828,7 +832,7 @@ fn lfo_value(lfo: &suhina_model::NoteLfo) -> Value {
     out
 }
 
-/// A note's kept LFOs (`expression.lfos`, from version 20): at most
+/// A note's kept LFOs (`expression.lfos`, from version 21): at most
 /// [`suhina_model::MAX_NOTE_LFOS`], each checked against the note `duration` beats long.
 fn read_lfos(e: &Obj, duration: f64, at: &str) -> Result<Vec<suhina_model::NoteLfo>, ProjectFileError> {
     let items = list(e, "lfos", at)?;
@@ -869,7 +873,7 @@ fn read_lfos(e: &Obj, duration: f64, at: &str) -> Result<Vec<suhina_model::NoteL
     Ok(out)
 }
 
-/// A note's `expression` (from version 20; missing in an earlier file, so no curves). Each
+/// A note's `expression` (from version 21; missing in an earlier file, so no curves). Each
 /// curve's length in the parsed document and the content's running total `points` are checked
 /// against the limits before that curve's points are converted or stored. The JSON is parsed
 /// whole before this runs: `read_file` caps the file's size first, while `from_json` parses
@@ -1588,6 +1592,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             },
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
+        frozen: flag(t, "frozen", false, at)?,
         extensions,
     })
 }

@@ -765,7 +765,7 @@ fn every_page_scrolls_to_its_last_setting_in_a_short_window() {
     let mut harness = short_window();
     // Each page, and the control at its end (MIDI has none with no controller connected).
     let pages = [
-        ("Projects and backups", Some("Delete old backups")),
+        ("Projects and backups", Some("Space for frozen tracks: No limit")),
         ("Audio", Some("Cue volume: +6 dB")),
         ("MIDI", None),
         ("Plug-ins", Some("Plug-in editors open in: Device view")),

@@ -149,6 +149,7 @@ fn a_presentation_folder_assign_has_no_effect() {
                     audio_input: AudioInput::default(),
                     folder: true,
                     crossfade_assign: folder,
+                    frozen: false,
                     extensions: Extensions::default(),
                 },
                 None,

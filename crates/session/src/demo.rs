@@ -45,6 +45,7 @@ pub fn demo_project() -> Project {
         project.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: (*name).into(),
             color: None,
@@ -96,6 +97,7 @@ pub fn demo_project() -> Project {
         project.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: (*name).into(),
             color: None,

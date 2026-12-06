@@ -149,6 +149,11 @@ impl Recording {
         self.surface_notices.push(notice);
     }
 
+    /// Whether `track` has a take that has not been put in the project yet.
+    pub(crate) fn records_on(&self, track: TrackId) -> bool {
+        self.take_on(track).is_some()
+    }
+
     fn take_on(&self, track: TrackId) -> Option<&Take> {
         self.takes.iter().find(|t| t.track == track)
     }

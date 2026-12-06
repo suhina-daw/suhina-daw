@@ -98,6 +98,7 @@ fn project(chains: &[usize]) -> Project {
         p.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("T{id}"),
             color: None,

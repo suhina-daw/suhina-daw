@@ -74,6 +74,7 @@ fn project_built() -> Project {
     let track = |id: u32, name: &str| Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(id),
         name: name.into(),
         color: None,

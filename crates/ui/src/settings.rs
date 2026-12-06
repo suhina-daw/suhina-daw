@@ -417,6 +417,21 @@ pub const RENDER_THREAD_CHOICES: [u32; 5] = [1, 0, 2, 4, 8];
 /// row's height a bent note's band takes, in percent, with their names.
 pub const BENT_WIDTHS: [(&str, u8); 3] = [("Thin", 30), ("Medium", 50), ("Full row", 100)];
 
+/// The most room the files of frozen tracks take (`docs/spec/track-freeze.md` › The cache).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FreezeSpace {
+    Gb2,
+    #[default]
+    Gb5,
+    Gb10,
+    /// [`Settings::freeze_space_custom`].
+    Custom,
+    NoLimit,
+}
+
+/// The least and the most GB of [`Settings::freeze_space_custom`].
+pub const FREEZE_SPACE_CUSTOM: (u32, u32) = (1, 1000);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// User-owned PNG beneath translucent surfaces; never captures the desktop.
@@ -583,6 +598,9 @@ pub struct Settings {
     /// (`docs/spec/backups.md`).
     pub backup: suhina_session::backup::Interval,
     pub backup_clean_up: bool,
+    pub freeze_space: FreezeSpace,
+    /// The GB of [`FreezeSpace::Custom`], within [`FREEZE_SPACE_CUSTOM`].
+    pub freeze_space_custom: u32,
     /// Agents may connect over MCP and work on the open projects (ADR 0028); off until the person
     /// turns it on.
     pub agents: bool,
@@ -668,6 +686,8 @@ impl Default for Settings {
             zoom: ZOOM,
             backup: suhina_session::backup::Interval::default(),
             backup_clean_up: true,
+            freeze_space: FreezeSpace::default(),
+            freeze_space_custom: 20,
             agents: false,
             mcp_project_folder: true,
             mcp_write_folders: Vec::new(),
@@ -686,6 +706,18 @@ const MAX_DEVICE_NAME: usize = 1024;
 const MAX_DEVICE_INPUTS_LINE: usize = 262_144;
 
 impl Settings {
+    /// The most bytes the files of frozen tracks may take; `None` is no limit.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        let gb = match self.freeze_space {
+            FreezeSpace::Gb2 => 2,
+            FreezeSpace::Gb5 => 5,
+            FreezeSpace::Gb10 => 10,
+            FreezeSpace::Custom => self.freeze_space_custom,
+            FreezeSpace::NoLimit => return None,
+        };
+        Some(u64::from(gb).saturating_mul(1_000_000_000))
+    }
+
     pub(crate) fn remember_output(&mut self, choice: &suhina_session::OutputChoice, default_host: Option<&str>) {
         let Some(host) = choice.host.as_deref().or(default_host) else { return };
         let key = host.trim().to_lowercase();

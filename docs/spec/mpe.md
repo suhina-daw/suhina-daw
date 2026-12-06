@@ -31,7 +31,7 @@ with bounded retirement feedback. The live implementation carries identified not
 engine to FM Synth and Sampler; a direct SDK voice-group instrument also exposes per-voice
 pitch (semitones), pressure and timbre signals. The native MIDI settings select off, automatic
 or manual expression mode per input. A note holds its curves in the model and the project file
-saves them (version 20); the piano roll edits them, and playback sends them to a plug-in
+saves them (version 21); the piano roll edits them, and playback sends them to a plug-in
 instrument as channel MPE ([Channel-MPE output](#channel-mpe-output)). Built-in instruments do
 not play saved curves yet, recording does not capture expression, and native plug-in adapters
 (CLAP note expressions, VST3 note expression) are not yet built.
@@ -223,7 +223,7 @@ Playback prepares curves off the audio thread and evaluates against beat time in
 renderer. Release holds the note's terminal value unless an explicitly addressed live event
 changes it. Tempo changes use the same beat-to-frame map as notes. Loops, seeks and transport
 stops terminate old occurrences and start fresh ones; they never reuse a runtime ID. Curves
-are stored inside the note, without runtime IDs: project file version 20 writes a note's
+are stored inside the note, without runtime IDs: project file version 21 writes a note's
 `expression` as `[offset, value]` lists per curve and refuses a file that breaks the rules above
 ([project file](suhina-format.md#versions)). Notation was not ready, so expression took its own
 version (ADR 0039 › Amendment: expression versioned alone).

@@ -57,12 +57,27 @@ pub struct OfflineDevice {
 /// Starts every plug-in device of `project` that is installed, at `sample_rate`, and waits for
 /// each. A plug-in that edits clips is given its track's audio clips from `audio` (ADR 0033).
 pub fn start_offline(project: &Project, audio: &AudioPool, env: &PluginEnv, sample_rate: u32) -> OfflinePlugins {
+    start_offline_without(project, audio, env, sample_rate, &[])
+}
+
+/// [`start_offline`], leaving out the plug-ins on the tracks `without`: frozen ones that play from
+/// their files.
+pub(crate) fn start_offline_without(
+    project: &Project,
+    audio: &AudioPool,
+    env: &PluginEnv,
+    sample_rate: u32,
+    without: &[suhina_model::TrackId],
+) -> OfflinePlugins {
     let mut offline = OfflinePlugins::none();
     let mut missing = Vec::new();
     // The render's ARA plug-ins share documents as the playing ones do, so it sounds as heard;
     // a key of its own keeps them apart from the playing ones in the same host process.
     let ara_document = next_ara_document();
     for found in plugin_devices(project) {
+        if found.track.is_some_and(|track| without.contains(&track)) {
+            continue;
+        }
         let Some(device) = device_of(project, &found) else { continue };
         match start_one(project, audio, env, &found, sample_rate, &ara_document, None) {
             Ok(Some(mut started)) => {

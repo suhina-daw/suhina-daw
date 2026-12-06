@@ -73,6 +73,7 @@ pub(super) fn project(contents: Vec<ClipContent>, slots: Vec<Vec<Slot>>) -> Proj
             .map(|i| Track {
                 folder: false,
                 crossfade_assign: Default::default(),
+                frozen: false,
                 id: TrackId(i),
                 name: format!("T{i}"),
                 color: None,

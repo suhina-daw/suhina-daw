@@ -7,7 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{AudioFileSpec, AudioFormat, BitDepth, Dither, Mp3Rate, WriteMode, write_audio_file};
+use super::{
+    AudioFileSpec, AudioFormat, BitDepth, Dither, FloatWavWriter, Mp3Rate, WAV_MAX_BYTES, WriteMode, bytes_after,
+    write_audio_file,
+};
 use crate::decode_file;
 
 const SR: u32 = 48_000;
@@ -136,6 +139,60 @@ fn a_32_bit_float_wav_round_trips_exactly() {
     let written: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
     assert_eq!(written, samples);
     cleanup(&[&path]);
+}
+
+/// A folder of this test's own, empty.
+fn own_folder(name: &str) -> PathBuf {
+    let dir = temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_wav_written_in_blocks_is_the_file_written_whole() {
+    let dir = own_folder("blocks");
+    let samples = sine();
+    let (whole, blocks) = (dir.join("whole.wav"), dir.join("blocks.wav"));
+    write_audio_file(&whole, &samples, &AudioFileSpec::float_wav(SR), WriteMode::Replace).unwrap();
+    std::fs::write(&blocks, b"what was there").unwrap();
+    let mut writer = FloatWavWriter::create(&blocks, SR).unwrap();
+    for block in samples.chunks(1022) {
+        writer.write(block).unwrap();
+    }
+    assert_eq!(std::fs::read(&blocks).unwrap(), b"what was there", "untouched until it is finished");
+    writer.finish().unwrap();
+    assert_eq!(std::fs::read(&blocks).unwrap(), std::fs::read(&whole).unwrap());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no staged file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_wav_dropped_halfway_leaves_nothing_and_what_was_there() {
+    let dir = own_folder("dropped");
+    let path = dir.join("kept.wav");
+    std::fs::write(&path, b"what was there").unwrap();
+    let mut writer = FloatWavWriter::create(&path, SR).unwrap();
+    writer.write(&[0.5; 64]).unwrap();
+    drop(writer);
+    assert_eq!(std::fs::read(&path).unwrap(), b"what was there");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the staged file is removed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_wav_in_blocks_refuses_half_a_frame_a_bad_rate_and_more_than_a_wav_holds() {
+    let dir = own_folder("refused");
+    let path = dir.join("refused.wav");
+    assert!(FloatWavWriter::create(&path, 0).is_err());
+    assert!(FloatWavWriter::create(&dir, SR).is_err(), "a folder");
+    let mut writer = FloatWavWriter::create(&path, SR).unwrap();
+    assert!(writer.write(&[0.0; 3]).is_err());
+    drop(writer);
+    assert_eq!(bytes_after(WAV_MAX_BYTES - 8, 2), Some(WAV_MAX_BYTES));
+    assert_eq!(bytes_after(WAV_MAX_BYTES - 8, 4), None);
+    assert_eq!(bytes_after(0, usize::MAX), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

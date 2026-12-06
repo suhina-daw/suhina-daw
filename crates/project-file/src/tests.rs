@@ -1512,6 +1512,8 @@ fn every_feature() -> Project {
     // Version 17: the crossfader and one track's side.
     project.crossfader = Crossfader(0.25);
     project.tracks[0].crossfade_assign = CrossfadeAssign::B;
+    // Version 20: one frozen track.
+    project.tracks[0].frozen = true;
     project.channels[0].devices.extend(with_a_group().channels[0].devices.clone());
     // Version 4: take lanes (#909).
     let lane = project.arrangement.lanes.iter().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
@@ -1553,7 +1555,7 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
-    // Version 20: a note's expression curves (#928).
+    // Version 21: a note's expression curves (#928).
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
@@ -1671,8 +1673,8 @@ fn a_file_of_every_version_reads() {
                 clip.audio.warp = WarpSettings::default();
             }
         }
-        if version < 20 {
-            // A note's expression curves came with version 20 (#928).
+        if version < 21 {
+            // A note's expression curves came with version 21 (#928).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
@@ -1684,6 +1686,12 @@ fn a_file_of_every_version_reads() {
             expected.crossfader = Crossfader::default();
             for track in &mut expected.tracks {
                 track.crossfade_assign = CrossfadeAssign::Off;
+            }
+        }
+        if version < 20 {
+            // Frozen tracks came with version 20.
+            for track in &mut expected.tracks {
+                track.frozen = false;
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2201,17 +2209,17 @@ fn malformed_kept_lfos_are_refused() {
     assert!(error.contains("LFOs, more than"), "{error}");
 }
 
-/// A project without curves writes byte for byte what version 19 wrote, apart from the version,
+/// A project without curves writes byte for byte what version 20 wrote, apart from the version,
 /// and an empty curve list writes nothing.
 #[test]
-fn a_project_without_curves_writes_what_version_19_wrote() {
+fn a_project_without_curves_writes_what_version_20_wrote() {
     let mut project = every_feature();
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 19", 1);
-    let v19 = std::fs::read_to_string(version_file(19)).unwrap().replace("\r\n", "\n");
-    assert!(written == v19, "a project without curves writes something else than version 19 did");
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 20", 1);
+    let v20 = std::fs::read_to_string(version_file(20)).unwrap().replace("\r\n", "\n");
+    assert!(written == v20, "a project without curves writes something else than version 20 did");
     assert!(!written.contains("expression"));
 }
 
@@ -2320,4 +2328,24 @@ fn the_crossfader_and_its_assigns_round_trip() {
     let plain = from_json(&to_json(&Project::default())).unwrap();
     assert_eq!(plain.crossfader.0, Crossfader::CENTER);
     assert_eq!(plain.track(TrackId(1)).map(|t| t.crossfade_assign), None);
+}
+
+#[test]
+fn a_frozen_track_round_trips_and_only_a_frozen_one_says_so() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project);
+    assert_eq!(text.matches("\"frozen\"").count(), 1, "only the frozen track writes the field");
+    let read = from_json(&text).unwrap_or_else(|e| panic!("{e}"));
+    assert!(read.tracks[0].frozen);
+    assert!(read.tracks.iter().skip(1).all(|t| !t.frozen));
+}
+
+#[test]
+fn a_frozen_that_is_not_a_bool_is_refused() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project).replacen("\"frozen\": true", "\"frozen\": 1", 1);
+    let error = from_json(&text).unwrap_err().to_string();
+    assert!(error.contains("project.tracks[0].frozen"), "{error}");
 }
