@@ -804,7 +804,7 @@ pub(crate) fn read_device(session: &mut Session, params: &Value) -> Result<Value
 pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::ParamInfo]) -> (Value, Value) {
     let shown: Vec<&suhina_plugins::ParamInfo> = list
         .iter()
-        .filter(|p| !p.hidden && !p.read_only && p.min < p.max)
+        .filter(|p| !p.hidden && !p.read_only && p.min < p.max && !device.hides_plugin_parameter(p.id))
         .take(suhina_device_sdk::MAX_PARAMETERS)
         .collect();
     let mut params = Vec::with_capacity(shown.len());
@@ -2437,6 +2437,82 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
     }
     let param = if plugin { json!(id) } else { json!(name) };
     Ok(json!({ "device": index, "param": param, "points": count }))
+}
+
+/// `device.setPluginParamShown {track, device, param, shown}`: one plug-in parameter in or out of
+/// the device's generated panel, the choice saved with the project. The value and automation stay.
+pub(crate) fn set_plugin_param_shown(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let shown = Args::new(params).bool("shown")?;
+    let id = Args::new(params).raw_str("param").ok_or("param must be a plug-in parameter id")?;
+    let id = plugin_param_id(id)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    if !is_plugin(&device.kind) {
+        return Err(format!("{} is not a plug-in; only a plug-in's panel leaves parameters out", device.name).into());
+    }
+    device.set_plugin_parameter_hidden(id, !shown)?;
+    Ok(json!({ "device": path_value(&path), "param": id, "shown": shown }))
+}
+
+/// `device.setPluginParamsShown {track, device, params, shown}`: several plug-in parameters in or
+/// out of the device's generated panel as one undo step. Their values and automation stay.
+pub(crate) fn set_plugin_params_shown(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let shown = Args::new(params).bool("shown")?;
+    let mut ids = Vec::new();
+    for text in Args::new(params).texts("params", suhina_model::MAX_HIDDEN_PARAMS)? {
+        ids.push(plugin_param_id(text)?);
+    }
+    if ids.is_empty() {
+        return Err("params must name at least one plug-in parameter".into());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    if !is_plugin(&device.kind) {
+        return Err(format!("{} is not a plug-in; only a plug-in's panel leaves parameters out", device.name).into());
+    }
+    for id in &ids {
+        device.set_plugin_parameter_hidden(*id, !shown)?;
+    }
+    Ok(json!({ "device": path_value(&path), "params": ids, "shown": shown }))
+}
+
+/// `device.setPluginParamControl {track, device, param, control}`: one plug-in parameter drawn as
+/// a knob (`knob`) or a slider (`slider`) in the device's generated panel. The panel's look only.
+pub(crate) fn set_plugin_param_control(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let control = Args::new(params).raw_str("control").ok_or("control must be knob or slider")?;
+    let knob = match control.to_ascii_lowercase().as_str() {
+        "knob" => true,
+        "slider" => false,
+        _ => return Err(format!("control must be knob or slider, not {control:?}").into()),
+    };
+    let id = Args::new(params).raw_str("param").ok_or("param must be a plug-in parameter id")?;
+    let id = plugin_param_id(id)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    if !is_plugin(&device.kind) {
+        return Err(format!("{} is not a plug-in; only a plug-in's panel chooses its controls", device.name).into());
+    }
+    device.set_plugin_parameter_knob(id, knob)?;
+    Ok(json!({ "device": path_value(&path), "param": id, "control": if knob { "knob" } else { "slider" } }))
+}
+
+/// `device.showAllPluginParams {track, device}`: every parameter of a plug-in device's generated
+/// panel shown again, one undo step.
+pub(crate) fn show_all_plugin_params(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    if !is_plugin(&device.kind) {
+        return Err(format!("{} is not a plug-in; only a plug-in's panel hides parameters", device.name).into());
+    }
+    let hidden = device.hidden_params.len();
+    device.show_all_plugin_parameters();
+    Ok(json!({ "device": path_value(&path), "shown": hidden }))
 }
 
 /// The parameters of a running plug-in device, as its plug-in lists them.

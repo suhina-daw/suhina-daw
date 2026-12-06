@@ -525,11 +525,18 @@
                 "key": "Vst3ControllerState"
               }
             ],
+            "hidden_params": [
+              2,
+              94
+            ],
             "id": 17,
             "kind": {
               "id": "0123456789ABCDEF0123456789ABCDEF",
               "type": "vst3"
             },
+            "knob_params": [
+              3
+            ],
             "name": "Verb",
             "params": [],
             "state": "CQgHAP8="

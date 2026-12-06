@@ -1,6 +1,6 @@
 ---
 description: Functional spec of the main window and the Launcher view: regions, clip slots, scenes, launch keys and their mapping mode, I/O, mixer, browser
-read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
+read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure, device chain, plug-in Configure button
 type: spec
 status: draft
 last_verified: 2026-12-04
@@ -514,8 +514,9 @@ Devices left to right in chain order. Each device has a header (on/off switch, n
 options) and its controls. Instruments come first on MIDI tracks; effects follow. An empty
 area at the end accepts dropped devices. Plug-ins show their name and an option to open their
 own window. Suhina shows where the plug-in stands (loading, running, missing, crashed) and a
-button that opens or closes its editor, or restarts it after a crash
-([components](../design/components.md) › Device panel). With the setting Plug-ins › Editors ›
+button that opens or closes its editor, or restarts it after a crash, and a **Configure** button
+that opens its parameter manager: which parameters its panel shows, and whether each continuous
+one is a slider or a knob ([components](../design/components.md) › Device panel). With the setting Plug-ins › Editors ›
 Device view, the editor opens inside the panel under that line: in a row the device grows as wide as the
 editor and the panel as tall as the tallest open editor; stacked, the device grows as tall as
 its editor, which is cut off at the column's right edge; what does not fit is cut off at the

@@ -2366,6 +2366,74 @@ fn the_pick_goes_beside_the_removed_devices() {
     assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
 }
 
+/// A project opened while the Configure dialog is open closes it: its track and device places
+/// name a device in the project being left, not one in the project that took its place.
+#[test]
+fn opening_a_project_closes_the_configure_dialog() {
+    use crate::detail::detail_view::{self, Detail, build};
+    use suhina_engine::model::{Device, DeviceKind};
+
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let project = app.session().unwrap().project();
+    let Detail::Devices(chain) = build(project, Some(TrackId(1)), None) else { panic!() };
+    let device = chain.devices[0].clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    detail_view::open_configure(&harness.ctx, TrackId(1), device.at.clone(), device.id);
+    harness.state_mut().plugin_configure = Some((TrackId(1), device));
+    harness.state_mut().plugin_configure_project = harness.state().projects.active();
+    harness.state_mut().open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab);
+    harness.run();
+    assert!(harness.state().plugin_configure.is_none(), "the dialog is gone with the project it was opened in");
+    assert_eq!(detail_view::configured(&harness.ctx), None, "and its target is cleared");
+}
+
+/// A key mapped to a slot launches nothing while the Configure dialog is open.
+#[test]
+fn configure_holds_a_mapped_launch_key() {
+    use crate::detail::detail_view::{Detail, build};
+    use egui::{Event, Key, Modifiers, RawInput};
+    use suhina_engine::model::{ControllerMapping, Device, DeviceKind, MappingSource, MappingTarget};
+
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.controller_mappings.push(ControllerMapping {
+        source: MappingSource::key("Q").unwrap(),
+        target: MappingTarget::Slot { track: TrackId(1), scene: 0 },
+    });
+    let press = || RawInput {
+        events: vec![Event::Key {
+            key: Key::Q,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut plain = App::new();
+    plain.set_session(Session::new(project.clone()), &[]);
+    let mut actions = Vec::new();
+    let mut output = egui::Context::default().run_ui(press(), |ui| plain.launch_keys(ui, &mut actions));
+    output.textures_delta.clear();
+    assert!(actions.iter().any(|action| action.id == "clip.launch"), "the mapping launches the slot: {actions:?}");
+
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let device = chain.devices[0].clone();
+    let mut held = App::new();
+    held.set_session(Session::new(project), &[]);
+    held.plugin_configure = Some((TrackId(1), device));
+    let mut actions = Vec::new();
+    let mut output = egui::Context::default().run_ui(press(), |ui| held.launch_keys(ui, &mut actions));
+    output.textures_delta.clear();
+    assert!(actions.is_empty(), "the dialog holds the key: {actions:?}");
+}
+
 /// The demo with a device on Bass, its whole window drawn.
 fn freeze_window() -> egui_kittest::Harness<'static, App> {
     let mut app = App::new();

@@ -291,6 +291,8 @@ pub(super) fn project_with_a_device() -> suhina_engine::model::Project {
         enabled: true,
         state: None,
         params: vec![DeviceParam::new("gain", -3.5), DeviceParam::new("width", 1.2)],
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),

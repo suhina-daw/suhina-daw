@@ -32,6 +32,8 @@ fn eq_device() -> Device {
         enabled: true,
         state: None,
         params,
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     }
@@ -177,6 +179,8 @@ fn grouped_eq_project() -> Project {
         enabled: true,
         state: None,
         params: suhina_engine::GROUP_PARAMS.iter().map(|&(id, _, _, default)| DeviceParam::new(id, default)).collect(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     };

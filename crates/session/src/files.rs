@@ -1083,6 +1083,8 @@ fn place_stems(
                 enabled: setting.enabled,
                 state: None,
                 params: setting.params.iter().map(|(id, v)| suhina_model::DeviceParam::new(*id, *v)).collect(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 automation: Vec::new(),
                 clip_host: false,
                 extensions: Default::default(),

@@ -96,6 +96,8 @@ fn project() -> Project {
                 enabled: true,
                 state: None,
                 params: Vec::new(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 clip_host: false,
                 extensions: Extensions::default(),
                 automation: Vec::new(),
