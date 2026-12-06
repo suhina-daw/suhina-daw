@@ -19,10 +19,6 @@ pub(crate) fn pump_main() {
     objc2_foundation::NSRunLoop::mainRunLoop().runMode_beforeDate(mode, &date);
 }
 
-/// Elsewhere the host's own loop already serves the plug-ins' callbacks.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn pump_main() {}
-
 /// Timers registered by a plug-in, each with its period and when it is next due.
 pub(crate) struct Timers<K> {
     list: Vec<(K, Duration, Instant)>,
