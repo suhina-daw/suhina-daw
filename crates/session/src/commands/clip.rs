@@ -2029,6 +2029,9 @@ fn launch_clip(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     if let Some(ended) = session.end_slot_take(column, scene) {
         return Ok(ended);
     }
+    if let Some(column) = session.project().launcher.columns.get(column) {
+        crate::freeze_lock::refuse_to(session.project(), column.track, "launch its clips")?;
+    }
     let slot = session.project().launcher.columns.get(column).and_then(|c| c.slots.get(scene));
     let queued = match slot {
         Some(slot) if slot.clip.as_ref().is_some_and(|c| c.enabled) => "launch",

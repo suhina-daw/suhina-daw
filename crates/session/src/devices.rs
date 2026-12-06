@@ -2633,6 +2633,8 @@ pub(crate) fn plugin_status(session: &mut Session, params: &Value) -> Result<Val
 }
 
 pub(crate) fn open_editor(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let track = track_or_main_id(&session.project, params)?;
+    crate::freeze_lock::refuse(&session.project, track, "devices")?;
     let key = plugin_key(session, params)?;
     if let Some(device) = suhina_engine::plugin_devices(&session.project).iter().find(|d| d.key == key) {
         let title = crate::rack::editor_title_of(&session.project, device);

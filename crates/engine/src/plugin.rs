@@ -988,6 +988,15 @@ impl Delay {
         }
     }
 
+    /// Puts `sound` of each of its frames, the next to come out first, in place of what it
+    /// holds. Never allocates.
+    pub(crate) fn fill(&mut self, sound: impl Fn(usize) -> [f32; 2]) {
+        self.at = 0;
+        for (frame, stored) in self.buffer.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *stored = sound(frame);
+        }
+    }
+
     /// How many frames it delays by.
     pub(crate) fn frames(&self) -> usize {
         self.buffer.len() / 2

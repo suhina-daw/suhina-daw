@@ -588,17 +588,6 @@
           },
           {
             "enabled": true,
-            "id": 21,
-            "kind": {
-              "id": "au3:aufx/lpas/appl",
-              "type": "au3"
-            },
-            "name": "Upper",
-            "params": [],
-            "state": "BAUG"
-          },
-          {
-            "enabled": true,
             "id": 22,
             "kind": {
               "id": "nam-amp-modeler",
@@ -949,6 +938,7 @@
         "channel": 4,
         "color": null,
         "crossfade_assign": "b",
+        "frozen": true,
         "id": 1,
         "name": "Track 1",
         "notes": false,

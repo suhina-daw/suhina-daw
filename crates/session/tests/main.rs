@@ -29,6 +29,7 @@ mod extensions;
 mod files;
 mod flp_import;
 mod follow;
+mod freeze;
 mod ids;
 mod instrument;
 mod launch_mappings;

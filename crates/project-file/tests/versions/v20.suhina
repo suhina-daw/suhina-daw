@@ -579,17 +579,6 @@
             "enabled": true,
             "id": 20,
             "kind": {
-              "id": "aufx/lpas/appl",
-              "type": "au"
-            },
-            "name": "Lower",
-            "params": [],
-            "state": "AQID"
-          },
-          {
-            "enabled": true,
-            "id": 21,
-            "kind": {
               "id": "nam-amp-modeler",
               "type": "builtin"
             },
@@ -608,7 +597,7 @@
           },
           {
             "enabled": true,
-            "id": 22,
+            "id": 21,
             "kind": {
               "id": "nam-cab-loader",
               "type": "builtin"
@@ -655,7 +644,7 @@
               }
             ],
             "enabled": true,
-            "id": 23,
+            "id": 22,
             "kind": {
               "id": "com.example.clap",
               "type": "clap"
@@ -678,7 +667,7 @@
                 "key": "GlueCompressor"
               }
             ],
-            "id": 24,
+            "id": 23,
             "kind": {
               "format": "als",
               "id": "GlueCompressor",
@@ -925,7 +914,7 @@
         }
       ]
     },
-    "next_id": 25,
+    "next_id": 24,
     "tracks": [
       {
         "audio": true,
@@ -938,6 +927,7 @@
         "channel": 4,
         "color": null,
         "crossfade_assign": "b",
+        "frozen": true,
         "id": 1,
         "name": "Track 1",
         "notes": false,

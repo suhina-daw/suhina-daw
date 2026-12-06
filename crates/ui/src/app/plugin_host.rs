@@ -234,6 +234,10 @@ impl App {
             self.revision += 1;
             self.timeline = None;
         }
+        // The progress a frozen track's header shows moves without input.
+        if self.session().is_some_and(|s| s.player().is_some() && s.freezing()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if let Some(last) = notices.last() {
             self.status = Status::Hint(last.clone());
         }
@@ -297,6 +301,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.missing.open
             || self.recovery_open.is_some()
             || !self.recovery.is_empty()
