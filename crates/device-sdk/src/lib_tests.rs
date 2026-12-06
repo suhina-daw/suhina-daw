@@ -250,3 +250,48 @@ fn instrument_graph_reads_midi_gate_at_exact_event_frames() {
     assert!(audio[..32].iter().any(|sample| sample.abs() > 0.01));
     assert!(audio[32..].iter().all(|sample| *sample == 0.0));
 }
+
+#[test]
+fn midi_effect_keeps_notes_apart_per_channel_and_resends_the_channel() {
+    use suhina_device_api::NoteEvent::{Channel, Off, On};
+    let mut graph = DeviceGraph::new("org.test.transpose", "Transpose", DeviceRole::MidiEffect);
+    graph.nodes = vec![
+        Node::new("in", NodeKind::MidiInput),
+        Node::new("shift", NodeKind::MidiTranspose { semitones: 2 }),
+        Node::new("out", NodeKind::MidiOutput),
+    ];
+    graph.connections = vec![Connection::new("in", "shift"), Connection::new("shift", "out")];
+    let mut prepared = graph.compile_midi().expect("valid MIDI graph");
+    let mut output = [(0, suhina_device_api::NoteEvent::AllNotesOff); 16];
+    let input = [
+        (0, Channel(1)),
+        (0, On { key: 60, velocity: 1.0 }),
+        (1, Channel(2)),
+        (1, On { key: 60, velocity: 1.0 }),
+        // Played again on channel 2: the release and the new note both keep the channel.
+        (2, Channel(2)),
+        (2, On { key: 60, velocity: 0.5 }),
+        (3, Channel(1)),
+        (3, Off { key: 60, velocity: 0.5 }),
+        (4, Channel(2)),
+        (4, Off { key: 60, velocity: 0.5 }),
+    ];
+    let count = prepared.process(&input, &mut output);
+    assert_eq!(
+        output[..count],
+        [
+            (0, Channel(1)),
+            (0, On { key: 62, velocity: 1.0 }),
+            (1, Channel(2)),
+            (1, On { key: 62, velocity: 1.0 }),
+            (2, Channel(2)),
+            (2, Off { key: 62, velocity: 0.0 }),
+            (2, Channel(2)),
+            (2, On { key: 62, velocity: 0.5 }),
+            (3, Channel(1)),
+            (3, Off { key: 62, velocity: 0.5 }),
+            (4, Channel(2)),
+            (4, Off { key: 62, velocity: 0.5 }),
+        ]
+    );
+}

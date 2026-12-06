@@ -3707,10 +3707,13 @@ impl App {
         let grid = self.session().map(|s| {
             let mut grid = TrackGrid::build(s.project(), s.player().map(|p| p.monitor()));
             grid.midi_ports = self.projects.midi_ports().to_vec();
+            grid.midi_output_ports = self.projects.midi_output_ports().to_vec();
             grid.metronome = s.metronome();
             grid.click_route = s.click_route();
             grid.input_channels =
                 s.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
+            grid.output_device =
+                s.player().and_then(suhina_session::Player::output_info).map_or_else(String::new, |i| i.device.clone());
             grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
@@ -4137,6 +4140,8 @@ impl App {
                         self.view.folded = self.arrangement.folds.groups();
                         self.view.mixer_height = self.settings.view.mixer_height as f32;
                         self.view.strip_fader = self.settings.view.strip_fader as f32;
+                        self.view.show_io = self.settings.view.mixer_io;
+                        self.view.io_restore = Some(self.settings.view.mixer_io_restore as f32).filter(|h| *h > 0.0);
                         self.view.double_click_does_nothing = !self.settings.view.double_click_clip;
                         self.view.device_picks = self.device_picks();
                         // Both views select the same tracks (#208): the Arrangement view keeps them.
@@ -4278,6 +4283,7 @@ impl App {
                             }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();
+                            timeline.midi_output_ports = self.projects.midi_output_ports().to_vec();
                             // What ARA plug-ins found in the audio clips, as it is now (#720).
                             timeline.ara_notes = timeline
                                 .lanes
@@ -4660,6 +4666,12 @@ impl App {
         let fader = self.view.strip_fader.round() as u32;
         if fader != self.settings.view.strip_fader {
             self.settings.view.strip_fader = fader;
+            self.settings_changed = true;
+        }
+        let restore = self.view.io_restore.map_or(0, |height| height.round() as u32);
+        if self.view.show_io != self.settings.view.mixer_io || restore != self.settings.view.mixer_io_restore {
+            self.settings.view.mixer_io = self.view.show_io;
+            self.settings.view.mixer_io_restore = restore;
             self.settings_changed = true;
         }
         if std::mem::take(&mut self.view.open_detail) {

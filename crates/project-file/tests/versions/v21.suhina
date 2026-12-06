@@ -915,12 +915,6 @@
       ]
     },
     "next_id": 24,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
     "tracks": [
       {
         "audio": true,
@@ -935,6 +929,12 @@
         "crossfade_assign": "b",
         "frozen": true,
         "id": 1,
+        "midi_output": {
+          "channel": null,
+          "to": {
+            "track": 2
+          }
+        },
         "name": "Track 1",
         "notes": false,
         "parent": null
@@ -949,6 +949,12 @@
           "monitor": "auto",
           "port": {
             "name": "Keys: Port 1, \"A\""
+          }
+        },
+        "midi_output": {
+          "channel": 10,
+          "to": {
+            "port": "Synth MIDI 1"
           }
         },
         "name": "Track 2",

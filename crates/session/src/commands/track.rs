@@ -295,6 +295,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "track.setMidiOutput",
+        label: "Choose where a track's notes also go (MIDI To): none, a MIDI output port, or another track's input, and the channel; a track that would send its notes back round to this one is refused; saved with the project",
+        params: &[
+            TRACK,
+            optional(
+                "to",
+                ParamType::Text,
+                "\"none\", a port's name (\"port:<name>\" for any name, also \"none\" or one starting with \"track:\"), or \"track:<id>\" for another track; left out keeps it",
+            ),
+            optional("channel", ParamType::Integer, "1 to 16, or 0 for every channel; left out keeps the channel"),
+        ],
+        kind: CommandKind::EDIT,
+        run: set_midi_output,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "track.setAudioInput",
         label: "Choose which channels of the audio input device a track hears (none, one channel, or a stereo pair) and when it is heard through the track: auto (while armed), in (always) or off; saved with the project",
         params: &[
@@ -1197,6 +1213,57 @@ fn set_midi_input(session: &mut Session, params: &Value) -> Result<Value, Comman
         track.midi_input.monitor = monitor;
     }
     Ok(json!({ "midi_input": midi_input_json(&track.midi_input) }))
+}
+
+fn set_midi_output(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    use suhina_model::MidiTarget;
+    let id = track_id(&session.project, params)?;
+    let target = match Args::new(params).value("to") {
+        None => None,
+        // `port:` names a port exactly as written, also one called like a keyword.
+        Some(Value::String(s)) if s.starts_with("port:") => match s.strip_prefix("port:") {
+            Some(name) if !name.trim().is_empty() => Some(MidiTarget::Port(name.to_string())),
+            _ => return Err("port:<name> needs a port's name".into()),
+        },
+        Some(Value::String(s)) => Some(match s.trim() {
+            "" => return Err("to must be \"none\", a port's name, \"port:<name>\" or \"track:<id>\"".into()),
+            "none" => MidiTarget::Nothing,
+            text => match text.strip_prefix("track:") {
+                Some(n) => {
+                    let to = TrackId(n.trim().parse().map_err(|_| "track:<id> needs a track's id")?);
+                    let track = session.project.track(to).ok_or("the track to send to is missing")?;
+                    if !track.content.notes || track.folder {
+                        return Err("the track to send to does not play notes".into());
+                    }
+                    if session.project.midi_route_cycles(id, to) {
+                        return Err("that track sends its notes back to this one: the notes would go round".into());
+                    }
+                    MidiTarget::Track(to)
+                }
+                None => MidiTarget::Port(text.to_string()),
+            },
+        }),
+        Some(_) => return Err("to must be a text".into()),
+    };
+    let channel = match Args::new(params).value("channel") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(0) => Some(None),
+            Some(c @ 1..=16) => Some(u8::try_from(c).ok()),
+            _ => return Err("channel must be 0 (every channel) or 1 to 16".into()),
+        },
+    };
+    let track = session.project.track_mut(id).ok_or("the track is missing")?;
+    if !track.content.notes {
+        return Err("only a track that plays notes has a MIDI output".into());
+    }
+    if let Some(target) = target {
+        track.midi_output.target = target;
+    }
+    if let Some(channel) = channel {
+        track.midi_output.channel = channel;
+    }
+    Ok(json!({ "midi_output": crate::commands::midi_output_json(&track.midi_output) }))
 }
 
 /// The input channels `text` names, as `track.setAudioInput` and `audio.setTrackInput` take
