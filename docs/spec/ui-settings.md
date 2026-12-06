@@ -264,7 +264,7 @@ data. Either asks *Move the folder?* first; **Move** makes a backup of the curre
 (`<name>-backup-<date and time>`), moves its themes into the new one (keeping what that has) and
 reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
-General › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
+Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
 settings, keys, recent projects and themes. It is not written in the settings file, which lives
 in that folder: `data-location.txt` in the default folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the
