@@ -41,6 +41,21 @@ pub struct TrackMenu<'a> {
     pub tracks_copied: bool,
     /// The project's devices that read a key (sidechain), for Sidechain to.
     pub key_readers: &'a [KeyReader],
+    /// Whether the track is frozen; `None` for one that cannot be (a group, return or folder).
+    pub frozen: Option<bool>,
+    /// The other selected tracks that Freeze or Unfreeze takes with this one ([`freeze_with`]).
+    pub freeze_with: &'a [TrackId],
+}
+
+/// The tracks of `selection` that Freeze or Unfreeze on `track` takes with it: those that can be
+/// frozen and are as it is. `frozen` says what [`TrackMenu::frozen`] does of a track. Nothing when
+/// `track` is not selected.
+pub fn freeze_with(track: TrackId, selection: &[TrackId], frozen: impl Fn(TrackId) -> Option<bool>) -> Vec<TrackId> {
+    let now = frozen(track);
+    if now.is_none() || !selection.contains(&track) {
+        return Vec::new();
+    }
+    selection.iter().copied().filter(|t| *t != track && frozen(*t) == now).collect()
 }
 
 /// What a track's MIDI To menu offers (`docs/spec/midi-output.md`).
@@ -526,6 +541,19 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     if menu::entry(ui, "Assign track name to clips", None, true).clicked() {
         each("track.renameClips", &|t| json!({ "track": t }), actions);
         ui.close();
+    }
+    if let Some(frozen) = menu.frozen {
+        let (label, command) = match (frozen, menu.freeze_with.is_empty()) {
+            (false, true) => ("Freeze", "track.freeze"),
+            (false, false) => ("Freeze selected tracks", "track.freeze"),
+            (true, true) => ("Unfreeze", "track.unfreeze"),
+            (true, false) => ("Unfreeze selected tracks", "track.unfreeze"),
+        };
+        if menu::entry(ui, label, None, true).clicked() {
+            let tracks: Vec<u32> = std::iter::once(track).chain(menu.freeze_with.iter().map(|t| t.0)).collect();
+            actions.push(Action::new(command, json!({ "tracks": tracks })));
+            ui.close();
+        }
     }
     if let Some((input, channels)) = menu.audio {
         menu::submenu(ui, &format!("Audio input: {}", audio_input_text(input)), false, |ui| {

@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-06
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -14,6 +14,7 @@ covers:
   - crates/engine/src/launcher.rs
   - crates/engine/src/swap.rs
   - crates/engine/src/ahead.rs
+  - crates/engine/src/render_path_probe.rs
   - crates/engine/src/cpu.rs
   - crates/session/src/projects.rs
   - crates/session/src/rack.rs
@@ -80,7 +81,12 @@ session will hold it and `media` will write its stems (planned, #146). The built
 The engine runs them in chains on tracks. It knows no device itself: it makes them with a
 `DeviceFactory` (`device-sdk`) it is handed in `RenderInputs`, and the session hands it the
 registry's (`suhina_session::devices()`, #1147). The engine depends on `device-registry` only for
-its tests.
+its tests and laboratory examples.
+
+The engine's optional `render-path-prototype` feature exposes a
+[single-chain laboratory](spec/render-path-prototype.md) for separating device rendering from
+play-time mixing. It is exercised by an example and deterministic tests; the desktop does not
+enable it or use its queue.
 
 | Crate | Owns | Depends on |
 |---|---|---|
@@ -90,7 +96,7 @@ its tests.
 | `als` | Reading Live Sets into `model`, with warnings for what it skips ([spec](spec/als-format.md)). One crate per format later. | model, plugins |
 | `flp` | Reading an FL Studio project's container and event stream: the `FLhd` header, the `FLdt` chunk, events with typed values and strings in the encoding the version event decides, every error with its offset ([spec](spec/flp-format.md)). Partial project import: shared note patterns, playlist placements and basic samplers, with retained source and warnings ([mapping](spec/flp-model-mapping.md)). | model, media, plugins |
 | `project-file` | Suhina's own project file (`.suhina`): the model as versioned JSON, written and read with nothing lost, every value checked; which paths are project files (`is_project_file`); audio paths moved when a project is saved elsewhere ([ADR 0010](decisions/0010-project-files.md), [spec](spec/suhina-format.md)). | model, fs |
-| `engine` | Turns a project into audio: note voices, audio clips with real-time stretching ([ADR 0003](decisions/0003-time-stretching.md)), the clip launcher ([spec](spec/clip-launching.md)), device chains with plug-in slots ([ADR 0004](decisions/0004-built-in-devices.md), [device chains](spec/device-chains.md)), the tempo map ([spec](spec/tempo-map.md)), latency compensation, sends, the preview voice ([ADR 0011](decisions/0011-preview-and-added-audio.md)), live notes and audio input ([ADR 0017](decisions/0017-inputs-and-latency.md)) and the cue bus. Main types: `Renderer`, `Controller`, `PluginProcessor`. Never touches files and never loads a plug-in. | model, stretch, dsp, device-api, device-sdk, ipc (only to wait for several plug-ins' answers at once, #1256), realtime (the render workers' priority, [ADR 0038](decisions/0038-rendering-on-several-cores.md); `device-registry` for its tests only) |
+| `engine` | Turns a project into audio: note voices, audio clips with real-time stretching ([ADR 0003](decisions/0003-time-stretching.md)), the clip launcher ([spec](spec/clip-launching.md)), device chains with plug-in slots ([ADR 0004](decisions/0004-built-in-devices.md), [device chains](spec/device-chains.md)), the tempo map ([spec](spec/tempo-map.md)), latency compensation, sends, the preview voice ([ADR 0011](decisions/0011-preview-and-added-audio.md)), live notes and audio input ([ADR 0017](decisions/0017-inputs-and-latency.md)) and the cue bus. Main types: `Renderer`, `Controller`, `PluginProcessor`. Never touches files and never loads a plug-in. | model, stretch, dsp, device-api, device-sdk, ipc (only to wait for several plug-ins' answers at once, #1256), realtime (the render workers' priority, [ADR 0038](decisions/0038-rendering-on-several-cores.md); `device-registry` for tests and laboratory examples) |
 | `media` | Finds and decodes a project's audio (symphonia, on all cores) into an `AudioPool`; reads what a browser file is (`info`), MIDI files (`midi`), loop tempo (`tempo`) and Stems files (`stems`, [spec](spec/stems-format.md)); writes what an export renders (`write`: WAV, FLAC, Ogg Vorbis, MP3; [export](spec/export.md) › Formats). | model, mp3 (its tests: devices/compressor, devices/limiter) |
 | `mp3` | MP3 encoding through LAME 3.100's encoder, vendored as C source in `third_party/lame/` and compiled into a static library by the build ([ADR 0029](decisions/0029-mp3-encoder.md)): the settings, the encoder behind a safe API that owns and frees the C handle, the stream's blocks and flush, the LAME tag frame, and putting the finished file's bytes together. Never touches files; encoding runs on an export's path only, never in the audio callback. One of the three crates allowed `unsafe`. | nothing (cc) |
 | `library` | The browser's library ([ADR 0012](decisions/0012-file-library.md)): the folders the user added, an index of their samples, MIDI files, presets and projects kept on disk and up to date (checked at start, then watched with `notify` or polled), search, pins, recent items and color tags in `browser.json`; finding files by name in the index or by walking a folder (`find`, for missing files). | media, fs |
@@ -464,6 +470,7 @@ resources before insertion, and MCP confines both graph and source paths.
 | Library | One thread in `library` (`suhina-library`): checks the browser's folders against their saved indexes, reads the ones that changed, and takes the file-system watcher's events (`notify`, its own threads) or polls (ADR 0012). Started by the desktop app and the MCP server only. | yes |
 | Theme files | One desktop thread (`suhina-theme-files`, `apps/suhina/src/theme_io.rs`) owns theme persistence, conflict checks, exports/imports and live-reload polling. At most one batch is in flight; the window coalesces later saves without crossing file-operation barriers, previews changes immediately and polls replies without waiting. Normal exit drains pending saves. | yes |
 | Backups | One thread in `session` (`suhina-backup`), started with the first backup: turns each project copy the window's thread made (`Projects::back_up`, which waits at most a second for the plug-ins' state, as a save does) into JSON, writes it through a temporary file, cleans up old ones and keeps the journal ([spec](spec/backups.md)). | yes |
+| Track freeze | One `suhina-freeze` thread at a time in `session`: renders a frozen track's devices with the offline path into a file in the settings folder, or decodes the one that is there, and hands it to the session, which gives it to the engine with a new graph. In the window, a short-lived `suhina-freeze-cleanup` thread deletes the longest unused files over the user's limit ([spec](spec/track-freeze.md)). | yes |
 | Browser files | One thread in the window (`suhina-browser-files`): reads the length, tempo and key of the files the browser shows, and decodes the selected sample for its waveform and preview. | yes |
 | Sample analysis | `soundmap-analysis` threads, half the cores, while a `SoundMap` has files queued; they decode and analyse samples and send the results back. Started by the desktop app and the MCP server only. In the window, a `soundmap-layout` thread per new layout computes it (t-SNE) so the frame never waits. | yes |
 | Plug-in host processes | Not threads of Suhina's process: `suhina-plugin-host` processes, by default one per plug-in file with every instance of it inside, each instance with an audio thread of its own (ADR 0006). Started by the session through `plugins`, on short-lived threads (`suhina-plugin-start`; `suhina-plugin-control`, `-stop` and `-restart` for editors, state, stopping and restarts), so the window never waits for a host process. The render thread hands every chain's block to its first plug-in, then takes each answer as it comes and runs that chain on to its next plug-in at once, while the other chains' blocks are still out, at most until the block's deadline (a bus or a return as soon as the chains that play into it are done, Main last; #151, #1261), so the deadline is shared by the slowest chain rather than by all its plug-ins in turn, and a chain never waits for another chain's plug-in. Consecutive plug-ins of a chain in the same host process go as one block: the first one's host audio thread runs them all, one after another, and answers once (`Link::send_joint`). The hosts' audio threads run at real-time priority, as the render thread does (`realtime`). | the host's own business; a crash or hang there costs Suhina missed blocks only |

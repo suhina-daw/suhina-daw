@@ -303,6 +303,11 @@ pub(super) fn track_header(
             .into_iter()
             .filter_map(|g| nest.groups.iter().find(|(t, _)| *t == g).cloned())
             .collect();
+        let frozen = |track: TrackId| {
+            let lane = timeline.lanes.iter().find(|l| l.track == track)?;
+            (lane.kind == ColumnKind::Track && !lane.folder).then_some(lane.frozen.is_some())
+        };
+        let freeze_with = menus::freeze_with(lane.track, &selection, frozen);
         let menu = TrackMenu {
             track: lane.track,
             name: &lane.name,
@@ -321,6 +326,8 @@ pub(super) fn track_header(
             audio: lane.plays_audio.then_some((&lane.audio_input, timeline.input_channels)),
             tracks_copied: state.tracks_copied,
             key_readers: &timeline.key_readers,
+            frozen: frozen(lane.track),
+            freeze_with: &freeze_with,
         };
         menus::track_menu(ui, &menu, actions);
     });
@@ -565,6 +572,11 @@ pub(super) fn track_header(
             name_color,
         );
         name.min.x = (type_rect.right() + 3.0).min(name.right());
+    }
+    if name_visible && let Some(frozen) = &lane.frozen {
+        let at = Rect::from_min_size(name.min, Vec2::new(16.0, name.height()));
+        crate::kit::mixer_controls::frozen_mark(ui, painter, at, id.with("frozen"), &lane.name, frozen, name_color);
+        name.min.x = (at.right() + 3.0).min(name.right());
     }
     let name_size = parts.name_size;
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(lane.track.0)));

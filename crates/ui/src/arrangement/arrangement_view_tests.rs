@@ -238,6 +238,7 @@ fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
         cue: false,
         armable: false,
         armed: false,
+        frozen: None,
         midi_input: Default::default(),
         plays_notes: false,
         plays_audio: false,

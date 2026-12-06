@@ -29,6 +29,8 @@ fn every_row_of_a_track_menu_reaches_its_edge() {
                 audio: None,
                 tracks_copied: false,
                 key_readers: &[],
+                frozen: Some(false),
+                freeze_with: &[],
             };
             ui.button("Keys").context_menu(|ui| track_menu(ui, &menu, actions));
         },
@@ -166,6 +168,7 @@ fn midi_destinations_are_named_as_their_headers_show_them() {
         midi_input: Default::default(),
         midi_output: Default::default(),
         audio_input: Default::default(),
+        frozen: false,
         extensions: Default::default(),
     };
     project.tracks = vec![track(1, "Lead"), track(2, "# MIDI")];
@@ -173,4 +176,19 @@ fn midi_destinations_are_named_as_their_headers_show_them() {
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].1, project.shown_track_name(TrackId(2)));
     assert_ne!(targets[0].1, "# MIDI");
+}
+
+/// Freeze on a selected track takes the other selected ones that can be frozen and are not.
+#[test]
+fn freeze_takes_the_selected_tracks_in_the_same_state() {
+    let frozen = |track: TrackId| match track.0 {
+        1 | 2 => Some(false),
+        3 | 4 => Some(true),
+        _ => None,
+    };
+    let selection: Vec<TrackId> = (1..=5).map(TrackId).collect();
+    assert_eq!(freeze_with(TrackId(1), &selection, frozen), [TrackId(2)]);
+    assert_eq!(freeze_with(TrackId(4), &selection, frozen), [TrackId(3)]);
+    assert!(freeze_with(TrackId(5), &selection, frozen).is_empty(), "a group");
+    assert!(freeze_with(TrackId(1), &[TrackId(2)], frozen).is_empty(), "not selected itself");
 }

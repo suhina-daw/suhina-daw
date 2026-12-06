@@ -228,6 +228,9 @@ pub(crate) struct Chain {
     /// channel its track's input listens to (`None`: every channel): each waits for it in a
     /// block, and takes its notes as it starts ([`crate::sends`]).
     pub(crate) midi_readers: Vec<(usize, Option<u8>)>,
+    /// A frozen track's chain plays its file here instead of running devices
+    /// (`docs/spec/track-freeze.md` › The player); its slots are empty then.
+    pub(crate) frozen: Option<crate::frozen::FrozenPlayer>,
     /// Its signal at each tap point another chain reads ([`tap_index`]): empty unless read,
     /// else `MAX_BLOCK` frames of interleaved stereo, filled as the block runs.
     pub(crate) taps: [Vec<f32>; 3],
@@ -566,6 +569,7 @@ impl Chain {
             key_reads: Vec::new(),
             key_readers: Vec::new(),
             midi_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
             midi_out,
         })
@@ -635,8 +639,38 @@ impl Chain {
             key_reads: Vec::new(),
             key_readers: Vec::new(),
             midi_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
             midi_out: None,
+        }
+    }
+
+    /// The chain of a frozen track, which plays `audio` where its devices would run. Allocates.
+    pub(crate) fn frozen(
+        track: TrackId,
+        column: u32,
+        sample_rate: u32,
+        audio: std::sync::Arc<crate::FrozenAudio>,
+    ) -> Self {
+        Self { frozen: Some(crate::frozen::FrozenPlayer::new(audio)), ..Self::passthrough(track, column, sample_rate) }
+    }
+
+    /// Puts a frozen track's block in the buffer, over whatever played into it. Never allocates.
+    fn put_frozen(&mut self, frames: usize) {
+        if let Some(frozen) = &self.frozen
+            && let Some(buffer) = self.buffer.get_mut(..frames.min(MAX_BLOCK) * 2)
+        {
+            frozen.put(buffer);
+        }
+    }
+
+    /// Fills the delays after a frozen track's player as if it had played up to arrangement frame
+    /// `time` ([`crate::frozen::FrozenPlayer::prime`]). Never allocates.
+    pub(crate) fn prime_frozen(&mut self, time: u64) {
+        let Some(frozen) = &self.frozen else { return };
+        frozen.prime(&mut self.delay, time);
+        for send in &mut self.sends {
+            frozen.prime(&mut send.delay, time);
         }
     }
 
@@ -784,7 +818,8 @@ impl Chain {
             for (frame, ([l, r], [bl, br])) in
                 tap.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0).enumerate()
             {
-                let (lane_left, lane_right) = mix.as_ref().map_or((1.0, 1.0), |m| m.gains(frame));
+                // The tap is taken before the compensation delay: the lanes at the fader.
+                let (lane_left, lane_right) = mix.as_ref().map_or((1.0, 1.0), |m| m.fader_gains(frame));
                 let fader = live.at(frame);
                 *l = bl * gain_left * lane_left * fader * pan.0.at(frame);
                 *r = br * gain_right * lane_right * fader * pan.1.at(frame);
@@ -845,12 +880,15 @@ impl Chain {
         }
     }
 
-    /// Fills the track's mixer gains for a block of `frames` frames whose first frame is at
-    /// arrangement frame `time` (the play start marker while stopped, with `running` false).
-    /// Never allocates.
-    pub(crate) fn automate_mix(&mut self, time: u64, frames: usize, running: bool) {
+    /// Fills the track's mixer gains for a block of `frames` frames at the time of the audio
+    /// they scale, read from the blocks played: at the fader, as late as the chain's input and
+    /// its devices; at the output, as late as that and the compensation delay after the fader
+    /// (`docs/spec/plugin-delay-compensation.md` › Mixer automation). Never allocates.
+    pub(crate) fn automate_mix(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
+        let fader = self.input_latency.saturating_add(self.latency);
+        let output = fader.saturating_add(u32::try_from(self.delay.frames()).unwrap_or(u32::MAX));
         if let Some(mix) = self.mix.as_mut() {
-            mix.plan(time, frames.min(MAX_BLOCK), running);
+            mix.plan(songs, fader, output, frames.min(MAX_BLOCK));
         }
     }
 
@@ -866,6 +904,7 @@ impl Chain {
         if self.waiting.is_some() {
             return true;
         }
+        self.put_frozen(frames);
         let to = frames.min(MAX_BLOCK);
         let capture = self.spectrum.as_deref().map(|spectrum| Capture {
             watched: spectrum.watched(self.track),
@@ -1617,12 +1656,23 @@ impl Chain {
     /// Runs the devices over the rest of a block of `frames` frames; [`Chain::mix`] then adds
     /// the result to where the track plays into, and the sends read it before that.
     pub(crate) fn complete(&mut self, frames: usize, context: &ProcessContext) {
+        self.plan_mix(frames);
+        self.run_devices(frames, context);
+    }
+
+    /// Plans the mixer at the play position, independently of when the devices run.
+    pub(crate) fn plan_mix(&mut self, frames: usize) {
         self.live.plan(frames, self.sample_rate);
         self.crossfade.plan(frames, self.sample_rate);
         self.pan.0.plan(frames, self.sample_rate);
         self.pan.1.plan(frames, self.sample_rate);
         self.plan_sends(frames);
+    }
+
+    /// Runs only the devices, leaving the mixer and compensation delay for playback.
+    pub(crate) fn run_devices(&mut self, frames: usize, context: &ProcessContext) {
         self.context = *context;
+        self.put_frozen(frames);
         self.run(frames);
     }
 
@@ -1676,7 +1726,10 @@ impl Chain {
 
     /// The gains [`Chain::mix`] puts its output at on frame `frame` of the block: the track's
     /// gains, its mixer lanes, its fader's move and its live pan. For a click that follows the
-    /// main channel's fader past its devices ([`crate::ClickRoute::PostFader`]).
+    /// main channel's fader past its devices ([`crate::ClickRoute::PostFader`]). These are the
+    /// output's lane factors ([`MixLanes::gains`], after the compensation delay), not
+    /// [`MixLanes::fader_gains`]: the click meets the chain's sound where it leaves, and Main,
+    /// its one caller, has no compensation delay after its fader, so the two are the same there.
     pub(crate) fn fader_gains(&self, frame: usize) -> (f32, f32) {
         let (lanes_left, lanes_right) = self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
         let fader = self.live.at(frame);
@@ -1754,6 +1807,16 @@ impl Chain {
         }
         // The track's late render blocks are its own, whatever its devices (ADR 0038 › 3).
         self.missed_blocks = old.missed_blocks;
+        // To a frozen track's file, from it, or on in it: no devices carry over, and the sound
+        // in the delays after them does.
+        if self.frozen.is_some() || old.frozen.is_some() {
+            if let (Some(frozen), Some(old)) = (&mut self.frozen, &old.frozen) {
+                frozen.adopt(old);
+            }
+            self.delay.adopt(&mut old.delay);
+            self.adopt_sends(old);
+            return true;
+        }
         // Identified notes reach the instrument through the MIDI effects in front of it. When
         // those change, a held note's later off would pass through effects that never saw its
         // on (a new Pitch drops it), so it is ended at the instrument at the edit instead.

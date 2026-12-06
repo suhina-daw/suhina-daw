@@ -1239,6 +1239,8 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
             audio: column.plays_audio.then_some((&column.audio_input, bands.input_channels)),
             tracks_copied: bands.tracks_copied,
             key_readers: bands.key_readers,
+            frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
+            freeze_with: &[],
         };
         menus::track_menu(ui, &menu, actions);
     });
@@ -1362,6 +1364,12 @@ fn column_header(
             color,
         );
         text.min.x = (type_rect.right() + 3.0).min(text.right());
+    }
+    if let Some(frozen) = &column.frozen {
+        let at = Rect::from_min_size(text.min, Vec2::new(16.0, text.height()));
+        let id = Id::unique(("session-frozen", column.track.0));
+        crate::kit::mixer_controls::frozen_mark(ui, painter, at, id, &column.name, frozen, color);
+        text.min.x = (at.right() + 3.0).min(text.right());
     }
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
     if !crate::app::renaming(ui.ctx(), name_key) {
@@ -2010,6 +2018,9 @@ fn slot_cell(
     if selection_fill.is_some() {
         let edge = Rect::from_min_size(rect.min, Vec2::new(SELECTED_BAND, rect.height()));
         painter.rect_filled(edge, 0.0, clip_color);
+    }
+    if holds_clip && column.frozen.is_some() {
+        painter.rect_filled(rect, 0.0, crate::kit::mixer_controls::frozen_veil("clip"));
     }
     // A selected clip is outlined as a selected arrangement clip is; a queued one keeps its
     // breathing outline.

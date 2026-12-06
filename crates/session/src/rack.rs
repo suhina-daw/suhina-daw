@@ -368,6 +368,9 @@ struct Instance {
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
+    /// The engine plays its track's file instead ([`Rack::rest`]), so its processor goes with the
+    /// graph that had it: it stops then, and starts anew if its track is wanted again.
+    leaving: bool,
     /// Last completed state read, retained while the control half is on a worker.
     last_state: Option<SavedState>,
     generation: u64,
@@ -567,6 +570,7 @@ impl Instance {
             texts_next: None,
             list_tried: None,
             control: None,
+            leaving: false,
             last_state: None,
             generation,
             state_refused: None,
@@ -666,6 +670,11 @@ pub struct Rack {
     /// The last state of plug-ins that were stopped (a device removed, the project no longer
     /// playing), so they come back as they were.
     kept: HashMap<u64, SavedState>,
+    /// The tracks whose plug-ins rest, their files playing instead ([`Rack::rest`]), and the ones
+    /// whose plug-ins are not started yet.
+    frozen: (Vec<suhina_model::TrackId>, Vec<suhina_model::TrackId>),
+    /// The plug-in devices on the first, by key.
+    resting: std::collections::HashSet<u64>,
     sender: Sender<Started>,
     receiver: Receiver<Started>,
     next_generation: u64,
@@ -690,17 +699,19 @@ pub struct Rack {
     rebinding: std::collections::HashSet<u64>,
     /// Of those, the ones whose editor was open: it opens again once the plug-in runs.
     reopen_after_rebind: std::collections::HashSet<u64>,
-    /// Plug-in devices the host found to support ARA when they loaded although the catalog did
-    /// not say so (a scan that missed it): they are loaded again with their track's clips, and
-    /// from then on as plug-ins that edit clips.
-    ara_found: std::collections::HashSet<u64>,
     /// The key of the ARA documents this rack's plug-ins share in their host processes: one a
     /// plug-in per project, each track a region sequence of it ([`suhina_plugins::protocol::AraDocument::document`]).
     ara_document: String,
-    /// The plug-ins (by spec) found that way: the next device of one starts with its clips at
-    /// once, rather than loading twice. Taken by [`Rack::take_ara_learned`] for the catalog.
+    /// The plug-ins (by spec) a host found to support ARA when they loaded although the catalog
+    /// did not say so (a scan that missed it). It only says what they can do: a device of one
+    /// stays an insert unless it is a clip host ([`crate::ara::binds_clips`]). Taken by
+    /// [`Rack::take_ara_learned`] for the catalog.
     ara_plugins: std::collections::HashSet<String>,
     ara_learned: Vec<String>,
+    /// The plug-ins (by spec) `clip.setAra` made a clip host although neither the catalog nor a
+    /// host says they support ARA (`Session::ara_plugin`'s Melodyne): their devices keep the mark
+    /// until a host answers, by loading one or refusing it ([`crate::clip_ara::drop_false_hosts`]).
+    ara_awaited: std::collections::HashSet<String>,
     /// The region each plug-in that edits clips should show as selected (`clip-<id>`), by
     /// plug-in device key; told to it whenever it runs ([`Rack::select_ara`]).
     ara_selection: HashMap<u64, Option<String>>,
@@ -731,6 +742,8 @@ impl Default for Rack {
             instances: HashMap::new(),
             state_gather: None,
             kept: HashMap::new(),
+            frozen: Default::default(),
+            resting: std::collections::HashSet::new(),
             sender,
             receiver,
             next_generation: 0,
@@ -746,9 +759,9 @@ impl Default for Rack {
             ara_selection: HashMap::new(),
             ara_notes: HashMap::new(),
             ara_notes_hidden: std::collections::HashSet::new(),
-            ara_found: std::collections::HashSet::new(),
             ara_document: next_ara_document(),
             ara_plugins: std::collections::HashSet::new(),
+            ara_awaited: std::collections::HashSet::new(),
             ara_learned: Vec::new(),
             carries: Vec::new(),
             next_carry: 0,
@@ -779,6 +792,17 @@ impl Rack {
     /// catalog maybe not saying so yet.
     pub(crate) fn found_to_edit_clips(&self, spec: &str) -> bool {
         self.ara_plugins.contains(spec)
+    }
+
+    /// Notes that a device of the plug-in `spec` was made a clip host before anything said it
+    /// supports ARA: it keeps the mark until a host answers ([`Rack::awaits_ara`]).
+    pub(crate) fn await_ara(&mut self, spec: String) {
+        self.ara_awaited.insert(spec);
+    }
+
+    /// Whether the plug-in `spec` was made a clip host and no host has answered for it yet.
+    pub(crate) fn awaits_ara(&self, spec: &str) -> bool {
+        self.ara_awaited.contains(spec)
     }
 
     pub fn env(&self) -> Option<&PluginEnv> {
@@ -812,6 +836,8 @@ impl Rack {
     /// them now: for a backup, which must not hold the window up while a busy plug-in answers.
     pub(crate) fn known_states(&self) -> HashMap<u64, SavedState> {
         let mut states = self.kept.clone();
+        // A frozen track's file was rendered with the states in the project.
+        states.retain(|key, _| !self.resting.contains(key));
         for (key, instance) in &self.instances {
             if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref())
             {
@@ -1118,7 +1144,9 @@ impl Rack {
                 // A plug-in loaded again with new clips starts with this state.
                 self.rebinding.remove(&key);
                 if let Some(state) = state {
-                    self.edits.read(key, &state);
+                    if !self.resting.contains(&key) {
+                        self.edits.read(key, &state);
+                    }
                     self.kept.insert(key, state);
                 }
                 continue;
@@ -1438,7 +1466,8 @@ impl Rack {
             self.stop_all();
             self.sample_rate = sample_rate;
         }
-        let devices = plugin_devices(project);
+        let mut devices = plugin_devices(project);
+        let mut changed = self.rest_plugins(&mut devices, player);
         for device in &devices {
             let Some(instance) = self.instances.get_mut(&device.key) else { continue };
             if instance.editor_open && !instance.editor_embedded {
@@ -1450,7 +1479,6 @@ impl Rack {
                 instance.title_sent = None;
             }
         }
-        let mut changed = false;
         // Devices that are gone.
         let gone: Vec<u64> = self.instances.keys().copied().filter(|k| !devices.iter().any(|d| d.key == *k)).collect();
         for key in gone {
@@ -1469,6 +1497,7 @@ impl Rack {
             if self.instances.contains_key(&found.key)
                 || self.rebinding.contains(&found.key)
                 || self.only.is_some_and(|only| only != found.key)
+                || found.track.is_some_and(|t| self.frozen.1.contains(&t))
             {
                 continue;
             }
@@ -1487,10 +1516,11 @@ impl Rack {
                 continue;
             };
             let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
-            // A plug-in that edits clips gets its track's audio clips (ADR 0033).
+            // A clip host, or a device bound to its clips before (its state holds their edits),
+            // gets its track's audio clips; any other plug-in is an insert, whatever it supports
+            // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
             let spec = matched.plugin.spec();
-            let edits_clips =
-                matched.plugin.ara || self.ara_found.contains(&found.key) || self.ara_plugins.contains(&spec);
+            let edits_clips = crate::ara::binds_clips(device, state.as_ref());
             let layout = found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
                 document.document.clone_from(&self.ara_document);
@@ -1688,22 +1718,6 @@ impl Rack {
         let mut updates = Vec::new();
         for found in devices {
             let Some(instance) = self.instances.get_mut(&found.key) else { continue };
-            // Found to support ARA when it loaded: on a track with audio clips it loads again
-            // with them.
-            if instance.ara_layout.is_none()
-                && self.ara_found.contains(&found.key)
-                && instance.status == PluginStatus::Running
-                && instance.control.is_some()
-                && let Some(track) = found.track
-            {
-                let now = crate::ara::Layout::of(project, audio, track);
-                if now.is_empty() {
-                    instance.ara_layout = Some(now);
-                } else {
-                    rebind.push(found.key);
-                }
-                continue;
-            }
             let (Some(layout), Some(track)) = (&instance.ara_layout, found.track) else { continue };
             if instance.status != PluginStatus::Running || instance.control.is_none() {
                 continue;
@@ -1761,6 +1775,80 @@ impl Rack {
         !rebind.is_empty()
     }
 
+    /// Says which tracks' plug-ins rest from the next [`Rack::sync`] on, since the engine plays
+    /// the tracks' files instead (`docs/spec/track-freeze.md` › The plug-ins), and which tracks'
+    /// plug-ins that do not run are not started yet, since a file may be about to play.
+    pub(crate) fn rest(&mut self, resting: Vec<suhina_model::TrackId>, waiting: Vec<suhina_model::TrackId>) {
+        self.frozen = (resting, waiting);
+    }
+
+    /// Closes the open editors of `tracks`' plug-ins. One that is opening now is closed at a later
+    /// call, once it is open.
+    pub(crate) fn close_editors(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {
+        if !self.instances.values().any(|i| i.editor_open) {
+            return;
+        }
+        for device in plugin_devices(project) {
+            if device.track.is_some_and(|t| tracks.contains(&t))
+                && self.instances.get(&device.key).is_some_and(|i| i.editor_open && i.control.is_some())
+            {
+                // One that does not close goes with its plug-in, once the file plays.
+                let _ = self.close_editor(device.key);
+            }
+        }
+    }
+
+    /// The engine's next graph leaves out `tracks`' devices, so the processors of their plug-ins
+    /// go with the one before it.
+    pub(crate) fn leave(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {
+        for device in plugin_devices(project) {
+            if device.track.is_some_and(|t| tracks.contains(&t))
+                && let Some(instance) = self.instances.get_mut(&device.key)
+            {
+                instance.leaving = true;
+            }
+        }
+    }
+
+    /// Whether some plug-in of `track` has yet to start.
+    pub(crate) fn starting(&self, project: &Project, track: suhina_model::TrackId) -> bool {
+        self.env.is_some()
+            && plugin_devices(project).iter().filter(|d| d.track == Some(track)).any(|d| {
+                self.instances.get(&d.key).map_or(self.only.is_none_or(|only| only == d.key), |i| {
+                    i.leaving || i.status == PluginStatus::Loading
+                })
+            })
+    }
+
+    /// Takes the plug-ins that rest out of `devices` and stops the running ones once the engine
+    /// has let go of them, so no sound is cut off; returns whether any stopped. Their states are
+    /// kept for when they start again.
+    fn rest_plugins(&mut self, devices: &mut Vec<suhina_engine::PluginDevice>, player: &mut Player) -> bool {
+        let rests = |d: &suhina_engine::PluginDevice| d.track.is_some_and(|t| self.frozen.0.contains(&t));
+        self.resting = devices.iter().filter(|d| rests(d)).map(|d| d.key).collect();
+        if !self.instances.values().any(|i| i.leaving) {
+            devices.retain(|d| !self.resting.contains(&d.key));
+            return false;
+        }
+        player.collect();
+        // The processor shares its counts with the instance: alone with them, it is gone.
+        let let_go = |i: &Instance| i.counts.as_ref().is_none_or(|counts| Arc::strong_count(counts) == 1);
+        // One lent out is waited for: it comes back here.
+        let here = |i: &Instance| i.control.is_some() || i.status != PluginStatus::Running;
+        let stopped: Vec<u64> =
+            self.instances.iter().filter(|(_, i)| i.leaving && let_go(i) && here(i)).map(|(key, _)| *key).collect();
+        for key in &stopped {
+            if let Some(control) = self.instances.remove(key).and_then(|i| i.control) {
+                // It starts again only once its state is back.
+                self.rebinding.insert(*key);
+                self.stop(*key, control);
+            }
+        }
+        // What still leaves is not to be stopped as a device that is gone.
+        devices.retain(|d| !self.resting.contains(&d.key) || self.instances.contains_key(&d.key));
+        !stopped.is_empty()
+    }
+
     /// Takes in plug-ins that have started: hands each one's audio half to the engine. Returns
     /// whether what the graphs need to know changed (a latency).
     fn receive(&mut self, player: &mut Player, notices: &mut Vec<String>) -> bool {
@@ -1803,15 +1891,16 @@ impl Rack {
                         Ok(()) => instance.status = PluginStatus::Running,
                         Err(e) => instance.status = PluginStatus::Failed(e.message),
                     }
-                    // The host found it supports ARA where the catalog did not say so: it is
-                    // loaded again with its track's clips ([`Rack::follow_clips`]).
-                    if control.edits_clips() && instance.ara_layout.is_none() && self.ara_found.insert(started.key) {
-                        if !instance.spec.is_empty() && self.ara_plugins.insert(instance.spec.clone()) {
-                            self.ara_learned.push(instance.spec.clone());
-                        }
-                        notices
-                            .push(format!("{name} edits clips (ARA): it is loaded again with its track's audio clips"));
+                    // The host found it supports ARA where the catalog did not say so: the
+                    // catalog learns it. The device stays as it was loaded: an insert is not
+                    // bound to the clips for supporting ARA.
+                    if control.edits_clips()
+                        && !instance.spec.is_empty()
+                        && self.ara_plugins.insert(instance.spec.clone())
+                    {
+                        self.ara_learned.push(instance.spec.clone());
                     }
+                    self.ara_awaited.remove(&instance.spec);
                     // A restarted plug-in has a new instance number: placements go to it, again.
                     instance.placer = None;
                     instance.placement_sent = None;
@@ -1829,6 +1918,7 @@ impl Rack {
                 Err(why) => {
                     notices.push(format!("{name} could not start: {why}"));
                     instance.status = PluginStatus::Failed(why);
+                    self.ara_awaited.remove(&instance.spec);
                 }
             }
         }

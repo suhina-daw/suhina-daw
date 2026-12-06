@@ -218,6 +218,7 @@ fn input_track() -> Project {
         tracks: vec![Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(1),
             name: "Mic".into(),
             color: None,

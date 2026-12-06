@@ -118,12 +118,48 @@ pub fn show_row(
     Picked::default()
 }
 
+/// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
+/// button to unfreeze it (`docs/spec/track-freeze.md` › A frozen track in the app).
+fn chain_row(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &Chain,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+) -> Picked {
+    let before = actions.len();
+    let picked = chain_panels(ui, painter, area, chain, selected, actions, places);
+    if !chain.frozen || chain.devices.is_empty() {
+        return picked;
+    }
+    // A wheel or a key reaches a panel's control under the veil too.
+    actions.truncate(before);
+    let veil = crate::kit::element::FROZEN.attribute("kind", "devices").look();
+    painter.rect_filled(area, 0.0, veil.background());
+    let says = format!("{} is frozen", chain.name);
+    let response = ui.interact(area, Id::unique(("frozen-devices", chain.track.0)), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &says));
+    // The words stand on a plate of the veil's color, so a panel's own do not run into them.
+    let words = painter.layout_no_wrap(says.clone(), theme::ui_font(theme::TEXT), veil.color()).size().x;
+    let plate = Rect::from_center_size(area.center(), Vec2::new(words.max(96.0) + 4.0 * PAD, 68.0)).intersect(area);
+    painter.rect_filled(plate, 0.0, veil.background().to_opaque());
+    let line = Rect::from_center_size(area.center() - Vec2::new(0.0, 14.0), Vec2::new(plate.width(), 20.0));
+    widgets::text_in(painter, line, Align2::CENTER_CENTER, &says, theme::ui_font(theme::TEXT), veil.color());
+    let button = Rect::from_center_size(area.center() + Vec2::new(0.0, 14.0), Vec2::new(96.0, 24.0));
+    if widgets::button(ui, painter, button, "Unfreeze", &format!("Unfreeze {}", chain.name)) {
+        actions.push(Action::new("track.unfreeze", json!({ "track": chain.track.0 })));
+    }
+    picked
+}
+
 /// A chain's devices side by side in `area`; one with an embedded editor is as wide as it. The
 /// panels are as tall as the tallest of them shows, at least a compact panel's height and at most
 /// the area's, their contents at the top (#1238); one the theme gives a height (`device { height }`)
 /// keeps it, and one with an embedded editor takes the area's height. A chain wider than the area
 /// scrolls sideways with the wheel's sideways turn (Shift and the wheel) or the bar along its bottom.
-fn chain_row(
+fn chain_panels(
     ui: &mut Ui,
     painter: &egui::Painter,
     area: Rect,
@@ -257,19 +293,15 @@ fn chain_row(
             ui.data_mut(|d| d.insert_temp(revealed_id, newest));
         }
     }
-    // The bar along the bottom while the chain is wider than the area.
+    // The bar along the bottom while the chain is wider than the area. It is drawn and takes the
+    // pointer after the panels, so it stays reachable where they reach the area's bottom.
     let bar = (most > 0.0).then(|| Rect::from_min_max(Pos2::new(area.left(), area.bottom() - 6.0), area.max));
-    if let Some(bar) = bar {
-        let response = ui.interact(bar, scroll_id.with("bar"), Sense::drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Device chain scroll bar"));
-        if response.dragged() {
-            offset = (offset + response.drag_delta().x * total / area.width()).clamp(0.0, most);
-        }
-    }
-    ui.data_mut(|d| d.insert_temp(scroll_id, offset));
     // Panels past the area's edges take no clicks there.
     let outer_clip = ui.clip_rect();
     ui.set_clip_rect(area.intersect(outer_clip));
+    // A press on the bar does not pick a panel it lies over: the bar is the view's, not the
+    // panel's.
+    let bar_hovered = bar.is_some_and(|bar| ui.rect_contains_pointer(bar));
     let mut x = area.left() - offset;
     let mut tallest: f32 = 0.0;
     let mut slots = Vec::new();
@@ -315,7 +347,7 @@ fn chain_row(
         if clicked {
             picked.clicked = Some((chain.track, device.at.clone()));
         }
-        if pressed_in(ui, rect.intersect(area)) {
+        if !bar_hovered && pressed_in(ui, rect.intersect(area)) {
             picked.pressed = Some((chain.track, device.at.clone()));
         }
         if let Some(editor) = editor {
@@ -353,15 +385,49 @@ fn chain_row(
     let list = crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass };
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     if let Some(bar) = bar {
+        // The bar takes the press as a scroll area's bar does: one on the thumb keeps the place
+        // the pointer took on it, one on the track brings the thumb's middle there, and a drag
+        // moves the chain under the pointer.
+        let response = ui.interact(bar, scroll_id.with("bar"), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "Device chain scroll bar"));
+        let thumb_width = (area.width() / total * bar.width()).max(24.0).min(bar.width());
+        let thumb_at = |offset: f32| {
+            let travel = bar.width() - thumb_width;
+            let left = bar.left() + if travel > 0.0 { offset / most * travel } else { 0.0 };
+            Rect::from_min_size(Pos2::new(left, bar.top() + 1.0), Vec2::new(thumb_width, bar.height() - 2.0))
+        };
+        let thumb = thumb_at(offset);
+        if let Some(pointer) =
+            response.interact_pointer_pos().filter(|_| response.clicked() || response.is_pointer_button_down_on())
+        {
+            let grab_id = scroll_id.with("bar-grab");
+            // The pointer keeps the place it took on the thumb; a press on the track takes the
+            // thumb's middle, so the thumb comes to the pointer.
+            let grab = ui
+                .data(|d| d.get_temp::<f32>(grab_id))
+                .unwrap_or_else(|| if thumb.contains(pointer) { pointer.x - thumb.left() } else { thumb_width / 2.0 });
+            let travel = bar.width() - thumb_width;
+            // A thumb as wide as the bar has nowhere to go; the chain keeps its scroll.
+            if travel > 0.0 {
+                offset = (((pointer.x - grab - bar.left()) / travel).clamp(0.0, 1.0) * most).clamp(0.0, most);
+            }
+            if response.is_pointer_button_down_on() {
+                ui.data_mut(|d| d.insert_temp(grab_id, grab));
+            } else {
+                ui.data_mut(|d| d.remove::<f32>(grab_id));
+            }
+            ui.ctx().request_repaint();
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(scroll_id.with("bar-grab")));
+        }
+        // The chain shows the move on the next frame, which the press asks for; the bar itself
+        // follows this frame.
         // `scroll-bar[kind="chain"]`: its `background-color` for the track, its `color` for the thumb.
         let look = crate::kit::element::SCROLL_BAR.attribute("kind", "chain").look();
         painter.rect_filled(bar, 0.0, look.background());
-        let thumb_width = (area.width() / total * bar.width()).max(24.0);
-        let thumb_left = bar.left() + offset / most * (bar.width() - thumb_width);
-        let thumb =
-            Rect::from_min_size(Pos2::new(thumb_left, bar.top() + 1.0), Vec2::new(thumb_width, bar.height() - 2.0));
-        painter.rect_filled(thumb, 0.0, look.color());
+        painter.rect_filled(thumb_at(offset), 0.0, look.color());
     }
+    ui.data_mut(|d| d.insert_temp(scroll_id, offset));
     picked.content_height = Some((tallest + if bar.is_some() { 8.0 } else { 0.0 }).ceil() as u32);
     picked
 }
