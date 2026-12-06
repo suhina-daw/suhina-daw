@@ -61,9 +61,18 @@ fn a_project_files_device_params_reach_the_render() {
         let mut library = suhina_plugins::library::Library::default();
         let env = suhina_session::PluginEnv::from_library(&mut library);
         let out = dir.join("out.wav");
-        render_wavs(session.project(), &AudioPool::new(), session.device_assets(), &out, None, 48_000, Some(&env))
-            .unwrap()
-            .peak
+        render_wavs(
+            session.project(),
+            &AudioPool::new(),
+            session.device_assets(),
+            &out,
+            None,
+            48_000,
+            Some(&env),
+            &Default::default(),
+        )
+        .unwrap()
+        .peak
     };
     let flat_peak = peak_of(&flat);
     let boosted_peak = peak_of(&boosted);

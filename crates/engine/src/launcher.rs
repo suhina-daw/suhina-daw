@@ -779,6 +779,9 @@ pub(crate) struct Column {
     /// The frame from which the track records into the arrangement, its arrangement silent
     /// meanwhile ([`LaunchCommand::RecordArrangement`]).
     recording_since: Option<u64>,
+    /// The track is frozen: none of its slots launches, and a scene leaves it as it is
+    /// (`docs/spec/track-freeze.md` › What is frozen).
+    frozen: bool,
 }
 
 pub(crate) struct ClipLauncher {
@@ -819,17 +822,19 @@ impl ClipLauncher {
             .launcher
             .columns
             .iter()
-            .map(|column| Column {
+            .map(|column| (column, project.track(column.track).is_some_and(|t| t.frozen)))
+            .map(|(column, frozen)| Column {
                 track: column.track,
+                frozen,
                 slots: column
                     .slots
                     .iter()
                     .map(|slot| SlotPlan {
-                        clip: slot.clip.as_ref().filter(|c| c.enabled).and_then(|c| {
+                        clip: slot.clip.as_ref().filter(|c| c.enabled && !frozen).and_then(|c| {
                             plan_clip(project, audio, chains, c, column.track, frames_per_beat, sample_rate)
                         }),
                         launch: slot.clip.as_ref().map(|c| SlotLaunch::new(&c.launch)).unwrap_or_default(),
-                        has_clip: slot.clip.is_some(),
+                        has_clip: frozen || slot.clip.is_some(),
                         has_stop: slot.has_stop,
                     })
                     .collect(),
@@ -913,6 +918,11 @@ impl ClipLauncher {
             new.recording_since = old.columns.iter().find(|c| c.track == new.track).and_then(|c| c.recording_since);
         }
         for (new, old) in self.columns.iter_mut().zip(old.columns.iter_mut()) {
+            // A track frozen while a launched clip played goes back to its arrangement: the clip
+            // cannot play on, and the file holds the arrangement.
+            if new.frozen && !old.frozen {
+                continue;
+            }
             new.overrides_since = old.overrides_since;
             new.held = old.held;
             new.pending = old.pending.and_then(|p| match p.action {
