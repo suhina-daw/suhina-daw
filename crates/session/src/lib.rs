@@ -307,9 +307,9 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
-    /// Window actions a command asked for (`view.detail`, `view.devices`), for the window to
-    /// run at its next frame: a surface program's buttons reach the detail area this way. Not
-    /// saved, not an undo step.
+    /// Window actions a command asked for (`view.detail`, `view.devices`, `view.clip`), for the
+    /// window to run at its next frame: a surface program's buttons reach the detail area this
+    /// way. Not saved, not an undo step.
     pub(crate) view_actions: Vec<(String, serde_json::Value)>,
     /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
     /// their outlines. Not saved, not an undo step.
@@ -964,6 +964,19 @@ impl Session {
     /// the device is gone.
     pub fn selected_device_path(&self) -> Option<Vec<usize>> {
         self.selection.device_path(&self.project)
+    }
+
+    /// The selected clip and its track, when one is: what the piano roll and a surface's
+    /// sequencer edit. `None` when nothing is selected, the clip is gone, or it moved to
+    /// another track.
+    pub fn selected_clip(&self) -> Option<(suhina_model::TrackId, suhina_model::ClipId)> {
+        self.selection.clip(&self.project)
+    }
+
+    /// The selected Launcher slot and its track, filled or empty: where a surface's sequencer
+    /// creates a clip when the slot has none.
+    pub fn selected_slot(&self) -> Option<(suhina_model::TrackId, usize)> {
+        self.selection.slot(&self.project).map(|(track, scene, _)| (track, scene))
     }
 
     /// Arms `track` or disarms it; `exclusive` also disarms every other track. The playing

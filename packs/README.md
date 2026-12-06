@@ -5,15 +5,16 @@ live here, one folder per device, named after which device runs them. A project 
 these files by its library key, and the panels list them as the **Suhina** pack — first on every
 device, before the user's own packs. At app start the pack unpacks into the library's
 `Suhina` folders when a file is not there; a file the user carries is never overwritten. A
-surface program's script is a pack too: `packs/apc40-mkii/` unpacks into the library's
-`Scripts/MIDI/apc40-mkii/`, and the app installs it into the extensions store so the port scan runs
-it for the device it names ([shipped scripts](../docs/spec/shipped-scripts.md)).
+surface program's script is a pack too: `packs/apc40-mkii/` and `packs/launchkey-61-mk4/` unpack
+into the library's `Scripts/MIDI/<id>/`, and the app installs each into the extensions store so the
+port scan runs it for the device it names ([shipped scripts](../docs/spec/shipped-scripts.md)).
 
 | Folder | What | Files |
 |---|---|---|
 | `packs/nam-amp-modeler/` | `.nam` models the NAM Amp Modeler runs | 18 |
 | `packs/nam-cab-loader/` | `.wav` cabinet responses the NAM Cab Loader runs | 26 |
 | `packs/apc40-mkii/` | the Lua surface program the runner runs for the APC40 MkII, with its provenance README and CC0 text | 4 |
+| `packs/launchkey-61-mk4/` | the Lua surface program the runner runs for the Launchkey 61 MK4, with its provenance README and CC0 text | 4 |
 
 ## Licences
 
@@ -49,4 +50,11 @@ panels show them.
 | File | Author | Source | Licence |
 |---|---|---|---|
 | `script.lua` | Suhina | written for Suhina from public documentation alone: Akai's public *APC40 Mk2 Communication Protocol v1.2* — the note and controller assignments, the RGB values by velocity, the Application/Configuration message that puts the device in the mode the document names (0x41) — and the public APC40 MkII MIDI implementation chart; no other product's code, content or script | CC0-1.0 |
+| `extension.json`, `README.md`, `LICENSE-CC0.txt` | Suhina | the program's manifest, the record beside the script, and the CC0 text it is dedicated under | CC0-1.0 |
+
+## `packs/launchkey-61-mk4/`
+
+| File | Author | Source | Licence |
+|---|---|---|---|
+| `script.lua` | Suhina | written for Suhina from public documentation alone: Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0 — the DAW mode handshake, the Control Change map, the pad notes and color channels, the color palette and the mode reports — and the public *Launchkey 61 User Guide* for the layout and control meanings; no other product's code, content or script | CC0-1.0 |
 | `extension.json`, `README.md`, `LICENSE-CC0.txt` | Suhina | the program's manifest, the record beside the script, and the CC0 text it is dedicated under | CC0-1.0 |

@@ -45,6 +45,7 @@
 @property --browser-icon-sample { syntax: "<color>"; initial-value: #4FC3F7; }
 @property --browser-icon-instrument { syntax: "<color>"; initial-value: #B38BFF; }
 @property --browser-icon-effect { syntax: "<color>"; initial-value: #FF9A3C; }
+@property --surface-outline-second { syntax: "<color>"; initial-value: #FF9A3C; }
 @property --sample-kick { syntax: "<color>"; initial-value: #D06E5E; }
 @property --sample-snare { syntax: "<color>"; initial-value: #73AAC0; }
 @property --sample-clap { syntax: "<color>"; initial-value: #5EC0B0; }

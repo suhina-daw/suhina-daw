@@ -20,6 +20,18 @@ fn file_count() -> usize {
     scripts().iter().map(|script| script.files.len()).sum()
 }
 
+/// A store folder the user already carries for every script but `except`, so an install
+/// leaves the others alone and a test sees only `except`'s install.
+fn keep_other_scripts(root: &Path, except: &str) {
+    for script in scripts() {
+        if script.id == except {
+            continue;
+        }
+        std::fs::create_dir_all(root.join(script.id)).unwrap();
+        std::fs::write(root.join(script.id).join("script.lua"), b"-- mine\n").unwrap();
+    }
+}
+
 /// A fresh folder receives every shipped file whole, and a second start writes nothing: from
 /// there the files are the user's.
 #[test]
@@ -71,7 +83,9 @@ fn a_blocked_folder_is_said_and_harmless() {
     std::fs::create_dir_all(&dir).unwrap();
     let midi = dir.join("Scripts").join("MIDI");
     std::fs::create_dir_all(&midi).unwrap();
-    std::fs::write(midi.join("apc40-mkii"), b"a file where the folder should go").unwrap();
+    for script in scripts() {
+        std::fs::write(midi.join(script.id), b"a file where the folder should go").unwrap();
+    }
     let (written, warnings) = unpack(&midi);
     assert_eq!(written, 0);
     assert_eq!(warnings.len(), scripts().len(), "{warnings:?}");
@@ -124,6 +138,41 @@ fn every_file_in_a_pack_folder_is_embedded() {
     }
 }
 
+/// The Launchkey's manifest claims only its DAW interface: its regular MIDI port stays with
+/// Suhina's armed tracks, and both the macOS names and the Windows interface names match.
+#[test]
+fn the_launchkey_manifest_claims_only_its_daw_ports() {
+    let dir = temp("launchkey-ports");
+    let (_, warnings) = unpack(&dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (manifest, _) = crate::extensions::Manifest::read(&dir.join("launchkey-61-mk4")).unwrap();
+    let patterns = manifest.ports.unwrap();
+    let matches = |name: &str| patterns.iter().any(|pattern| crate::extensions::port_matches(pattern, name));
+    for name in [
+        "Launchkey MK4 61 DAW In",
+        "Launchkey MK4 61 DAW Out",
+        "Launchkey MK4 (DAW In)",
+        "Launchkey MK4 (DAW Out)",
+        "MIDIIN2 (Launchkey MK4 61 MIDI",
+        "MIDIOUT2 (Launchkey MK4 61 MIDI",
+        "MIDIIN2 (LKMK4 MIDI)",
+        "MIDIOUT2 (LKMK4 MIDI)",
+    ] {
+        assert!(matches(name), "{name} is not claimed");
+    }
+    for name in [
+        "Launchkey MK4 61 MIDI",
+        "Launchkey MK4 61 MIDI 1",
+        "MIDIIN1 (Launchkey MK4 61 MIDI",
+        "MIDIOUT1 (Launchkey MK4 61 MIDI",
+        "MIDIIN1 (LKMK4 MIDI)",
+        "MIDIOUT1 (LKMK4 MIDI)",
+    ] {
+        assert!(!matches(name), "{name} is claimed, but it is the performance port");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A fresh store receives every shipped script whole — the way `extensions.add` puts one
 /// there — the store lists it as usable, and a second start installs nothing.
 #[test]
@@ -140,15 +189,17 @@ fn a_fresh_store_receives_every_shipped_script_once() {
             assert_eq!(std::fs::read(&target).unwrap(), *bytes, "{name}'s copy is not the shipped bytes");
         }
     }
-    // The store reads it, validated and usable.
+    // The store reads them, validated and usable.
     let listed = projects.execute("extensions.list", &serde_json::json!({})).unwrap();
-    let entry = listed["extensions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == "apc40-mkii")
-        .expect("the shipped script is listed");
-    assert!(entry["reason"].is_null(), "{entry}");
+    for id in ["apc40-mkii", "launchkey-61-mk4"] {
+        let entry = listed["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap_or_else(|| panic!("the shipped script {id} is listed"));
+        assert!(entry["reason"].is_null(), "{entry}");
+    }
     let (again, warnings) = install(&mut projects.extensions);
     assert_eq!(again, 0, "a second start installed again");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -189,6 +240,7 @@ fn a_newer_shipped_version_replaces_an_untouched_copy() {
         let bytes = if name == "script.lua" { old_script.as_slice() } else { bytes };
         std::fs::write(dir.join(shipped.id).join(name), bytes).unwrap();
     }
+    keep_other_scripts(&dir, shipped.id);
     record.write(&dir).unwrap();
 
     let mut extensions = Extensions::new();
@@ -216,6 +268,7 @@ fn a_newer_shipped_version_leaves_an_edited_copy_alone() {
     record.scripts.insert(shipped.id.into(), RecordEntry { files, removed: false });
     std::fs::create_dir_all(dir.join(shipped.id)).unwrap();
     std::fs::write(dir.join(shipped.id).join("script.lua"), b"-- my own\n").unwrap();
+    keep_other_scripts(&dir, shipped.id);
     record.write(&dir).unwrap();
 
     let mut extensions = Extensions::new();
@@ -263,6 +316,7 @@ fn a_store_that_already_holds_the_id_is_left_alone() {
     let dir = temp("store-theirs");
     std::fs::create_dir_all(dir.join("apc40-mkii")).unwrap();
     std::fs::write(dir.join("apc40-mkii/script.lua"), b"-- mine\n").unwrap();
+    keep_other_scripts(&dir, "apc40-mkii");
     let mut extensions = Extensions::new();
     extensions.force_root(&dir);
     let (installed, warnings) = install(&mut extensions);

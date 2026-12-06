@@ -2061,3 +2061,17 @@ fn a_control_surface_clears_its_window_in_every_open_project() {
     let again = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
     assert_eq!(again["cleared"], false, "clearing an absent window is harmless: {again}");
 }
+
+/// `view.clip` opens the selected clip's editor and is refused with nothing selected; its window
+/// action is the same queue the other View commands use.
+#[test]
+fn view_clip_queues_the_clip_editor_only_with_a_clip_selected() {
+    let mut session = Session::new(project());
+    let clip = session.project().arrangement.lanes[0].clips[0].id;
+    let missing = run(&mut session, "view.clip", json!({})).unwrap_err();
+    assert!(missing.to_string().contains("no clip is selected"), "{missing}");
+    run(&mut session, "clip.select", json!({ "clip": clip.0 })).unwrap();
+    let queued = run(&mut session, "view.clip", json!({})).unwrap();
+    assert_eq!(queued["queued"], true, "{queued}");
+    assert_eq!(session.take_view_actions(), vec![("view.clip".to_string(), json!({}))]);
+}

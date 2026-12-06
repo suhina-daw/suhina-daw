@@ -1,9 +1,9 @@
 ---
 description: How Suhina ships a surface program's script inside the app — where it unpacks, how the port scan runs it, and what happens to the user's copy
-read_when: shipped script, bundled script, Suhina scripts folder, Scripts folder, Scripts/MIDI, unpack, starter script, controller script on first launch, APC40
+read_when: shipped script, bundled script, Suhina scripts folder, Scripts folder, Scripts/MIDI, unpack, starter script, controller script on first launch, APC40, Launchkey
 type: spec
-status: planned
-last_verified: 2026-11-30
+status: current
+last_verified: 2026-12-03
 covers:
   - apps/suhina/src/pack_materialize.rs
   - crates/session/src/extensions.rs
@@ -18,34 +18,40 @@ covers:
 - **Builds on:** the extensions store and its supervisor ([extensions](extensions.md),
   [surface programs](surface-programs.md)), the pack that rides inside the executable and unpacks
   into the library (ADR 0036 › 2 and 3), and the command registry ([ADR 0002](../decisions/0002-commands.md)).
-- **Status:** planned ([#1676](https://github.com/suhina-daw/suhina-daw/issues/1676)). Built so
-  far: the clean-room script in `packs/apc40-mkii/` (#1677), the unpack into the library's
-  `Scripts/MIDI/` folder at every start — each file only when it is missing — and the store
-  install, with its tests: the shipped content installs when the store does not hold it, a
-  removal is remembered, and only a copy still carrying exactly the recorded content is
-  updated. The script's device control section is tested against a stand-in Suhina
-  (`crates/lua-runner/tests/apc40.rs`): the dials, the bank pages, the switches left out, a
-  plug-in's sliders taking the knobs in its panel's order, and the device arrows change the
-  selected device (#1679); a clip pad takes the clip's colour, a scene launch button lights
-  green while its whole row plays and toggles between launching and stopping it, the top-right
-  controls switch the encoders, record the arrangement or a slot, set the tempo by tap, knob
-  or nudge (each relative click reads the engine's current value before stepping, so delayed
-  feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
-  arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window
-  and clears it when the device is unplugged, the device section locks its device (releasing it
-  when the device is gone or replaced) and
-  holds its bank (with Bank Lock off a replacement at the same path starts its own bank; with
-  it on the old bank is kept, clamped to the replacement's last), a stepped or listed
-  plug-in parameter snaps to its panel's step, and Clip/Dev View and Detail View queue the
-  window's actions. The whole script's run through the real supervisor — the mode message,
-  clip stop, activator, solo and record arm, and their LEDs — is covered in
-  `crates/lua-runner/tests/programs.rs`.
+- **Status:** shipped. Built: the clean-room scripts in `packs/apc40-mkii/` (#1677) and
+  `packs/launchkey-61-mk4/` (the 2x8 clip launcher, the fader bank, the encoder modes and the
+  transport), the unpack into the library's `Scripts/MIDI/` folder at every start — each file
+  only when it is missing — and the store install, with its tests: the shipped content installs when the
+  store does not hold it, a removal is remembered, and only a copy still carrying exactly the
+  recorded content is updated. The APC40 script's device control section is tested against a
+  stand-in Suhina (`crates/lua-runner/tests/apc40.rs`): the dials, the bank pages, the switches
+  left out, a plug-in's sliders taking the knobs in its panel's order, and the device arrows
+  change the selected device (#1679); a clip pad takes the clip's colour, a scene launch button
+  lights green while its whole row plays and toggles between launching and stopping it, the
+  top-right controls switch the encoders, record the arrangement or a slot, set the tempo by
+  tap, knob or nudge (each relative click reads the engine's current value before stepping, so
+  delayed feedback cannot lose a step), set the cue level, and move the 5x8 window with the
+  Bank Select arrows (five scenes and eight tracks while Shift is held), the Launcher outlines
+  that window and clears it when the device is unplugged, the device section locks its device
+  (releasing it when the device is gone or replaced) and holds its bank (with Bank Lock off a
+  replacement at the same path starts its own bank; with it on the old bank is kept, clamped to
+  the replacement's last), a stepped or listed plug-in parameter snaps to its panel's step, and
+  Clip/Dev View and Detail View queue the window's actions. The Launchkey script's whole
+  surface is tested against a stand-in Suhina (`crates/lua-runner/tests/launchkey_61_mk4.rs`):
+  the DAW mode handshake and the mode messages, the 2x8 clips, the lower row's Stop/Mute/Solo
+  pages, Scene Launch, the pad and track banks, the faders and their arm/select buttons, the
+  Plugin/Mixer/Sends encoders, the transport and workflow buttons, the Launcher window, the
+  selected-track and per-encoder screens, the 16-step sequencer Shift + the DAW pad opens on the
+  selected clip, and the reset. Each whole script's run through the
+  real supervisor — the APC40's mode message, clip stop, activator, solo and record arm, and
+  their LEDs; the Launchkey's DAW mode, mode messages, transport, screen and reset — is covered
+  in `crates/lua-runner/tests/programs.rs`.
 
 ## What ships
 
 A **surface program's script** may ride inside the executable as Suhina's own content, like the
-NAM pack (ADR 0036 › 3). The first is the Akai APC40 MkII's ([extensions](extensions.md) › Running
-one; ADR 0019 › 10).
+NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launchkey 61 MK4's
+([extensions](extensions.md) › Running one; ADR 0019 › 10).
 
 - The script's files live in the tree under `packs/` and are embedded with `include_bytes!`
   ([ADR 0036](../decisions/0036-library-and-shipped-content.md) › 3): its `extension.json`, the
@@ -60,8 +66,12 @@ one; ADR 0019 › 10).
   identifier that puts the device in the mode the document names Ableton Live (0x41): every
   button momentary, the buttons' LEDs the host's own. The knobs' rings ride the hardware, and
   the script writes a ring only for a value the knob did not just report, so a session value
-  trailing a turn cannot yank it back. The document, and the behaviour it comes from, are cited
-  in the script's README.
+  trailing a turn cannot yank it back. The Launchkey 61 MK4's script enters DAW mode with
+  `9Fh 0Ch 7Fh` when its ports open, then puts the pads in the DAW layout, the encoders in
+  Plugin and the faders in Volume (the document's mode messages on Channel 7), and its quit
+  reset leaves DAW mode with `9Fh 0Ch 00h`. Its manifest claims only the controller's DAW
+  ports, so the regular MIDI port stays with Suhina's armed tracks. The documents, and the
+  behavior they describe, are cited in each script's README.
 
 ## Where it lands, and what runs
 
@@ -95,17 +105,23 @@ one; ADR 0019 › 10).
   while adding the library's folder back is what brings it in, an edited copy — or the user's
   own extension under the id — is left alone, an untouched copy is replaced when the app
   carries a newer version, and a failure is not fatal.
-- The shipped script's device section (`crates/lua-runner/tests/apc40.rs`): the pack's script
+- The APC40 script's device section (`crates/lua-runner/tests/apc40.rs`): the pack's script
   runs against a stand-in Suhina; the dials, the bank pages, the switches left out and the device
   arrows are driven and the commands and rings they send are checked (#1679).
-- The whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
-  pack's files: the mode message goes out when the ports open, a press of clip stop, activator,
-  solo and record arm sends its command, and the trigger and state LEDs follow.
+- The Launchkey script's surface (`crates/lua-runner/tests/launchkey_61_mk4.rs`): a stand-in
+  Suhina drives the DAW mode handshake and mode messages, the 2x8 clips and their colors, the
+  lower row's pages, Scene Launch, the pad and track banks, the faders and their buttons, the
+  encoder modes, the transport and workflow buttons, the Launcher window, the selected-track and
+  per-encoder screens, the sequencer's step pads, empty-slot clip creation, clip choice, pages and Play/Stop, and the reset.
+- Each whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
+  pack's files: the APC40's mode message goes out when the ports open, a press of clip stop,
+  activator, solo and record arm sends its command, and the trigger and state LEDs follow; the
+  Launchkey enters DAW mode, sets its modes, runs the transport and writes its reset.
 - The start: a fresh library gets the `Scripts/MIDI/` folder and the store entry, and a removed
   shipped script stays removed on the next start.
 
 ## Not yet
 
-- Shipping more than the first script, and a newer version offered in the window.
+- A newer version offered in the window.
 - Unpacking on a machine that never runs the desktop app: the CLI and the MCP server read the
   store only, and the app is the one that unpacks.
