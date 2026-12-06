@@ -1405,8 +1405,13 @@ impl Chain {
         let channel = channel.min(15);
         let needs = 1 + usize::from(channel != 0);
         // In the frame-by-frame part of the block (nothing queued later than `frame`), a
-        // crowded block runs its devices up to here first, as [`Chain::push`] does.
-        if self.pending.len() + needs > MAX_PENDING && self.pending.last().is_none_or(|(f, _)| *f <= frame) {
+        // crowded block runs its devices up to here first, as [`Chain::push`] does, when there
+        // is a span to run: at the frame the block has run to, the events queue up to the
+        // queue's room instead, since a run of no frames would hand them to nothing.
+        if self.pending.len() + needs > MAX_PENDING
+            && frame > self.done
+            && self.pending.last().is_none_or(|(f, _)| *f <= frame)
+        {
             self.run(frame);
         }
         if self.pending.len() + needs > self.pending.capacity() {
@@ -1560,8 +1565,10 @@ impl Chain {
     }
 
     fn push(&mut self, frame: usize, event: NoteEvent) {
-        if self.pending.len() >= MAX_PENDING {
-            // Too many events in one block: run the devices up to here first.
+        if self.pending.len() >= MAX_PENDING && frame > self.done {
+            // Too many events in one block: run the devices up to here first. Not at the frame
+            // the block has run to: a run of no frames hands its events to nothing and drops
+            // them all, so there the new event is the one left out.
             self.run(frame);
         }
         if self.pending.len() < MAX_PENDING {
