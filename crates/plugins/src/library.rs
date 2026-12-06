@@ -565,7 +565,10 @@ impl Library {
         let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
         if audio_units_on(self.standard, listed_au, au_on) {
             let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
-            // A registry that did not answer is the scan's failure too, not a silent empty list.
+            // The registry's own rows count in the report too: its units are what a Mac scan
+            // found, and a registry that did not answer is a failure, not a silent empty list.
+            report.read.extend(au.read);
+            report.incompatible.extend(au.incompatible);
             report.failed.extend(au.failed);
         } else {
             self.catalog.forget_audio_units();

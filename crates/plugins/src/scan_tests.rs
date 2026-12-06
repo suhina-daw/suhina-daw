@@ -248,13 +248,19 @@ fn a_failed_registry_scan_keeps_the_audio_units_a_full_rescan_kept() {
         1,
         "only the Audio Unit is left to replace"
     );
-    let report = catalog.scan_audio_units(Path::new("no-such-host"), Duration::from_millis(1));
-    assert!(!report.failed.is_empty());
-    assert!(held(&catalog, &path), "the cached Audio Unit stays");
-    assert!(
-        catalog.entries().iter().any(|entry| entry.path == Path::new("au:registry")),
-        "the failed registry is reported"
-    );
+    assert!(held(&catalog, &path), "the Audio Unit is held before the registry answers");
+    // The other systems have no Audio Unit registry: their scanner answers with an empty list.
+    #[cfg(target_os = "macos")]
+    {
+        let missing = std::env::temp_dir().join("suhina-no-such-plugin-host");
+        let report = catalog.scan_audio_units(&missing, Duration::from_millis(1));
+        assert!(!report.failed.is_empty());
+        assert!(held(&catalog, &path), "the cached Audio Unit stays");
+        assert!(
+            catalog.entries().iter().any(|entry| entry.path == Path::new("au:registry")),
+            "the failed registry is reported"
+        );
+    }
 }
 
 fn plugin(id: &str) -> PluginInfo {
