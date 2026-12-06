@@ -113,7 +113,8 @@ When the nested timeline holds one audio region it is used as the content; sever
 clips, or a nested timeline whose regions differ, are not one Suhina content, so the first is
 used and the rest are warned about. Note expression timelines inside a `Note`, `Video` content,
 and `Points` content have no Suhina counterpart and are warned about; their XML is kept in the
-content's `Extensions`.
+content's `Extensions` (a whole unsupported clip under the `clip` key, an unsupported lane under
+`content-lane`), and the content has no playable lanes.
 
 A content's length is the largest of its notes' ends, its loop end, its `playStop` and its
 clip's duration; media in seconds are converted at the start tempo.
@@ -122,7 +123,7 @@ clip's duration; media in seconds are converted at the start tempo.
 
 | DAWproject | Suhina |
 |---|---|
-| `Audio.File.path` | `AudioRegion::file` |
+| `Audio.File.path` (embedded) | `AudioRegion::file`, the extracted file's absolute path, so a same-named file beside the package is never read instead |
 | `external="true"` | resolved beside the `.dawproject`; `AudioRegion::absolute_file` when it is absolute |
 | `external="false"` | extracted to the media cache; `absolute_file` points there, and the session trusts that exact file |
 | `Audio.sampleRate`, `channels`, `duration` (seconds) | `AudioRegion::sample_rate`, `channels`, `duration_seconds` |
@@ -201,11 +202,18 @@ The writer produces one self-contained file:
   `Structure`.
 - Content written once and then referenced by id when several clips play it, except a looped
   notes clip, which gets its own; Suhina's `linked` flag has no DAWproject attribute and is
-  implied by sharing.
-- A looped notes clip is written **unrolled**: its notes repeat across the clip's length and
-  it has no `loopStart`/`loopEnd`. Cubase imports only a MIDI clip's content window and does
-  not repeat MIDI loop points, so the looped form lost most of its notes there. Reading the
-  file back gives an unlooped clip with the same notes; the loop markers are not kept.
+  implied by sharing. Audio clips sharing a content but keeping their own warp markers or
+  stretch mode (per-clip in Suhina) each get a content element of their own; only clips whose
+  serialized warp data matches share one, and the embedded audio file stays shared.
+- A looped notes clip is written **unrolled** when its offset is within its loop and the
+  unrolled notes stay within the writer's caps (1 000 000 notes, and the 100 000 passes
+  playback performs): its notes repeat across the clip's length and it has no
+  `loopStart`/`loopEnd`, including the partial first pass when the clip starts inside its loop.
+  Cubase imports only a MIDI clip's content window and does not repeat MIDI loop points, so
+  the looped form lost most of its notes there. A clip whose offset lies outside its loop, or
+  whose unroll would be larger, keeps its loop points instead, which a host that ignores MIDI
+  loop points does not repeat. Reading a written file back gives an unlooped clip with the
+  same notes; the loop markers are not kept.
 - The arrangement and the launcher's scenes are both written. A host without a session view,
   such as Cubase, reads the arrangement and ignores the scenes.
 - Every point and value at full `f64` precision.
@@ -214,4 +222,6 @@ Left out, each with a warning: the loop region and loop switch, swing, the cross
 controller mappings, take lanes, lane layouts, collapsed devices, MIDI and audio inputs,
 crossfade assignments, device groups and Suhina's built-in devices (no DAWproject element),
 clip gain/transpose/envelope, follow actions and launch settings, ARA state, note velocity
-ranges, marker colors and scene tempo/time signature.
+ranges, marker colors and scene tempo/time signature. Muted notes are left out too (the format
+cannot mute a note), as are automation lanes the person turned off (a `Points` timeline has no
+enabled attribute; writing its points would turn the lane back on); both are reported.

@@ -286,7 +286,7 @@ fn save_path(folder: &str, name: &str, format: SaveFormat) -> Option<std::path::
 }
 
 /// A name whose extension names a project format follows the type field.
-fn retarget_name(name: &mut String, format: SaveFormat) {
+pub(crate) fn retarget_name(name: &mut String, format: SaveFormat) {
     let lower = name.to_ascii_lowercase();
     let Some(suffix) = [".suhina", ".dawproject"].into_iter().find(|s| lower.ends_with(s)) else {
         return;

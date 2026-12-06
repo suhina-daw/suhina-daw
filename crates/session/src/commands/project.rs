@@ -164,42 +164,16 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     };
     let format = match Args::new(params).value("format") {
         None => None,
-        Some(Value::String(format)) if !format.trim().is_empty() => Some(format.trim().to_ascii_lowercase()),
-        Some(Value::String(_)) => return Err("format must be suhina or dawproject".into()),
+        Some(Value::String(format)) => Some(format.clone()),
         Some(_) => return Err("format must be text".into()),
     };
-    let (path, from_extension) = match Args::new(params).value("path") {
-        Some(Value::String(path)) if !path.trim().is_empty() => {
-            let path = std::path::PathBuf::from(path.trim());
-            let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            (path, extension)
-        }
-        Some(Value::String(_)) | None => match session.source() {
-            Some(source) if suhina_project_file::is_project_file(source) => (source.to_path_buf(), None),
-            _ => return Err("the project has no .suhina file yet; give a path to save it to".into()),
-        },
+    let path_param = match Args::new(params).value("path") {
+        None => None,
+        Some(Value::String(path)) => Some(path.clone()),
         Some(_) => return Err("path must be text".into()),
     };
-    let format = match format.as_deref().or(from_extension.as_deref()) {
-        Some("dawproject") => "dawproject",
-        Some("suhina") | None => "suhina",
-        Some(other) => {
-            return Err(format!("format must be suhina or dawproject, not {other}").into());
-        }
-    };
-    if format == "suhina" && from_extension.as_deref() == Some("dawproject") {
-        return Err("a .dawproject path needs format dawproject".into());
-    }
+    let (path, format) = crate::save_destination(session.source(), path_param.as_deref(), format.as_deref())?;
     if format == "dawproject" {
-        let mut path = path;
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
-            let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-            if name.is_empty() {
-                return Err("give the file a name".into());
-            }
-            name.push(".dawproject");
-            path.set_file_name(name);
-        }
         let mut project = session.project_as_heard();
         // A project imported from another format may not say which plug-ins are instruments
         // (an old `.als` import left them all `false`). DAWproject decides the track's kind
@@ -215,9 +189,23 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
                 });
             }
         }
-        let base = session.audio_folder().map(std::path::Path::to_path_buf);
-        let warnings = suhina_dawproject::write_file(&path, &project, base.as_deref())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // Embed only audio the session would read: resolve every reference with the same trust
+        // the playback uses, and leave an untrusted one with no absolute file, so the writer
+        // keeps it as an external reference instead of copying bytes out of the project.
+        let folder = session.audio_folder().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let trusted = session.trusted();
+        for content in &mut project.contents {
+            for lane in &mut content.lanes {
+                let suhina_model::LaneData::Audio(region) = &mut lane.data else { continue };
+                if region.file.is_empty() {
+                    continue;
+                }
+                let found = suhina_media::locate(&region.file, region.absolute_file.as_deref(), &folder, trusted);
+                region.absolute_file = found.map(|path| path.display().to_string());
+            }
+        }
+        let warnings =
+            suhina_dawproject::write_file(&path, &project, None).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok(json!({
             "path": path.display().to_string(),
             "copy": true,

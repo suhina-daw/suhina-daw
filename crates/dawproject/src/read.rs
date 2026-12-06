@@ -4,7 +4,7 @@
 //! Reads `project.xml` and the files it names into the model. See
 //! `docs/spec/dawproject-model-mapping.md` for the mapping.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use roxmltree::Node;
@@ -26,6 +26,14 @@ const MAX_CLIPS: usize = 1_000_000;
 const MAX_CONTENTS: usize = 1_000_000;
 const MAX_POINTS: usize = 200_000;
 const MAX_SCENES: usize = 10_000;
+/// Content and launcher lanes nest; a hostile file cannot recurse without bound.
+const MAX_NESTING: usize = 64;
+/// Tracks are the model's groups, which refuse more than this many levels.
+const MAX_TRACK_NESTING: usize = suhina_model::MAX_GROUP_DEPTH;
+/// The most launcher slots one import builds: a dense grid of tracks times scenes.
+const MAX_LAUNCHER_SLOTS: usize = 1_000_000;
+/// The most plug-in state bytes one import keeps, over every device and every entry read.
+const MAX_STATE_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Reads a `.dawproject` file from disk.
 pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
@@ -91,13 +99,27 @@ impl Unit {
 /// Which parameter a `Points` timeline automates.
 #[derive(Debug, Clone)]
 enum ParamOwner {
-    Mixer { channel: ChannelId, param: String },
-    Device { channel: ChannelId, index: usize, param: String, unit: Unit, min: Option<f64>, max: Option<f64> },
+    Mixer {
+        channel: ChannelId,
+        param: String,
+    },
+    Device {
+        channel: ChannelId,
+        index: usize,
+        param: String,
+        unit: Unit,
+        min: Option<f64>,
+        max: Option<f64>,
+        /// CLAP keeps a parameter's plain value; every other format keeps a normalized one.
+        plain: bool,
+    },
 }
 
 /// A `Points` timeline read from the arrangement, applied after the structure it targets is known.
 struct PendingPoints {
     target: String,
+    /// The value unit the timeline writes, which a pan lane reads as 0 … 1.
+    unit: Unit,
     /// The beat and value of each point, with `hold` segments already written as a jump.
     points: Vec<(f64, f64)>,
 }
@@ -126,12 +148,18 @@ struct Reader<'c> {
     track_ids: HashMap<String, TrackId>,
     channel_ids: HashMap<String, ChannelId>,
     content_ids: HashMap<String, ContentId>,
+    /// Contents a clip named before its definition was read, and contents several clips share.
+    referenced: HashSet<ContentId>,
+    shared: HashSet<ContentId>,
     param_owners: HashMap<String, ParamOwner>,
     destinations: Vec<(ChannelId, String)>,
     pending_sends: Vec<(ChannelId, String, f64, bool, bool)>,
     column_tracks: Vec<TrackId>,
     clips_read: usize,
     pending: Vec<PendingPoints>,
+    /// The XML of content Suhina cannot play, kept so a later export can write it back.
+    extensions: Extensions,
+    state_bytes: u64,
     next_track: u32,
     next_channel: u32,
     next_content: u32,
@@ -148,12 +176,16 @@ impl<'c> Reader<'c> {
             track_ids: HashMap::new(),
             channel_ids: HashMap::new(),
             content_ids: HashMap::new(),
+            referenced: HashSet::new(),
+            shared: HashSet::new(),
             param_owners: HashMap::new(),
             destinations: Vec::new(),
             pending_sends: Vec::new(),
             column_tracks: Vec::new(),
             clips_read: 0,
             pending: Vec::new(),
+            extensions: Extensions::default(),
+            state_bytes: 0,
             next_track: 0,
             next_channel: 0,
             next_content: 0,
@@ -194,10 +226,10 @@ impl<'c> Reader<'c> {
                         // The track that holds the master channel is the main output, not a track.
                         if node.children().any(|c| c.has_tag_name("Channel") && c.attribute("role") == Some("master")) {
                             for inner in node.children().filter(|n| n.has_tag_name("Track")) {
-                                self.read_track(inner, None, &mut tracks, &mut channels);
+                                self.read_track(inner, None, &mut tracks, &mut channels, 0);
                             }
                         } else {
-                            self.read_track(node, None, &mut tracks, &mut channels);
+                            self.read_track(node, None, &mut tracks, &mut channels, 0);
                         }
                     }
                     "Channel" => self.bare_channel(node, &mut tracks, &mut channels),
@@ -207,8 +239,9 @@ impl<'c> Reader<'c> {
         }
         self.resolve_destinations(&mut channels);
 
-        let arrangement = self.arrangement(root, &map);
-        let launcher = self.scenes(root, &map);
+        let mut arrangement = self.arrangement(root, &map);
+        let mut launcher = self.scenes(root, &map);
+        self.resolve_content_references(&mut arrangement, &mut launcher);
         self.apply_points(&mut channels);
 
         Ok(Project {
@@ -219,7 +252,7 @@ impl<'c> Reader<'c> {
             contents: std::mem::take(&mut self.contents),
             arrangement,
             launcher,
-            extensions: Extensions::default(),
+            extensions: std::mem::take(&mut self.extensions),
             default_scale: None,
             controller_mappings: Vec::new(),
             lane_layouts: Vec::new(),
@@ -355,7 +388,13 @@ impl<'c> Reader<'c> {
         parent: Option<TrackId>,
         tracks: &mut Vec<Track>,
         channels: &mut Vec<Channel>,
+        depth: usize,
     ) {
+        if depth > MAX_TRACK_NESTING {
+            let name = node.attribute("name").unwrap_or("a track");
+            self.warn(format!("track {name}: nested deeper than {MAX_TRACK_NESTING} tracks; left out"));
+            return;
+        }
         let id = self.track_id();
         if let Some(dawn) = node.attribute("id") {
             self.track_ids.insert(dawn.to_string(), id);
@@ -393,7 +432,7 @@ impl<'c> Reader<'c> {
             extensions: Extensions::default(),
         });
         for child in children {
-            self.read_track(child, Some(id), tracks, channels);
+            self.read_track(child, Some(id), tracks, channels, depth + 1);
         }
     }
 
@@ -609,7 +648,9 @@ impl<'c> Reader<'c> {
                         if let Some(controller) = controller {
                             extensions.0.push(suhina_model::Extension {
                                 format: "dawproject".into(),
-                                key: "vst3-controller".into(),
+                                // The key the session restores a controller from; the other
+                                // importers use it too.
+                                key: "Vst3ControllerState".into(),
                                 data: controller,
                             });
                         }
@@ -651,8 +692,24 @@ impl<'c> Reader<'c> {
             self.warn(format!("device {name}: state stored outside the package; left out"));
             return None;
         }
-        match self.container.entry(path, MAX_STATE_BYTES as u64) {
-            Ok(Some(bytes)) => Some(bytes),
+        // The per-file cap bounds one state; the budget that is left bounds all of them,
+        // including the copies several devices keep of one entry. Checking the declared size
+        // before reading keeps a large one from being collected only to be refused.
+        let left = MAX_STATE_TOTAL.saturating_sub(self.state_bytes);
+        let max = left.min(MAX_STATE_BYTES as u64);
+        match self.container.entry(path, max) {
+            Ok(Some(bytes)) => {
+                let size = bytes.len() as u64;
+                if size > left {
+                    self.warn(format!(
+                        "device {name}: the plug-in states of the package exceed {} MiB; this one is left out",
+                        MAX_STATE_TOTAL >> 20
+                    ));
+                    return None;
+                }
+                self.state_bytes += size;
+                Some(bytes)
+            }
             Ok(None) => {
                 self.warn(format!("device {name}: state file {path:?} is missing; left out"));
                 None
@@ -665,6 +722,7 @@ impl<'c> Reader<'c> {
     }
 
     fn device_parameters(&mut self, parameters: Node, channel: ChannelId, index: usize, device: &mut Device) {
+        let plain = matches!(device.kind, DeviceKind::Clap { .. });
         for node in parameters.children().filter(Node::is_element) {
             let Some(id) = node.attribute("parameterID").and_then(|id| id.parse::<u32>().ok()) else {
                 continue;
@@ -684,7 +742,7 @@ impl<'c> Reader<'c> {
             if let Some(dawn) = node.attribute("id") {
                 self.param_owners.insert(
                     dawn.to_string(),
-                    ParamOwner::Device { channel, index, param: id.to_string(), unit, min, max },
+                    ParamOwner::Device { channel, index, param: id.to_string(), unit, min, max, plain },
                 );
             }
         }
@@ -709,14 +767,31 @@ impl<'c> Reader<'c> {
             }
         }
         if let Some(lanes) = child(node, "Lanes") {
-            self.lanes(lanes, Time::Beats, tempo, &mut arrangement);
+            self.lanes(lanes, Time::Beats, None, 0, tempo, &mut arrangement);
         }
         arrangement
     }
 
-    fn lanes(&mut self, lanes: Node, inherited: Time, tempo: &suhina_model::TempoMap, arrangement: &mut Arrangement) {
+    fn lanes(
+        &mut self,
+        lanes: Node,
+        inherited: Time,
+        inherited_track: Option<TrackId>,
+        depth: usize,
+        tempo: &suhina_model::TempoMap,
+        arrangement: &mut Arrangement,
+    ) {
+        if depth > MAX_NESTING {
+            self.warn(format!("arrangement lanes nested deeper than {MAX_NESTING}; left out"));
+            return;
+        }
         let unit = time_unit(lanes, inherited);
-        let track = lanes.attribute("track").and_then(|id| self.track_ids.get(id).copied());
+        // A lane without a track of its own plays on the track its parent lane named; an
+        // explicit track overrides it.
+        let track = match lanes.attribute("track") {
+            Some(id) => self.track_ids.get(id).copied(),
+            None => inherited_track,
+        };
         let mut clips = Vec::new();
         for node in lanes.children().filter(Node::is_element) {
             match node.tag_name().name() {
@@ -729,7 +804,7 @@ impl<'c> Reader<'c> {
                     }
                 }
                 "Points" => self.points(node, tempo, unit),
-                "Lanes" => self.lanes(node, unit, tempo, arrangement),
+                "Lanes" => self.lanes(node, unit, track, depth + 1, tempo, arrangement),
                 "Notes" | "Warps" | "Audio" | "ClipSlot" | "Markers" | "Video" | "Timeline" => {
                     self.warn(format!("arrangement timeline {} is not imported yet", node.tag_name().name()));
                 }
@@ -753,7 +828,9 @@ impl<'c> Reader<'c> {
             return None;
         }
         let name = node.attribute("name").unwrap_or_default().to_string();
-        let time = time_unit(node, parent);
+        // `time` and `duration` are on the parent timeline; the content positions playStart,
+        // playStop, loopStart and loopEnd are in the clip's `contentTimeUnit`.
+        let time = content_unit(node, parent);
         let start = number(node, "time").map(|t| position(t, parent, tempo)).unwrap_or(0.0);
         let play = number(node, "playStart").map(|t| position(t, time, tempo)).unwrap_or(0.0);
         let stop = number(node, "playStop").map(|t| position(t, time, tempo));
@@ -772,11 +849,17 @@ impl<'c> Reader<'c> {
             self.warn(format!("clip {name:?} has no length; skipped"));
             return None;
         }
-        let fade_unit = time_unit(node, parent);
+        let fade_unit = fade_unit(node, parent);
         let fade_in = number(node, "fadeInTime").map(|t| length_in_beats(t, fade_unit, tempo, start)).unwrap_or(0.0);
         let fade_out = number(node, "fadeOutTime").map(|t| length_in_beats(t, fade_unit, tempo, start)).unwrap_or(0.0);
+        if fade_in < 0.0 {
+            self.warn(format!("clip {name:?}: a negative fade-in (a crossfade) is clipped to 0"));
+        }
+        if fade_out < 0.0 {
+            self.warn(format!("clip {name:?}: a negative fade-out is clipped to 0"));
+        }
         let content = if let Some(reference) = node.attribute("reference") {
-            match self.content_ids.get(reference).copied() {
+            match self.content_reference(reference) {
                 Some(id) => id,
                 None => {
                     self.warn(format!("clip {name:?} references {reference:?}, which is not in the file; skipped"));
@@ -785,7 +868,7 @@ impl<'c> Reader<'c> {
             }
         } else {
             let content = node.children().find(Node::is_element)?;
-            self.content(content, node, time, tempo, length)?
+            self.content(content, node, time, tempo, length, 0)?
         };
         let mut clip = Clip::new(content, start, length);
         clip.offset = play;
@@ -807,7 +890,12 @@ impl<'c> Reader<'c> {
         time: Time,
         tempo: &suhina_model::TempoMap,
         fallback: f64,
+        depth: usize,
     ) -> Option<ContentId> {
+        if depth > MAX_NESTING {
+            self.warn("clip content is nested deeper than the importer reads; left out");
+            return None;
+        }
         let name = clip.attribute("name").unwrap_or_default().to_string();
         let mut lanes = Vec::new();
         let mut audio = ClipAudio::default();
@@ -815,21 +903,12 @@ impl<'c> Reader<'c> {
         let mut extensions = Extensions::default();
         match node.tag_name().name() {
             "Notes" => {
-                let notes = self.notes(node, tempo, time);
+                // A Notes timeline's own `timeUnit` wins over the clip's content unit.
+                let unit = time_unit(node, time);
+                let notes = self.notes(node, tempo, unit);
                 length = length.max(notes.iter().map(|n| n.time + n.duration).fold(0.0, f64::max));
                 lanes.push(ContentLane { target: lane_target(node, &self.track_ids), data: LaneData::Notes(notes) });
-                // A note's expression timelines are not modeled; their XML is kept so a later
-                // exporter can write them back (ADR 0001 §2).
-                let text = node.document().input_text();
-                for note in node.children().filter(|n| n.has_tag_name("Note")) {
-                    if note.children().any(|n| n.is_element()) {
-                        extensions.0.push(suhina_model::Extension {
-                            format: "dawproject".into(),
-                            key: "note-expression".into(),
-                            data: text.get(note.range()).unwrap_or_default().as_bytes().to_vec(),
-                        });
-                    }
-                }
+                self.note_expressions(node, &mut extensions);
             }
             "Warps" | "Audio" => {
                 let (region, state, media_length) = self.audio(node, tempo, time)?;
@@ -844,11 +923,13 @@ impl<'c> Reader<'c> {
                 }
                 let first = *nested.first()?;
                 if let Some(reference) = first.attribute("reference") {
-                    return self.content_ids.get(reference).copied();
+                    return self.content_reference(reference);
                 }
                 let inner = first.children().find(Node::is_element)?;
-                let inner_time = time_unit(first, time);
-                return self.content(inner, first, inner_time, tempo, fallback);
+                // The nested clip places its content; the content's own positions use its
+                // `contentTimeUnit`.
+                let inner_time = content_unit(first, time);
+                return self.content(inner, first, inner_time, tempo, fallback, depth + 1);
             }
             "Lanes" => {
                 let scope = node.attribute("track").and_then(|id| self.track_ids.get(id).copied());
@@ -862,6 +943,7 @@ impl<'c> Reader<'c> {
                                 target: lane_target(child, &self.track_ids).or(scope),
                                 data: LaneData::Notes(notes),
                             });
+                            self.note_expressions(child, &mut extensions);
                         }
                         "Warps" | "Audio" => {
                             if let Some((region, state, media_length)) = self.audio(child, tempo, child_time) {
@@ -873,16 +955,21 @@ impl<'c> Reader<'c> {
                                 });
                             }
                         }
-                        other => self.warn(format!("clip {name:?}: content lane {other} is not imported yet")),
+                        other => {
+                            self.warn(format!("clip {name:?}: content lane {other} is not imported yet"));
+                            self.retain_xml(child, "content-lane", &mut extensions);
+                        }
                     }
                 }
             }
             other => {
                 self.warn(format!("clip {name:?}: content {other} is not imported yet"));
-                return None;
+                // The placement cannot be played, but its clip and content stay with the project
+                // so a later export can write them back.
+                self.retain_xml(clip, "clip", &mut extensions);
             }
         }
-        if lanes.is_empty() {
+        if lanes.is_empty() && extensions.0.is_empty() {
             self.warn(format!("clip {name:?} has no content; skipped"));
             return None;
         }
@@ -890,16 +977,23 @@ impl<'c> Reader<'c> {
             self.warn(format!("more than {MAX_CONTENTS} clip contents; the rest are left out"));
             return None;
         }
-        if let Some(dawn) = node.attribute("id")
-            && let Some(existing) = self.content_ids.get(dawn)
-        {
-            return Some(*existing);
-        }
-        let id = self.content_id();
-        if let Some(dawn) = node.attribute("id") {
-            self.content_ids.insert(dawn.to_string(), id);
+        let id = match node.attribute("id") {
+            Some(dawn) => self.content_definition(dawn)?,
+            None => {
+                if self.content_ids.len() >= MAX_CONTENTS {
+                    self.warn(format!("more than {MAX_CONTENTS} clip contents; the rest are left out"));
+                    return None;
+                }
+                self.content_id()
+            }
+        };
+        // A second definition of one content id is the same content; the first one stays.
+        if self.contents.iter().any(|content| content.id == id) {
+            self.mark_shared(id);
+            return Some(id);
         }
         self.content_audio.insert(id, audio);
+        let linked = self.shared.contains(&id);
         self.contents.push(ClipContent {
             id,
             name,
@@ -907,9 +1001,107 @@ impl<'c> Reader<'c> {
             lanes: lanes.into(),
             extensions,
             scale: None,
-            linked: false,
+            linked,
         });
         Some(id)
+    }
+
+    /// The id a clip's `reference` names, assigned now even when the content is defined later.
+    fn content_reference(&mut self, dawn: &str) -> Option<ContentId> {
+        if let Some(id) = self.content_ids.get(dawn).copied() {
+            self.mark_shared(id);
+            return Some(id);
+        }
+        if self.content_ids.len() >= MAX_CONTENTS {
+            self.warn(format!("more than {MAX_CONTENTS} clip contents; the rest are left out"));
+            return None;
+        }
+        let id = self.content_id();
+        self.content_ids.insert(dawn.to_string(), id);
+        self.referenced.insert(id);
+        self.mark_shared(id);
+        Some(id)
+    }
+
+    /// The id an inline content's own `id` names, assigned now or when it was first referenced.
+    fn content_definition(&mut self, dawn: &str) -> Option<ContentId> {
+        if let Some(id) = self.content_ids.get(dawn).copied() {
+            return Some(id);
+        }
+        if self.content_ids.len() >= MAX_CONTENTS {
+            self.warn(format!("more than {MAX_CONTENTS} clip contents; the rest are left out"));
+            return None;
+        }
+        let id = self.content_id();
+        self.content_ids.insert(dawn.to_string(), id);
+        Some(id)
+    }
+
+    fn mark_shared(&mut self, id: ContentId) {
+        self.shared.insert(id);
+        if let Some(content) = self.contents.iter_mut().find(|content| content.id == id) {
+            content.linked = true;
+        }
+    }
+
+    /// Keeps an element Suhina cannot play, so a native save does not lose it.
+    fn retain_xml(&self, node: Node, key: &str, extensions: &mut Extensions) {
+        let text = node.document().input_text();
+        extensions.0.push(suhina_model::Extension {
+            format: "dawproject".into(),
+            key: key.into(),
+            data: text.get(node.range()).unwrap_or_default().as_bytes().to_vec(),
+        });
+    }
+
+    /// A note's expression timelines are not modeled; their XML is kept so a later exporter can
+    /// write them back (ADR 0001 §2).
+    fn note_expressions(&self, node: Node, extensions: &mut Extensions) {
+        let text = node.document().input_text();
+        for note in node.children().filter(|n| n.has_tag_name("Note")) {
+            if note.children().any(|n| n.is_element()) {
+                extensions.0.push(suhina_model::Extension {
+                    format: "dawproject".into(),
+                    key: "note-expression".into(),
+                    data: text.get(note.range()).unwrap_or_default().as_bytes().to_vec(),
+                });
+            }
+        }
+    }
+
+    /// Drops clips whose `reference` names a content the file never defines, and gives every
+    /// remaining clip the warp map its content was read with (a reference may precede it).
+    fn resolve_content_references(&mut self, arrangement: &mut Arrangement, launcher: &mut Launcher) {
+        let missing: HashSet<ContentId> = self
+            .referenced
+            .iter()
+            .copied()
+            .filter(|id| !self.contents.iter().any(|content| content.id == *id))
+            .collect();
+        for id in &missing {
+            self.warn(format!("content {} is referenced but not defined; the clips playing it are left out", id.0));
+        }
+        if !missing.is_empty() {
+            for lane in &mut arrangement.lanes {
+                lane.clips.retain(|clip| !missing.contains(&clip.content));
+            }
+            arrangement.lanes.retain(|lane| !lane.clips.is_empty());
+            for column in &mut launcher.columns {
+                for slot in &mut column.slots {
+                    if slot.clip.as_ref().is_some_and(|clip| missing.contains(&clip.content)) {
+                        slot.clip = None;
+                    }
+                }
+            }
+        }
+        for clip in arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+            clip.audio = self.content_audio.get(&clip.content).cloned().unwrap_or_default();
+        }
+        for clip in
+            launcher.columns.iter_mut().flat_map(|column| &mut column.slots).filter_map(|slot| slot.clip.as_mut())
+        {
+            clip.audio = self.content_audio.get(&clip.content).cloned().unwrap_or_default();
+        }
     }
 
     fn notes(&mut self, node: Node, tempo: &suhina_model::TempoMap, time: Time) -> suhina_model::Notes {
@@ -980,8 +1172,15 @@ impl<'c> Reader<'c> {
             }
             (path.to_string(), absolute)
         } else {
-            let extracted = self.container.media(path).map(|p| p.to_string_lossy().into_owned());
-            (path.to_string(), extracted)
+            // An embedded file is the package's own: its identity is the extracted path, so a
+            // same-named file beside the package is never mistaken for it.
+            match self.container.media(path) {
+                Some(extracted) => {
+                    let extracted = extracted.to_string_lossy().into_owned();
+                    (extracted.clone(), Some(extracted))
+                }
+                None => (path.to_string(), None),
+            }
         };
         let sample_rate =
             audio.attribute("sampleRate").and_then(|r| r.parse::<u32>().ok()).filter(|r| (1..=1_000_000).contains(r));
@@ -1045,6 +1244,15 @@ impl<'c> Reader<'c> {
             self.warn(format!("more than {MAX_SCENES} scenes; the rest are left out"));
             scene_nodes.truncate(MAX_SCENES);
         }
+        // The launcher is a dense grid: one slot per track per scene. Bound the product before
+        // allocating any of it, not just each side.
+        let most_scenes = launcher_scene_limit(self.column_tracks.len());
+        if scene_nodes.len() > most_scenes {
+            self.warn(format!(
+                "the launcher would have more than {MAX_LAUNCHER_SLOTS} slots; only its first {most_scenes} scenes are imported"
+            ));
+            scene_nodes.truncate(most_scenes);
+        }
         for scene in &scene_nodes {
             launcher.scenes.push(Scene {
                 id: SceneId::NONE,
@@ -1054,6 +1262,12 @@ impl<'c> Reader<'c> {
             });
         }
         for track in &self.column_tracks {
+            if launcher.columns.len().saturating_add(1).saturating_mul(scene_nodes.len()) > MAX_LAUNCHER_SLOTS {
+                self.warn(format!(
+                    "the launcher would have more than {MAX_LAUNCHER_SLOTS} slots; extra tracks are left out"
+                ));
+                break;
+            }
             launcher.columns.push(LauncherColumn { track: *track, slots: vec![Slot::default(); scene_nodes.len()] });
         }
         for (index, scene) in scene_nodes.iter().enumerate() {
@@ -1064,6 +1278,12 @@ impl<'c> Reader<'c> {
                     continue;
                 };
                 if !launcher.columns.iter().any(|c| c.track == track) {
+                    if launcher.columns.len().saturating_add(1).saturating_mul(scene_nodes.len()) > MAX_LAUNCHER_SLOTS {
+                        self.warn(format!(
+                            "the launcher would have more than {MAX_LAUNCHER_SLOTS} slots; a clip slot is left out"
+                        ));
+                        continue;
+                    }
                     launcher.columns.push(LauncherColumn { track, slots: vec![Slot::default(); scene_nodes.len()] });
                 }
                 let Some(column) = launcher.columns.iter_mut().find(|c| c.track == track) else { continue };
@@ -1117,6 +1337,7 @@ impl<'c> Reader<'c> {
         if raw.is_empty() {
             return;
         }
+        let unit = Unit::read(node.attribute("unit"));
         let mut points = Vec::with_capacity(raw.len());
         for (index, (at, value, _)) in raw.iter().enumerate() {
             if index > 0
@@ -1127,7 +1348,7 @@ impl<'c> Reader<'c> {
             }
             points.push((*at, *value));
         }
-        self.pending.push(PendingPoints { target: parameter.to_string(), points });
+        self.pending.push(PendingPoints { target: parameter.to_string(), unit, points });
     }
 
     fn apply_points(&mut self, channels: &mut [Channel]) {
@@ -1143,16 +1364,16 @@ impl<'c> Reader<'c> {
                     .iter()
                     .map(|(beat, value)| AutomationPoint {
                         beat: *beat,
-                        value: mixer_value(param, *value),
+                        value: mixer_value(param, *value, &block.unit),
                         curve: automation::Curve::STRAIGHT,
                     })
                     .collect(),
-                ParamOwner::Device { unit, min, max, .. } => block
+                ParamOwner::Device { unit, min, max, plain, .. } => block
                     .points
                     .iter()
                     .map(|(beat, value)| AutomationPoint {
                         beat: *beat,
-                        value: device_value(*value, unit, *min, *max),
+                        value: if *plain { *value } else { device_value(*value, unit, *min, *max) },
                         curve: automation::Curve::STRAIGHT,
                     })
                     .collect(),
@@ -1215,9 +1436,13 @@ fn push_lane(lanes: &mut Vec<AutomationLane>, param: String, points: Vec<Automat
     lanes.push(AutomationLane { param, points: points.into(), enabled: true });
 }
 
-fn mixer_value(param: &str, value: f64) -> f64 {
+fn mixer_value(param: &str, value: f64, unit: &Unit) -> f64 {
     match param {
-        "pan" => value.clamp(-1.0, 1.0),
+        "pan" => match unit {
+            // The writer's normalized pan puts the center at 0.5; the model's center is 0.
+            Unit::Normalized => (value * 2.0 - 1.0).clamp(-1.0, 1.0),
+            _ => value.clamp(-1.0, 1.0),
+        },
         "mute" => {
             if value != 0.0 {
                 1.0
@@ -1280,6 +1505,16 @@ fn time_unit(node: Node, inherited: Time) -> Time {
     node.attribute("timeUnit").map(|u| Time::read(Some(u))).unwrap_or(inherited)
 }
 
+/// The unit of a clip's content positions (`playStart`, `playStop`, `loopStart`, `loopEnd`).
+fn content_unit(node: Node, inherited: Time) -> Time {
+    node.attribute("contentTimeUnit").map(|u| Time::read(Some(u))).unwrap_or(inherited)
+}
+
+/// The unit of a clip's fades, which may differ from both its placement and its content.
+fn fade_unit(node: Node, inherited: Time) -> Time {
+    node.attribute("fadeTimeUnit").map(|u| Time::read(Some(u))).unwrap_or(inherited)
+}
+
 fn lane_target(node: Node, tracks: &HashMap<String, TrackId>) -> Option<TrackId> {
     node.attribute("track").and_then(|id| tracks.get(id).copied())
 }
@@ -1320,6 +1555,11 @@ fn parse_color(text: &str) -> Option<suhina_model::Rgb> {
     Some(suhina_model::Rgb(channel(0)?, channel(2)?, channel(4)?))
 }
 
+/// The most scenes a launcher of `columns` tracks may keep within the slot cap.
+fn launcher_scene_limit(columns: usize) -> usize {
+    (MAX_LAUNCHER_SLOTS / columns.max(1)).max(1)
+}
+
 /// A VST3 class id as the 32 upper-case hex digits the model stores.
 fn vst3_id(text: &str) -> String {
     text.chars().filter(|c| *c != '-').collect::<String>().to_ascii_uppercase()
@@ -1331,4 +1571,17 @@ fn find_master<'a, 'input>(structure: Node<'a, 'input>) -> Option<Node<'a, 'inpu
         "Channel" if node.attribute("role") == Some("master") => Some(node),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_scene_limit_bounds_the_grid() {
+        assert_eq!(launcher_scene_limit(0), MAX_LAUNCHER_SLOTS);
+        assert_eq!(launcher_scene_limit(1), MAX_LAUNCHER_SLOTS);
+        assert_eq!(launcher_scene_limit(10_000), 100);
+        assert!(launcher_scene_limit(10_000).saturating_mul(10_000) <= MAX_LAUNCHER_SLOTS);
+    }
 }

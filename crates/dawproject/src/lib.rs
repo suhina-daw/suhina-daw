@@ -22,7 +22,7 @@ mod state;
 mod write;
 
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use suhina_model::{Project, ValidationError};
@@ -36,13 +36,13 @@ pub const EXTENSION: &str = "dawproject";
 /// A larger container than this is refused before it is opened.
 const MAX_CONTAINER: u64 = 8 * 1024 * 1024 * 1024;
 /// At most this many entries in the container.
-const MAX_ENTRIES: usize = 10_000;
+pub(crate) const MAX_ENTRIES: usize = 10_000;
 /// The largest decompressed `project.xml`; the format is text, and a song is far smaller.
 const MAX_XML: usize = 512 * 1024 * 1024;
 /// At most this many bytes of embedded media are extracted, all files together.
 const MAX_MEDIA: u64 = 8 * 1024 * 1024 * 1024;
 /// The largest single media file the reader extracts.
-const MAX_MEDIA_FILE: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_MEDIA_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 /// A project read from a DAWproject file, with notes about everything that was not imported.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +59,8 @@ pub struct Import {
 pub enum DawProjectError {
     Io(std::io::Error),
     TooLarge,
+    /// The package would hold more entries than the reader accepts.
+    TooManyEntries(usize),
     NotAZip(String),
     MissingProject,
     NotUtf8,
@@ -76,6 +78,9 @@ impl fmt::Display for DawProjectError {
         match self {
             Self::Io(e) => write!(f, "could not read or write the DAWproject file: {e}"),
             Self::TooLarge => write!(f, "the DAWproject file is larger than {} GiB", MAX_CONTAINER >> 30),
+            Self::TooManyEntries(count) => {
+                write!(f, "the DAWproject package would hold {count} entries; at most {MAX_ENTRIES} are read")
+            }
             Self::NotAZip(why) => write!(f, "the file is not a readable zip container ({why})"),
             Self::MissingProject => write!(f, "the container holds no project.xml"),
             Self::NotUtf8 => write!(f, "project.xml is not valid UTF-8"),
@@ -104,12 +109,45 @@ impl From<std::io::Error> for DawProjectError {
     }
 }
 
+/// The number of entries the archive's end record declares, before the central directory is
+/// parsed, so a hostile index cannot make the parser allocate it. `None` when the file is not a
+/// zip this can read; `ZipArchive::new` then gives the error.
+fn declared_entries(file: &mut std::fs::File, size: u64) -> Option<u64> {
+    // The end-of-central-directory record is 22 bytes plus a comment of at most 65,535.
+    let tail_len = size.min(66_000) as usize;
+    let mut tail = vec![0u8; tail_len];
+    file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+    file.read_exact(&mut tail).ok()?;
+    let eocd = (0..=tail.len().checked_sub(22)?).rev().find(|&at| tail.get(at..at + 4) == Some(b"PK\x05\x06"))?;
+    let count = u16::from_le_bytes(tail.get(eocd + 10..eocd + 12)?.try_into().ok()?);
+    if count != u16::MAX {
+        return Some(u64::from(count));
+    }
+    // ZIP64: the 16-bit field is a sentinel, and the real count is in the ZIP64 end record the
+    // locator just before the end record names.
+    let locator = eocd.checked_sub(20)?;
+    if tail.get(locator..locator + 4) != Some(b"PK\x06\x07") {
+        return None;
+    }
+    let offset = u64::from_le_bytes(tail.get(locator + 8..locator + 16)?.try_into().ok()?);
+    let mut record = [0u8; 56];
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(&mut record).ok()?;
+    if record.get(..4) != Some(b"PK\x06\x06") {
+        return None;
+    }
+    Some(u64::from_le_bytes(record.get(32..40)?.try_into().ok()?))
+}
+
 /// Opens the container, refusing one over the size cap or with too many entries.
 fn open_container(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, DawProjectError> {
-    let file = std::fs::File::open(path)?;
+    let mut file = std::fs::File::open(path)?;
     let size = file.metadata()?.len();
     if size > MAX_CONTAINER {
         return Err(DawProjectError::TooLarge);
+    }
+    if declared_entries(&mut file, size).is_some_and(|count| count > MAX_ENTRIES as u64) {
+        return Err(DawProjectError::NotAZip(format!("more than {MAX_ENTRIES} entries")));
     }
     let archive = zip::ZipArchive::new(file).map_err(|e| DawProjectError::NotAZip(e.to_string()))?;
     if archive.len() > MAX_ENTRIES {
@@ -175,6 +213,28 @@ fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     (parts > 0).then_some(path)
+}
+
+/// A staging file beside `path`, created exclusively so it belongs to one write and cannot be
+/// another writer's file. The name carries the process and a counter.
+pub(crate) fn staging_file(path: &Path) -> Result<(PathBuf, std::fs::File), DawProjectError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let counter = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(format!(".{}.{counter}.saving", std::process::id()));
+        let candidate = path.with_file_name(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(DawProjectError::Io(e)),
+        }
+    }
+    Err(DawProjectError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a staging file beside the project",
+    )))
 }
 
 /// A folder name for one entry. Two names that differ only by letter case would share one file
@@ -292,8 +352,10 @@ impl Container {
             self.warnings.push(format!("could not make {}: {e}", parent.display()));
             return None;
         }
-        let mut file = match std::fs::File::create(&target) {
-            Ok(file) => file,
+        // The copy is staged beside the target and renamed into place only when complete, so a
+        // failed import never truncates a file an earlier import already returned.
+        let (staged, mut file) = match staging_file(&target) {
+            Ok(staged) => staged,
             Err(e) => {
                 self.warnings.push(format!("could not write {}: {e}", target.display()));
                 return None;
@@ -301,15 +363,22 @@ impl Container {
         };
         // The stated size is not trusted: the copy is capped by the budget that is left.
         let copied = std::io::copy(&mut (&mut entry).take(left.saturating_add(1)), &mut file).ok();
+        drop(file);
         match copied {
-            Some(copied) if copied <= left => {
-                self.unpacked += copied;
-                self.extracted_files.push(target.clone());
-                Some(target)
-            }
+            Some(copied) if copied <= left => match std::fs::rename(&staged, &target) {
+                Ok(()) => {
+                    self.unpacked += copied;
+                    self.extracted_files.push(target.clone());
+                    Some(target)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&staged);
+                    self.warnings.push(format!("could not keep {}: {e}", target.display()));
+                    None
+                }
+            },
             _ => {
-                drop(file);
-                let _ = std::fs::remove_file(&target);
+                let _ = std::fs::remove_file(&staged);
                 self.warnings.push(format!("embedded file {name:?} could not be read; left out"));
                 None
             }
@@ -363,8 +432,66 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_leaves_the_cache_folder_has_no_target() {
+        let root = Path::new("/tmp/suhina-dawproject");
+        assert!(inside(root, "../escape.wav").is_none());
+        assert!(inside(root, "/etc/passwd").is_none());
+        assert!(inside(root, "audio/../../escape.wav").is_none());
+        assert_eq!(inside(root, "audio/kick.wav"), Some(root.join("audio/kick.wav")));
+    }
+
+    #[test]
     fn entries_with_case_different_names_get_different_folders() {
         assert_eq!(entry_folder("audio/Kick.wav"), entry_folder("audio/Kick.wav"));
         assert_ne!(entry_folder("audio/Kick.wav"), entry_folder("audio/kick.wav"));
+    }
+
+    fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn an_index_over_the_entry_cap_is_refused_before_it_is_opened() {
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-index-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("many.dawproject");
+        zip_of(&file, &[("project.xml", b"<Project version=\"1.0\"/>")]);
+        let mut bytes = std::fs::read(&file).unwrap();
+        let eocd = bytes.windows(4).rposition(|window| window == b"PK\x05\x06").unwrap();
+        bytes[eocd + 10..eocd + 12].copy_from_slice(&((MAX_ENTRIES as u16) + 1).to_le_bytes());
+        std::fs::write(&file, bytes).unwrap();
+        assert!(matches!(open_container(&file), Err(DawProjectError::NotAZip(_))));
+        let _clean = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_extraction_leaves_an_earlier_cache_file_intact() {
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-staged-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("song.dawproject");
+        let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="audio" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure><Arrangement><Lanes><Clips><Clip time="0" duration="4"><Warps contentTimeUnit="seconds"><Audio duration="1" channels="1" sampleRate="48000"><File path="audio/kick.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="1"/></Warps></Clip></Clips></Lanes></Arrangement></Project>"#;
+        zip_of(&file, &[("project.xml", xml), ("audio/kick.wav", b"RIFF-ORIGINAL")]);
+        // Corrupt the stored media so the copy fails after the cache file would have been created.
+        let mut bytes = std::fs::read(&file).unwrap();
+        let at = bytes.windows(b"RIFF-ORIGINAL".len()).position(|window| window == b"RIFF-ORIGINAL").unwrap();
+        bytes[at + 4] ^= 0xff;
+        std::fs::write(&file, bytes).unwrap();
+        let target = media_folder(&file).join(entry_folder("audio/kick.wav")).join("audio/kick.wav");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"from an earlier import").unwrap();
+        let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+        assert!(import.warnings.iter().any(|warning| warning.contains("could not be read")), "{:?}", import.warnings);
+        assert_eq!(std::fs::read(&target).unwrap(), b"from an earlier import");
+        let _clean = std::fs::remove_dir_all(&dir);
     }
 }

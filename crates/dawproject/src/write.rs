@@ -7,27 +7,29 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use suhina_model::{
     AudioRegion, AutomationLane, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, Device, DeviceKind,
-    LaneData, Note, Project, StretchMode, Track, TrackId, Transport,
+    LaneData, LoopRange, Note, Project, StretchMode, Track, TrackId, Transport,
 };
 
-use crate::DawProjectError;
 use crate::state::{state_extension, vst3_join};
+use crate::{DawProjectError, MAX_ENTRIES, MAX_MEDIA_FILE, staging_file};
 
 /// A larger container than this is not written.
 const MAX_WRITTEN: u64 = 8 * 1024 * 1024 * 1024;
 /// The most notes one unrolled content may hold; a longer loop keeps its loop points instead.
 const MAX_UNROLLED_NOTES: usize = 1_000_000;
+/// The most passes playback plays, matching the engine's guard; an export writes no more.
+const MAX_UNROLLED_PASSES: u64 = 100_000;
 
 /// Writes `project` as a DAWproject file at `path` and returns what was left out. Audio paths are
 /// resolved against `audio_base` first, as the session's project folder; a file that cannot be
 /// found is written as an external reference.
 pub fn write_file(path: &Path, project: &Project, audio_base: Option<&Path>) -> Result<Vec<String>, DawProjectError> {
     let base = audio_base.map(Path::to_path_buf).unwrap_or_default();
-    let mut writer = Writer::new(project, base, path);
+    let mut writer = Writer::new(project, base);
     let xml = writer.project();
     let warnings = std::mem::take(&mut writer.warnings);
     writer.finish(path, &xml)?;
@@ -38,14 +40,14 @@ pub fn write_file(path: &Path, project: &Project, audio_base: Option<&Path>) -> 
 struct Writer<'a> {
     project: &'a Project,
     audio_base: PathBuf,
-    out_folder: PathBuf,
     xml: Xml,
     warnings: Vec<String>,
     /// Embedded audio as `(path inside the package, file on disk)`.
     audio: Vec<(String, PathBuf)>,
     audio_seen: HashMap<PathBuf, String>,
-    /// Embedded plug-in state.
+    /// Embedded plug-in state, and the bytes it takes, so a package stays under its budget.
     states: Vec<(String, Vec<u8>)>,
+    state_bytes: u64,
     next_audio: u32,
     next_state: u32,
     next_id: u32,
@@ -53,6 +55,9 @@ struct Writer<'a> {
     channel_ids: HashMap<ChannelId, String>,
     content_ids: HashMap<ContentId, String>,
     written_contents: HashSet<ContentId>,
+    /// The audio state the first clip of each content was written with, so a later clip whose
+    /// warp markers or stretch mode differ gets a content element of its own.
+    written_audio: HashMap<ContentId, suhina_model::ClipAudio>,
     /// The parameter element ids, for automation.
     mixer_ids: HashMap<(ChannelId, &'static str), String>,
     device_ids: HashMap<(ChannelId, usize, String), String>,
@@ -62,17 +67,16 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(project: &'a Project, audio_base: PathBuf, path: &Path) -> Self {
-        let out_folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    fn new(project: &'a Project, audio_base: PathBuf) -> Self {
         let mut writer = Self {
             project,
             audio_base,
-            out_folder,
             xml: Xml::default(),
             warnings: Vec::new(),
             audio: Vec::new(),
             audio_seen: HashMap::new(),
             states: Vec::new(),
+            state_bytes: 0,
             next_audio: 0,
             next_state: 0,
             next_id: 0,
@@ -80,6 +84,7 @@ impl<'a> Writer<'a> {
             channel_ids: HashMap::new(),
             content_ids: HashMap::new(),
             written_contents: HashSet::new(),
+            written_audio: HashMap::new(),
             mixer_ids: HashMap::new(),
             device_ids: HashMap::new(),
             device_units: HashMap::new(),
@@ -128,10 +133,17 @@ impl<'a> Writer<'a> {
         self.arrangement();
         self.scenes();
         self.xml.close("Project");
-        std::mem::take(&mut self.xml.out)
+        let text = std::mem::take(&mut self.xml.out);
+        if self.xml.replaced_chars > 0 {
+            self.warn(format!("{} characters XML cannot hold were written as U+FFFD", self.xml.replaced_chars));
+        }
+        text
     }
 
     fn transport(&mut self, transport: &Transport) {
+        if transport.loop_enabled || transport.loop_range.is_some() {
+            self.warn("the transport's loop region is not written".to_string());
+        }
         self.xml.open("Transport", &[]);
         self.xml.empty(
             "Tempo",
@@ -412,15 +424,26 @@ impl<'a> Writer<'a> {
         }
         self.xml.empty("Enabled", &[("value", if device.enabled { "true" } else { "false" })]);
         if let Some(state) = &device.state {
+            if state.len() as u64 > MAX_WRITTEN.saturating_sub(self.state_bytes) {
+                self.warn(format!(
+                    "device {}: the package would exceed {} GiB; its state is left out",
+                    device.name,
+                    MAX_WRITTEN >> 30
+                ));
+                self.xml.close(tag);
+                return;
+            }
             let bytes = match &device.kind {
                 DeviceKind::Vst3 { id } => {
-                    // The DAWproject reader keeps the controller as `vst3-controller`; a
-                    // project's own extension and the session call it `Vst3ControllerState`.
+                    // The session's current controller snapshot is `Vst3ControllerState`; an
+                    // older DAWproject import kept it as `vst3-controller`. Prefer the current
+                    // one, so a pair of a new component state and an old controller is not made.
                     let controller = device
                         .extensions
                         .0
                         .iter()
-                        .find(|e| matches!(e.key.as_str(), "vst3-controller" | "Vst3ControllerState"))
+                        .find(|e| e.key == "Vst3ControllerState")
+                        .or_else(|| device.extensions.0.iter().find(|e| e.key == "vst3-controller"))
                         .map(|e| e.data.as_slice());
                     match vst3_join(id, state, controller) {
                         Some(bytes) => bytes,
@@ -436,6 +459,16 @@ impl<'a> Writer<'a> {
                 }
                 _ => state.to_vec(),
             };
+            if bytes.len() as u64 > MAX_WRITTEN.saturating_sub(self.state_bytes) {
+                self.warn(format!(
+                    "device {}: the package would exceed {} GiB; its state is left out",
+                    device.name,
+                    MAX_WRITTEN >> 30
+                ));
+                self.xml.close(tag);
+                return;
+            }
+            self.state_bytes = self.state_bytes.saturating_add(bytes.len() as u64);
             self.next_state = self.next_state.saturating_add(1);
             let path = format!("state/{}.{}", self.next_state, state_extension(&device.kind));
             self.states.push((path.clone(), bytes));
@@ -550,8 +583,18 @@ impl<'a> Writer<'a> {
     }
 
     fn automation(&mut self, track: Option<&str>, channel: &Channel) {
+        // A lane the person turned off keeps its points in Suhina but does not play; writing
+        // them would turn it back on in the copy.
+        let disabled = channel.automation.iter().filter(|lane| !lane.enabled).count()
+            + channel.devices.iter().flat_map(|device| &device.automation).filter(|lane| !lane.enabled).count();
+        if disabled > 0 {
+            self.warn(format!("{disabled} turned-off automation lanes are not written"));
+        }
         let mut blocks: Vec<(String, &'static str, &'static str, &AutomationLane)> = Vec::new();
         for lane in &channel.automation {
+            if !lane.enabled {
+                continue;
+            }
             let param = param_name(&lane.param);
             let Some(id) = self.mixer_ids.get(&(channel.id, param)).cloned() else { continue };
             let unit = if param == "volume" { "linear" } else { "normalized" };
@@ -560,6 +603,9 @@ impl<'a> Writer<'a> {
         for (index, device) in channel.devices.iter().enumerate() {
             let unit = self.device_units.get(&(channel.id, index)).copied().unwrap_or("normalized");
             for lane in &device.automation {
+                if !lane.enabled {
+                    continue;
+                }
                 let Some(id) = self.device_ids.get(&(channel.id, index, lane.param.clone())).cloned() else { continue };
                 blocks.push((id, "device", unit, lane));
             }
@@ -603,6 +649,17 @@ impl<'a> Writer<'a> {
         if project.launcher.scenes.is_empty() && project.launcher.columns.is_empty() {
             return;
         }
+        let scene_settings = project
+            .launcher
+            .scenes
+            .iter()
+            .filter(|scene| scene.tempo_bpm.is_some() || scene.time_signature.is_some())
+            .count();
+        if scene_settings > 0 {
+            self.warn(format!(
+                "{scene_settings} scenes' tempo or time signature is not written; DAWproject has no scene setting for it"
+            ));
+        }
         self.xml.open("Scenes", &[]);
         for (index, scene) in project.launcher.scenes.iter().enumerate() {
             let id = self.scene_id(index);
@@ -642,11 +699,20 @@ impl<'a> Writer<'a> {
             self.warn(format!("a clip plays content {} that does not exist; skipped", clip.content.0));
             return;
         };
+        if content.lanes.is_empty() {
+            self.warn(format!("clip {:?} has no content DAWproject can play; left out", content.name));
+            return;
+        }
         // Cubase imports only a MIDI clip's content window and does not repeat loop points, so
         // a looped notes clip is written unrolled into one pass on the clip's own timeline.
         let unroll = can_unroll(content, clip);
         let first = !self.written_contents.contains(&clip.content);
+        let has_audio = content.lanes.iter().any(|lane| matches!(lane.data, LaneData::Audio(_)));
+        // A later clip sharing the content can still have its own warp map or stretch mode;
+        // the content element written for the first clip cannot speak for it.
+        let shares_audio = !has_audio || self.written_audio.get(&clip.content) == Some(&clip.audio);
         let reference = if unroll { None } else { self.content_ids.get(&clip.content).cloned() };
+        let shared_reference = !unroll && !first && shares_audio;
         let mut attrs = vec![("time", num(clip.start)), ("duration", num(clip.length))];
         // Written even at zero: Cubase reads the clip's content window from this.
         attrs.push(("playStart", num(if unroll { 0.0 } else { clip.offset })));
@@ -667,10 +733,7 @@ impl<'a> Writer<'a> {
         if let Some(color) = clip.color {
             attrs.push(("color", color_string(color)));
         }
-        if !unroll
-            && !first
-            && let Some(reference) = reference.as_deref()
-        {
+        if shared_reference && let Some(reference) = reference.as_deref() {
             attrs.push(("reference", reference.to_string()));
         }
         let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -679,7 +742,13 @@ impl<'a> Writer<'a> {
             self.content_element(content, clip, None);
         } else if first {
             self.written_contents.insert(clip.content);
+            self.written_audio.insert(clip.content, clip.audio.clone());
             self.content_element(content, clip, reference.as_deref());
+        } else if !shares_audio {
+            // The clip's own warps and stretch mode need an element of their own; the embedded
+            // audio file is still shared through `audio_seen`.
+            let id = self.id();
+            self.content_element(content, clip, Some(&id));
         }
         self.xml.close("Clip");
     }
@@ -726,8 +795,15 @@ impl<'a> Writer<'a> {
                 // written notes already cover the clip's whole length.
                 let played = can_unroll(content, clip).then(|| unrolled_notes(notes, clip));
                 let notes: &[Note] = played.as_deref().unwrap_or(notes);
+                let muted = notes.iter().filter(|note| note.muted).count();
+                if muted > 0 {
+                    self.warn(format!(
+                        "clip {:?}: {muted} muted notes are not written; DAWproject cannot mute a note",
+                        content.name
+                    ));
+                }
                 self.xml.open("Notes", &attrs);
-                for note in notes {
+                for note in notes.iter().filter(|note| !note.muted) {
                     self.xml.empty(
                         "Note",
                         &[
@@ -800,9 +876,22 @@ impl<'a> Writer<'a> {
     fn audio_file(&mut self, region: &AudioRegion) -> (String, bool) {
         let Some(found) = self.find_audio(region) else {
             let path = region.absolute_file.clone().unwrap_or_else(|| region.file.clone());
-            self.warn(format!("audio file {:?} was not found; written as an external reference", region.file));
+            self.warn(format!(
+                "audio file {:?} was not found or is not trusted; written as an external reference",
+                region.file
+            ));
             return (path, false);
         };
+        // A file the reader would refuse to extract must not be written as embedded: the copy
+        // would open with silence. It stays an external reference instead.
+        if std::fs::metadata(&found).map(|meta| meta.len() > MAX_MEDIA_FILE).unwrap_or(true) {
+            self.warn(format!(
+                "audio file {:?} is larger than {} GiB or cannot be read; written as an external reference",
+                region.file,
+                MAX_MEDIA_FILE >> 30
+            ));
+            return (found.display().to_string(), false);
+        }
         if let Some(path) = self.audio_seen.get(&found) {
             return (path.clone(), true);
         }
@@ -824,70 +913,99 @@ impl<'a> Writer<'a> {
     }
 
     fn find_audio(&self, region: &AudioRegion) -> Option<PathBuf> {
-        let mut candidates = Vec::new();
         if let Some(absolute) = &region.absolute_file {
-            candidates.push(PathBuf::from(absolute));
+            let path = PathBuf::from(absolute);
+            if path.is_file() {
+                return Some(path);
+            }
         }
+        // Only a plain name below the project folder is looked up there; `..`, a root and a link
+        // that leads out of it are refused, as playback refuses them.
         let file = Path::new(&region.file);
-        if file.is_absolute() {
-            candidates.push(file.to_path_buf());
+        if file.is_absolute()
+            || file
+                .components()
+                .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return None;
         }
-        if !self.audio_base.as_os_str().is_empty() {
-            candidates.push(self.audio_base.join(file));
+        if self.audio_base.as_os_str().is_empty() {
+            return None;
         }
-        if !self.out_folder.as_os_str().is_empty() {
-            candidates.push(self.out_folder.join(file));
-        }
-        candidates.into_iter().find(|p| p.is_file())
+        let joined = self.audio_base.join(file);
+        let root = self.audio_base.canonicalize().ok()?;
+        let path = joined.canonicalize().ok()?;
+        (path.starts_with(&root) && path.is_file()).then_some(joined)
     }
 
     fn finish(&mut self, path: &Path, xml: &str) -> Result<(), DawProjectError> {
-        // The same file-beside-then-rename the rest of Suhina saves with: a failed write leaves
-        // the old file whole and nothing beside it (`suhina_fs`).
-        let partial = suhina_fs::beside(path);
-        let written =
-            self.package(&partial, xml).and_then(|()| std::fs::rename(&partial, path).map_err(DawProjectError::Io));
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        // A staging file of this export's own, created exclusively: a `mix.dawproject.saving`
+        // left by another save is neither truncated nor removed. A failed write leaves the old
+        // file whole.
+        let (partial, file) = staging_file(path)?;
+        let written = self.package(file, xml).and_then(|()| {
+            // The reader refuses a container over this size, so a copy that passes its own
+            // byte checks but not this one must not replace the destination.
+            if std::fs::metadata(&partial)?.len() > MAX_WRITTEN {
+                return Err(DawProjectError::TooLarge);
+            }
+            std::fs::rename(&partial, path).map_err(DawProjectError::Io)
+        });
         written.inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
         })
     }
 
-    fn package(&mut self, partial: &Path, xml: &str) -> Result<(), DawProjectError> {
-        {
-            let file = std::fs::File::create(partial)?;
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
-                .unix_permissions(0o644);
-            zip.start_file("project.xml", options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            zip.write_all(xml.as_bytes()).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            let metadata = self
-                .project
-                .extensions
-                .0
-                .iter()
-                .find(|e| e.format == "dawproject" && e.key == "metadata.xml")
-                .map(|e| e.data.as_slice())
-                .unwrap_or(b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<MetaData/>\n");
-            zip.start_file("metadata.xml", options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            zip.write_all(metadata).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            for (name, bytes) in std::mem::take(&mut self.states) {
-                zip.start_file(&name, options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-                zip.write_all(&bytes).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            }
-            let mut total = 0u64;
-            for (name, file) in std::mem::take(&mut self.audio) {
-                let size = std::fs::metadata(&file)?.len();
-                total = total.saturating_add(size);
-                if total > MAX_WRITTEN {
-                    return Err(DawProjectError::TooLarge);
-                }
-                zip.start_file(&name, options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-                let mut source = std::fs::File::open(&file)?;
-                std::io::copy(&mut source, &mut zip).map_err(|e| DawProjectError::Zip(e.to_string()))?;
-            }
-            zip.finish().map_err(|e| DawProjectError::Zip(e.to_string()))?;
+    fn package(&mut self, file: std::fs::File, xml: &str) -> Result<(), DawProjectError> {
+        let metadata_xml = self
+            .project
+            .extensions
+            .0
+            .iter()
+            .find(|e| e.format == "dawproject" && e.key == "metadata.xml")
+            .map(|e| e.data.as_slice())
+            .unwrap_or(b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<MetaData/>\n");
+        // Every entry counts, not just audio: XML, metadata, plug-in state and audio share one
+        // budget, and the entry count includes both XML entries.
+        let entries = 2usize
+            .checked_add(self.states.len())
+            .and_then(|count| count.checked_add(self.audio.len()))
+            .ok_or(DawProjectError::TooLarge)?;
+        if entries > MAX_ENTRIES {
+            return Err(DawProjectError::TooManyEntries(entries));
         }
+        let mut total = (xml.len() as u64).checked_add(metadata_xml.len() as u64).ok_or(DawProjectError::TooLarge)?;
+        for (_, bytes) in &self.states {
+            total = total.checked_add(bytes.len() as u64).ok_or(DawProjectError::TooLarge)?;
+        }
+        for (_, audio) in &self.audio {
+            total = total.checked_add(std::fs::metadata(audio)?.len()).ok_or(DawProjectError::TooLarge)?;
+        }
+        if total > MAX_WRITTEN {
+            return Err(DawProjectError::TooLarge);
+        }
+
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        zip.start_file("project.xml", options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        zip.write_all(xml.as_bytes()).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        zip.start_file("metadata.xml", options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        zip.write_all(metadata_xml).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        for (name, bytes) in std::mem::take(&mut self.states) {
+            zip.start_file(&name, options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+            zip.write_all(&bytes).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        }
+        for (name, audio) in std::mem::take(&mut self.audio) {
+            zip.start_file(&name, options).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+            let mut source = std::fs::File::open(&audio)?;
+            std::io::copy(&mut source, &mut zip).map_err(|e| DawProjectError::Zip(e.to_string()))?;
+        }
+        zip.finish().map_err(|e| DawProjectError::Zip(e.to_string()))?;
         Ok(())
     }
 }
@@ -919,13 +1037,24 @@ fn num(value: f64) -> String {
 }
 
 /// A VST3 class id from the model's 32 hex digits, as the canonical 8-4-4-4-12 UUID.
-/// Whether a looped notes clip can be written as one unrolled pass. Only a loop that starts
-/// where the clip starts is unrolled; a clip that starts inside its loop keeps the loop points.
+/// How many loop passes reach the clip, counting the partial first pass when the clip starts
+/// inside its loop. One more than the number of full loops is a safe upper bound.
+fn unrolled_passes(clip: &Clip, range: LoopRange) -> u64 {
+    let loop_len = range.end - range.start;
+    let offset = clip.offset.clamp(range.start, range.end);
+    let span = clip.length + (offset - range.start);
+    let passes = (span / loop_len).ceil();
+    if passes.is_finite() && passes > 0.0 { (passes as u64).max(1) } else { 0 }
+}
+
+/// Whether a looped notes clip is written unrolled. The target host does not repeat MIDI loop
+/// points, so the notes are repeated across the clip's length; a clip that starts inside its
+/// loop gets its partial first pass too. Very long loops are capped at the passes playback plays.
 fn can_unroll(content: &ClipContent, clip: &Clip) -> bool {
     let Some(range) = clip.loop_range else { return false };
     let loop_len = range.end - range.start;
     if !(loop_len.is_finite() && loop_len > 0.0)
-        || clip.offset != range.start
+        || !(clip.offset >= range.start && clip.offset <= range.end)
         || !(clip.length.is_finite() && clip.length > 0.0)
     {
         return false;
@@ -941,8 +1070,8 @@ fn can_unroll(content: &ClipContent, clip: &Clip) -> bool {
             LaneData::Audio(_) => 0,
         })
         .sum();
-    let repeats = (clip.length / loop_len).ceil();
-    repeats.is_finite() && repeats > 0.0 && (repeats as usize).saturating_mul(notes) <= MAX_UNROLLED_NOTES
+    let passes = unrolled_passes(clip, range).min(MAX_UNROLLED_PASSES.saturating_add(1)) as usize;
+    passes.checked_mul(notes).is_some_and(|count| count <= MAX_UNROLLED_NOTES)
 }
 
 /// `notes` repeated across `clip`'s length, starting at 0, with no loop points needed. Only
@@ -957,22 +1086,21 @@ fn unrolled_notes(notes: &[Note], clip: &Clip) -> Vec<Note> {
     if in_loop.is_empty() {
         return Vec::new();
     }
-    let repeats = (clip.length / loop_len).ceil();
-    if !repeats.is_finite() || repeats <= 0.0 {
-        return Vec::new();
-    }
+    let offset = clip.offset.clamp(range.start, range.end);
+    let passes = unrolled_passes(clip, range).min(MAX_UNROLLED_PASSES);
     let mut out = Vec::new();
-    for pass in 0..=repeats as u64 {
-        let offset = pass as f64 * loop_len;
-        if offset >= clip.length {
-            break;
-        }
+    for pass in 0..=passes {
+        let base = pass as f64 * loop_len;
         for note in &in_loop {
-            let start = note.time - range.start + offset;
+            // The content position `note.time` is heard this far into the clip: the first
+            // occurrence after the clip's own start, then every loop length.
+            let start = (note.time - offset).rem_euclid(loop_len) + base;
             if start < 0.0 || start >= clip.length {
                 continue;
             }
-            let duration = note.duration.min(range.end - note.time).min(clip.length - start);
+            // A note's tail is heard to the clip's end, even across a loop boundary; only the
+            // clip itself cuts it.
+            let duration = note.duration.min(clip.length - start);
             if !duration.is_finite() || duration <= 0.0 {
                 continue;
             }
@@ -997,6 +1125,8 @@ fn vst3_uuid(id: &str) -> String {
 #[derive(Default)]
 struct Xml {
     out: String,
+    /// Characters XML 1.0 cannot hold, which were written as U+FFFD.
+    replaced_chars: usize,
 }
 
 impl Xml {
@@ -1029,13 +1159,22 @@ impl Xml {
             self.out.push(' ');
             self.out.push_str(name);
             self.out.push_str("=\"");
-            escape_into(&mut self.out, value, true);
+            escape_into(&mut self.out, value, true, &mut self.replaced_chars);
             self.out.push('"');
         }
     }
 }
 
-fn escape_into(out: &mut String, text: &str, attribute: bool) {
+/// A character XML 1.0 allows: tab, newline, carriage return, the BMP ranges and the
+/// supplementary planes.
+fn xml_char(c: char) -> bool {
+    matches!(c, '\u{9}' | '\u{A}' | '\u{D}')
+        || ('\u{20}'..='\u{D7FF}').contains(&c)
+        || ('\u{E000}'..='\u{FFFD}').contains(&c)
+        || ('\u{10000}'..='\u{10FFFF}').contains(&c)
+}
+
+fn escape_into(out: &mut String, text: &str, attribute: bool, replaced: &mut usize) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -1043,7 +1182,13 @@ fn escape_into(out: &mut String, text: &str, attribute: bool) {
             '>' => out.push_str("&gt;"),
             '"' if attribute => out.push_str("&quot;"),
             '\'' if attribute => out.push_str("&apos;"),
-            c => out.push(c),
+            c if xml_char(c) => out.push(c),
+            _ => {
+                // A control character a rename or a paste can carry; left in, the file would
+                // save but never open again.
+                out.push('\u{FFFD}');
+                *replaced += 1;
+            }
         }
     }
 }
@@ -1073,5 +1218,99 @@ mod tests {
     fn vst3_ids_are_written_as_fuid_text() {
         assert_eq!(vst3_uuid("0123456789ABCDEF0123456789ABCDEF"), "0123456789ABCDEF0123456789ABCDEF");
         assert_eq!(vst3_uuid("01234567-89AB-CDEF-0123-456789ABCDEF"), "0123456789ABCDEF0123456789ABCDEF");
+    }
+
+    #[test]
+    fn characters_xml_cannot_hold_are_replaced() {
+        let mut xml = Xml::default();
+        xml.empty("T", &[("name", "a\u{1}b\tc")]);
+        assert_eq!(xml.out, "<T name=\"a\u{FFFD}b\tc\"/>");
+        assert_eq!(xml.replaced_chars, 1);
+    }
+
+    #[test]
+    fn audio_over_the_readers_per_file_limit_stays_external() {
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-large-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("huge.wav");
+        std::fs::File::create(&file).unwrap().set_len(MAX_MEDIA_FILE + 1).unwrap();
+        let project = Project::default();
+        let mut writer = Writer::new(&project, PathBuf::new());
+        let region = AudioRegion {
+            file: file.display().to_string(),
+            absolute_file: Some(file.display().to_string()),
+            sample_rate: None,
+            channels: None,
+            duration_seconds: None,
+            stream: None,
+        };
+        let (path, embedded) = writer.audio_file(&region);
+        assert!(!embedded);
+        assert_eq!(path, file.display().to_string());
+        assert!(writer.warnings.iter().any(|warning| warning.contains("larger than")), "{:?}", writer.warnings);
+        let _clean = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_current_vst3_controller_is_preferred_to_an_imported_one() {
+        let project = Project::default();
+        let mut writer = Writer::new(&project, PathBuf::new());
+        let mut device = Device::new("Synth", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+        device.state = Some(vec![1, 2, 3].into());
+        device.extensions = suhina_model::Extensions(vec![
+            suhina_model::Extension {
+                format: "dawproject".into(),
+                key: "vst3-controller".into(),
+                data: b"old".to_vec(),
+            },
+            suhina_model::Extension {
+                format: "dawproject".into(),
+                key: "Vst3ControllerState".into(),
+                data: b"new".to_vec(),
+            },
+        ]);
+        writer.device(ChannelId(1), 0, &device);
+        let (_, component, controller) = crate::state::vst3_split(&writer.states[0].1).unwrap();
+        assert_eq!(component, [1, 2, 3]);
+        assert_eq!(controller.as_deref(), Some(b"new".as_slice()));
+    }
+
+    #[test]
+    fn a_loop_longer_than_playback_is_unrolled_only_to_the_pass_cap() {
+        let content = ClipContent {
+            id: ContentId(1),
+            name: "Long".into(),
+            length: 1.0,
+            lanes: vec![suhina_model::ContentLane {
+                target: None,
+                data: LaneData::Notes(vec![Note::new(0.0, 0.5, 60, 0.8)].into()),
+            }]
+            .into(),
+            extensions: suhina_model::Extensions::default(),
+            scale: None,
+            linked: false,
+        };
+        let mut clip = Clip::new(ContentId(1), 0.0, 100_002.0);
+        clip.loop_range = Some(LoopRange { start: 0.0, end: 1.0 });
+        assert!(can_unroll(&content, &clip));
+        let LaneData::Notes(notes) = &content.lanes[0].data else { panic!("notes") };
+        let unrolled = unrolled_notes(notes, &clip);
+        assert_eq!(unrolled.len(), MAX_UNROLLED_PASSES as usize + 1);
+        assert_eq!(unrolled.last().map(|note| note.time), Some(MAX_UNROLLED_PASSES as f64));
+    }
+
+    #[test]
+    fn a_package_over_the_entry_limit_is_refused_before_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-entries-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Project::default();
+        let mut writer = Writer::new(&project, PathBuf::new());
+        writer.states = (0..MAX_ENTRIES).map(|index| (format!("state/{index}"), vec![0u8])).collect();
+        let partial = dir.join("partial.dawproject");
+        let file = std::fs::File::create(&partial).unwrap();
+        assert!(matches!(writer.package(file, "<Project/>"), Err(DawProjectError::TooManyEntries(_))));
+        let _clean = std::fs::remove_dir_all(&dir);
     }
 }

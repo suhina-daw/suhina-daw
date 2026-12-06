@@ -145,6 +145,60 @@ pub fn devices() -> suhina_engine::Devices {
     suhina_device_registry::factory()
 }
 
+/// The exact file `project.save` writes for `path` (absent means the project's own `.suhina`
+/// file) and an optional explicit `format`, and the format it writes. The command and the MCP
+/// confinement share this, so the file confinement checks is the file the writer replaces.
+pub fn save_destination(
+    source: Option<&Path>,
+    path: Option<&str>,
+    format: Option<&str>,
+) -> Result<(PathBuf, &'static str), String> {
+    let explicit = match format {
+        None => None,
+        Some(format) if !format.trim().is_empty() => match format.trim().to_ascii_lowercase().as_str() {
+            "suhina" => Some("suhina"),
+            "dawproject" => Some("dawproject"),
+            _ => return Err("format must be suhina or dawproject".into()),
+        },
+        Some(_) => return Err("format must be suhina or dawproject".into()),
+    };
+    let mut path = match path.filter(|path| !path.trim().is_empty()) {
+        Some(path) => PathBuf::from(path.trim()),
+        None => match source {
+            Some(source) if is_project_file(source) => source.to_path_buf(),
+            _ => return Err("the project has no .suhina file yet; give a path to save it to".into()),
+        },
+    };
+    let extension = path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+    let format = match explicit {
+        Some("suhina") if extension.as_deref() == Some("dawproject") => {
+            return Err("a .dawproject path needs format dawproject".into());
+        }
+        Some(format) => format,
+        // A .dawproject suffix picks the format; every other suffix, including one that only
+        // looks like a format, keeps the Suhina default (`Song.v2` becomes `Song.v2.suhina`).
+        None if extension.as_deref() == Some("dawproject") => "dawproject",
+        None => "suhina",
+    };
+    if format == "dawproject" && extension.as_deref() != Some("dawproject") {
+        let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+        if name.is_empty() {
+            return Err("give the file a name".into());
+        }
+        name.push(".dawproject");
+        path.set_file_name(name);
+    } else if format == "suhina" && !is_project_file(&path) {
+        let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+        if name.is_empty() {
+            return Err("give the project a file name".into());
+        }
+        name.push(".");
+        name.push(PROJECT_EXTENSION);
+        path.set_file_name(name);
+    }
+    Ok((path, format))
+}
+
 /// Where projects are saved and templates kept until the settings say otherwise: `Suhina`
 /// in the user's documents folder, or the folder made under the program's old name while only
 /// that one exists (projects there stay where recent lists and links expect them).

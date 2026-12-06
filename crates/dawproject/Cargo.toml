@@ -8,7 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 suhina-model.workspace = true
-suhina-fs.workspace = true
 # The VST2 bank form a plug-in state is kept in (ADR 0006 decision 8).
 suhina-plugins.workspace = true
 roxmltree.workspace = true

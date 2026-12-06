@@ -287,18 +287,28 @@ launches. Scenes have no tempo or time signature of their own.
 ## What this crate does
 
 - Reads a 1.0 file from disk, from any ZIP reader in the tests, and writes one.
-- Caps the container (8 GiB), the entry count (10 000), the XML (512 MiB) and the embedded
-  media it extracts (8 GiB), like the other importers, so a hostile file cannot exhaust
-  memory. Paths that would leave the extraction folder are refused.
+- Caps what one file adds: the container is read only to 8 GiB, at most 10 000 entries are
+  parsed, `project.xml` to 512 MiB, each extracted media file to 2 GiB, all extracted media to
+  8 GiB, and the plug-in state one import keeps to 2 GiB. The declared entry count is checked
+  from the ZIP end record before the central directory is parsed. The launcher's dense grid is
+  capped at 1 000 000 slots before it is allocated. These are work and read bounds; the model
+  built from the file has its own caps (tracks, notes, automation points), so the limits are
+  not a promise that importing a hostile file cannot exhaust memory.
 - Extracts embedded media into a cache folder under the system's temporary directory, keyed by
   the file's path, size and modification time, so opening the same file again reuses it; each
   entry is extracted under a folder of its own (names that differ only by letter case keep
   separate files on a case-insensitive filesystem), and a link in the cache is not written
-  through. The importer returns the exact files it extracted (`Import::media`), and the session
-  vouches for those paths beyond the project folder, so `suhina-cli` and the MCP server read the
-  audio too (`docs/spec/missing-files.md` › Project file boundaries).
+  through. Each copy is staged beside its cache path and renamed into place only when it is
+  complete, so a failed import never truncates or removes a file an earlier import returned.
+  The importer returns the exact files it extracted (`Import::media`), and the session vouches
+  for those paths beyond the project folder, so `suhina-cli` and the MCP server read the audio
+  too (`docs/spec/missing-files.md` › Project file boundaries).
 - Writes audio and plug-in state into the container, so a written `.dawproject` is a single
-  file. Audio that cannot be found is written as an external reference and reported.
+  file. Audio that cannot be found or is not trusted is written as an external reference and
+  reported; a file at or over the reader's 2 GiB per-file limit is not embedded, because the
+  copy would open with silence. The writer counts every entry (XML, metadata, state and audio)
+  against the 8 GiB and 10 000-entry limits before writing, checks the finished archive's size
+  before it replaces the destination, and writes through a staging file of its own.
 - Writes the arrangement and the launcher's scenes. A host without a session view, such as
   Cubase, reads the arrangement and ignores the scenes.
 - Writes the `metadata.xml` an imported file carried back as it was; a project that never had

@@ -51,13 +51,15 @@ pub(crate) fn vst3_split(preset: &[u8]) -> Option<(String, Vec<u8>, Option<Vec<u
             return None;
         }
         let bytes = preset.get(offset..offset.checked_add(size)?)?;
+        // Hold the slice while scanning: a list may point many entries at one payload, and
+        // copying each would repeat the work before the last one wins.
         match id {
-            b"Comp" => component = Some(bytes.to_vec()),
-            b"Cont" => controller = Some(bytes.to_vec()),
+            b"Comp" => component = Some(bytes),
+            b"Cont" => controller = Some(bytes),
             _ => {}
         }
     }
-    component.map(|component| (class, component, controller))
+    component.map(|component| (class, component.to_vec(), controller.map(<[u8]>::to_vec)))
 }
 
 /// The `.vstpreset` bytes of a component state, its optional controller state and a class id
@@ -123,9 +125,13 @@ pub(crate) fn vst2_bank(state: &[u8]) -> Option<Vec<u8>> {
             vst2::bank(&preset, bytes).ok()
         }
         b"FxCk" => {
-            let mut buffer = Vec::with_capacity(name.len() + parameters * 4);
+            // The count is the file's: find the complete parameter slice before asking for
+            // memory, with checked arithmetic on a 32-bit target too.
+            let bytes = parameters.checked_mul(4)?;
+            let values = state.get(56..56usize.checked_add(bytes)?)?;
+            let mut buffer = Vec::with_capacity(name.len().checked_add(bytes)?);
             buffer.extend_from_slice(name);
-            buffer.extend_from_slice(state.get(56..56usize.checked_add(parameters.checked_mul(4)?)?)?);
+            buffer.extend_from_slice(values);
             let preset =
                 Preset { kind: PROGRAM_BANK, id, version, programs: 1, current: 0, parameters, little_endian: false };
             vst2::bank(&preset, &buffer).ok()
@@ -206,5 +212,44 @@ mod tests {
         assert_eq!(vst2::chunk(&bank), Some(b"abc".as_slice()));
         // A bank is kept as it is.
         assert_eq!(vst2_bank(&bank), Some(bank));
+    }
+
+    #[test]
+    fn a_program_that_declares_more_parameters_than_it_holds_is_refused() {
+        // A 56-byte FxCk header that claims u32::MAX parameters; the bytes are not there, and
+        // no buffer is asked for before that is known.
+        let mut fxp = Vec::new();
+        fxp.extend_from_slice(b"CcnK");
+        fxp.extend_from_slice(&0u32.to_be_bytes());
+        fxp.extend_from_slice(b"FxCk");
+        fxp.extend_from_slice(&1u32.to_be_bytes());
+        fxp.extend_from_slice(&42u32.to_be_bytes());
+        fxp.extend_from_slice(&1u32.to_be_bytes());
+        fxp.extend_from_slice(&u32::MAX.to_be_bytes());
+        fxp.extend_from_slice(&[0u8; 28]);
+        assert!(vst2_bank(&fxp).is_none());
+    }
+
+    #[test]
+    fn a_list_with_repeated_chunks_takes_the_last_one() {
+        let class = "0123456789ABCDEF0123456789ABCDEF";
+        let mut preset = Vec::new();
+        preset.extend_from_slice(b"VST3");
+        preset.extend_from_slice(&1i32.to_le_bytes());
+        preset.extend_from_slice(class.as_bytes());
+        let list_offset = HEADER as u64 + 6;
+        preset.extend_from_slice(&list_offset.to_le_bytes());
+        preset.extend_from_slice(b"one");
+        preset.extend_from_slice(b"two");
+        preset.extend_from_slice(b"List");
+        preset.extend_from_slice(&2u32.to_le_bytes());
+        for (at, size) in [(HEADER as u64, 3u64), (HEADER as u64 + 3, 3u64)] {
+            preset.extend_from_slice(b"Comp");
+            preset.extend_from_slice(&at.to_le_bytes());
+            preset.extend_from_slice(&size.to_le_bytes());
+        }
+        let (_, component, controller) = vst3_split(&preset).unwrap();
+        assert_eq!(component, b"two");
+        assert_eq!(controller, None);
     }
 }

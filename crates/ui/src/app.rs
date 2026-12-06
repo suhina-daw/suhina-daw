@@ -2449,12 +2449,26 @@ impl App {
         if let Some(mut prompt) = self.save_prompt.take() {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
+                    // A DAWproject write is a copy: it leaves the project with no Suhina file,
+                    // so it cannot satisfy Save-before-quit on its own.
+                    let native = prompt.format == SaveFormat::Suhina;
                     let collected = !prompt.collect || self.collect_into(&path);
                     let saved = collected && self.save_to(&path, prompt.template);
-                    if let Some(leaving) = self.save_then.take()
-                        && saved
-                    {
-                        self.leave(leaving);
+                    if saved && native {
+                        if let Some(leaving) = self.save_then.take() {
+                            self.leave(leaving);
+                        }
+                    } else if saved && self.save_then.is_some() {
+                        // Keep the leave pending and ask for the project's own file.
+                        prompt.format = SaveFormat::Suhina;
+                        project_dialog::retarget_name(&mut prompt.name, SaveFormat::Suhina);
+                        prompt.replace = None;
+                        self.save_prompt = Some(prompt);
+                        self.status = Status::Hint(
+                            "Saved a DAWproject copy. Save the project as a Suhina project to quit.".into(),
+                        );
+                    } else if !saved {
+                        self.save_then = None;
                     }
                 }
                 // Cancelling the name also cancels closing or quitting.
