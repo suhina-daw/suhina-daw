@@ -28,7 +28,7 @@ use objc2_audio_toolbox::{
     AUParameterAutomationEvent, AUParameterAutomationEventType, AUParameterObserverToken, AUParameterTree,
     AURenderBlock, AUScheduleMIDIEventBlock, AUScheduleParameterBlock, AUValue, AudioComponentDescription,
     AudioComponentFindNext, AudioComponentInstantiationOptions, AudioUnitParameterOptions, AudioUnitParameterUnit,
-    AudioUnitRenderActionFlags,
+    AudioUnitRenderActionFlags, kAudioUnitErr_InvalidParameter,
 };
 use objc2_avf_audio::AVAudioFormat;
 use objc2_core_audio_kit::AUAudioUnit_ViewController;
@@ -427,7 +427,24 @@ impl ParameterWatch {
             }
             let Some(last) = last_fed.get(index) else { continue };
             if now.checked_duration_since(*last).is_some_and(|elapsed| elapsed >= SCHEDULED_HOLD) {
+                // A feed that arrived after the first swap owns the parameter again, so this
+                // expiry must not clear its hold.
+                if fed.swap(false, Ordering::AcqRel) {
+                    if let Some(last) = last_fed.get_mut(index) {
+                        *last = now;
+                    }
+                    continue;
+                }
                 scheduled.store(false, Ordering::Release);
+                // A feed can still arrive between the decision and the store above; if one
+                // did, put the hold back rather than lose the fresh value.
+                if fed.swap(false, Ordering::AcqRel) {
+                    scheduled.store(true, Ordering::Release);
+                    if let Some(last) = last_fed.get_mut(index) {
+                        *last = now;
+                    }
+                    continue;
+                }
                 // The lane's hold ends for this parameter too, even while another lane keeps
                 // the shared engine-set hold alive.
                 if let Some(held) = self.held.get(index) {
@@ -1283,15 +1300,14 @@ unsafe extern "C-unwind" fn pull_input(
             continue;
         }
         if buffer.mData.is_null() {
-            // The buffer is ours to point at the planar input this host filled.
-            if available > 0 {
-                // SAFETY: `start` is inside the `info.frames` samples the host filled.
-                buffer.mData = unsafe { source.add(start) }.cast();
-                buffer.mDataByteSize =
-                    u32::try_from(requested.min(available).saturating_mul(size_of::<f32>())).unwrap_or(0);
-            } else {
-                buffer.mDataByteSize = 0;
+            // The buffer is ours to point at the planar input this host filled. A successful
+            // pull must give the full frame count; a range past this block cannot, so say so.
+            if available < requested {
+                return kAudioUnitErr_InvalidParameter;
             }
+            // SAFETY: `start + requested` is inside the `info.frames` samples the host filled.
+            buffer.mData = unsafe { source.add(start) }.cast();
+            buffer.mDataByteSize = u32::try_from(requested.saturating_mul(size_of::<f32>())).unwrap_or(0);
             continue;
         }
         let capacity = usize::try_from(buffer.mDataByteSize).unwrap_or(0) / size_of::<f32>();
@@ -1636,12 +1652,18 @@ impl Au3Plugin {
     pub(crate) fn latency_changed(&mut self) -> Option<u32> {
         let now = self.unit.latency();
         if now != self.reported_latency {
-            self.reported_latency = now;
             // ADR 0041: a latency change restarts the unit for PDC, as the other formats do.
-            if let Err(why) = self.restart_audio() {
-                eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+            // Only a restart that worked reports the new value; updating the baseline on a
+            // failure keeps the next tick from waiting on the same stuck worker again.
+            let restarted = self.restart_audio();
+            self.reported_latency = now;
+            match restarted {
+                Ok(()) => Some(now),
+                Err(why) => {
+                    eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+                    None
+                }
             }
-            Some(now)
         } else {
             None
         }
@@ -1697,12 +1719,10 @@ impl Au3Plugin {
             }
             Err(why) => {
                 // The instance stays in the host, so give it back the rate it had and run it
-                // again; a failed change must not leave it without an audio thread.
+                // again; a failed change must not leave it without an audio thread. If the
+                // rollback itself fails, leave the thread stopped: it has no resources to run.
                 if let Err(restore) = self.unit.reconfigure(previous) {
-                    eprintln!(
-                        "Audio Unit {}: could not return to {previous} Hz after a failed rate change: {restore}",
-                        self.unit.name()
-                    );
+                    return Err(format!("{why}; returning to {previous} Hz also failed: {restore}"));
                 }
                 if let Err(start) = self.start_audio(served) {
                     eprintln!("Audio Unit {}: could not restart after a failed rate change: {start}", self.unit.name());
@@ -1801,6 +1821,11 @@ impl Au3Plugin {
         let served =
             self.audio.take().ok_or("it has no audio thread")?.join().map_err(|_| "its audio thread failed")?;
         let loaded = self.unit.set_state(data);
+        // The state may replace the parameter tree and with it the watch the editor's input
+        // flag pointed at; the open window must watch the new one before its next edit.
+        if let Some(editor) = &self.editor {
+            self.unit.watch_editor_input(editor.window.id());
+        }
         // The state may replace the parameter tree and with it the watch the schedule fed.
         self.scheduled_last_fed = (0..self.unit.parameters.len()).map(|_| Instant::now()).collect();
         // Leave `reported_latency` at the value the engine has; the next poll reports a state

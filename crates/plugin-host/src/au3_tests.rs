@@ -181,8 +181,9 @@ fn a_lane_on_one_parameter_does_not_keep_another_parameters_editor_out() {
     // editor's move is reported.
     watch.observe_automation(&automation_at(10, 0.7, AUParameterAutomationEventType::Value));
     assert_eq!(watch.take_changes(), [(1, f64::from(0.7f32))]);
-    // Parameter 2 is still fed, so its automation echo stays out.
-    watch.observe_automation(&automation_at(20, 0.6, AUParameterAutomationEventType::Value));
+    // Parameter 2 is still fed, so a value unlike its engine value and history stays out.
+    assert!(!watch.schedule_value(1, 0.6), "a repeated feed value is deduplicated");
+    watch.observe_automation(&automation_at(20, 0.9, AUParameterAutomationEventType::Value));
     assert!(watch.take_changes().is_empty());
     // The lane's first value after it stopped is sent again, even at its old final value.
     assert!(watch.schedule_value(0, 0.5));
