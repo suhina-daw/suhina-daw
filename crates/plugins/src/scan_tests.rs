@@ -231,6 +231,25 @@ fn an_audio_unit_folder_is_not_walked_for_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_failed_registry_scan_keeps_the_audio_units_a_full_rescan_kept() {
+    let mut catalog = Catalog::new();
+    let path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(path.clone(), vec![PluginInfo { path: path.clone(), ..plugin("aufx/lpas/appl") }]);
+    catalog.insert(PathBuf::from("/vst3/Thing.vst3"), vec![plugin("ABC")]);
+    // A full rescan drops the file rows first, but holds the Audio Units until the registry
+    // answers.
+    catalog.forget_files_keeping_audio_units();
+    assert_eq!(catalog.plugins().count(), 1, "only the Audio Unit is left to replace");
+    let report = catalog.scan_audio_units(Path::new("no-such-host"), Duration::from_millis(1));
+    assert!(!report.failed.is_empty());
+    assert!(catalog.plugins().any(|plugin| plugin.path == path), "the cached Audio Unit stays");
+    assert!(
+        catalog.entries().iter().any(|entry| entry.path == Path::new("au:registry")),
+        "the failed registry is reported"
+    );
+}
+
 fn plugin(id: &str) -> PluginInfo {
     PluginInfo {
         path: PathBuf::from("/vst3/Thing.vst3"),

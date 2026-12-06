@@ -934,6 +934,12 @@ impl Catalog {
         report
     }
 
+    /// Drops every file row but keeps the Audio Units a registry scan found, for a full rescan
+    /// that must not lose them when the registry does not answer.
+    pub fn forget_files_keeping_audio_units(&mut self) {
+        self.entries.retain(|entry| is_audio_unit_path(&entry.path));
+    }
+
     /// Drops the Audio Units a registry scan added, for a scan whose AU folders are all
     /// switched off.
     pub fn forget_audio_units(&mut self) {

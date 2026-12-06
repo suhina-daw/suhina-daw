@@ -550,7 +550,9 @@ impl Library {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
         if all {
-            self.catalog = Catalog::new();
+            // Read every file again, but keep the Audio Units until the registry answers: a
+            // failed registry scan must not make a project's units disappear.
+            self.catalog.forget_files_keeping_audio_units();
         }
         let folders = self.folders();
         let listed = self.folder_list();
