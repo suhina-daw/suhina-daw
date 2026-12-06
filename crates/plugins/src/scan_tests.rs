@@ -240,10 +240,17 @@ fn a_failed_registry_scan_keeps_the_audio_units_a_full_rescan_kept() {
     // A full rescan drops the file rows first, but holds the Audio Units until the registry
     // answers.
     catalog.forget_files_keeping_audio_units();
-    assert_eq!(catalog.plugins().count(), 1, "only the Audio Unit is left to replace");
+    let held = |catalog: &Catalog, path: &Path| {
+        catalog.entries().iter().any(|entry| entry.path == path && matches!(entry.scanned, Scanned::Plugins(_)))
+    };
+    assert_eq!(
+        catalog.entries().iter().filter(|entry| matches!(entry.scanned, Scanned::Plugins(_))).count(),
+        1,
+        "only the Audio Unit is left to replace"
+    );
     let report = catalog.scan_audio_units(Path::new("no-such-host"), Duration::from_millis(1));
     assert!(!report.failed.is_empty());
-    assert!(catalog.plugins().any(|plugin| plugin.path == path), "the cached Audio Unit stays");
+    assert!(held(&catalog, &path), "the cached Audio Unit stays");
     assert!(
         catalog.entries().iter().any(|entry| entry.path == Path::new("au:registry")),
         "the failed registry is reported"
