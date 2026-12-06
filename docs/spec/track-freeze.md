@@ -3,7 +3,7 @@ description: Freezing a track - its device chain before the fader rendered offli
 read_when: freeze, frozen track, unfreeze, track.freeze, track.unfreeze, freeze cache, CPU load, plug-in load, unload plug-ins, render a track, frozen
 type: spec
 status: planned
-last_verified: 2026-12-04
+last_verified: 2026-12-06
 covers:
   - crates/session/tests/freeze.rs
   - crates/engine/src/freeze.rs
