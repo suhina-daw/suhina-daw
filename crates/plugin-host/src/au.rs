@@ -408,16 +408,27 @@ impl Unit {
             }
         }
         for bus in 0..self.input_buses {
-            // An instrument or generator has no input side and may refuse it; the output side
-            // is what every unit must take.
-            let _ = set_property(
+            // An instrument or generator has no input side and may refuse it; an effect with an
+            // input bus must take the planar float format, or the callback would fill buffers
+            // in a layout it does not read.
+            let set = set_property(
                 self.raw,
                 kAudioUnitProperty_StreamFormat,
                 kAudioUnitScope_Input,
                 u32::try_from(bus).unwrap_or(u32::MAX),
                 &format,
             );
-            self.input_channels.push(self.channels(kAudioUnitScope_Input, bus));
+            let input = get_property::<AudioStreamBasicDescription>(
+                self.raw,
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Input,
+                u32::try_from(bus).unwrap_or(u32::MAX),
+            );
+            let channels = input.as_ref().map_or(0, |format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS));
+            self.input_channels.push(channels);
+            if channels > 0 && (!set || input.as_ref().is_none_or(|format| !planar_float(format, self.sample_rate))) {
+                return Err(format!("the Audio Unit {} refused the host's planar float input on bus {bus}", self.name));
+            }
         }
         if !output_ok {
             return Err(format!("the Audio Unit {} refused the host's audio format", self.name));
@@ -1247,6 +1258,9 @@ impl crate::audio::Block for AuBlock {
                 // still reaches the link.
                 if bus == 0 {
                     output.fill(0.0);
+                    // The block is spent even though it is silent: the next one starts after it,
+                    // not at the failed block's timestamp again.
+                    self.sample_position += frames as f64;
                     return;
                 }
                 continue;
@@ -1816,11 +1830,16 @@ impl AuPlugin {
 
     pub(crate) fn latency_changed(&mut self) -> Option<u32> {
         let latency = self.unit.take_latency_change()?;
-        // ADR 0041: a latency change restarts the unit for PDC, as the other formats do.
-        if let Err(why) = self.restart_audio() {
-            eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+        // ADR 0041: a latency change restarts the unit for PDC, as the other formats do. Only a
+        // restart that worked reports the new value; after a failed one the instance recovers
+        // through its unanswered blocks, as the host has no failure message.
+        match self.restart_audio() {
+            Ok(()) => Some(latency),
+            Err(why) => {
+                eprintln!("Audio Unit {}: could not restart after a latency change: {why}", self.unit.name());
+                None
+            }
         }
-        Some(latency)
     }
 
     /// Restarts the audio thread on the same link after the unit's state changed.
@@ -1865,12 +1884,10 @@ impl AuPlugin {
             }
             Err(why) => {
                 // The instance stays in the host, so give it back the rate it had and run it
-                // again; a failed change must not leave it without an audio thread.
+                // again; a failed change must not leave it without an audio thread. If the
+                // rollback itself fails, leave the thread stopped: it has no resources to run.
                 if let Err(restore) = self.unit.reconfigure(previous) {
-                    eprintln!(
-                        "Audio Unit {}: could not return to {previous} Hz after a failed rate change: {restore}",
-                        self.unit.name()
-                    );
+                    return Err(format!("{why}; returning to {previous} Hz also failed: {restore}"));
                 }
                 if let Err(start) = self.start_audio(served) {
                     eprintln!("Audio Unit {}: could not restart after a failed rate change: {start}", self.unit.name());
@@ -2428,6 +2445,14 @@ pub(crate) fn value_steps(choices: usize, min: f32, max: f32) -> (u32, bool) {
     if listed { (u32::try_from(choices - 1).unwrap_or(u32::MAX), true) } else { (0, false) }
 }
 
+/// Whether the unit's stream format is the planar float layout the host's callback fills.
+fn planar_float(format: &AudioStreamBasicDescription, sample_rate: f64) -> bool {
+    format.mFormatID == kAudioFormatLinearPCM
+        && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        && (format.mSampleRate - sample_rate).abs() < 0.5
+}
+
 fn set_property<T>(unit: AudioUnit, id: u32, scope: u32, element: u32, value: &T) -> bool {
     let size = u32::try_from(size_of::<T>()).unwrap_or(0);
     // SAFETY: a live unit; the value is this function's argument and lives for the call.
@@ -2437,7 +2462,8 @@ fn set_property<T>(unit: AudioUnit, id: u32, scope: u32, element: u32, value: &T
 
 fn get_property<T>(unit: AudioUnit, id: u32, scope: u32, element: u32) -> Option<T> {
     let mut value = MaybeUninit::<T>::uninit();
-    let mut size = u32::try_from(size_of::<T>()).unwrap_or(0);
+    let expected = u32::try_from(size_of::<T>()).unwrap_or(0);
+    let mut size = expected;
     // SAFETY: a live unit; the output points at this function's own uninitialized storage, and
     // the size says how much the call may write. A successful call initialized `value`.
     let status = unsafe {
@@ -2450,10 +2476,11 @@ fn get_property<T>(unit: AudioUnit, id: u32, scope: u32, element: u32) -> Option
             NonNull::from(&mut size),
         )
     };
-    if status != 0 {
+    // A property that writes fewer bytes than `T` leaves the rest of `value` uninitialized.
+    if status != 0 || size != expected {
         return None;
     }
-    // SAFETY: the call succeeded, so it initialized `value`.
+    // SAFETY: the call succeeded and wrote every byte of `value`.
     Some(unsafe { value.assume_init() })
 }
 

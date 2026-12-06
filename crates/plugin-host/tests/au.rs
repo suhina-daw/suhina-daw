@@ -96,6 +96,7 @@ fn an_audio_unit_state_loads_on_a_running_instance_and_renders_again() {
     let mut output = [0.0f32; 256];
     let outcome = audio.process(&[0.25f32; 256], &mut output, Duration::from_secs(30));
     assert_eq!(outcome, suhina_ipc::Outcome::Done, "the audio thread did not start again after the state");
+    assert!(output.iter().any(|sample| sample.abs() > 0.0), "the low-pass produced no sound after the state load");
 }
 
 /// AUMIDISynth is a system instrument, not just an effect: notes and their releases reach it,

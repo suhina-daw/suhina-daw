@@ -84,9 +84,13 @@ fn a_state_round_trips_through_class_info() {
     let state = unit.state().unwrap_or_else(|e| panic!("{e}"));
     assert!(!state.is_empty());
     let info = unit.parameter_info(id).unwrap_or_else(|e| panic!("{e}"));
+    // Move to the endpoint farther from where the parameter started, so a state that changes
+    // nothing cannot pass the restoration check below.
     let other =
-        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.minValue } else { info.maxValue };
+        if (before - info.maxValue).abs() > (before - info.minValue).abs() { info.maxValue } else { info.minValue };
     unit.set_param(id, f64::from(other)).unwrap_or_else(|e| panic!("{e}"));
+    let changed = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
+    assert!((changed - before).abs() > f32::EPSILON, "the parameter did not move: {before} -> {changed}");
     unit.set_state(&state).unwrap_or_else(|e| panic!("{e}"));
     let after = unit.parameter_value(id).unwrap_or_else(|e| panic!("{e}"));
     assert!((after - before).abs() < f32::EPSILON, "the parameter came back: {before} != {after}");
