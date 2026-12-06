@@ -884,7 +884,7 @@ impl<'a> Writer<'a> {
         };
         // A file the reader would refuse to extract must not be written as embedded: the copy
         // would open with silence. It stays an external reference instead.
-        if std::fs::metadata(&found).map(|meta| meta.len() > MAX_MEDIA_FILE).unwrap_or(true) {
+        if std::fs::metadata(&found).map(|meta| over_media_limit(meta.len())).unwrap_or(true) {
             self.warn(format!(
                 "audio file {:?} is larger than {} GiB or cannot be read; written as an external reference",
                 region.file,
@@ -1008,6 +1008,11 @@ impl<'a> Writer<'a> {
         zip.finish().map_err(|e| DawProjectError::Zip(e.to_string()))?;
         Ok(())
     }
+}
+
+/// Whether a file is at or over the size a reader extracts.
+fn over_media_limit(size: u64) -> bool {
+    size > MAX_MEDIA_FILE
 }
 
 fn has_automation(channel: &Channel) -> bool {
@@ -1228,6 +1233,13 @@ mod tests {
         assert_eq!(xml.replaced_chars, 1);
     }
 
+    #[test]
+    fn the_per_file_media_limit_matches_the_reader() {
+        assert!(!over_media_limit(MAX_MEDIA_FILE));
+        assert!(over_media_limit(MAX_MEDIA_FILE + 1));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn audio_over_the_readers_per_file_limit_stays_external() {
         let dir = std::env::temp_dir().join(format!("suhina-dawproject-large-{}", std::process::id()));

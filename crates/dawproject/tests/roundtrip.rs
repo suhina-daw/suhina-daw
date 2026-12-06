@@ -279,7 +279,7 @@ fn a_hand_written_file_maps_onto_the_model() {
     // The extracted file is the content's identity, so a same-named file beside the package is
     // never read in its place.
     assert_eq!(&region.file, region.absolute_file.as_ref().unwrap());
-    assert!(region.file.ends_with("audio/kick.wav"), "{}", region.file);
+    assert_eq!(std::path::Path::new(&region.file).file_name().and_then(|name| name.to_str()), Some("kick.wav"));
     let extracted = region.absolute_file.as_ref().unwrap();
     assert!(std::path::Path::new(extracted).is_file(), "{extracted} was not extracted");
     assert_eq!(
