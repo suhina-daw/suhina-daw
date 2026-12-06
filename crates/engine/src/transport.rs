@@ -95,7 +95,7 @@ impl Renderer {
         // Native clip readers already guard their starts. Hosted processors may
         // produce an immediate step (including ARA or a chased instrument note).
         if !self.plugin_info.is_empty() {
-            self.start_guard.begin(self.graph.latency);
+            self.start_guard.begin(self.graph.track_latency);
         }
         let resumed = self.start_target.take();
         let target = resumed.unwrap_or(self.transport.start_beat);
@@ -212,7 +212,7 @@ impl Renderer {
         // whatever sample it had reached, a click, with a smooth hosted instrument beside it too.
         let hosted_step = !self.plugin_info.is_empty() && (!has_instrument || needs_guard);
         if self.transport.running && (hosted_step || self.arrangement_audio_sounding()) {
-            self.start_guard.begin_stop(self.graph.latency);
+            self.start_guard.begin_stop(self.graph.track_latency);
         }
         self.transport.start_beat = if !self.transport.running {
             0.0

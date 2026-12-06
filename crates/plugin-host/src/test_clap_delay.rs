@@ -6,7 +6,9 @@
 //! latency, like a plug-in whose lookahead the user sets. Its latency may change only while it
 //! is deactivated (CLAP's `latency` extension), so a new value asks the host for a restart
 //! (`request_restart`); the delay and the reported latency take the new value when it is
-//! activated again. Until then it keeps delaying by the old one.
+//! activated again. Until then it keeps delaying by the old one. Its state is the delay as 4
+//! bytes, little-endian `u32`; loading one with another delay asks for the restart too, so the
+//! latency of a saved setting is reported only after the state was taken.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -16,9 +18,11 @@ use clack_extensions::params::{
     ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams, PluginMainThreadParams,
     PluginParams,
 };
+use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_plugin::events::io::{InputEvents, OutputEvents};
 use clack_plugin::events::spaces::CoreEventSpace;
 use clack_plugin::prelude::*;
+use clack_plugin::stream::{InputStream, OutputStream};
 use clack_plugin::utils::Cookie;
 
 /// Longest delay it takes, in frames.
@@ -44,6 +48,7 @@ pub(crate) struct DelayShared {
 impl PluginShared<'_> for DelayShared {}
 
 pub(crate) struct DelayMainThread<'a> {
+    host: HostMainThreadHandle<'a>,
     shared: &'a DelayShared,
 }
 
@@ -55,7 +60,7 @@ impl Plugin for TestDelay {
     type MainThread<'a> = DelayMainThread<'a>;
 
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&DelayShared>) {
-        builder.register::<PluginLatency>().register::<PluginParams>();
+        builder.register::<PluginLatency>().register::<PluginParams>().register::<PluginState>();
     }
 }
 
@@ -69,16 +74,39 @@ impl DefaultPluginFactory for TestDelay {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a DelayShared,
     ) -> Result<DelayMainThread<'a>, PluginError> {
-        Ok(DelayMainThread { shared })
+        Ok(DelayMainThread { host, shared })
     }
 }
 
 impl PluginLatencyImpl for DelayMainThread<'_> {
     fn get(&self) -> u32 {
         self.shared.active.load(Ordering::Acquire)
+    }
+}
+
+impl PluginStateImpl for DelayMainThread<'_> {
+    fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+        use std::io::Write;
+        let delay = self.shared.wanted.load(Ordering::Acquire);
+        output.write_all(&delay.to_le_bytes()).map_err(|_| PluginError::Message("could not write the state"))
+    }
+
+    fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+        use std::io::Read;
+        let mut bytes = [0u8; 4];
+        input.read_exact(&mut bytes).map_err(|_| PluginError::Message("the state is 4 bytes"))?;
+        let delay = u32::from_le_bytes(bytes);
+        if delay > MAX_DELAY {
+            return Err(PluginError::Message("the delay is too long"));
+        }
+        self.shared.wanted.store(delay, Ordering::Release);
+        if delay != self.shared.active.load(Ordering::Acquire) && !self.shared.asked.swap(true, Ordering::AcqRel) {
+            self.host.shared().request_restart();
+        }
+        Ok(())
     }
 }
 
