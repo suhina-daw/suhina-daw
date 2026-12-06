@@ -28,6 +28,8 @@ fn every_row_of_a_track_menu_reaches_its_edge() {
                 audio: None,
                 tracks_copied: false,
                 key_readers: &[],
+                frozen: Some(false),
+                freeze_with: &[],
             };
             ui.button("Keys").context_menu(|ui| track_menu(ui, &menu, actions));
         },
@@ -147,4 +149,19 @@ fn the_signature_in_effect_does_what_its_place_needs() {
         signature_choice(1, four, SameSignature::FollowMap, json!(3), json!(4)).map(|a| a.id),
         Some("transport.setTimeSignature")
     );
+}
+
+/// Freeze on a selected track takes the other selected ones that can be frozen and are not.
+#[test]
+fn freeze_takes_the_selected_tracks_in_the_same_state() {
+    let frozen = |track: TrackId| match track.0 {
+        1 | 2 => Some(false),
+        3 | 4 => Some(true),
+        _ => None,
+    };
+    let selection: Vec<TrackId> = (1..=5).map(TrackId).collect();
+    assert_eq!(freeze_with(TrackId(1), &selection, frozen), [TrackId(2)]);
+    assert_eq!(freeze_with(TrackId(4), &selection, frozen), [TrackId(3)]);
+    assert!(freeze_with(TrackId(5), &selection, frozen).is_empty(), "a group");
+    assert!(freeze_with(TrackId(1), &[TrackId(2)], frozen).is_empty(), "not selected itself");
 }

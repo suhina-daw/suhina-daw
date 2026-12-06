@@ -62,6 +62,9 @@ impl Session {
             CommandKind::EDIT
                 if prepared.joins && prepared.target.is_none() && crate::devices::VALUE_EDITS.contains(&spec.id) =>
             {
+                // The drag's first call may have been on another track's device.
+                let track = commands::track_or_main_id(&self.project, params)?;
+                crate::freeze_lock::refuse(&self.project, track, "devices")?;
                 let kept = crate::devices::values_of(self, params)?;
                 match (spec.run)(self, params) {
                     Ok(value) => {
@@ -194,8 +197,9 @@ impl Session {
     fn apply(&mut self, prepared: &Prepared, params: &Value, before: &Project) -> Result<Value, CommandError> {
         // A plug-in an earlier build took for an ARA one is no longer its chain's clip host, in
         // this edit's undo step, before the edit sees the chain (#1673).
-        if prepared.spec.id.starts_with("device.") {
-            crate::clip_ara::drop_false_hosts(self);
+        let mut mended = None;
+        if prepared.spec.id.starts_with("device.") && crate::clip_ara::drop_false_hosts(self) {
+            mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
         if prepared.spec.id.starts_with("device.") {
@@ -212,6 +216,7 @@ impl Session {
         if prepared.spec.id.starts_with("device.") {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }
+        crate::freeze_lock::check(prepared.spec.id, mended.as_ref().unwrap_or(before), &self.project)?;
         self.keep_track_colors(before);
         if matches!(prepared.spec.id, "clip.create" | "clip.addFiles") {
             self.color_new_clips(before);
@@ -274,16 +279,24 @@ impl Session {
         // playing graph: coloring every clip of a large project built a graph for each of
         // them, six seconds in all.
         let unheard = !prepared.spec.policy.heard || std::mem::take(&mut self.sync.unheard);
-        let sent = unheard
-            || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
-                (false, _, Some(player)) => changes.into_iter().all(|change| player.set_device_param(change).is_ok()),
-                (true, false, Some(player)) => mixer.into_iter().all(|change| player.set_device_param(change).is_ok()),
-                (true, true, Some(player)) => envelope.is_some_and(|(lane, index)| {
-                    let clip = self.project.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index));
-                    clip.is_some_and(|clip| player.set_clip_envelope(lane, index, clip).is_ok())
-                }),
-                _ => false,
-            };
+        // What a frozen track plays changed: no message reaches its file, so it goes live with a
+        // new graph.
+        let thawed = self.drop_stale_freezes();
+        let sent = !thawed
+            && (unheard
+                || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
+                    (false, _, Some(player)) => {
+                        changes.into_iter().all(|change| player.set_device_param(change).is_ok())
+                    }
+                    (true, false, Some(player)) => {
+                        mixer.into_iter().all(|change| player.set_device_param(change).is_ok())
+                    }
+                    (true, true, Some(player)) => envelope.is_some_and(|(lane, index)| {
+                        let clip = self.project.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index));
+                        clip.is_some_and(|clip| player.set_clip_envelope(lane, index, clip).is_ok())
+                    }),
+                    _ => false,
+                });
         if !sent {
             match self.follow_player(shift) {
                 Ok(()) => self.sync.behind = false,

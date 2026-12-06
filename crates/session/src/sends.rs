@@ -174,6 +174,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
     p.tracks.push(Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id,
         name: name.clone(),
         color: None,

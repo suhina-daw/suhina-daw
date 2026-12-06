@@ -358,6 +358,7 @@ fn sample_project(audio: &Path) -> Project {
         audio_input: Default::default(),
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         extensions: Extensions::default(),
     });
     let mut audio_track = Track::new(TrackId(2), "Drums");
