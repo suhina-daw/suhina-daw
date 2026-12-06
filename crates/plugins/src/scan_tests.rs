@@ -24,7 +24,14 @@ fn a_bridged_file_is_settled_as_incompatible_once_the_32_bit_host_is_gone() {
     let (modified, size) = stamp(&file).unwrap();
     let mut catalog = Catalog::new();
     let read = PluginInfo { path: file.clone(), ..plugin("4F6C6431") };
-    catalog.entries.push(Entry { path: file.clone(), modified, size, scanned: Scanned::Plugins(vec![read]), tried: 1 });
+    catalog.entries.push(Entry {
+        path: file.clone(),
+        bundle: None,
+        modified,
+        size,
+        scanned: Scanned::Plugins(vec![read]),
+        tried: 1,
+    });
     // No `suhina-plugin-host-32.exe` beside this host. Only a VST2 folder takes a `.dll`.
     let host = dir.join(format!("suhina-plugin-host{}", std::env::consts::EXE_SUFFIX));
     let folders = [(dir.clone(), FolderFormat::Vst2)];
@@ -43,13 +50,217 @@ fn a_plugin_format_reads_back_from_its_name_and_has_a_label() {
         assert_eq!(PluginFormat::parse(format.name()), Some(format));
         assert_eq!(format.label().to_ascii_lowercase(), format.name());
     }
-    assert_eq!(PluginFormat::parse("au"), None);
+    assert_eq!(PluginFormat::parse("au"), Some(PluginFormat::Au));
     let mut thing = plugin("x");
     assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Vst3, "vst3"));
     thing.path = PathBuf::from("/clap/Thing.clap");
     assert_eq!(thing.plugin_format(), PluginFormat::Clap);
     thing.path = PathBuf::from("test:vst2");
     assert_eq!(thing.plugin_format(), PluginFormat::Vst2);
+    thing.path = PathBuf::from("au:aufx/lpas/appl");
+    assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Au, "au"));
+    assert_eq!(thing.spec(), "au:aufx/lpas/appl");
+    thing.path = PathBuf::from("au3:aufx/tsu3/Suhn");
+    assert_eq!((thing.plugin_format(), thing.format()), (PluginFormat::Au, "au"));
+    assert_eq!(thing.spec(), "au3:aufx/tsu3/Suhn");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_registry_answer_becomes_one_entry_per_audio_unit() {
+    let value = serde_json::json!({ "plugins": [
+        { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
+          "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
+        { "id": "aumu/ARP3/Artu", "name": "ARP 2600 V3", "vendor": "Arturia", "version": "3.13.4",
+          "features": ["instrument"] },
+        { "id": "au3:aufx/tsu3/Suhn", "name": "Test AUv3", "vendor": "Suhina", "version": "1.0.0",
+          "features": ["audio-effect"] },
+        { "id": "aufx/old1/Old1", "name": "Old", "vendor": "Old", "version": "1",
+          "features": ["audio-effect"], "bundle": "/Library/Audio/Plug-Ins/Components/Old.component",
+          "incompatible": "Old is built for x86_64; this Mac runs arm64" },
+        { "id": "", "name": "Broken" },
+    ] });
+    let entries = audio_unit_entries(&value);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].path, PathBuf::from("au:aufx/lpas/appl"));
+    assert_eq!(
+        entries[0].scanned,
+        Scanned::Plugins(vec![PluginInfo {
+            path: PathBuf::from("au:aufx/lpas/appl"),
+            id: "aufx/lpas/appl".into(),
+            name: "AULowpass".into(),
+            vendor: "Apple".into(),
+            version: "1.0.0".into(),
+            features: vec!["audio-effect".into()],
+            replaces: Vec::new(),
+            ara: false,
+        }])
+    );
+    assert_eq!(
+        entries[0].bundle.as_deref(),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
+    );
+    assert_eq!(entries[1].path, PathBuf::from("au:aumu/ARP3/Artu"));
+    assert_eq!(entries[2].path, PathBuf::from("au3:aufx/tsu3/Suhn"));
+    assert_eq!(
+        entries[2].scanned,
+        Scanned::Plugins(vec![PluginInfo {
+            path: PathBuf::from("au3:aufx/tsu3/Suhn"),
+            id: "au3:aufx/tsu3/Suhn".into(),
+            name: "Test AUv3".into(),
+            vendor: "Suhina".into(),
+            version: "1.0.0".into(),
+            features: vec!["audio-effect".into()],
+            replaces: Vec::new(),
+            ara: false,
+        }])
+    );
+    assert_eq!(entries[3].path, PathBuf::from("au:aufx/old1/Old1"));
+    assert_eq!(
+        entries[3].bundle.as_deref(),
+        Some(std::path::Path::new("/Library/Audio/Plug-Ins/Components/Old.component"))
+    );
+    assert_eq!(entries[3].scanned, Scanned::Incompatible("Old is built for x86_64; this Mac runs arm64".into()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_registry_scan_that_does_not_answer_leaves_a_failed_row() {
+    let mut catalog = Catalog::new();
+    let report = catalog.scan_audio_units(Path::new("/no/such/suhina-plugin-host"), Duration::from_secs(1));
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("registry"), "{report:?}");
+    assert!(
+        catalog.failed().any(|(path, reason)| path == Path::new(AU_REGISTRY_PATH) && reason.contains("registry")),
+        "the manager can say the registry did not answer"
+    );
+    catalog.forget_audio_units();
+    assert!(catalog.failed().next().is_none(), "a later successful registry scan replaces it");
+}
+
+#[test]
+fn an_audio_unit_scan_names_its_bundle_and_an_incompatible_unit() {
+    let mut plugin = plugin("aufx/lpas/appl");
+    plugin.path = PathBuf::from("au:aufx/lpas/appl");
+    let found = ScannedAu {
+        plugin: plugin.clone(),
+        bundle: Some(PathBuf::from("/Library/Audio/Plug-Ins/Components/Lowpass.component")),
+        incompatible: None,
+    };
+    let old = ScannedAu {
+        plugin: PluginInfo { path: PathBuf::from("au:aufx/old1/Old1"), id: "aufx/old1/Old1".into(), ..plugin },
+        bundle: None,
+        incompatible: Some("Old is built for x86_64; this Mac runs arm64".into()),
+    };
+    let value: Value = serde_json::from_str(&scan_json_au(&[found, old])).unwrap();
+    let plugins = value["plugins"].as_array().unwrap();
+    assert_eq!(plugins[0]["bundle"], "/Library/Audio/Plug-Ins/Components/Lowpass.component");
+    assert_eq!(plugins[1]["incompatible"], "Old is built for x86_64; this Mac runs arm64");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_audio_units_bundle_survives_the_catalog() {
+    let value = serde_json::json!({ "plugins": [
+        { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
+          "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
+    ] });
+    let catalog = Catalog { entries: audio_unit_entries(&value) };
+    let plugin = catalog.plugins().next().unwrap();
+    assert_eq!(
+        catalog.bundle_for(plugin),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
+    );
+    let catalog = Catalog::from_json(&catalog.to_json());
+    let plugin = catalog.plugins().next().unwrap();
+    assert_eq!(
+        catalog.bundle_for(plugin),
+        Some(std::path::Path::new("/System/Library/Components/CoreAudio.component"))
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn audio_units_leave_the_catalog_when_their_folders_are_all_off() {
+    let mut catalog = Catalog::new();
+    let mut unit = plugin("aufx/lpas/appl");
+    unit.path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(unit.path.clone(), vec![unit]);
+    let mut extension = plugin("au3:aufx/tsu3/Suhn");
+    extension.path = PathBuf::from("au3:aufx/tsu3/Suhn");
+    catalog.insert(extension.path.clone(), vec![extension]);
+    catalog.insert(PathBuf::from("/plugins/Thing.clap"), vec![plugin("com.example.thing")]);
+    assert_eq!(catalog.plugins().count(), 3);
+
+    catalog.forget_audio_units();
+    assert_eq!(catalog.plugins().count(), 1, "the file's plug-in stays");
+    assert!(catalog.find("aufx/lpas/appl").is_none());
+    assert!(catalog.find("au3:aufx/tsu3/Suhn").is_none());
+    assert!(catalog.find("com.example.thing").is_some());
+}
+
+#[test]
+fn audio_units_are_supported_on_macos_only() {
+    assert_eq!(PluginFormat::Au.supported(), cfg!(target_os = "macos"));
+    assert_eq!(FolderFormat::Au.supported(), cfg!(target_os = "macos"));
+    assert!(PluginFormat::ALL.into_iter().all(|format| format == PluginFormat::Au || format.supported()));
+    assert!(FolderFormat::ADDABLE.into_iter().all(|format| format == FolderFormat::Au || format.supported()));
+}
+
+#[test]
+fn an_audio_unit_catalog_entry_is_offered_only_on_macos() {
+    let mut catalog = Catalog::new();
+    let mut thing = plugin("aufx/lpas/appl");
+    thing.path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(thing.path.clone(), vec![thing]);
+    assert_eq!(catalog.plugins().count(), usize::from(cfg!(target_os = "macos")));
+    assert_eq!(catalog.find("aufx/lpas/appl").is_some(), cfg!(target_os = "macos"));
+}
+
+/// An Audio Unit folder is the registry's switch, not somewhere files are read: a `.component`
+/// or a stray `.clap` in it is not taken for scanning.
+#[test]
+fn an_audio_unit_folder_is_not_walked_for_files() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-au-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Thing.component")).unwrap();
+    std::fs::write(dir.join("Stray.clap"), b"").unwrap();
+    assert!(find_files_of(&[(dir.clone(), FolderFormat::Au)]).is_empty());
+    assert_eq!(FolderFormat::Au.name(), "au");
+    assert_eq!(FolderFormat::parse("au"), Some(FolderFormat::Au), "an AU folder switches the registry scan");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_registry_scan_keeps_the_audio_units_a_full_rescan_kept() {
+    let mut catalog = Catalog::new();
+    let path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(path.clone(), vec![PluginInfo { path: path.clone(), ..plugin("aufx/lpas/appl") }]);
+    catalog.insert(PathBuf::from("/vst3/Thing.vst3"), vec![plugin("ABC")]);
+    // A full rescan drops the file rows first, but holds the Audio Units until the registry
+    // answers.
+    catalog.forget_files_keeping_audio_units();
+    let held = |catalog: &Catalog, path: &Path| {
+        catalog.entries().iter().any(|entry| entry.path == path && matches!(entry.scanned, Scanned::Plugins(_)))
+    };
+    assert_eq!(
+        catalog.entries().iter().filter(|entry| matches!(entry.scanned, Scanned::Plugins(_))).count(),
+        1,
+        "only the Audio Unit is left to replace"
+    );
+    assert!(held(&catalog, &path), "the Audio Unit is held before the registry answers");
+    // The other systems have no Audio Unit registry: their scanner answers with an empty list.
+    #[cfg(target_os = "macos")]
+    {
+        let missing = std::env::temp_dir().join("suhina-no-such-plugin-host");
+        let report = catalog.scan_audio_units(&missing, Duration::from_millis(1));
+        assert!(!report.failed.is_empty());
+        assert!(held(&catalog, &path), "the cached Audio Unit stays");
+        assert!(
+            catalog.entries().iter().any(|entry| entry.path == Path::new("au:registry")),
+            "the failed registry is reported"
+        );
+    }
 }
 
 fn plugin(id: &str) -> PluginInfo {

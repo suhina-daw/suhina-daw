@@ -87,6 +87,14 @@ fn everything() -> Project {
         },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
         Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
+        },
+        Device {
+            state: Some(vec![4, 5, 6].into()),
+            ..Device::new("Upper", DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() })
+        },
+        Device {
             state: Some(b"/home/me/Suhina/NAM models/edge.nam".to_vec().into()),
             params: vec![DeviceParam::new("inputGain", -3.5), DeviceParam::new("eqMidFreq", 800.0)],
             ..Device::new("Amp", DeviceKind::Builtin("nam-amp-modeler".into()))
@@ -1652,6 +1660,18 @@ fn a_file_of_every_version_reads() {
         if version < 19 {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
+        if version < 22 {
+            // AUv3 came with version 22.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Upper");
+            }
+        }
+        if version < 21 {
+            // Audio Units came with version 21.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Lower");
+            }
         }
         if version < 16 {
             // The stretch modes' settings came with version 16.

@@ -514,8 +514,8 @@ waiting), Change and Clear; Reset all at the top; a key bound twice in red above
 folder: a 16 px checkbox (scans look in it), its path in 10 px `text.secondary` (`text.hint`
 when off; the standard ones with "(standard)"), its format on the right in `text.hint` ("CLAP
 and VST3", "VST3", "CLAP"), and for an added one a 64 px Remove button; a 20 px field to add
-one, a four-part format switch (Both, VST3, CLAP, VST2 in `text.hint`, not choosable until
-VST2 is hosted) and a 64 px Add button; a 34 px Scan row (the count found, switched off, failed
+one, a format switch (All, VST3, CLAP, VST2 in `text.hint`, not choosable until VST2 is hosted,
+and AU on macOS) and a 64 px Add button; a 34 px Scan row (the count found, switched off, failed
 and built for another processor as its note, Scan and Rescan all on the right, run in the
 background); a 34 px Plug-in manager row with **Manage plug-ins** on the right. Read and changed
 through the `plugin.*` commands.

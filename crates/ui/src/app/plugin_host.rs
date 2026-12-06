@@ -360,7 +360,10 @@ impl App {
                     .map(|p| {
                         let file = text(&p["file"]);
                         let format = text(&p["format"]);
-                        let spec = format!("{format}:{file}#{}", text(&p["id"]));
+                        let spec = p["spec"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("{format}:{file}#{}", text(&p["id"])));
                         settings_view::PluginRow {
                             name: text(&p["name"]),
                             vendor: text(&p["vendor"]),
@@ -379,8 +382,21 @@ impl App {
                 let reasons = |list: &serde_json::Value| -> Vec<(String, String)> {
                     list.as_array().unwrap_or(&empty).iter().map(|f| (text(&f["file"]), text(&f["reason"]))).collect()
                 };
+                let incompatible = |list: &serde_json::Value| -> Vec<(String, String, Option<String>)> {
+                    list.as_array()
+                        .unwrap_or(&empty)
+                        .iter()
+                        .map(|f| {
+                            (
+                                text(&f["file"]),
+                                text(&f["reason"]),
+                                f.get("bundle").and_then(serde_json::Value::as_str).map(str::to_owned),
+                            )
+                        })
+                        .collect()
+                };
                 self.plugins.failed = reasons(&found["failed"]);
-                self.plugins.incompatible = reasons(&found["incompatible"]);
+                self.plugins.incompatible = incompatible(&found["incompatible"]);
             }
             Err(e) => self.status = Status::Error(e.message().to_owned()),
         }
