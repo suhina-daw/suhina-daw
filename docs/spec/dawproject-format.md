@@ -306,9 +306,10 @@ launches. Scenes have no tempo or time signature of their own.
 - Writes audio and plug-in state into the container, so a written `.dawproject` is a single
   file. Audio that cannot be found or is not trusted is written as an external reference and
   reported; a file at or over the reader's 2 GiB per-file limit is not embedded, because the
-  copy would open with silence. The writer counts every entry (XML, metadata, state and audio)
-  against the 8 GiB and 10 000-entry limits before writing, checks the finished archive's size
-  before it replaces the destination, and writes through a staging file of its own.
+  copy would open with silence. The writer keeps plug-in state within the 2 GiB a reader
+  retains, counts every entry (XML, metadata, state and audio) against the 8 GiB and
+  10 000-entry limits before writing, checks the finished archive's size before it replaces the
+  destination, and writes through a staging file of its own.
 - Writes the arrangement and the launcher's scenes. A host without a session view, such as
   Cubase, reads the arrangement and ignores the scenes.
 - Writes the `metadata.xml` an imported file carried back as it was; a project that never had

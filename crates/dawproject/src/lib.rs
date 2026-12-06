@@ -43,6 +43,9 @@ const MAX_XML: usize = 512 * 1024 * 1024;
 const MAX_MEDIA: u64 = 8 * 1024 * 1024 * 1024;
 /// The largest single media file the reader extracts.
 pub(crate) const MAX_MEDIA_FILE: u64 = 2 * 1024 * 1024 * 1024;
+/// The most plug-in state one file keeps, over every device: what the reader retains and what
+/// the writer puts in a package.
+pub(crate) const MAX_STATE_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
 
 /// A project read from a DAWproject file, with notes about everything that was not imported.
 #[derive(Debug, Clone, PartialEq)]

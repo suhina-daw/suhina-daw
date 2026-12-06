@@ -15,7 +15,7 @@ use suhina_model::{
 };
 
 use crate::state::{state_extension, vst3_join};
-use crate::{DawProjectError, MAX_ENTRIES, MAX_MEDIA_FILE, staging_file};
+use crate::{DawProjectError, MAX_ENTRIES, MAX_MEDIA_FILE, MAX_STATE_TOTAL, staging_file};
 
 /// A larger container than this is not written.
 const MAX_WRITTEN: u64 = 8 * 1024 * 1024 * 1024;
@@ -424,11 +424,11 @@ impl<'a> Writer<'a> {
         }
         self.xml.empty("Enabled", &[("value", if device.enabled { "true" } else { "false" })]);
         if let Some(state) = &device.state {
-            if state.len() as u64 > MAX_WRITTEN.saturating_sub(self.state_bytes) {
+            if state.len() as u64 > MAX_STATE_TOTAL.saturating_sub(self.state_bytes) {
                 self.warn(format!(
-                    "device {}: the package would exceed {} GiB; its state is left out",
+                    "device {}: the package would hold more than {} MiB of plug-in state, which a reader keeps; its state is left out",
                     device.name,
-                    MAX_WRITTEN >> 30
+                    MAX_STATE_TOTAL >> 20
                 ));
                 self.xml.close(tag);
                 return;
@@ -459,11 +459,11 @@ impl<'a> Writer<'a> {
                 }
                 _ => state.to_vec(),
             };
-            if bytes.len() as u64 > MAX_WRITTEN.saturating_sub(self.state_bytes) {
+            if bytes.len() as u64 > MAX_STATE_TOTAL.saturating_sub(self.state_bytes) {
                 self.warn(format!(
-                    "device {}: the package would exceed {} GiB; its state is left out",
+                    "device {}: the package would hold more than {} MiB of plug-in state, which a reader keeps; its state is left out",
                     device.name,
-                    MAX_WRITTEN >> 30
+                    MAX_STATE_TOTAL >> 20
                 ));
                 self.xml.close(tag);
                 return;

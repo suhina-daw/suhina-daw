@@ -17,7 +17,7 @@ use suhina_model::{
 };
 
 use crate::state::{MAX_STATE_BYTES, vst2_bank, vst3_split};
-use crate::{Container, DawProjectError, Import, MAX_XML};
+use crate::{Container, DawProjectError, Import, MAX_STATE_TOTAL, MAX_XML};
 
 /// Caps on what one file may add, so a hostile package cannot exhaust memory. A song is far
 /// below every one of them.
@@ -32,8 +32,6 @@ const MAX_NESTING: usize = 64;
 const MAX_TRACK_NESTING: usize = suhina_model::MAX_GROUP_DEPTH;
 /// The most launcher slots one import builds: a dense grid of tracks times scenes.
 const MAX_LAUNCHER_SLOTS: usize = 1_000_000;
-/// The most plug-in state bytes one import keeps, over every device and every entry read.
-const MAX_STATE_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Reads a `.dawproject` file from disk.
 pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
