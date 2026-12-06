@@ -577,29 +577,12 @@ pub enum NoteEvent {
     /// whose scale differs from the last one sent, `None` for a clip without a scale. MIDI
     /// effects that follow the scale keep it and pass it on; everything else ignores it.
     Scale(Option<MusicalScale>),
-    /// A message on one MIDI channel, `channel` 0 to 15, for a plug-in instrument the host plays
-    /// as an MPE instrument (channel-MPE compatibility, `docs/spec/mpe.md` › Plug-in boundaries):
-    /// each note on a member channel of its own, with its pitch bend, pressure and timbre there.
-    /// The plug-in host gives it to the plug-in on that channel; built-in devices ignore it.
-    Channel { channel: u8, message: ChannelMessage },
-}
-
-/// What a [`NoteEvent::Channel`] carries: a note or a control on its channel, with the values of
-/// the matching [`NoteEvent`] variants.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ChannelMessage {
-    On { key: u8, velocity: f32 },
-    Off { key: u8, velocity: f32 },
-    Controller { number: u8, value: f32 },
-    PitchBend(f32),
-    Pressure(f32),
-}
-
-impl NoteEvent {
-    /// Whether it starts a note, on any channel.
-    pub fn is_note_on(&self) -> bool {
-        matches!(self, NoteEvent::On { .. } | NoteEvent::Channel { message: ChannelMessage::On { .. }, .. })
-    }
+    /// The MIDI channel (0 to 15) of the one event right after it at the same frame, for an
+    /// instrument that plays a part per channel (a multitimbral plug-in): a track's notes sent
+    /// to another track on a channel carry it there. An event without one before it is on
+    /// channel 0 (MIDI channel 1). MIDI effects pass it on in front of the event it belongs to;
+    /// everything else ignores it.
+    Channel(u8),
 }
 
 /// The scale the notes a track plays are written in: a root and the pitch classes it holds.

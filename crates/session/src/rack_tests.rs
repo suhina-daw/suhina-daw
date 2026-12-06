@@ -360,11 +360,11 @@ fn parameter_values_and_notes_merge_in_frame_order() {
 #[test]
 fn notes_become_the_hosts_events() {
     let mut out = Vec::with_capacity(8);
-    push_event(&mut out, 3, DeviceEvent::On { key: 60, velocity: 2.0 });
-    push_event(&mut out, 4, DeviceEvent::Off { key: 200, velocity: 0.5 });
-    push_event(&mut out, 5, DeviceEvent::PitchBend(-3.0));
-    push_event(&mut out, 6, DeviceEvent::Pressure(0.5));
-    push_event(&mut out, 7, DeviceEvent::AllNotesOff);
+    push_event(&mut out, 3, DeviceEvent::On { key: 60, velocity: 2.0 }, 0);
+    push_event(&mut out, 4, DeviceEvent::Off { key: 200, velocity: 0.5 }, 0);
+    push_event(&mut out, 5, DeviceEvent::PitchBend(-3.0), 0);
+    push_event(&mut out, 6, DeviceEvent::Pressure(0.5), 0);
+    push_event(&mut out, 7, DeviceEvent::AllNotesOff, 0);
     assert_eq!(
         out,
         [
@@ -377,8 +377,30 @@ fn notes_become_the_hosts_events() {
     );
     // Never more than the room made for them.
     let mut full = Vec::with_capacity(1);
-    push_event(&mut full, 0, DeviceEvent::AllNotesOff);
+    push_event(&mut full, 0, DeviceEvent::AllNotesOff, 0);
     assert_eq!(full.len(), 1);
+}
+
+#[test]
+fn notes_keep_their_channel_for_the_host() {
+    let mut out = Vec::with_capacity(8);
+    push_event(&mut out, 1, DeviceEvent::On { key: 60, velocity: 0.5 }, 2);
+    push_event(&mut out, 2, DeviceEvent::Controller { number: 1, value: 1.0 }, 2);
+    push_event(&mut out, 3, DeviceEvent::Off { key: 60, velocity: 0.5 }, 20);
+    assert_eq!(
+        out,
+        [
+            Event { frame: 1, note: -1, kind: EventKind::NoteOn { channel: 2, key: 60, velocity: 0.5 } },
+            Event { frame: 2, note: -1, kind: EventKind::Controller { channel: 2, number: 1, value: 1.0 } },
+            // A channel past 16 is the last one.
+            Event { frame: 3, note: -1, kind: EventKind::NoteOff { channel: 15, key: 60, velocity: 0.5 } },
+        ]
+    );
+    // A channel event gives the channel of the one event right after it at its frame.
+    let on = DeviceEvent::On { key: 60, velocity: 0.5 };
+    let events = [(0, DeviceEvent::Channel(3)), (0, on), (1, on), (2, DeviceEvent::Channel(5)), (3, on)];
+    let channels: Vec<_> = with_channels(&events).map(|(frame, _, channel)| (frame, channel)).collect();
+    assert_eq!(channels, [(0, 3), (1, 0), (3, 0)]);
 }
 
 #[test]

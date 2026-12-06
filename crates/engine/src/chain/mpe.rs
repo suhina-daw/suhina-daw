@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use suhina_device_api::{ChannelMessage, NoteEvent};
+use suhina_device_api::NoteEvent;
 use suhina_model::{ExpressionKind, NoteExpression, Shared};
 
 use super::{Chain, DeviceSlot, NOT_HELD};
@@ -83,15 +83,14 @@ impl Dim {
         self.midi(self.kind().neutral())
     }
 
-    /// The event that sets this to `value` on `channel`, in the units the plug-in host turns back
-    /// into exactly `value`.
-    fn event(self, channel: u8, value: u16) -> NoteEvent {
-        let message = match self {
-            Dim::Bend => ChannelMessage::PitchBend(bend_event(value)),
-            Dim::Pressure => ChannelMessage::Pressure(seven_bit(value)),
-            Dim::Timbre => ChannelMessage::Controller { number: TIMBRE_CC, value: seven_bit(value) },
-        };
-        NoteEvent::Channel { channel, message }
+    /// The event that sets this to `value`, sent on a member channel, in the units the plug-in
+    /// host turns back into exactly `value`.
+    fn event(self, value: u16) -> NoteEvent {
+        match self {
+            Dim::Bend => NoteEvent::PitchBend(bend_event(value)),
+            Dim::Pressure => NoteEvent::Pressure(seven_bit(value)),
+            Dim::Timbre => NoteEvent::Controller { number: TIMBRE_CC, value: seven_bit(value) },
+        }
     }
 }
 
@@ -387,8 +386,8 @@ pub(crate) fn can_play_mpe(slots: &[DeviceSlot]) -> bool {
     matches!(slots.first(), Some(DeviceSlot::Plugin(plugin)) if plugin.instrument)
 }
 
-fn controller(channel: u8, number: u8, value: u8) -> NoteEvent {
-    NoteEvent::Channel { channel, message: ChannelMessage::Controller { number, value: seven_bit(u16::from(value)) } }
+fn controller(number: u8, value: u8) -> NoteEvent {
+    NoteEvent::Controller { number, value: seven_bit(u16::from(value)) }
 }
 
 impl Chain {
@@ -412,15 +411,15 @@ impl Chain {
         let members = MEMBERS as u8;
         // RPN 6 (MCM) on channel 1: 15 member channels; then the null RPN.
         for (number, value) in [(101, 0), (100, 6), (6, members), (101, 127), (100, 127)] {
-            self.push(frame, controller(0, number, value));
+            self.push_on_channel(frame, 0, controller(number, value));
         }
         for channel in 1..=members {
             // RPN 0: pitch bend sensitivity, semitones and cents; then the null RPN.
             for (number, value) in [(101, 0), (100, 0), (6, BEND_RANGE), (38, 0), (101, 127), (100, 127)] {
-                self.push(frame, controller(channel, number, value));
+                self.push_on_channel(frame, channel, controller(number, value));
             }
             for dim in Dim::ALL {
-                self.push(frame, dim.event(channel, dim.neutral()));
+                self.push_on_channel(frame, channel, dim.event(dim.neutral()));
             }
         }
         for member in &mut self.mpe.members {
@@ -447,7 +446,7 @@ impl Chain {
         let follow = curve.and_then(|c| catch_up(c, position, &mut values));
         self.send_values(frame, member, values);
         let channel = member as u8 + 1;
-        self.push(frame, NoteEvent::Channel { channel, message: ChannelMessage::On { key, velocity } });
+        self.push_on_channel(frame, channel, NoteEvent::On { key, velocity });
         self.mpe.clock += 1;
         let stamp = self.mpe.clock;
         if let Some(m) = self.mpe.members.get_mut(member) {
@@ -503,7 +502,7 @@ impl Chain {
     }
 
     fn send_dim(&mut self, frame: usize, member: usize, dim: Dim, value: u16) {
-        self.push(frame, dim.event(member as u8 + 1, value));
+        self.push_on_channel(frame, member as u8 + 1, dim.event(value));
         if let Some(sent) = self.mpe.members.get_mut(member).and_then(|m| m.sent.get_mut(dim.index())) {
             *sent = value;
         }
@@ -517,7 +516,7 @@ impl Chain {
             self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
             return;
         }
-        self.push(frame, NoteEvent::Channel { channel: member, message: ChannelMessage::Off { key, velocity: 0.5 } });
+        self.push_on_channel(frame, member, NoteEvent::Off { key, velocity: 0.5 });
         if let Some(slot) = self.mpe.key_member.get_mut(usize::from(key)) {
             *slot = 0;
         }
@@ -537,7 +536,7 @@ impl Chain {
             return;
         }
         for channel in 1..=MEMBERS as u8 {
-            self.push(frame, controller(channel, ALL_NOTES_OFF, 0));
+            self.push_on_channel(frame, channel, controller(ALL_NOTES_OFF, 0));
         }
         self.mpe.configured = false;
     }

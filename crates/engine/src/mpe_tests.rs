@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use suhina_device_api::{ChannelMessage, NoteEvent};
+use suhina_device_api::NoteEvent;
 use suhina_model::*;
 
 use super::*;
@@ -17,7 +17,15 @@ use crate::{
     AudioPool, LaunchCommand, PluginProcessor, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer,
 };
 
-type Seen = Arc<Mutex<Vec<(usize, NoteEvent)>>>;
+type Seen = Arc<Mutex<Vec<(usize, Got)>>>;
+
+/// An event as the plug-in got it, with its MIDI channel: the one a [`NoteEvent::Channel`] right
+/// before it at the same frame gave, else 0 (as the plug-in host reads them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Got {
+    channel: u8,
+    event: NoteEvent,
+}
 
 /// A plug-in instrument that keeps every event it gets, at its frame in the renderer's output,
 /// and plays silence.
@@ -29,7 +37,16 @@ struct Recorder {
 impl PluginProcessor for Recorder {
     fn process(&mut self, buffer: &mut [f32], events: &[(usize, NoteEvent)], _timeout: Duration) -> bool {
         if let Ok(mut seen) = self.seen.lock() {
-            seen.extend(events.iter().map(|&(at, e)| (self.frames + at, e)));
+            let mut channel = None;
+            for &(at, event) in events {
+                match event {
+                    NoteEvent::Channel(c) => channel = Some((at, c)),
+                    event => {
+                        let channel = channel.take().filter(|(on, _)| *on == at).map_or(0, |(_, c)| c);
+                        seen.push((self.frames + at, Got { channel, event }));
+                    }
+                }
+            }
         }
         buffer.fill(0.0);
         self.frames += buffer.len() / 2;
@@ -63,31 +80,44 @@ fn bent(time: f64, duration: f64, key: u8, points: &[(f64, f64)]) -> Note {
     }
 }
 
-fn events(seen: &Seen) -> Vec<(usize, NoteEvent)> {
+fn events(seen: &Seen) -> Vec<(usize, Got)> {
     seen.lock().unwrap().clone()
 }
 
-fn on(channel: u8, key: u8) -> impl Fn(&NoteEvent) -> bool {
-    move |e| matches!(e, NoteEvent::Channel { channel: c, message: ChannelMessage::On { key: k, .. } } if *c == channel && *k == key)
+fn on(channel: u8, key: u8) -> impl Fn(&Got) -> bool {
+    move |g| g.channel == channel && matches!(g.event, NoteEvent::On { key: k, .. } if k == key)
 }
 
-fn off(channel: u8, key: u8) -> impl Fn(&NoteEvent) -> bool {
-    move |e| matches!(e, NoteEvent::Channel { channel: c, message: ChannelMessage::Off { key: k, .. } } if *c == channel && *k == key)
+fn off(channel: u8, key: u8) -> impl Fn(&Got) -> bool {
+    move |g| g.channel == channel && matches!(g.event, NoteEvent::Off { key: k, .. } if k == key)
 }
 
-fn bend(channel: u8, value: u16) -> NoteEvent {
-    NoteEvent::Channel { channel, message: ChannelMessage::PitchBend(bend_event(value)) }
+fn bend(channel: u8, value: u16) -> Got {
+    Got { channel, event: NoteEvent::PitchBend(bend_event(value)) }
 }
 
-fn cc(channel: u8, number: u8, value: u8) -> NoteEvent {
-    controller(channel, number, value)
+fn cc(channel: u8, number: u8, value: u8) -> Got {
+    Got { channel, event: controller(number, value) }
+}
+
+/// Whether `g` starts a note.
+fn is_on(g: &Got) -> bool {
+    matches!(g.event, NoteEvent::On { .. })
+}
+
+/// The pitch bend `g` sends on `channel`, if it is one.
+fn bend_on(g: &Got, channel: Option<u8>) -> Option<f32> {
+    match g.event {
+        NoteEvent::PitchBend(v) if channel.is_none_or(|c| c == g.channel) => Some(v),
+        _ => None,
+    }
 }
 
 /// The channels of the note-ons, in order.
-fn note_channels(seen: &[(usize, NoteEvent)]) -> Vec<(u8, u8)> {
+fn note_channels(seen: &[(usize, Got)]) -> Vec<(u8, u8)> {
     seen.iter()
         .filter_map(|(_, e)| match e {
-            NoteEvent::Channel { channel, message: ChannelMessage::On { key, .. } } => Some((*channel, *key)),
+            Got { channel, event: NoteEvent::On { key, .. } } => Some((*channel, *key)),
             _ => None,
         })
         .collect()
@@ -96,7 +126,7 @@ fn note_channels(seen: &[(usize, NoteEvent)]) -> Vec<(u8, u8)> {
 /// The MPE Configuration Message: RPN 6 on channel 1 with 15 members, then the null RPN.
 const MCM: [(u8, u8); 5] = [(101, 0), (100, 6), (6, 15), (101, 127), (100, 127)];
 
-fn configurations(seen: &[(usize, NoteEvent)]) -> usize {
+fn configurations(seen: &[(usize, Got)]) -> usize {
     seen.windows(MCM.len())
         .filter(|w| w.iter().zip(MCM).all(|((_, e), (number, value))| *e == cc(0, number, value)))
         .count()
@@ -216,34 +246,32 @@ fn only_the_curved_notes_channel_is_bent_and_the_setup_comes_first() {
     assert_eq!(configurations(&seen), 1);
     // A chain's scale goes to its devices before anything else; the zone's setup is the first
     // MIDI it sends.
-    let midi = seen.iter().filter(|(_, e)| matches!(e, NoteEvent::Channel { .. }));
+    let midi = seen.iter().filter(|(_, g)| !matches!(g.event, NoteEvent::Scale(_)));
     assert!(midi.take(MCM.len()).zip(MCM).all(|((_, e), (n, v))| *e == cc(0, n, v)), "{seen:?}");
     for channel in 1..=15 {
         let rpn = [(101, 0), (100, 0), (6, 48), (38, 0)].map(|(n, v)| cc(channel, n, v));
         let at = seen.iter().position(|(_, e)| *e == rpn[0]).unwrap();
-        let got: Vec<NoteEvent> = seen.iter().skip(at).take(4).map(|(_, e)| *e).collect();
+        let got: Vec<Got> = seen.iter().skip(at).take(4).map(|(_, e)| *e).collect();
         assert_eq!(got, rpn, "channel {channel}");
     }
     // Lowest key first: two notes, two channels.
     assert_eq!(note_channels(&seen), [(1, 60), (2, 64)]);
-    let first_on = seen.iter().position(|(_, e)| e.is_note_on()).unwrap();
+    let first_on = seen.iter().position(|(_, e)| is_on(e)).unwrap();
     // The curved note's start value goes before its note-on; its point at beat 1 on its frame.
     let start = seen.iter().position(|(_, e)| *e == bend(1, 8_533)).unwrap();
     assert!(start < first_on, "{seen:?}");
     assert!(seen.contains(&(BEAT, bend(1, 10_240))), "{seen:?}");
     // The plain note's channel gets no bend after the setup.
     let after: Vec<_> = seen.iter().skip(first_on).map(|(_, e)| *e).collect();
-    assert!(
-        !after.iter().any(|e| matches!(e, NoteEvent::Channel { channel: 2, message: ChannelMessage::PitchBend(_) }))
-    );
-    assert!(
-        after.iter().any(|e| matches!(e, NoteEvent::Channel { channel: 1, message: ChannelMessage::PitchBend(_) }))
-    );
+    assert!(!after.iter().any(|e| bend_on(e, Some(2)).is_some()));
+    assert!(after.iter().any(|e| bend_on(e, Some(1)).is_some()));
     // Both end on their own channels, at beat 2.
     assert!(seen.iter().any(|(at, e)| *at == 2 * BEAT && off(1, 60)(e)));
     assert!(seen.iter().any(|(at, e)| *at == 2 * BEAT && off(2, 64)(e)));
     // Nothing goes as an ordinary note.
-    assert!(!seen.iter().any(|(_, e)| matches!(e, NoteEvent::On { .. } | NoteEvent::Off { .. })));
+    assert!(
+        !seen.iter().any(|(_, g)| g.channel == 0 && matches!(g.event, NoteEvent::On { .. } | NoteEvent::Off { .. }))
+    );
 }
 
 #[test]
@@ -253,8 +281,9 @@ fn a_track_without_curves_plays_as_before() {
     assert!(!renderer.graph.chains.first().is_some_and(crate::chain::Chain::plays_mpe));
     blocks(&mut renderer, 2 * BEAT / 480, 480);
     let seen = events(&seen);
-    assert!(!seen.iter().any(|(_, e)| matches!(e, NoteEvent::Channel { .. })), "{seen:?}");
-    let ons: Vec<_> = seen.iter().filter(|(_, e)| matches!(e, NoteEvent::On { .. })).collect();
+    assert!(!seen.iter().any(|(_, g)| g.channel != 0), "{seen:?}");
+    assert_eq!(configurations(&seen), 0, "{seen:?}");
+    let ons: Vec<_> = seen.iter().filter(|(_, g)| is_on(g)).collect();
     assert_eq!(ons.len(), 2);
 }
 
@@ -272,7 +301,7 @@ fn renders_send_the_same_events_whatever_the_block_size() {
     let run = |block: usize| {
         let (mut renderer, seen) = renderer(&p, RenderOptions::PLAYING);
         blocks(&mut renderer, 3 * BEAT / block, block);
-        events(&seen).into_iter().filter(|(_, e)| matches!(e, NoteEvent::Channel { .. })).collect::<Vec<_>>()
+        events(&seen).into_iter().filter(|(_, g)| !matches!(g.event, NoteEvent::Scale(_))).collect::<Vec<_>>()
     };
     let reference = run(480);
     for block in [64, 160, 1_000] {
@@ -329,7 +358,7 @@ fn every_loop_pass_starts_its_notes_afresh() {
     let starts: Vec<(usize, u8)> = seen
         .iter()
         .filter_map(|(at, e)| match e {
-            NoteEvent::Channel { channel, message: ChannelMessage::On { key: 60, .. } } => Some((*at, *channel)),
+            Got { channel, event: NoteEvent::On { key: 60, .. } } => Some((*at, *channel)),
             _ => None,
         })
         .collect();
@@ -361,7 +390,7 @@ fn a_seek_into_a_note_starts_it_with_the_curve_where_it_is() {
     assert!(seen.iter().take(restarted).any(|(_, e)| off(1, 60)(e)), "the old note ends first");
     // At beat 1 the curve is at 12 semitones; that goes before the note-on.
     let last_bend = seen.iter().take(restarted).rev().find_map(|(_, e)| match e {
-        NoteEvent::Channel { channel: 2, message: ChannelMessage::PitchBend(v) } => Some(*v),
+        Got { channel: 2, event: NoteEvent::PitchBend(v) } => Some(*v),
         _ => None,
     });
     assert_eq!(last_bend, Some(bend_event(10_240)));
@@ -395,12 +424,15 @@ fn a_launched_clips_notes_carry_their_curves() {
     blocks(&mut renderer, 2 * BEAT / 480, 480);
     let seen = events(&seen);
     assert_eq!(configurations(&seen), 1);
-    let starts: Vec<usize> = seen.iter().filter(|(_, e)| e.is_note_on()).map(|(at, _)| *at).collect();
+    let starts: Vec<usize> = seen.iter().filter(|(_, e)| is_on(e)).map(|(at, _)| *at).collect();
     assert_eq!(starts.len(), 2, "{seen:?}");
     // -12 semitones at the start, centred half a beat later, on each pass.
     let low = bend_value(-12.0);
     for &at in &starts {
-        assert!(seen.iter().any(|(t, e)| *t == at && matches!(e, NoteEvent::Channel { message: ChannelMessage::PitchBend(v), .. } if *v == bend_event(low))), "{seen:?}");
-        assert!(seen.iter().any(|(t, e)| t.abs_diff(at + BEAT / 2) <= 1 && matches!(e, NoteEvent::Channel { message: ChannelMessage::PitchBend(v), .. } if *v == bend_event(8192))), "{seen:?}");
+        assert!(seen.iter().any(|(t, e)| *t == at && bend_on(e, None) == Some(bend_event(low))), "{seen:?}");
+        assert!(
+            seen.iter().any(|(t, e)| t.abs_diff(at + BEAT / 2) <= 1 && bend_on(e, None) == Some(bend_event(8192))),
+            "{seen:?}"
+        );
     }
 }

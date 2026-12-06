@@ -750,38 +750,6 @@
               {
                 "channel": 0,
                 "duration": 1.0,
-                "expression": {
-                  "pitch": [
-                    [
-                      0.0,
-                      0.0
-                    ],
-                    [
-                      0.5,
-                      2.0
-                    ],
-                    [
-                      1.0,
-                      -1.5
-                    ]
-                  ],
-                  "pressure": [
-                    [
-                      0.0,
-                      0.2
-                    ],
-                    [
-                      1.0,
-                      0.9
-                    ]
-                  ],
-                  "timbre": [
-                    [
-                      0.25,
-                      0.5
-                    ]
-                  ]
-                },
                 "key": 60,
                 "release_velocity": 0.5,
                 "time": 0.0,
@@ -961,6 +929,12 @@
         "crossfade_assign": "b",
         "frozen": true,
         "id": 1,
+        "midi_output": {
+          "channel": null,
+          "to": {
+            "track": 2
+          }
+        },
         "name": "Track 1",
         "notes": false,
         "parent": null
@@ -975,6 +949,12 @@
           "monitor": "auto",
           "port": {
             "name": "Keys: Port 1, \"A\""
+          }
+        },
+        "midi_output": {
+          "channel": 10,
+          "to": {
+            "port": "Synth MIDI 1"
           }
         },
         "name": "Track 2",

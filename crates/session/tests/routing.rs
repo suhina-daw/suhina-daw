@@ -30,6 +30,7 @@ fn project_built() -> Project {
         channel: Some(ChannelId(id)),
         parent: None,
         extensions: Extensions::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     };

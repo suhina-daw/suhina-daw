@@ -47,6 +47,17 @@ pub(crate) mod mpe;
 pub(crate) const MAX_BLOCK: usize = 1024;
 /// Events a chain keeps for one block before it runs up to the frame it has reached.
 const MAX_PENDING: usize = 256;
+/// The most notes other tracks' MIDI outputs hold on one chain at once.
+pub(crate) const MAX_ROUTED_HOLDS: usize = 512;
+
+/// A note another track's MIDI output holds on a chain: the sender, the channel (0 to 15) and
+/// the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoutedHold {
+    pub(crate) sender: TrackId,
+    pub(crate) channel: u8,
+    pub(crate) key: u8,
+}
 /// The sustain pedal's MIDI controller number.
 const SUSTAIN_PEDAL: u8 = 64;
 
@@ -191,6 +202,11 @@ pub(crate) struct Chain {
     joined: Joined,
     /// Per key, the renderer frame its note ends at, or `NOT_HELD`.
     held: [u64; 128],
+    /// The notes other tracks' MIDI outputs hold on it (`docs/spec/midi-output.md`), each by
+    /// sender, channel and key: kept apart from `held`, so the track's own clips, its loop's
+    /// wrap and the other tracks sending to it never end those notes. At most
+    /// [`MAX_ROUTED_HOLDS`]; made with room for them, so it never allocates.
+    routed: Vec<RoutedHold>,
     next_off: u64,
     /// Per key (a bit each), whether its held note is an arrangement note (#916).
     arranged: u128,
@@ -212,12 +228,19 @@ pub(crate) struct Chain {
     pub(crate) key_reads: Vec<KeyRead>,
     /// The chains that read a key from this one: each waits for it in a block.
     pub(crate) key_readers: Vec<usize>,
+    /// The chains this one's MIDI output plays (`docs/spec/midi-output.md`), each with the MIDI
+    /// channel its track's input listens to (`None`: every channel): each waits for it in a
+    /// block, and takes its notes as it starts ([`crate::sends`]).
+    pub(crate) midi_readers: Vec<(usize, Option<u8>)>,
     /// A frozen track's chain plays its file here instead of running devices
     /// (`docs/spec/track-freeze.md` › The player); its slots are empty then.
     pub(crate) frozen: Option<crate::frozen::FrozenPlayer>,
     /// Its signal at each tap point another chain reads ([`tap_index`]): empty unless read,
     /// else `MAX_BLOCK` frames of interleaved stereo, filled as the block runs.
     pub(crate) taps: [Vec<f32>; 3],
+    /// The track's MIDI output (`docs/spec/midi-output.md`): the buffer its tap fills and where
+    /// the renderer sends what it holds; `None` for a track without one.
+    pub(crate) midi_out: Option<crate::midi_out::ChainMidiOut>,
 }
 
 /// A key a slot of a chain reads (`docs/spec/sidechain.md` › Engine): the slot, the chain it
@@ -435,6 +458,33 @@ impl Chain {
         }
         crate::group::number_groups(&mut slots, &positions, &channel.devices, &mut 0);
         let mut instrument = slots.iter().any(crate::group::is_instrument);
+        // A track that sends its notes out (`docs/spec/midi-output.md`) copies them at the end of
+        // its MIDI effects, and takes them with a silent instrument when it has none.
+        let routed =
+            project.track(track).filter(|t| t.content.notes).and_then(|_| crate::midi_out::target_of(project, track));
+        let channel_mute = channel.mute && !channel.solo;
+        let midi_out = routed.map(|(to, channel)| {
+            let tap = std::sync::Arc::new(crate::midi_out::TapBuffer::new());
+            let at = slots.iter().take_while(|slot| matches!(slot, DeviceSlot::MidiDevice(_))).count();
+            let device = crate::midi_out::MidiTap::new(std::sync::Arc::clone(&tap), channel);
+            device_lanes.insert_slot(at);
+            slots.insert(at, DeviceSlot::MidiDevice(Box::new(device)));
+            positions.insert(at, usize::MAX);
+            ids.insert(at, crate::midi_out::tap_identity());
+            device_ids.insert(at, DeviceId::NONE);
+            params.insert(at, Vec::new());
+            if !instrument {
+                device_lanes.insert_slot(at + 1);
+                slots.insert(at + 1, DeviceSlot::Device(Box::new(crate::midi_out::SilentInstrument)));
+                positions.insert(at + 1, usize::MAX);
+                ids.insert(at + 1, crate::midi_out::SILENT_INFO.id.to_string());
+                device_ids.insert(at + 1, DeviceId::NONE);
+                params.insert(at + 1, Vec::new());
+                instrument = true;
+            }
+            // Its own mute stops what it sends; a solo elsewhere does not (midi-output.md).
+            crate::midi_out::ChainMidiOut::new(tap, to, channel, channel_mute)
+        });
         // MIDI effects with no instrument after them play the notes they change as the sine
         // tones the track would play without them (ADR 0004 › 14).
         let is_midi = |slot: &DeviceSlot| matches!(slot, DeviceSlot::MidiDevice(_));
@@ -509,6 +559,7 @@ impl Chain {
             caught_up: None,
             joined: Joined::default(),
             held: [NOT_HELD; 128],
+            routed: Vec::with_capacity(MAX_ROUTED_HOLDS),
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
@@ -522,8 +573,10 @@ impl Chain {
             crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            midi_readers: Vec::new(),
             frozen: None,
             taps: Default::default(),
+            midi_out,
         })
     }
 
@@ -577,6 +630,7 @@ impl Chain {
             caught_up: None,
             joined: Joined::default(),
             held: [NOT_HELD; 128],
+            routed: Vec::with_capacity(MAX_ROUTED_HOLDS),
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
@@ -590,8 +644,10 @@ impl Chain {
             crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            midi_readers: Vec::new(),
             frozen: None,
             taps: Default::default(),
+            midi_out: None,
         }
     }
 
@@ -1340,6 +1396,113 @@ impl Chain {
         }
     }
 
+    /// Sends `event` to the devices at `frame` of the block on MIDI `channel` (0 to 15): a
+    /// [`NoteEvent::Channel`] right before it, both in the same run of the devices. Another
+    /// track's notes come in as the chain starts its block, after the frame-by-frame events
+    /// the block queued: each goes in at its place in frame order, after the events of the same
+    /// frame. With no room left for both, neither goes (two senders' worth of a crowded block).
+    fn push_on_channel(&mut self, frame: usize, channel: u8, event: NoteEvent) {
+        let channel = channel.min(15);
+        let needs = 1 + usize::from(channel != 0);
+        // In the frame-by-frame part of the block (nothing queued later than `frame`), a
+        // crowded block runs its devices up to here first, as [`Chain::push`] does.
+        if self.pending.len() + needs > MAX_PENDING && self.pending.last().is_none_or(|(f, _)| *f <= frame) {
+            self.run(frame);
+        }
+        if self.pending.len() + needs > self.pending.capacity() {
+            return;
+        }
+        let frame = frame.max(self.done);
+        let at = self.pending.partition_point(|(f, _)| *f <= frame);
+        if channel != 0 {
+            self.pending.insert(at, (frame, NoteEvent::Channel(channel)));
+            self.pending.insert(at + 1, (frame, event));
+        } else {
+            self.pending.insert(at, (frame, event));
+        }
+    }
+
+    /// Whether `sender` holds `key` on `channel` here.
+    fn holds(&self, sender: TrackId, channel: u8, key: u8) -> bool {
+        self.routed.contains(&RoutedHold { sender, channel, key })
+    }
+
+    /// Whether any track holds `key` on `channel` here.
+    fn held_by_any(&self, channel: u8, key: u8) -> bool {
+        self.routed.iter().any(|h| h.channel == channel && h.key == key)
+    }
+
+    /// Plays `key` at `frame` of the block on MIDI `channel`, sent by track `sender`'s MIDI
+    /// output, until that track releases it ([`Chain::routed_off`]). A key already sounding on
+    /// that channel (from this sender or another) is ended first, so the instrument plays it
+    /// again; the key then sounds until the last sender holding it lets go. A key the track
+    /// holds itself is left alone. With no room to remember it, the note is not played, so
+    /// nothing hangs.
+    pub(crate) fn routed_on(&mut self, frame: usize, sender: TrackId, channel: u8, key: u8, velocity: f32) {
+        let channel = channel.min(15);
+        let mine = self.holds(sender, channel, key);
+        if !mine && self.routed.len() >= MAX_ROUTED_HOLDS {
+            return;
+        }
+        if self.held_by_any(channel, key) {
+            self.push_on_channel(frame, channel, NoteEvent::Off { key, velocity: 0.5 });
+        }
+        // A note of velocity 0 would be a release.
+        let velocity = velocity.clamp(1.0 / 127.0, 1.0);
+        self.push_on_channel(frame, channel, NoteEvent::On { key, velocity });
+        if !mine {
+            self.routed.push(RoutedHold { sender, channel, key });
+        }
+    }
+
+    /// Releases `key` on MIDI `channel` at `frame` of the block, for track `sender`'s MIDI
+    /// output: the instrument gets the note-off once no other sender holds the key there. A
+    /// release of a key the sender does not hold here is dropped.
+    pub(crate) fn routed_off(&mut self, frame: usize, sender: TrackId, channel: u8, key: u8, velocity: f32) {
+        let channel = channel.min(15);
+        let Some(at) = self.routed.iter().position(|h| *h == RoutedHold { sender, channel, key }) else { return };
+        self.routed.swap_remove(at);
+        if self.held_by_any(channel, key) {
+            return;
+        }
+        let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.5 };
+        self.push_on_channel(frame, channel, NoteEvent::Off { key, velocity });
+    }
+
+    /// A controller, the pitch bend wheel or channel pressure from another track's MIDI output,
+    /// on MIDI `channel`, at `frame` of the block.
+    pub(crate) fn routed_control(&mut self, frame: usize, channel: u8, event: NoteEvent) {
+        self.push_on_channel(frame, channel, event);
+    }
+
+    /// Track `sender`'s all-notes-off on MIDI `channel` at `frame` of the block: each key it
+    /// holds on that channel is released on its own (unless another sender holds it too), and
+    /// the all-notes-off itself goes on only when no other sender holds a note on the channel.
+    /// The track's own notes go on.
+    pub(crate) fn routed_all_off(&mut self, frame: usize, sender: TrackId, channel: u8) {
+        let channel = channel.min(15);
+        self.release_routed(frame, |h| h.sender == sender && h.channel == channel);
+        if !self.routed.iter().any(|h| h.channel == channel) {
+            self.push_on_channel(frame, channel, NoteEvent::AllNotesOff);
+        }
+    }
+
+    /// Lets go of every note other tracks hold here for which `which` is true, at `frame` of
+    /// the block: a note-off for each key that no other hold keeps sounding.
+    pub(crate) fn release_routed(&mut self, frame: usize, mut which: impl FnMut(&RoutedHold) -> bool) {
+        let mut index = 0;
+        while let Some(hold) = self.routed.get(index).copied() {
+            if !which(&hold) {
+                index += 1;
+                continue;
+            }
+            self.routed.swap_remove(index);
+            if !self.held_by_any(hold.channel, hold.key) {
+                self.push_on_channel(frame, hold.channel, NoteEvent::Off { key: hold.key, velocity: 0.5 });
+            }
+        }
+    }
+
     /// Releases every note now, at `frame` of the block, for a stop: each held key on its own,
     /// then everything, so an instrument that ignores an all-notes-off (many plug-ins do) still
     /// lets go of its notes.
@@ -1349,6 +1512,7 @@ impl Chain {
         }
         self.release_keys(frame);
         self.mpe_all_off(frame);
+        self.release_routed(frame, |_| true);
         for index in 0..self.live_instances.len() {
             if let Some(note) = self.live_instances[index] {
                 self.live_instance(frame, note.id, NoteInstanceEvent::Choke { key: note.key });
@@ -1684,7 +1848,7 @@ impl Chain {
         // Identified notes reach the instrument through the MIDI effects in front of it. When
         // those change, a held note's later off would pass through effects that never saw its
         // on (a new Pitch drops it), so it is ended at the instrument at the edit instead.
-        let same_route = old.note_route() == self.note_route();
+        let same_route = old.same_note_route(self);
         // The same kinds alone is not enough: two identical devices that traded places would
         // each keep the other's running state.
         if old.ids == self.ids && old.device_ids == self.device_ids {
@@ -1698,6 +1862,9 @@ impl Chain {
             return false;
         }
         self.held = old.held;
+        // The notes other tracks hold here sound on in the devices taken over: a route that
+        // changes with this edit ends them by key (`Renderer::midi_routes_changed`).
+        std::mem::swap(&mut self.routed, &mut old.routed);
         self.live_instances = old.live_instances;
         if !same_route {
             self.end_routed_instances();
@@ -1709,6 +1876,17 @@ impl Chain {
         self.delay.adopt(&mut old.delay);
         self.adopt_sends(old);
         true
+    }
+
+    /// Whether an identified note passes the same devices on its way to the instrument here as
+    /// in `other` ([`Chain::note_route`]). The MIDI output's tap, which passes every note on as
+    /// it came and is made anew with each graph, does not count.
+    pub(crate) fn same_note_route(&self, other: &Chain) -> bool {
+        fn route(chain: &Chain) -> impl Iterator<Item = (DeviceId, &String)> {
+            let (devices, ids) = chain.note_route();
+            devices.iter().zip(ids).filter(|(_, id)| !crate::midi_out::is_tap_identity(id)).map(|(d, id)| (*d, id))
+        }
+        route(self).eq(route(other))
     }
 
     /// The devices an identified note passes on its way to the instrument: every slot up to and

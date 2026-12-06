@@ -150,6 +150,7 @@ fn everything() -> Project {
         tracks: vec![
             Track {
                 color: None,
+                midi_output: MidiOutput { target: MidiTarget::Track(TrackId(2)), channel: None },
                 audio_input: AudioInput { channels: InputChannels::Mono(3), monitor: Monitor::Off },
                 ..track(1, false, Some(4), None)
             },
@@ -159,10 +160,12 @@ fn everything() -> Project {
                     channel: Some(16),
                     ..Default::default()
                 },
+                midi_output: MidiOutput { target: MidiTarget::Port("Synth MIDI 1".into()), channel: Some(10) },
                 ..track(2, true, Some(2), Some(1))
             },
             Track {
                 midi_input: MidiInput { port: MidiPort::Nothing, channel: None, ..Default::default() },
+                midi_output: Default::default(),
                 audio_input: AudioInput { channels: InputChannels::Stereo(255), monitor: Monitor::In },
                 ..track(3, false, Some(5), Some(1))
             },
@@ -1060,6 +1063,52 @@ fn a_project_that_does_not_hold_together_is_refused() {
     assert!(error.contains("used twice"), "{error}");
 }
 
+/// A track's `midi_output` that names nothing a reader can use, or that sends notes round in a
+/// loop, is refused with an error, never a crash (docs/spec/midi-output.md).
+#[test]
+fn a_malformed_midi_output_is_refused() {
+    let with = |output: serde_json::Value| {
+        let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+        root["project"]["tracks"][0]["midi_output"] = output;
+        from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone())
+    };
+    assert_eq!(with(serde_json::json!({ "to": "none", "channel": null })), Ok(MidiOutput::default()));
+    for bad in [
+        serde_json::json!({ "to": "somewhere" }),
+        serde_json::json!({ "to": 7 }),
+        serde_json::json!({ "to": { "port": "" } }),
+        serde_json::json!({ "to": { "port": "A", "track": 1 } }),
+        serde_json::json!({ "to": { "track": -1 } }),
+        serde_json::json!({ "to": { "track": u64::MAX } }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 0 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 17 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": "one" }),
+        serde_json::json!("none"),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad} was read");
+    }
+    // A track that sends to itself, and two tracks that send to each other.
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    let first = root["project"]["tracks"][0]["id"].clone();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": first } });
+    assert!(from_json(&root.to_string()).is_err(), "a track that sends to itself was read");
+    let mut project = everything();
+    let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+    project.tracks[0].midi_output = MidiOutput { target: MidiTarget::Track(b), channel: None };
+    project.tracks[1].midi_output = MidiOutput { target: MidiTarget::Track(a), channel: Some(2) };
+    assert!(from_json(&to_json(&project)).is_err(), "a loop between two tracks was read");
+}
+
+/// A MIDI output to a track the file does not hold is read as no output, so a track added later
+/// under that id is not sent notes by accident (docs/spec/midi-output.md).
+#[test]
+fn a_midi_output_to_a_missing_track_reads_as_none() {
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": 4_000 }, "channel": 5 });
+    let read = from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone());
+    assert_eq!(read, Ok(MidiOutput { target: MidiTarget::Nothing, channel: Some(5) }));
+}
+
 #[test]
 fn numbers_that_are_not_finite_are_written_as_zero() {
     let mut project = everything();
@@ -1555,7 +1604,7 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
-    // Version 21: a note's expression curves (#928).
+    // Version 22: a note's expression curves (#928).
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
@@ -1673,8 +1722,8 @@ fn a_file_of_every_version_reads() {
                 clip.audio.warp = WarpSettings::default();
             }
         }
-        if version < 21 {
-            // A note's expression curves came with version 21 (#928).
+        if version < 22 {
+            // A note's expression curves came with version 22 (#928).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
@@ -1692,6 +1741,12 @@ fn a_file_of_every_version_reads() {
             // Frozen tracks came with version 20.
             for track in &mut expected.tracks {
                 track.frozen = false;
+            }
+        }
+        if version < 21 {
+            // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
+            for track in &mut expected.tracks {
+                track.midi_output = MidiOutput::default();
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2209,17 +2264,17 @@ fn malformed_kept_lfos_are_refused() {
     assert!(error.contains("LFOs, more than"), "{error}");
 }
 
-/// A project without curves writes byte for byte what version 20 wrote, apart from the version,
+/// A project without curves writes byte for byte what version 21 wrote, apart from the version,
 /// and an empty curve list writes nothing.
 #[test]
-fn a_project_without_curves_writes_what_version_20_wrote() {
+fn a_project_without_curves_writes_what_version_21_wrote() {
     let mut project = every_feature();
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 20", 1);
-    let v20 = std::fs::read_to_string(version_file(20)).unwrap().replace("\r\n", "\n");
-    assert!(written == v20, "a project without curves writes something else than version 20 did");
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 21", 1);
+    let v21 = std::fs::read_to_string(version_file(21)).unwrap().replace("\r\n", "\n");
+    assert!(written == v21, "a project without curves writes something else than version 21 did");
     assert!(!written.contains("expression"));
 }
 

@@ -154,7 +154,7 @@ impl Device for SineTones {
             | NoteEvent::PitchBend(_)
             | NoteEvent::Pressure(_)
             | NoteEvent::Scale(_)
-            | NoteEvent::Channel { .. } => {}
+            | NoteEvent::Channel(_) => {}
         }
     }
 }

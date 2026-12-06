@@ -5,7 +5,6 @@
 //! put in order, its block sent and its answer read within the deadline.
 
 use super::*;
-use suhina_device_api::ChannelMessage;
 
 /// How a hosted plug-in keeps up with the engine: the blocks it was given and the ones it did
 /// not answer in time (sent late, or not sent because the host was still busy), counted on
@@ -71,7 +70,8 @@ pub struct Hosted {
     rate: u32,
     /// Live notes arriving during the stop fade wait for the first stopped block, so
     /// its transport transition cannot reset a newly started voice.
-    stop_notes: Vec<DeviceEvent>,
+    /// Each with the MIDI channel it is on.
+    stop_notes: Vec<(DeviceEvent, u8)>,
     stop_notes_overflow: bool,
     audio: PluginAudio,
     input: Vec<f32>,
@@ -162,6 +162,10 @@ impl Hosted {
 /// in beats and in seconds): room for them is kept in a block's parameter events.
 pub(super) const SONG_EVENTS: usize = 6;
 
+/// The events [`all_notes_off_everywhere`] adds: the pedal up and all notes off on each of the
+/// 16 channels. A block keeps room for them among its notes.
+pub(super) const RELEASE_EVERYWHERE: usize = 32;
+
 /// Moves what earlier blocks could not send from `carried` to the start of this block, at its
 /// first frame: parameter values into `params` while `reserve` places are left for the song's
 /// place, the rest into `notes` while it has room. What does not fit stays carried for the next
@@ -211,21 +215,30 @@ pub(super) fn carry_releases(events: &[Event], carried: &mut Vec<Event>) {
 
 /// `params` and `notes`, each in frame order, into `out` in frame order, a parameter value
 /// before a note at the same frame (so a note starts with the sound it is set to), within
-/// `out`'s capacity. Never allocates.
-pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) {
+/// `out`'s capacity. Returns how many of `params` and of `notes` went in: the rest are the
+/// last of each, which did not fit. Never allocates.
+pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) -> (usize, usize) {
     let room = out.capacity().min(MAX_EVENTS);
-    let (mut params, mut notes) = (params.iter().peekable(), notes.iter().peekable());
+    let (mut from_params, mut from_notes) = (0, 0);
     while out.len() < room {
-        let next = match (params.peek(), notes.peek()) {
-            (Some(p), Some(n)) if p.frame <= n.frame => params.next(),
-            (_, Some(_)) => notes.next(),
-            (Some(_), None) => params.next(),
+        let next = match (params.get(from_params), notes.get(from_notes)) {
+            (Some(p), Some(n)) if p.frame <= n.frame => {
+                from_params += 1;
+                p
+            }
+            (_, Some(n)) => {
+                from_notes += 1;
+                n
+            }
+            (Some(p), None) => {
+                from_params += 1;
+                p
+            }
             (None, None) => break,
         };
-        if let Some(event) = next {
-            out.push(*event);
-        }
+        out.push(*next);
     }
+    (from_params, from_notes)
 }
 
 /// Whether `event` lets go of something (a note, the sustain pedal, all notes), so it must
@@ -238,8 +251,36 @@ pub(super) fn releases(event: &Event) -> bool {
     }
 }
 
-/// `event` at `frame` as the plug-in host takes it, into `out` (within its capacity).
-pub(super) fn push_event(out: &mut Vec<Event>, frame: u32, event: DeviceEvent) {
+/// The block's events with the MIDI channel (0 to 15) of each: the one a
+/// [`DeviceEvent::Channel`] right before it at the same frame gives, else 0. A `Channel`
+/// applies to the one next event only, and only at its own frame: a second event of that frame
+/// needs a `Channel` of its own, or it is on channel 0. The `Channel` events themselves are left
+/// out. Never allocates.
+pub(super) fn with_channels(events: &[(usize, DeviceEvent)]) -> impl Iterator<Item = (usize, DeviceEvent, u8)> + '_ {
+    let mut channel: Option<(usize, u8)> = None;
+    events.iter().filter_map(move |&(frame, event)| {
+        if let DeviceEvent::Channel(c) = event {
+            channel = Some((frame, c.min(15)));
+            return None;
+        }
+        let own = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+        Some((frame, event, own))
+    })
+}
+
+/// The release of the notes a held stop dropped: an all-notes-off (and the pedal up) on every
+/// channel, since a dropped note may have been on any of them (notes other tracks send keep
+/// theirs). Within `out`'s capacity, channel 0 first. Never allocates.
+pub(super) fn all_notes_off_everywhere(out: &mut Vec<Event>) {
+    for channel in 0..16 {
+        push_event(out, 0, DeviceEvent::AllNotesOff, channel);
+    }
+}
+
+/// `event` at `frame` on MIDI `channel` (0 to 15) as the plug-in host takes it, into `out`
+/// (within its capacity).
+pub(super) fn push_event(out: &mut Vec<Event>, frame: u32, event: DeviceEvent, channel: u8) {
+    let channel = channel.min(15);
     let mut push = |kind: EventKind| {
         if out.len() < out.capacity().min(MAX_EVENTS) {
             out.push(Event { frame, note: -1, kind });
@@ -251,55 +292,39 @@ pub(super) fn push_event(out: &mut Vec<Event>, frame: u32, event: DeviceEvent) {
         DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::On { key, velocity, .. }, .. }
             if key < 128 && velocity.is_finite() =>
         {
-            push(EventKind::NoteOn { channel: 0, key, velocity: velocity.clamp(0., 1.) });
+            push(EventKind::NoteOn { channel, key, velocity: velocity.clamp(0., 1.) });
         }
         DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::Off { key, velocity }, .. }
             if key < 128 && velocity.is_finite() =>
         {
-            push(EventKind::NoteOff { channel: 0, key, velocity: velocity.clamp(0., 1.) });
+            push(EventKind::NoteOff { channel, key, velocity: velocity.clamp(0., 1.) });
         }
         DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::Choke { key }, .. } if key < 128 => {
-            push(EventKind::NoteOff { channel: 0, key, velocity: 0. });
+            push(EventKind::NoteOff { channel, key, velocity: 0. });
         }
         DeviceEvent::Instance { .. } => {}
         DeviceEvent::On { key, velocity } if key < 128 => {
-            push(EventKind::NoteOn { channel: 0, key, velocity: velocity.clamp(0.0, 1.0) });
+            push(EventKind::NoteOn { channel, key, velocity: velocity.clamp(0.0, 1.0) });
         }
         DeviceEvent::Off { key, velocity } if key < 128 => {
-            push(EventKind::NoteOff { channel: 0, key, velocity: velocity.clamp(0.0, 1.0) });
+            push(EventKind::NoteOff { channel, key, velocity: velocity.clamp(0.0, 1.0) });
         }
         DeviceEvent::Controller { number, value } if number < 128 => {
-            push(EventKind::Controller { channel: 0, number, value: value.clamp(0.0, 1.0) });
+            push(EventKind::Controller { channel, number, value: value.clamp(0.0, 1.0) });
         }
-        DeviceEvent::PitchBend(value) => push(EventKind::PitchBend { channel: 0, value: value.clamp(-1.0, 1.0) }),
-        DeviceEvent::Pressure(value) => push(EventKind::Pressure { channel: 0, value: value.clamp(0.0, 1.0) }),
+        DeviceEvent::PitchBend(value) => push(EventKind::PitchBend { channel, value: value.clamp(-1.0, 1.0) }),
+        DeviceEvent::Pressure(value) => push(EventKind::Pressure { channel, value: value.clamp(0.0, 1.0) }),
         DeviceEvent::AllNotesOff => {
-            push(EventKind::Controller { channel: 0, number: SUSTAIN, value: 0.0 });
-            push(EventKind::Controller { channel: 0, number: ALL_NOTES_OFF, value: 0.0 });
-        }
-        // A note or control on a channel of its own: an MPE member channel (docs/spec/mpe.md ›
-        // Plug-in boundaries).
-        DeviceEvent::Channel { channel, message } => {
-            let channel = channel.min(15);
-            match message {
-                ChannelMessage::On { key, velocity } if key < 128 => {
-                    push(EventKind::NoteOn { channel, key, velocity: velocity.clamp(0.0, 1.0) });
-                }
-                ChannelMessage::Off { key, velocity } if key < 128 => {
-                    push(EventKind::NoteOff { channel, key, velocity: velocity.clamp(0.0, 1.0) });
-                }
-                ChannelMessage::Controller { number, value } if number < 128 => {
-                    push(EventKind::Controller { channel, number, value: value.clamp(0.0, 1.0) });
-                }
-                ChannelMessage::PitchBend(value) => {
-                    push(EventKind::PitchBend { channel, value: value.clamp(-1.0, 1.0) })
-                }
-                ChannelMessage::Pressure(value) => push(EventKind::Pressure { channel, value: value.clamp(0.0, 1.0) }),
-                ChannelMessage::On { .. } | ChannelMessage::Off { .. } | ChannelMessage::Controller { .. } => {}
-            }
+            push(EventKind::Controller { channel, number: SUSTAIN, value: 0.0 });
+            push(EventKind::Controller { channel, number: ALL_NOTES_OFF, value: 0.0 });
         }
         // A plug-in has no use for the scale the notes are in.
-        DeviceEvent::On { .. } | DeviceEvent::Off { .. } | DeviceEvent::Controller { .. } | DeviceEvent::Scale(_) => {}
+        // A channel is taken by the caller, with the event it comes before.
+        DeviceEvent::On { .. }
+        | DeviceEvent::Off { .. }
+        | DeviceEvent::Controller { .. }
+        | DeviceEvent::Scale(_)
+        | DeviceEvent::Channel(_) => {}
     }
 }
 
@@ -328,35 +353,44 @@ impl Hosted {
         take_carried(&mut self.carried, &mut self.params, &mut self.notes, SONG_EVENTS);
         let holding_stop = self.gate.as_ref().is_some_and(|g| g.holds_transport());
         if !holding_stop {
-            for event in self.stop_notes.drain(..) {
-                if event.is_note_on()
+            // Room is kept for the release of every channel after the held notes: a held note
+            // that does not fit is dropped and that release lets go of it.
+            let room = self.notes.capacity().min(MAX_EVENTS);
+            for (event, channel) in self.stop_notes.drain(..) {
+                if self.notes.len() + 2 + RELEASE_EVERYWHERE > room {
+                    self.stop_notes_overflow = true;
+                    continue;
+                }
+                if matches!(event, DeviceEvent::On { .. })
                     && let Some(gate) = &mut self.gate
                 {
                     gate.live_note(0);
                 }
-                push_event(&mut self.notes, 0, event);
+                push_event(&mut self.notes, 0, event, channel);
             }
-            if self.stop_notes_overflow {
-                push_event(&mut self.notes, 0, DeviceEvent::AllNotesOff);
+            // Only once all of it fits: what earlier blocks carried may have filled this one, and
+            // then the release goes with the next.
+            if self.stop_notes_overflow && self.notes.len() + RELEASE_EVERYWHERE <= room {
+                all_notes_off_everywhere(&mut self.notes);
                 self.stop_notes_overflow = false;
             }
         }
-        for &(frame, event) in events {
-            if holding_stop && (!self.stop_notes.is_empty() || event.is_note_on()) {
+        for (frame, event, channel) in with_channels(events) {
+            if holding_stop && (!self.stop_notes.is_empty() || matches!(event, DeviceEvent::On { .. })) {
                 // Reserve room for a final release if hostile input exhausts the bound.
                 if self.stop_notes.len() + 1 < self.stop_notes.capacity() {
-                    self.stop_notes.push(event);
+                    self.stop_notes.push((event, channel));
                 } else {
                     self.stop_notes_overflow = true;
                 }
                 continue;
             }
-            if event.is_note_on()
+            if matches!(event, DeviceEvent::On { .. })
                 && let Some(gate) = &mut self.gate
             {
                 gate.live_note(frame);
             }
-            push_event(&mut self.notes, u32::try_from(frame).unwrap_or(u32::MAX), event);
+            push_event(&mut self.notes, u32::try_from(frame).unwrap_or(u32::MAX), event, channel);
         }
         // Where the song is, with every block: tempo-synced effects and instruments lock to it,
         // an ARA renderer plays by it.
@@ -383,7 +417,11 @@ impl Hosted {
         self.params.extend(self.automated.drain(..automated));
         self.automated.clear();
         self.events.clear();
-        merge(&self.params, &self.notes, &mut self.events);
+        let (params_sent, notes_sent) = merge(&self.params, &self.notes, &mut self.events);
+        // What did not fit in the block goes with the next: releases and the latest values, so
+        // no note is left hanging under a full buffer.
+        carry_releases(self.params.get(params_sent..).unwrap_or_default(), &mut self.carried);
+        carry_releases(self.notes.get(notes_sent..).unwrap_or_default(), &mut self.carried);
         self.counts.blocks.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -597,8 +635,8 @@ impl PluginProcessor for Hosted {
         self.counts.late.fetch_add(1, Ordering::Relaxed);
         if how == Followed::Refused {
             self.events.clear();
-            for &(frame, event) in events {
-                push_event(&mut self.events, u32::try_from(frame).unwrap_or(u32::MAX), event);
+            for (frame, event, channel) in with_channels(events) {
+                push_event(&mut self.events, u32::try_from(frame).unwrap_or(u32::MAX), event, channel);
             }
             carry_releases(&self.events, &mut self.carried);
         }
@@ -635,5 +673,53 @@ impl PluginProcessor for Hosted {
             };
             self.automated.push(Event::param(frame, param.id, value));
         }
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_stop_releases_every_channel() {
+        let mut out = Vec::with_capacity(MAX_EVENTS);
+        all_notes_off_everywhere(&mut out);
+        let channels: Vec<u8> = out
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Controller { channel, number: ALL_NOTES_OFF, .. } => Some(channel),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(channels, (0..16).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_dropped_stop_releases_every_channel_when_the_block_is_full() {
+        let audio = suhina_plugins::PluginAudio::unhosted(2, MAX_BLOCK_FRAMES as u32).unwrap();
+        let mut hosted = Hosted::new(audio);
+        // Earlier blocks that were not sent carried a full block of releases, and the held
+        // stop dropped notes: the release of every channel must still reach the plug-in.
+        let carried: Vec<(u8, u8)> = (0..MAX_EVENTS).map(|i| ((i / 128) as u8, (i % 128) as u8)).collect();
+        for &(channel, key) in &carried {
+            hosted.carried.push(Event { frame: 0, note: -1, kind: EventKind::NoteOff { channel, key, velocity: 0.0 } });
+        }
+        hosted.stop_notes.push((DeviceEvent::Off { key: 60, velocity: 0.0 }, 3));
+        hosted.stop_notes_overflow = true;
+        let buffer = [0.0; 64];
+        let (mut offs, mut everywhere) = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            assert!(hosted.take(&buffer, &[]));
+            for event in &hosted.events {
+                match event.kind {
+                    EventKind::NoteOff { channel, key, .. } => offs.push((channel, key)),
+                    EventKind::Controller { channel, number: ALL_NOTES_OFF, .. } => everywhere.push(channel),
+                    _ => {}
+                }
+            }
+        }
+        offs.sort_unstable();
+        assert_eq!(offs, carried, "every carried release reaches the plug-in once");
+        assert_eq!(everywhere, (0..16).collect::<Vec<u8>>());
     }
 }

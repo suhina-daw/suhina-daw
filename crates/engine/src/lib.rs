@@ -79,6 +79,9 @@ mod meters_tests;
 mod metronome;
 #[cfg(test)]
 mod midi_effect_tests;
+mod midi_out;
+#[cfg(test)]
+mod midi_out_tests;
 mod missing_instrument;
 #[cfg(test)]
 mod node_tests;
@@ -140,6 +143,7 @@ pub use live::{
 };
 pub use meters::{Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS};
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
+pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};
 pub use plugin::{
     Followed, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginProcessor, PluginSlotInfo, PluginSteps, Plugins,
@@ -583,6 +587,12 @@ enum ClickPath {
 /// (see [`Renderer::handle`]). Build it once, then call [`Renderer::process`] block by block.
 pub struct Renderer {
     sample_rate: u32,
+    /// The tracks' MIDI output (`docs/spec/midi-output.md`): the queue to the thread that
+    /// writes the ports, once a controller has been made; the notes tracks send other tracks,
+    /// for the next block, and the ones being played in this block; and the output's latency
+    /// in frames, which a port's messages wait so they are heard with the block.
+    midi_out: Option<rtrb::Producer<MidiOutMessage>>,
+    output_latency: u32,
     graph: Box<Graph>,
     /// Where the arrangement plays and whether it rolls (`transport.rs`).
     transport: transport::Transport,
@@ -892,6 +902,8 @@ impl Renderer {
             metronome: metronome::Metronome::new(sample_rate),
             clicks: metronome::Clicks::new(),
             implicit_tones: true,
+            midi_out: None,
+            output_latency: 0,
             block_frame: 0,
             songs: plugin::SongHistory::new(sample_rate),
             offline: false,
@@ -1090,6 +1102,8 @@ impl Renderer {
         }
         self.live.suspend();
         self.preview.suspend();
+        // The stop's note-offs wait in chains that no longer run: the ports hear them now.
+        self.release_midi_ports();
         // The output fades the departing project while its renderer is detached.
         // A retained transport must not replay that old transition on reactivation.
         self.start_guard = declick::StartGuard::new(self.sample_rate);
@@ -1172,6 +1186,112 @@ impl Renderer {
     /// [`Renderer::process`] while a device plays; offline both are 0. Never allocates.
     pub fn set_record_latency(&mut self, output: u32, input: u32) {
         self.recorder.set_latency(output, input);
+        self.output_latency = output;
+    }
+
+    /// Makes the MIDI output queue: its reading end, for the thread that writes the ports; the
+    /// queue made before is dropped. Allocates: call it before the renderer goes to the audio
+    /// thread, as [`Renderer::controller`] does.
+    pub fn midi_out_receiver(&mut self) -> MidiOutReceiver {
+        let (producer, receiver) = midi_out::queue();
+        self.midi_out = Some(producer);
+        receiver
+    }
+
+    /// After the chains have run over the `frames` frames from renderer frame `block_start`:
+    /// each port's messages go to the MIDI output queue, stamped with when they are heard (a
+    /// muted track's note-ons stay back), and every tap is emptied for the next block; the
+    /// tracks a track plays took its notes as they started ([`sends::run`]). Never allocates.
+    fn collect_midi_out(&mut self, block_start: u64, frames: usize) {
+        let Self { graph, midi_out, live, output_latency, sample_rate, .. } = self;
+        let per_frame = 1e6 / f64::from((*sample_rate).max(1));
+        let latency = f64::from(*output_latency) * per_frame;
+        for chain in &mut graph.chains {
+            let Some(out) = chain.midi_out.as_mut() else { continue };
+            let last = frames.saturating_sub(1);
+            let tap = std::sync::Arc::clone(&out.tap);
+            tap.drain(|frame, bytes, len| {
+                let midi_out::OutTarget::Port(port) = out.to else { return };
+                // Muted, it sends no note-on, and so no note-off for a note it never sent.
+                if !out.passes(bytes) || (out.muted && !out.holds(bytes)) {
+                    return;
+                }
+                let Some(producer) = midi_out.as_mut() else { return };
+                let frame = frame.min(last);
+                let time =
+                    live.time_at(block_start + frame as u64).map_or(0, |t| (t + latency).max(1.0).round() as u64);
+                if producer.push(MidiOutMessage { port, time, bytes, len }).is_ok() {
+                    out.sent(bytes, time);
+                }
+            });
+        }
+    }
+
+    /// Ends at once every note the tracks' MIDI outputs hold on their ports, each with a
+    /// note-off and every channel the output could use with an all-notes-off, and forgets what
+    /// their taps hold: for a renderer that stops running (`suspend_project`), whose chains will
+    /// not play the stop's note-offs. Never allocates.
+    fn release_midi_ports(&mut self) {
+        for chain in &mut self.graph.chains {
+            let Some(out) = chain.midi_out.as_mut() else { continue };
+            out.tap.drain(|_, _, _| {});
+            let (midi_out::OutTarget::Port(port), Some(producer)) = (out.to, self.midi_out.as_mut()) else { continue };
+            let time = out.last_time;
+            for (key, channels) in out.held.iter().enumerate() {
+                for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
+                    let _ =
+                        producer.push(MidiOutMessage { port, time, bytes: [0x80 | channel, key as u8, 64], len: 3 });
+                }
+            }
+            for channel in out.channels() {
+                let _ = producer.push(MidiOutMessage { port, time, bytes: [0xB0 | channel, 123, 0], len: 3 });
+            }
+            out.held = [0; 128];
+        }
+    }
+
+    /// After a graph swap: every MIDI output of `old` that the new graph does not have as it
+    /// was (another port, track or channel, or none) lets go of what it held where it went, so
+    /// nothing hangs there. A port gets a note-off for each note it holds and an all-notes-off
+    /// on every channel the output could use, after the last message it was sent; a track's
+    /// instrument a note-off for each key the sender held on it. An output kept as it was
+    /// keeps what it holds. Never allocates.
+    pub(crate) fn midi_routes_changed(&mut self, old: &graph::Graph) {
+        for before in &old.chains {
+            let Some(was) = before.midi_out.as_ref() else { continue };
+            let kept = self.graph.chains.iter_mut().find_map(|c| {
+                c.midi_out
+                    .as_mut()
+                    .filter(|now| c.track == before.track && now.to == was.to && now.channel == was.channel)
+            });
+            if let Some(now) = kept {
+                now.held = was.held;
+                now.last_time = was.last_time;
+                continue;
+            }
+            match was.to {
+                midi_out::OutTarget::Port(port) => {
+                    let Some(producer) = self.midi_out.as_mut() else { continue };
+                    let time = was.last_time;
+                    for (key, channels) in was.held.iter().enumerate() {
+                        for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
+                            let bytes = [0x80 | channel, key as u8, 64];
+                            let _ = producer.push(MidiOutMessage { port, time, bytes, len: 3 });
+                        }
+                    }
+                    for channel in was.channels() {
+                        let _ = producer.push(MidiOutMessage { port, time, bytes: [0xB0 | channel, 123, 0], len: 3 });
+                    }
+                }
+                midi_out::OutTarget::Track(to) => {
+                    let sender = before.track;
+                    let channels = was.channels();
+                    for chain in self.graph.chains.iter_mut().filter(|c| c.track == to && c.instrument) {
+                        chain.release_routed(0, |h| h.sender == sender && channels.contains(&h.channel));
+                    }
+                }
+            }
+        }
     }
 
     /// The renderer frame each live note was played at, in order.
@@ -1687,6 +1807,7 @@ impl Renderer {
             buffer: &mut capture.buffer,
         });
         sends::run(&mut self.graph.chains, out, &mut self.cue.bus, frames, &context, capture, self.pool.as_mut());
+        self.collect_midi_out(block_start, frames);
         // The main fader's move since the graph was built.
         if main_moving && let Some((_, fader)) = self.graph.main_fader.as_ref() {
             for (frame, [left, right]) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
