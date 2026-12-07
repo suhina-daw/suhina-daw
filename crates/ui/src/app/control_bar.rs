@@ -149,7 +149,7 @@ impl App {
                 // reflows the bar.
                 "tempo" => tempo_width(ui),
                 "signature" => signature_width(ui).max(40.0),
-                "keys" => 44.0,
+                "keys" => keys_width(ui),
                 "grid" => GRID_MENU + if captions { caption_width(ui, GRID_CAPTION) } else { 0.0 },
                 "count-in" => COUNT_IN_MENU + if captions { caption_width(ui, COUNT_IN_CAPTION) } else { 0.0 },
                 "metronome" => 28.0,
@@ -302,11 +302,13 @@ impl App {
                 if self.typing.on {
                     let font = theme::ui_font(theme::TEXT_SMALL);
                     let text = self.typing.label();
-                    let width = PIANO_GLYPH.x + 4.0 + widgets::text_width(ui, &text, font.clone());
+                    let width = PIANO_GLYPH.x + KEYS_GAP + widgets::text_width(ui, &text, font.clone());
                     let both = Rect::from_center_size(rect.center(), Vec2::new(width.min(rect.width()), rect.height()));
                     let icon = Rect::from_min_size(both.min, Vec2::new(PIANO_GLYPH.x, both.height()));
                     piano_glyph(painter, icon, ink);
-                    widgets::text_in(painter, both, Align2::RIGHT_CENTER, &text, font, ink);
+                    // The label has the room after the piano and never runs under it.
+                    let label = Rect::from_min_max(Pos2::new(icon.right() + KEYS_GAP, both.top()), both.max);
+                    widgets::text_in(painter, label, Align2::LEFT_CENTER, &text, font, ink);
                 } else {
                     piano_glyph(painter, rect, ink);
                 }
@@ -856,10 +858,30 @@ fn caption_width(ui: &Ui, caption: &str) -> f32 {
     (widgets::text_width(ui, caption, theme::ui_font(theme::TEXT_SMALL)) + PAD).ceil()
 }
 
-/// The tempo field's width: "999.000" in its font with the field's padding on each side, so no
-/// tempo is cut whatever the font measures.
+/// The font size the toolbar module `module` draws its text at, measured before the module is
+/// drawn: the size a rule gives the module itself (`toolbar-module#tempo { font-size }`), else
+/// `inherited`, what the toolbar's text has here.
+fn module_font_size(module: &str, inherited: f32) -> f32 {
+    crate::kit::element::TOOLBAR_MODULE.id(module).attribute("kind", module).probe().font_size_or(inherited)
+}
+
+/// The tempo field's width: "999.000" in the font the module draws it in, with the field's
+/// padding on each side, so no tempo is cut whatever the font measures.
 pub(super) fn tempo_width(ui: &Ui) -> f32 {
-    (widgets::text_width(ui, "999.000", theme::mono_font(theme::TEXT)) + 2.0 * PAD).ceil()
+    let mut font = theme::mono_font(theme::TEXT);
+    font.size = module_font_size("tempo", font.size);
+    (widgets::text_width(ui, "999.000", font) + 2.0 * PAD).ceil()
+}
+
+/// The gap between the computer keyboard button's piano and the octave beside it.
+const KEYS_GAP: f32 = 4.0;
+
+/// The computer keyboard button's width: its piano and the widest octave ("C-2") in the font the
+/// module draws it in, and no less than the button was.
+fn keys_width(ui: &Ui) -> f32 {
+    let mut font = theme::ui_font(theme::TEXT_SMALL);
+    font.size = module_font_size("keys", font.size);
+    (PIANO_GLYPH.x + KEYS_GAP + widgets::text_width(ui, "C-2", font) + PAD).ceil().max(44.0)
 }
 
 /// The size of [`piano_glyph`].

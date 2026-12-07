@@ -206,11 +206,15 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
     let x1 = inside.right() - PAD - meter::WIDTH - PAD;
     let width = x1 - x0;
     let tall = inside.height() >= SHOWS_MIXER;
-    let narrow = tall && width < fold_in_row + 2.0 + SOLO + PAD + ON_TOGGLE + 3.0 * (SOLO + 2.0) + PAD + LEAST_NAME;
+    // A button Settings hides takes no room, in the row or in what decides the header's shape.
+    let hidden = header.hidden;
+    let small_buttons = [hidden.solo, hidden.cue, hidden.arm].into_iter().filter(|hidden| !hidden).count() as f32;
+    let narrow =
+        tall && width < fold_in_row + 2.0 + SOLO + PAD + ON_TOGGLE + small_buttons * (SOLO + 2.0) + PAD + LEAST_NAME;
     let solo = if narrow || !tall { 18.0 } else { SOLO };
     let on = if narrow || !tall { 24.0 } else { ON_TOGGLE };
     let name_first =
-        tall && width - fold_in_row - 2.0 - on - 3.0 * (solo + 2.0) - PAD - PAN_FIELD - 4.0 >= LEAST_VOLUME;
+        tall && width - fold_in_row - 2.0 - on - small_buttons * (solo + 2.0) - PAD - PAN_FIELD - 4.0 >= LEAST_VOLUME;
     // Where the buttons' row starts and ends, as the shapes below lay it out.
     let first = if narrow {
         x0
@@ -223,9 +227,7 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
     // Every header keeps the room of the arm and monitor buttons, whether its track has them or
     // not (an audio track has no MIDI monitor, a return no arm), so the buttons stand in the same
     // columns and the names start on one line down the track list.
-    let hidden = header.hidden;
-    let small_buttons = [hidden.solo, hidden.cue, hidden.arm].into_iter().filter(|hidden| !hidden).count();
-    let buttons_end = first + on + small_buttons as f32 * (solo + 2.0);
+    let buttons_end = first + on + small_buttons * (solo + 2.0);
     let monitor_end = if header.takes && !narrow { x1 - solo - 4.0 } else { x1 };
     // A narrow header's volume follows the buttons: the monitor button leaves it some room.
     let monitor = !hidden.monitor

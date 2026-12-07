@@ -506,3 +506,23 @@ fn a_hidden_button_is_left_out_and_the_name_takes_its_room() {
         before = left(parts.name);
     }
 }
+
+/// A hidden button takes no room in what decides the header's shape either: a header too narrow
+/// for its buttons and its name in one row has the room once the buttons are hidden.
+#[test]
+fn hidden_buttons_leave_their_room_to_the_header_s_shape() {
+    let track = Header { armable: true, notes: true, ..Header::default() };
+    let none = Hidden { solo: true, cue: true, arm: true, monitor: true };
+    let mut freed = 0;
+    let mut width = 120.0;
+    while width <= 400.0 {
+        let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(width, 60.0));
+        let all = layout(None, rect, track).words.0;
+        let hidden = layout(None, rect, Header { hidden: none, ..track }).words.0;
+        // Never the other way round: hiding buttons does not make a header narrow.
+        assert!(!(hidden == "narrow" && all != "narrow"), "{width}: {all} {hidden}");
+        freed += usize::from(all == "narrow" && hidden != "narrow");
+        width += 2.0;
+    }
+    assert!(freed > 0, "no width where hiding the buttons frees the header from its narrow shape");
+}
