@@ -17,6 +17,9 @@ impl App {
             view: std::mem::take(&mut self.view),
             arrangement: Some(std::mem::take(&mut self.arrangement)),
             selected_device: self.selected_device.take(),
+            device_focus: std::mem::take(&mut self.device_focus),
+            device_picks: std::mem::take(&mut self.device_picks),
+            piano_roll: std::mem::take(&mut self.piano_roll),
             // The removal is another project's: its undo and redo say nothing here.
             revision: self.revision,
             timeline: self.timeline.take(),
@@ -49,6 +52,9 @@ impl App {
         self.arrangement.header_color_strength = self.settings.view.header_color_strength;
         self.arrangement.header_width = header_width;
         self.selected_device = stash.selected_device;
+        self.device_focus = stash.device_focus;
+        self.device_picks = stash.device_picks;
+        self.piano_roll = stash.piano_roll;
         self.revision = stash.revision.wrapping_add(1);
         self.timeline = stash.timeline;
         self.waveforms = stash.waveforms;

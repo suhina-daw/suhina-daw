@@ -836,6 +836,9 @@ impl BrowserState {
 
     fn set_rows(&mut self, rows: Vec<Row>) {
         self.rows = rows;
+        // The anchor is an index into the rows as they were; a rebuilt list must not stretch a
+        // Shift-click from an unrelated row or past its end.
+        self.anchor = None;
         // What is no longer listed is no longer selected.
         let listed: HashSet<&str> = self.rows.iter().map(|r| r.item.key.as_str()).collect();
         let before = self.selected.len();

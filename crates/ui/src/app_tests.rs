@@ -3,6 +3,28 @@
 
 use super::*;
 
+/// A project tab keeps its picked devices and its piano-roll selection; another project's tab
+/// must not inherit them through the window's shared state.
+#[test]
+fn a_tab_keeps_its_device_and_piano_roll_state() {
+    let mut app = App::new();
+    let id = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    app.piano_roll.focused = true;
+
+    app.stash_shown();
+    app.device_focus = false;
+    app.device_picks.clear();
+    app.piano_roll.focused = false;
+    let stash = app.stashes.remove(&id).unwrap();
+    app.restore(id, stash);
+
+    assert!(app.device_focus);
+    assert_eq!(app.device_picks, [(TrackId(1), detail_view::DeviceAt(vec![0]))]);
+    assert!(app.piano_roll.focused);
+}
+
 #[test]
 fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     for command in ["track.delete", "track.cut"] {
