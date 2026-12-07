@@ -98,10 +98,17 @@ pub(crate) fn start_offline_without(
                 offline.notices.extend(unmatched_notice(&device.name, &unmatched));
                 // Its latency with its saved settings, which it may report only after taking them:
                 // the render's graph is built once, and does not follow a later change.
+                let latency = started.control.settle_latency().unwrap_or_else(|| {
+                    offline.notices.push(format!(
+                        "{}: its latency could not be confirmed, so the export may start late",
+                        device.name
+                    ));
+                    started.control.latency()
+                });
                 let info = PluginSlotInfo {
                     instrument: started.instrument,
                     note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
-                    latency: started.control.settle_latency(),
+                    latency,
                 };
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)

@@ -1142,19 +1142,21 @@ impl Plugin {
     /// say only then that its latency changed. The host tells the engine so between two messages,
     /// before it answers the next one, so a ping's answer comes after every change asked for by
     /// then. Asked again while there is news, as a restart for a new latency may bring another, at
-    /// most [`SETTLE_ROUNDS`] times. A host that does not answer leaves the last latency known.
-    pub fn settle_latency(&mut self) -> u32 {
+    /// most [`SETTLE_ROUNDS`] times. `None` when it could not be confirmed: the host did not
+    /// answer, went away, or still had news after the last round. [`Plugin::latency`] is then
+    /// the last one known, which may be lower than the plug-in's.
+    pub fn settle_latency(&mut self) -> Option<u32> {
         for _ in 0..SETTLE_ROUNDS {
             let mut group = lock(&self.group);
             if group.generation != self.generation || !group.ping(self.launch.timeout) {
-                break;
+                return None;
             }
             match group.take_latency(self.instance) {
                 Some(latency) if latency != self.latency => self.latency = latency,
-                _ => break,
+                _ => return Some(self.latency),
             }
         }
-        self.latency
+        None
     }
 
     /// What the user moved in the plug-in's editor since the last call, as (id, value) pairs
