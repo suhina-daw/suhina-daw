@@ -369,6 +369,8 @@ pub(crate) struct MidiInputs {
     last_outputs: Vec<String>,
     /// The system's unique id for each output port there was then, as [`Self::ids`] for inputs.
     out_ids: std::collections::BTreeMap<String, String>,
+    /// The ports the tracks send their notes to (`docs/spec/midi-output.md`).
+    pub(crate) track_out: crate::track_midi_out::TrackOutputs,
 }
 
 /// How often the ports are looked at again for controllers plugged in or taken out.
@@ -395,6 +397,18 @@ impl MidiInputs {
         )
     }
 
+    /// Keeps open the output ports in `wanted`, the ones the tracks send to now, among the
+    /// ports there were at the last look; closes the rest. Returns what the user should hear.
+    pub(crate) fn sync_track_outputs(&mut self, wanted: &[String]) -> Vec<String> {
+        let system = self.system.clone();
+        self.track_out.sync(system.as_ref(), wanted, &self.last_outputs, &[])
+    }
+
+    /// The output ports there were at the last look, by name.
+    pub(crate) fn output_ports(&self) -> &[String] {
+        &self.last_outputs
+    }
+
     /// The system's ports for this look: the input ports there are now, with the system's id
     /// for each, then the output ports the same way. `Err` is why the ports could not be
     /// listed, said once — a system without MIDI (no sequencer) is asked again far less
@@ -412,7 +426,14 @@ impl MidiInputs {
                 return Err(self.fail("", e));
             }
         };
-        let outputs = system.outputs().unwrap_or_default();
+        // Output ports that could not be listed this look are taken as they were at the last
+        // one: only a listing that worked opens or closes the tracks' outputs.
+        let outputs = system.outputs().unwrap_or_else(|_| {
+            self.last_outputs
+                .iter()
+                .map(|name| (name.clone(), self.out_ids.get(name).cloned().unwrap_or_default()))
+                .collect()
+        });
         Ok(Scanned { inputs: ports, outputs })
     }
 
@@ -447,6 +468,11 @@ impl MidiInputs {
             .filter(|(p, id)| self.out_ids.get(p).is_some_and(|held| held != id))
             .map(|(p, _)| p.clone())
             .collect();
+        // The tracks' output ports follow the ports there are; one that came back or
+        // re-enumerated is opened again.
+        let reopened: Vec<String> = returned_outs.union(&renumbered_outs).cloned().collect();
+        let wanted = self.track_out.wanted().to_vec();
+        let track_notices = self.track_out.sync(Some(&system), &wanted, &out_names, &reopened);
         self.ports = port_names.clone();
         self.last_outputs = out_names.clone();
         self.ids = ports.iter().cloned().collect();
@@ -464,7 +490,7 @@ impl MidiInputs {
             taken.extend(outs.iter().cloned());
             matched.push((claim.id, inputs, outs));
         }
-        let mut notices = Vec::new();
+        let mut notices = track_notices;
         // A returned or re-enumerated port's stale entries go first: its old connection died
         // with the device either way.
         let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
@@ -613,6 +639,22 @@ impl MidiInputs {
         }
     }
 
+    /// The output ports there are now, each with whether a track sends to it and whether it is
+    /// open for that: opening it worked (`docs/spec/midi-output.md`).
+    pub(crate) fn describe_outputs(&self) -> Value {
+        let ports = self.system.as_ref().and_then(|s| s.outputs().ok()).unwrap_or_default();
+        let wanted = self.track_out.wanted();
+        Value::Array(
+            ports
+                .iter()
+                .map(|(name, id)| {
+                    let sent = wanted.contains(name);
+                    json!({ "name": name, "id": id, "sent": sent, "open": sent && self.track_out.is_open(name) })
+                })
+                .collect(),
+        )
+    }
+
     /// Every port there is, with whether it is on, open (by the session, or claimed raw by a
     /// running program), and why it could not be opened. The system's unique id rides along:
     /// it changes when the device re-enumerates, which is how a port that blinked off the bus
@@ -665,7 +707,7 @@ static MIDI_COMMANDS: &[CommandSpec<Projects>] = &[
     },
     CommandSpec {
         id: "midi.inputs",
-        label: "List the MIDI input ports with whether each is on and open; what the open ones play goes to the armed tracks of the project that plays (track.setArm)",
+        label: "List the MIDI input ports with whether each is on and open; what the open ones play goes to the armed tracks of the project that plays (track.setArm); and the output ports a track's MIDI To can name, with whether a track sends to each (track.setMidiOutput)",
         params: &[],
         kind: CommandKind::on(crate::commands::Target::Audio, crate::commands::Effect::Read),
         run: inputs,
@@ -692,7 +734,8 @@ pub fn midi_commands() -> &'static [CommandSpec<Projects>] {
 fn inputs(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
     let notices = projects.midi_sync();
     let midi = projects.midi_mut();
-    let mut result = json!({ "inputs": midi.describe()?, "connected": midi.input.is_connected() });
+    let outputs = midi.describe_outputs();
+    let mut result = json!({ "inputs": midi.describe()?, "outputs": outputs, "connected": midi.input.is_connected() });
     if !notices.is_empty() {
         result["notices"] = json!(notices);
     }

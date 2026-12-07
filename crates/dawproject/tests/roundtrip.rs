@@ -365,6 +365,7 @@ fn sample_project(audio: &Path) -> Project {
         channel: Some(ChannelId(2)),
         parent: None,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         folder: false,
         crossfade_assign: Default::default(),

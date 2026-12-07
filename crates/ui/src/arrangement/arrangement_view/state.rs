@@ -347,6 +347,8 @@ pub struct ArrangementViewState {
     /// This frame's grid lines, as clips draw them through their bodies: (x, is a bar line).
     pub(crate) clip_grid: std::sync::Arc<Vec<(f32, bool)>>,
     pub header_color_strength: u8,
+    /// Which buttons the track headers show (Settings › Arrangement › Track header buttons).
+    pub header_buttons: crate::settings::view_settings::TrackButtons,
     /// Where the last click in a lane or a clip's body put the play start, on which track: a
     /// thin line there in that lane while the play start is still there.
     pub insert: Option<(TrackId, f64)>,
@@ -447,6 +449,7 @@ impl Default for ArrangementViewState {
             audio_color_strength: 82,
             clip_grid: std::sync::Arc::default(),
             header_color_strength: 82,
+            header_buttons: crate::settings::view_settings::TrackButtons::default(),
             insert: None,
             open_devices: None,
             automation: LanesState::default(),

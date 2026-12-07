@@ -443,6 +443,8 @@ impl Renderer {
                 }
             }
         }
+        // A MIDI output that changed lets go of what it held where it went (midi-output.md).
+        self.midi_routes_changed(&old);
         // Running plug-ins carry over to their slots in the new graph wherever the chain around
         // them changed, and waiting ones take theirs if it has them now.
         for chain in &mut self.graph.chains {

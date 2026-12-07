@@ -255,6 +255,20 @@ impl PluginAudio {
         outcome
     }
 
+    /// An audio half on a link of `channels` and `max_frames` that no host process serves: a
+    /// block sent through it is never answered. For tests of what the engine hands a plug-in.
+    #[doc(hidden)]
+    pub fn unhosted(channels: u32, max_frames: u32) -> Result<Self, PluginError> {
+        Ok(Self {
+            group: Weak::new(),
+            sample_rate: Arc::new(AtomicU64::new(48_000f64.to_bits())),
+            link: Link::create(channels, max_frames)?,
+            unanswered: Arc::new(AtomicU32::new(0)),
+            instance: 0,
+            process: 0,
+        })
+    }
+
     /// How many channels the link carries: 2 (the plug-in's main input and output), or 4 when
     /// a key (sidechain) rides in the third and fourth (`docs/spec/sidechain.md` › Plug-in buses).
     pub fn channels(&self) -> u32 {
