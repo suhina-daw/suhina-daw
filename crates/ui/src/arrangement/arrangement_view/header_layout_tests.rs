@@ -416,6 +416,7 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
                             notes: true,
                             takes: true,
                             sends: 2,
+                            hidden: Hidden::default(),
                         },
                     );
                     let target = parts.fold_target(bounds).unwrap();
