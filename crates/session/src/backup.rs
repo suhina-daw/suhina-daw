@@ -275,6 +275,10 @@ struct Job {
     folder: PathBuf,
     snapshot: Project,
     clean_up: bool,
+    /// The change counters the snapshot was taken at; a backup counts as done only once the
+    /// writer has written it.
+    changes: u64,
+    plugin_revision: u64,
 }
 
 /// A backup the thread finished, or why it could not.
@@ -282,6 +286,8 @@ struct Done {
     project: u32,
     result: Result<Backup, String>,
     in_settings: bool,
+    changes: u64,
+    plugin_revision: u64,
 }
 
 struct Writer {
@@ -313,7 +319,13 @@ impl Writer {
                             save_journal(journal.as_deref(), &entries);
                         }
                         let in_settings = job.file.is_none();
-                        let _gone = done.send(Done { project: job.project, result, in_settings });
+                        let _gone = done.send(Done {
+                            project: job.project,
+                            result,
+                            in_settings,
+                            changes: job.changes,
+                            plugin_revision: job.plugin_revision,
+                        });
                     }
                     Message::Forget { run, project } => {
                         let before = entries.len();
@@ -552,11 +564,21 @@ impl Projects {
         let (clean_up, run) = (self.backups.clean_up, self.backups.run.clone());
         let session = self.get_mut(id).ok_or("no such project")?;
         let file = session.source().map(Path::to_path_buf);
+        let changes = session.history.changes;
+        let plugin_revision = session.plugins.edits.revision();
         let snapshot = session.snapshot(&folder);
-        session.backup.backed_at = session.history.changes;
-        session.backup.plugin_revision = session.plugins.edits.revision();
         session.backup.since = Instant::now();
-        self.backups.send(Message::Write(Box::new(Job { run, project: id.0, file, name, folder, snapshot, clean_up })));
+        self.backups.send(Message::Write(Box::new(Job {
+            run,
+            project: id.0,
+            file,
+            name,
+            folder,
+            snapshot,
+            clean_up,
+            changes,
+            plugin_revision,
+        })));
         Ok(true)
     }
 
@@ -616,6 +638,8 @@ impl Projects {
             match done.result {
                 Ok(backup) => {
                     if let Some(session) = self.get_mut(ProjectId(done.project)) {
+                        session.backup.backed_at = done.changes;
+                        session.backup.plugin_revision = done.plugin_revision;
                         if done.in_settings && session.backup.in_settings.len() < MAX_ENTRIES {
                             session.backup.in_settings.push(backup.path.clone());
                         }

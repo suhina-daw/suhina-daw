@@ -38,13 +38,15 @@ fn is_audio(p: &Project, content: ContentId) -> bool {
 /// answers with its index there.
 pub(crate) fn put_back(p: &mut Project, lane: usize, clip: Clip, stack: bool) -> Result<usize, CommandError> {
     let stack = stack && !p.lane_takes_cover(lane, clip.start, clip.start + clip.length);
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+    let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
     if !stack {
-        make_room(&mut lane.clips, clip.start, clip.start + clip.length);
+        make_room(p, &mut clips, clip.start, clip.start + clip.length);
     }
-    lane.clips.push(clip.clone());
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-    Ok(lane.clips.iter().position(|c| *c == clip).unwrap_or_default())
+    clips.push(clip.clone());
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let index = clips.iter().position(|c| *c == clip).unwrap_or_default();
+    p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips;
+    Ok(index)
 }
 
 /// `clip.trimMany {clips, edge, by, stack?}`: the same edge of every clip moved by `by` beats as

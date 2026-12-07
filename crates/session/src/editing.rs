@@ -233,10 +233,11 @@ pub(crate) fn consolidate(session: &mut Session, params: &Value) -> Result<Value
         swing: Default::default(),
         extensions: Default::default(),
     };
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+    let mut lane_clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
     // Only the joined clips give way; others (another row of a stack) stay as they are.
-    let (mut joined, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut lane.clips).into_iter().partition(chosen);
-    make_room(&mut joined, start, end);
+    let (mut joined, kept): (Vec<Clip>, Vec<Clip>) = lane_clips.drain(..).partition(chosen);
+    make_room(p, &mut joined, start, end);
+    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
     lane.clips = kept;
     lane.clips.extend(joined);
     lane.clips.push(clip.clone());

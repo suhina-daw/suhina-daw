@@ -56,6 +56,23 @@ fn plug_in_changes_make_a_backup_due_without_project_commands_and_again_after_a_
 }
 
 #[test]
+fn a_failed_backup_stays_due_and_is_tried_again() {
+    let settings = temporary("failed");
+    // The settings path is a file, so the backup thread cannot make a backup in it.
+    std::fs::remove_dir(&settings).unwrap();
+    std::fs::write(&settings, b"not a folder").unwrap();
+    let (mut projects, id) = changed_projects(&settings);
+    projects.set_backup_settings(Interval::Critical, true);
+    assert!(projects.back_up(id).unwrap(), "the first backup is sent");
+    assert!(projects.backups.flush(Duration::from_secs(10)));
+    projects.tick_backups();
+    assert!(projects.backup_due(id), "a write that failed did not back the project up");
+    assert!(projects.back_up(id).unwrap(), "the failed backup is tried again");
+    assert!(projects.backups.flush(Duration::from_secs(10)));
+    let _ = std::fs::remove_file(settings);
+}
+
+#[test]
 fn unsaved_changes_are_backed_up_once_the_interval_has_passed() {
     let settings = temporary("interval");
     let (mut projects, id) = changed_projects(&settings);

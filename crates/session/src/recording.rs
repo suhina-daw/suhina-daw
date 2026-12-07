@@ -992,10 +992,11 @@ fn put_clip(
             p.arrangement.lanes.len() - 1
         }
     };
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
-    crate::commands::make_room(&mut lane.clips, start, start + length);
-    lane.clips.push(clip.clone());
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
+    crate::commands::make_room(p, &mut clips, start, start + length);
+    clips.push(clip.clone());
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips;
     Ok(clip)
 }
 

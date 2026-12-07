@@ -1352,14 +1352,15 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         let mut copy = Clip { id: p.new_clip_id()?, content: id, start: at, ..clip };
         copy.fit_fades();
         let stack = stack && !p.lane_takes_cover(lane, at, at + copy.length);
-        let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+        let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
         if !stack {
-            make_room(&mut lane.clips, at, at + copy.length);
+            make_room(p, &mut clips, at, at + copy.length);
         }
         let copy_id = copy.id;
-        lane.clips.push(copy);
-        lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let index = lane.clips.iter().position(|c| c.id == copy_id).unwrap_or_default();
+        clips.push(copy);
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let index = clips.iter().position(|c| c.id == copy_id).unwrap_or_default();
+        p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips;
         placed.push(json!({ "clip": copy_id.0, "track": track.0, "index": index, "start": at }));
     }
     crate::take_carry::carry(p, &take_spans, true);
@@ -1660,17 +1661,19 @@ fn duplicate_clips(session: &mut Session, params: &Value) -> Result<Value, Comma
             })
             .collect();
         let covered: Vec<bool> = copies.iter().map(|c| p.takes_cover(track, c.start, c.start + c.length)).collect();
-        let Some(lane) = p.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) else { continue };
+        let Some(lane) = p.arrangement.lanes.iter().position(|l| l.track == Some(track)) else { continue };
+        let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
         for (copy, covered) in copies.into_iter().zip(covered) {
             if !stack || covered {
-                make_room(&mut lane.clips, copy.start, copy.start + copy.length);
+                make_room(p, &mut clips, copy.start, copy.start + copy.length);
             }
             let (copy_id, copy_start) = (copy.id, copy.start);
-            lane.clips.push(copy);
-            lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-            let index = lane.clips.iter().position(|c| c.id == copy_id).unwrap_or_default();
+            clips.push(copy);
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let index = clips.iter().position(|c| c.id == copy_id).unwrap_or_default();
             made.push(json!({ "clip": copy_id.0, "track": track.0, "index": index, "start": copy_start }));
         }
+        p.arrangement.lanes[lane].clips = clips;
         crate::take_carry::carry(p, &take_spans, true);
     }
     for (track, at, lanes) in &carried {
@@ -1888,15 +1891,16 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         clip.color = keep;
     }
     let stack = stack && !p.takes_cover(to, start, start + clip.length);
-    let lane = p.arrangement.lanes.get_mut(to_lane).ok_or("the lane is missing")?;
+    let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(to_lane).ok_or("the lane is missing")?.clips);
     if !stack {
-        make_room(&mut lane.clips, start, start + clip.length);
+        make_room(p, &mut clips, start, start + clip.length);
     }
     // A moved clip is the same clip: it keeps its id, on whichever track it lands.
     let clip_id = clip.id;
-    lane.clips.push(clip);
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let new_index = lane.clips.iter().position(|c| c.id == clip_id).unwrap_or_default();
+    clips.push(clip);
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let new_index = clips.iter().position(|c| c.id == clip_id).unwrap_or_default();
+    p.arrangement.lanes.get_mut(to_lane).ok_or("the lane is missing")?.clips = clips;
     crate::take_carry::carry(p, &spans, false);
     if let Some((from, end, lanes)) = carried {
         crate::automation_range::clear_under(session, track, from, end, &lanes)?;

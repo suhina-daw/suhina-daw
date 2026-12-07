@@ -764,12 +764,13 @@ pub(crate) fn place_clip(
                 }
             };
             let stack = stack && !p.takes_cover(track, at, at + length);
-            let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+            let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
             if !stack {
-                make_room(&mut lane.clips, at, at + length);
+                make_room(p, &mut clips, at, at + length);
             }
-            lane.clips.push(clip);
-            lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            clips.push(clip);
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            p.arrangement.lanes[lane].clips = clips;
             Ok(json!({ "clip": clip_id.0, "track": track.0, "start": at, "name": source.name, "length": length }))
         }
     }
