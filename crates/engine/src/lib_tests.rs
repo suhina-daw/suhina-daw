@@ -2280,3 +2280,14 @@ fn a_modes_settings_change_its_sound() {
         assert!(differ > 0.01, "{mode:?}: {a:?} and {b:?} sound the same");
     }
 }
+
+/// A caller that hands over a buffer with an odd sample count gets the whole frames rendered
+/// and the trailing sample left alone, rather than a loop that never makes progress.
+#[test]
+fn an_odd_length_buffer_does_not_hang() {
+    let mut renderer =
+        Renderer::new(&Project::default(), SR, suhina_device_registry::factory()).expect("an empty project renders");
+    let mut out = [0.0f32; 3];
+    renderer.process(&mut out);
+    assert_eq!(out, [0.0; 3]);
+}

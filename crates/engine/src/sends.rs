@@ -744,7 +744,6 @@ impl Chain {
         };
         scratch.copy_from_slice(buffer);
         send.delay.run(scratch);
-        let (gain_left, gain_right) = send.gains;
         let post_fader = send.post_fader;
         let pan = self.pan;
         let live = post_fader.then_some(self.live);
@@ -753,10 +752,19 @@ impl Chain {
             input.as_chunks_mut::<2>().0.iter_mut().zip(scratch.as_chunks::<2>().0).enumerate()
         {
             let fader = live.map_or(1.0, |live| live.at(frame)) * knob.at(frame);
+            let muted = self.mix.as_ref().is_some_and(|mix| mix.muted(frame));
+            // A pre-fader send still stops with the mute lane; a post-fader one follows the
+            // volume and pan lanes as well, at the fader where it is taken.
+            let (lane_left, lane_right) = if post_fader {
+                self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.fader_gains(frame))
+            } else {
+                (1.0, 1.0)
+            };
+            let (gain_left, gain_right) = if muted { (0.0, 0.0) } else { send.gains };
             // After the fader, the pan's live turn too, as the chain's own output has it.
             let (pan_left, pan_right) = if post_fader { (pan.0.at(frame), pan.1.at(frame)) } else { (1.0, 1.0) };
-            *l += sl * gain_left * fader * pan_left;
-            *r += sr * gain_right * fader * pan_right;
+            *l += sl * gain_left * lane_left * fader * pan_left;
+            *r += sr * gain_right * lane_right * fader * pan_right;
         }
     }
 

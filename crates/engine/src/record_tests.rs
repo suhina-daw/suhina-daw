@@ -461,6 +461,19 @@ fn a_full_ring_counts_what_it_dropped() {
 }
 
 #[test]
+fn a_scene_tempo_does_not_read_as_a_playhead_jump() {
+    let (mut renderer, mut controller, _live, mut recorder) = armed();
+    controller.send(LaunchCommand::Play).unwrap();
+    controller.send(LaunchCommand::SetRecording { on: true }).unwrap();
+    blocks(&mut renderer, 4, BLOCK);
+    // The launcher's scene tempo is half the arrangement's tempo. The arrangement playhead
+    // keeps moving at the map's rate, so this is not a jump.
+    controller.send(LaunchCommand::SetLaunchTempo { bpm: 60.0 }).unwrap();
+    blocks(&mut renderer, 12, BLOCK);
+    assert!(recorder.next_jump().is_none(), "a scene tempo is not a playhead jump");
+}
+
+#[test]
 fn a_jump_of_the_playhead_while_recording_goes_out_with_its_frame_and_beats() {
     let (mut renderer, mut controller, mut live, mut recorder) = armed();
     controller.send(LaunchCommand::Play).unwrap();
