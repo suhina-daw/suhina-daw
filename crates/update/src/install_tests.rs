@@ -177,6 +177,25 @@ fn a_package_without_an_app_bundle_is_refused_while_the_running_one_is_a_bundle(
 }
 
 #[test]
+fn a_failed_replace_puts_the_files_already_moved_back() {
+    let dir = folder("replace-rollback");
+    let program = dir.join("program");
+    std::fs::create_dir(&program).unwrap();
+    std::fs::write(program.join("a"), b"old a").unwrap();
+    std::fs::create_dir(program.join("b")).unwrap();
+    std::fs::write(program.join("b/inside"), b"kept").unwrap();
+    let new = dir.join("new");
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join("a"), b"new a").unwrap();
+    std::fs::write(new.join("b"), b"new b").unwrap();
+
+    assert!(replace(&new, &program).is_err(), "a file cannot replace a folder");
+    assert_eq!(std::fs::read(program.join("a")).unwrap(), b"old a");
+    assert!(program.join("b/inside").is_file());
+    assert_eq!(std::fs::read(new.join("b")).unwrap(), b"new b", "the source that did not land stays");
+}
+
+#[test]
 fn replacing_puts_each_file_in_place_and_cleaning_up_removes_what_was_moved_aside() {
     let dir = folder("replace");
     let program = dir.join("program");

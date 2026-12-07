@@ -110,9 +110,10 @@ The new files go where the running `suhina` is: the folder the package was unpac
 - **Windows** does not let a running program's file be overwritten, but does let it be renamed. Each
   file the package replaces is renamed to `<name>.old` first, and the new one is moved in. The next
   start deletes the `.old` files. If any move fails, the files moved so far are put back.
-- **macOS and Linux:** each new file is moved over the old one. The running program keeps the old
-  file open until it quits, so nothing breaks while it runs. The executable bit comes from the
-  package.
+- **macOS and Linux:** each file the package replaces is renamed to `<name>.old` first, and the
+  new one is moved in; the `.old` files are removed once the whole package has landed. The running
+  program keeps the old file open until it quits, so nothing breaks while it runs. If any move
+  fails, every file moved so far is put back. The executable bit comes from the package.
 - **macOS, in `Suhina.app`:** the bundle is replaced whole, since its signature covers every file in
   it. The download is staged beside the bundle (in Applications, when it was put there), the
   running bundle is renamed to `Suhina.app.old` and the new one moved in its place; if the move

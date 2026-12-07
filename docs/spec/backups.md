@@ -52,6 +52,9 @@ A setting, **Backup interval** in Settings › Projects and backups, says when:
 - With an interval, the clock runs from when the project was opened or last backed up; a project
   that has been changed is written when the interval has passed since then. Changes after that
   wait for the next interval.
+- A backup counts as written only after the backup thread has written it. A write that fails
+  (a full disk, a read-only folder, a network folder that went away) is reported and leaves the
+  project due, so the next interval or `project.autosave { now: true }` tries again.
 - `project.autosave` with `now: true` writes a backup of the active project at once, whatever the
   setting, when it has unsaved changes.
 

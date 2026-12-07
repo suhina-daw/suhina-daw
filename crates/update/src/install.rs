@@ -166,9 +166,9 @@ fn untar(archive: &Path, into: &Path) -> Result<(), String> {
 }
 
 /// Moves every file of the unpacked package `from` in place of the one of the same name in
-/// `dir`, the running program's folder. On Windows the file there is renamed aside first (a
-/// running program's file can be renamed, not overwritten). Any failure puts back what was
-/// moved, so the running build is left whole.
+/// `dir`, the running program's folder. An existing file is renamed aside first, so a failure in
+/// a later file can put every earlier one back; on Windows this also lets a running program's
+/// file be replaced. Any failure puts back what was moved, so the running build is left whole.
 pub fn replace(from: &Path, dir: &Path) -> Result<usize, String> {
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| {
@@ -178,7 +178,10 @@ pub fn replace(from: &Path, dir: &Path) -> Result<usize, String> {
             }
             let Some(name) = source.file_name() else { continue };
             let target = dir.join(name);
-            let aside = if cfg!(windows) && target.exists() {
+            if target.is_dir() {
+                return Err(format!("{} is a folder, not a file to replace", target.display()));
+            }
+            let aside = if std::fs::symlink_metadata(&target).is_ok() {
                 let aside = aside_name(&target);
                 std::fs::rename(&target, &aside)
                     .map_err(|e| format!("could not move {} aside: {e}", target.display()))?;
@@ -194,10 +197,20 @@ pub fn replace(from: &Path, dir: &Path) -> Result<usize, String> {
     })();
     if result.is_err() {
         for (target, aside) in moved.into_iter().rev() {
+            let _removed = std::fs::remove_file(&target);
             if let Some(aside) = aside {
-                let _removed = std::fs::remove_file(&target);
                 let _back = std::fs::rename(&aside, &target);
             }
+        }
+        return result;
+    }
+    // Windows keeps the old program files beside the new ones, for the running process to let go
+    // at the next start (`clean_up`); on the other systems the rollback copies are no longer
+    // needed.
+    #[cfg(not(windows))]
+    for (_, aside) in moved {
+        if let Some(aside) = aside {
+            let _removed = std::fs::remove_file(aside);
         }
     }
     result

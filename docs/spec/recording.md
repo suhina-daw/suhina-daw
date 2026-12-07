@@ -108,7 +108,9 @@ MIDI/audio creation color without recoloring earlier clips.
    track (*Take lanes* below), so nothing played is thrown away. A MIDI pass holds the notes
    played in it (a key held across the jump is cut at the pass's end); the passes of an audio
    take are clips of its one file, each from where its pass began. When the playhead ended before
-   where the last pass began, that pass reaches its last note, at least a bar.
+   where the last pass began, that pass reaches its last note, at least a bar. A scene's tempo
+   taking the launcher off the project's tempo map, and a tempo ramp, are not jumps: the
+   arrangement playhead keeps its beat, so they do not split a pass.
 
 While a take records into the arrangement, it is drawn on its track as a clip from where its
 pass began to the playhead, edged in the record color and named **Recording**, with its notes

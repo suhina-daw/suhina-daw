@@ -259,7 +259,8 @@ priming, stopped playback, nested branches and the remaining limits.
   ([PDC timing contract](plugin-delay-compensation.md) › Mixer automation). While stopped, the
   gains are the lanes' values at the play start marker.
 - **Mute and solo**: a mute lane decides the channel's mute while it plays (a muted channel with a
-  mute lane sounds where the lane says 0). Solo is not automated.
+  mute lane sounds where the lane says 0). Solo is not automated. A mute lane silences the
+  channel's sends and its cue as well as its own output.
 
 A corner of a lane that falls between two steps (64 frames for device and plug-in parameters,
 16 for the mixer) is cut across that step (at most 1.3 ms early or late in shape, not in time: a
