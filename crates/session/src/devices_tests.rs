@@ -146,6 +146,23 @@ fn a_report_of_the_stored_value_does_not_turn_its_lane_off() {
     assert!(enabled(&project));
 }
 
+/// Other formats report their own moves, so a report equal to the stored value is still a move
+/// by hand there: it turns the lane off, unlike an AUv3's stale sync.
+#[test]
+fn a_vst3_report_of_the_stored_value_still_turns_its_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].params.push(DeviceParam::new("0", 0.75));
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    assert_eq!(
+        touched_by_hand(&project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]),
+        [(TrackId(1), 0, 0)],
+        "the move is shown for its lane"
+    );
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (false, true));
+    assert!(!enabled(&project));
+}
+
 /// A plug-in project whose device has an enabled lane on parameter 0: 0 at beat 0 up to 1 at beat 8.
 fn with_lane() -> Project {
     let mut project = project();

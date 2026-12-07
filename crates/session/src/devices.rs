@@ -2251,7 +2251,7 @@ pub(crate) fn touched_by_hand(
         let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
         let (Some(track), [index]) = (found.track, found.path.as_slice()) else { continue };
         let Some(device) = plugin_device(project, &devices, *key) else { continue };
-        if stored_param_value(device, *id) == Some(*value) {
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
             continue;
         }
         let echo = !au3_editor_reports_by_hand(device)
@@ -2330,7 +2330,7 @@ fn turns_lanes_off(
     let devices = suhina_engine::plugin_devices(project);
     edits.iter().any(|(key, id, value)| {
         let Some(device) = plugin_device(project, &devices, *key) else { return false };
-        if stored_param_value(device, *id) == Some(*value) {
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
             return false;
         }
         let Some(lane) = playing_lane(device, *id) else { return false };
@@ -2360,7 +2360,7 @@ pub(crate) fn take_in_param_edits(
         let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &device.path) else { continue };
         let echo = echo_of(stepped, *key, *id);
         let stored = stored_param_value(device, *id);
-        let by_hand = stored != Some(*value)
+        let by_hand = !(au3_editor_reports_by_hand(device) && stored == Some(*value))
             && playing_lane(device, *id)
                 .is_some_and(|lane| au3_editor_reports_by_hand(device) || !lane_sent(lane, *value, at, echo));
         if by_hand {
