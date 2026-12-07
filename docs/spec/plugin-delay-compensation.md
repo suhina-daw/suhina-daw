@@ -179,7 +179,10 @@ plug-in may report it only after it was given its saved settings: it takes them,
 restart, and has the new latency when it is active again. The host serves that between two
 messages and reports the latency before it answers the next one. So the render gives each plug-in
 its settings, asks its host once more, and plans with the latency known when the answer comes; a
-new one is asked about again, at most eight times. Nothing waits for a length of time. A latency
+new one is asked about again, at most eight times. Nothing waits for a length of time. When the
+host does not answer, or still has news after the eighth time, the render plans with the last
+latency known and says so in its notices: the file may start late. A latency over two seconds is
+refused, as on a project's render. A latency
 that a plug-in changes later, while the render runs, is not followed: by an automation lane, say,
 or by a parameter value of the project that its saved settings do not hold, which reaches it with
 the first block.

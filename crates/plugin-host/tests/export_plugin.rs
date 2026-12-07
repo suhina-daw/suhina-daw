@@ -829,7 +829,43 @@ fn an_export_follows_a_latency_the_saved_settings_bring() {
     assert!(plain.iter().any(|s| s.abs() > 0.1), "the notes sound");
     for (channel, name) in [(0, "the track"), (2, "Main")] {
         let delayed = export(Some(channel));
+        // With a device the export runs on for its tail (silence here), so it is no shorter.
+        assert!(
+            delayed.len() >= plain.len(),
+            "the plug-in on {name}: {} samples, {} without it",
+            delayed.len(),
+            plain.len()
+        );
+        assert!(delayed[plain.len()..].iter().all(|s| s.abs() < 1e-4), "the plug-in on {name}: silence after the end");
         let off = plain.iter().zip(&delayed).position(|(a, b)| (a - b).abs() > 1e-4);
         assert_eq!(off, None, "the plug-in on {name}: the first sample that differs");
     }
+}
+
+/// A render through one plug-in plans with the latency its saved settings bring, and refuses
+/// one longer than the render's limit instead of sizing its buffers by it (#1780).
+#[test]
+fn a_plug_in_render_takes_the_latency_its_settings_bring_and_refuses_one_too_long() {
+    let render = |sample_rate: u32, delay: u32| {
+        let launch = suhina_plugins::Launch {
+            host: env_of("test:clap-delay").host.clone(),
+            plugin: "test:clap-delay".into(),
+            channels: 2,
+            max_frames: suhina_plugins::offline::BLOCK_FRAMES,
+            sample_rate: f64::from(sample_rate),
+            timeout: PATIENT,
+            group: None,
+            ara: None,
+        };
+        let state = suhina_plugins::SavedState { data: delay.to_le_bytes().to_vec(), controller: None };
+        let input: Vec<f32> = (0..4096).flat_map(|i| [((i as f32) * 0.05).sin() * 0.8; 2]).collect();
+        suhina_plugins::offline::render_with_events(launch, Some(state), &input, &[], 0).map(|r| (input, r))
+    };
+    let (input, rendered) = render(SR, 3000).unwrap();
+    assert!(rendered.state_refused.is_none());
+    let off = input.iter().zip(&rendered.samples).position(|(a, b)| (a - b).abs() > 1e-4);
+    assert_eq!(off, None, "the delay is taken out from the first frame");
+    // 2 seconds at 1000 Hz are 2000 frames.
+    let refused = render(1000, 3000);
+    assert!(matches!(&refused, Err(e) if e.to_string().contains("latency of 3000 frames")), "{:?}", refused.err());
 }
