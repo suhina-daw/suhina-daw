@@ -336,6 +336,11 @@ impl Projects {
         &self.devices.midi.ports
     }
 
+    /// The MIDI output ports there were at the last look, which a track's MIDI To can name.
+    pub fn midi_output_ports(&self) -> &[String] {
+        self.devices.midi.output_ports()
+    }
+
     pub(crate) fn midi_mut(&mut self) -> &mut crate::midi::MidiInputs {
         &mut self.devices.midi
     }
@@ -509,13 +514,25 @@ impl Projects {
         if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
             self.devices.midi.input.connect(sender);
         }
+        // The tracks' MIDI output (docs/spec/midi-output.md): the new player's queue, and the
+        // ports the active project's tracks send to, opened as soon as one is chosen.
+        if let Some(receiver) = self.session_mut(None).ok().and_then(Session::take_midi_out) {
+            self.devices.midi.track_out.connect(receiver);
+        }
+        let wanted = self.session_mut(None).map(|s| s.midi_output_ports()).unwrap_or_default();
+        let mut notices = Vec::new();
+        if wanted != self.devices.midi.track_out.wanted() {
+            notices = self.devices.midi.sync_track_outputs(&wanted);
+        }
+        // The writing thread opens the ports: a port it could not open is said once it tried.
+        notices.extend(self.devices.midi.track_out.take_notices());
         if self.devices.midi.system.is_some()
             && (self.devices.midi.synced_epoch != self.extensions.claims_epoch
                 || self.devices.midi.checked.is_none_or(|t| t.elapsed() >= crate::midi::MIDI_RESCAN))
         {
-            return self.look_at_ports();
+            notices.extend(self.look_at_ports());
         }
-        Vec::new()
+        notices
     }
 
     pub fn output_choice(&self) -> &crate::OutputChoice {
@@ -890,6 +907,8 @@ impl Projects {
         let Some(copied) = from.and_then(|t| self.tabs.open.iter().find(|o| o.id == t)) else { return };
         let mut clipboards = copied.session.clipboards.clone();
         clipboards.tracks.clear();
+        // A copied sender's route to a track left behind names a track of this project only.
+        clipboards.whole_tracks.forget_routes_left_behind();
         // A file the person chose for a copied device goes with the copy, so the Amp Modeler
         // pasted in another project runs its model there (`Session::resolve_device_file`). Only
         // the files the copied devices name, and only for a paste: another project naming the

@@ -209,6 +209,9 @@ pub struct Track {
     pub parent: Option<TrackId>,
     /// Which MIDI controllers the track hears while it is armed (ADR 0017).
     pub midi_input: MidiInput,
+    /// Where the notes the track plays also go: nowhere, a MIDI output port, or another track
+    /// (`docs/spec/midi-output.md`).
+    pub midi_output: MidiOutput,
     /// Which channels of the audio input the track hears, and when (ADR 0017).
     pub audio_input: AudioInput,
     /// A presentation folder: a track without a channel that only gathers the tracks inside it
@@ -277,6 +280,35 @@ pub enum MidiPort {
     Named(String),
     /// No port: the track is not played from a controller.
     Nothing,
+}
+
+/// Where a track's notes go besides its own instrument (`docs/spec/midi-output.md`): the notes
+/// after its MIDI effects, its clips' and the ones played through it, on one channel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MidiOutput {
+    pub target: MidiTarget,
+    /// 1 to 16, or `None` for every channel: a port then gets channel 1, and a track takes the
+    /// notes whatever channel its input listens to.
+    pub channel: Option<u8>,
+}
+
+/// The destination of a track's MIDI output.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MidiTarget {
+    /// The notes go nowhere else.
+    #[default]
+    Nothing,
+    /// A MIDI output port, by the name the system gives it; a port that is not there gets nothing.
+    Port(String),
+    /// Another track's input, as if played on it (its input's channel filter applies).
+    Track(TrackId),
+}
+
+impl MidiOutput {
+    /// The MIDI channel a port gets, 0 to 15: the chosen one, or channel 1 for every channel.
+    pub fn port_channel(&self) -> u8 {
+        self.channel.and_then(|c| c.checked_sub(1)).unwrap_or(0).min(15)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1407,6 +1439,9 @@ pub enum ValidationError {
     BadMidiInput(TrackId),
     /// The track's audio input names a channel outside 1 … 256.
     BadAudioInput(TrackId),
+    /// The track's MIDI output names an empty port, a channel outside 1 … 16, itself, or a
+    /// track whose MIDI output leads back to it.
+    BadMidiOutput(TrackId),
     /// The channel holds more than [`MAX_DEVICES`] devices, counting every device at every depth.
     TooManyDevices(ChannelId),
     /// The device group at this path on the channel has no branch or more than [`MAX_BRANCHES`].
@@ -1485,6 +1520,12 @@ impl fmt::Display for ValidationError {
             Self::BadMidiInput(id) => {
                 write!(f, "track {} has a MIDI input with an empty port name or a channel outside 1 to 16", id.0)
             }
+            Self::BadMidiOutput(id) => write!(
+                f,
+                "track {} has a MIDI output with an empty port name, a channel outside 1 to 16, \
+                 or itself, or a track that sends its notes back to it",
+                id.0
+            ),
             Self::BadFades { lane, clip } => {
                 write!(
                     f,
@@ -1689,6 +1730,15 @@ impl Project {
             if bad_port || track.midi_input.channel.is_some_and(|c| !(1..=16).contains(&c)) {
                 errors.push(ValidationError::BadMidiInput(track.id));
             }
+            let output_ok = match &track.midi_output.target {
+                MidiTarget::Nothing => true,
+                MidiTarget::Port(name) => !name.trim().is_empty(),
+                // A track since deleted plays nothing, like a port that is not there.
+                MidiTarget::Track(to) => !self.midi_route_cycles(track.id, *to),
+            };
+            if !output_ok || track.midi_output.channel.is_some_and(|c| !(1..=16).contains(&c)) {
+                errors.push(ValidationError::BadMidiOutput(track.id));
+            }
             let audio_ok = match track.audio_input.channels {
                 InputChannels::None => true,
                 InputChannels::Mono(c) => (1..=MAX_INPUT_CHANNEL).contains(&c),
@@ -1773,6 +1823,24 @@ impl Project {
             next = self.track(id).and_then(|t| t.parent);
         }
         out
+    }
+
+    /// Whether sending `from`'s MIDI output to track `to` makes a loop: `to` is `from` itself,
+    /// or `to`'s output leads back to `from` through other tracks (A to B to A). A loop that
+    /// does not pass `from` (a malformed project) also counts. Bounded by the track count.
+    pub fn midi_route_cycles(&self, from: TrackId, to: TrackId) -> bool {
+        let mut next = Some(to);
+        for _ in 0..=self.tracks.len() {
+            let Some(id) = next else { return false };
+            if id == from {
+                return true;
+            }
+            next = match self.track(id).map(|t| &t.midi_output.target) {
+                Some(MidiTarget::Track(after)) => Some(*after),
+                _ => None,
+            };
+        }
+        true
     }
 
     /// How many groups `track` is inside (0 at the top level); `None` when its parents lead

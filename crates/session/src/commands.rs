@@ -794,6 +794,7 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "frozen": t.frozen,
                     "freeze": session.freeze_state(t.id).map(|state| freeze_json(&state)),
                     "midi_input": midi_input_json(&t.midi_input),
+                    "midi_output": midi_output_json(&t.midi_output),
                     "audio_input": audio_input_json(&t.audio_input),
                     "devices": channel.map(|c| c.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()),
                     "sends": channel.map(|c| crate::sends::sends_json(p, c)),
@@ -981,6 +982,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
         channel: Some(channel_id),
         parent,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         extensions: Default::default(),
     };
@@ -1033,6 +1035,13 @@ pub(crate) fn folder_tracks(session: &mut Session, params: &Value) -> Result<Val
 /// Removes a track, its channel, its lanes and slots, and every reference to them.
 pub(crate) fn remove_track(p: &mut Project, track: TrackId, channel: ChannelId) {
     p.tracks.retain(|t| t.id != track);
+    // A MIDI output to the track goes with it, so a track added later under the same id is not
+    // sent notes by accident (`docs/spec/midi-output.md`); undo brings both back.
+    for t in &mut p.tracks {
+        if t.midi_output.target == suhina_model::MidiTarget::Track(track) {
+            t.midi_output.target = suhina_model::MidiTarget::Nothing;
+        }
+    }
     p.channels.retain(|c| c.id != channel);
     for c in &mut p.channels {
         if c.output == Some(channel) {
@@ -1206,6 +1215,17 @@ pub(crate) fn midi_input_json(input: &suhina_model::MidiInput) -> Value {
         suhina_model::Monitor::Off => "off",
     };
     json!({ "port": port, "channel": input.channel, "monitor": monitor })
+}
+
+/// A track's MIDI output as commands show it (`docs/spec/midi-output.md`): `to` "none", a
+/// port's name, or `{ "track": id }`, and `channel` 1 to 16 or null for every one.
+pub(crate) fn midi_output_json(output: &suhina_model::MidiOutput) -> Value {
+    let to = match &output.target {
+        suhina_model::MidiTarget::Nothing => json!("none"),
+        suhina_model::MidiTarget::Port(name) => json!(name),
+        suhina_model::MidiTarget::Track(id) => json!({ "track": id.0 }),
+    };
+    json!({ "to": to, "channel": output.channel })
 }
 
 /// Clears `[from, to)` on a lane for a clip placed there (docs/spec/arrangement-editing.md):

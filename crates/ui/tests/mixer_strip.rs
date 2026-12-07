@@ -985,3 +985,40 @@ fn ctrl_d_duplicates_a_device_picked_in_a_strips_list() {
         assert_eq!(devices(&harness).map(|d| d.len()), Some(2), "{preset:?}: one undo step");
     }
 }
+
+/// The I/O button over Main's strip shows each strip's I/O section: a MIDI track's MIDI From,
+/// its channel, its monitoring and MIDI To, which routes it to another track as
+/// `track.setMidiOutput` does (`docs/spec/ui-session-view.md` › Mixer › I/O).
+#[test]
+fn the_io_section_routes_a_midi_track_to_another() {
+    let mut harness = window_at(600.0);
+    assert!(harness.query_by_label_contains("Drums MIDI to:").is_none(), "hidden until the button shows it");
+    harness.get_by_label("Show the mixer's I/O").click();
+    harness.run();
+    assert!(harness.query_by_label("Drums MIDI from: All ins").is_some());
+    assert!(harness.query_by_label("Drums MIDI from channel: All channels").is_some());
+    assert!(harness.query_by_label("Drums monitor Auto").is_some());
+    harness.get_by_label("Drums MIDI to: No output").click();
+    harness.run();
+    // The list: no output, the other tracks, the track itself grayed, then the ports.
+    assert!(harness.query_by_label("No output").is_some());
+    harness.get_by_label("Keys").click();
+    harness.run();
+    assert!(harness.query_by_label("Drums MIDI to: Keys").is_some(), "the field names the track");
+    let target = {
+        let p = harness.state().session().unwrap().project();
+        let drums = p.tracks.iter().find(|t| t.name == "Drums").unwrap();
+        let keys = p.tracks.iter().find(|t| t.name == "Keys").unwrap();
+        (drums.midi_output.target.clone(), keys.id)
+    };
+    assert_eq!(target.0, suhina_engine::model::MidiTarget::Track(target.1));
+    // The channel, from its own list.
+    harness.get_by_label("Drums MIDI to channel: All channels").click();
+    harness.run();
+    harness.get_by_label("Ch 3").click();
+    harness.run();
+    assert!(harness.query_by_label("Drums MIDI to channel: Ch 3").is_some());
+    harness.get_by_label("Hide the mixer's I/O").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("Drums MIDI to:").is_none());
+}

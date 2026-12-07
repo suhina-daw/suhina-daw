@@ -167,6 +167,11 @@ pub struct Lane {
     pub plays_notes: bool,
     pub plays_audio: bool,
     pub audio_input: suhina_engine::model::AudioInput,
+    /// Where the track's notes also go (MIDI To, `docs/spec/midi-output.md`).
+    pub midi_output: suhina_engine::model::MidiOutput,
+    /// The other tracks MIDI To can name: id, name, and whether it is refused (it would send the
+    /// notes back round to this track).
+    pub midi_targets: Vec<(suhina_engine::model::TrackId, String, bool)>,
     pub volume_db: f64,
     pub pan: f64,
     /// The track's sends, one per return track in track order (none on a return), as the
@@ -217,6 +222,8 @@ pub struct Timeline {
     pub stack_rows: StackRows,
     /// The MIDI input ports there are, for the tracks' MIDI inputs; set by the app.
     pub midi_ports: Vec<String>,
+    /// The MIDI output ports there are, for MIDI To.
+    pub midi_output_ports: Vec<String>,
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     pub key_readers: Vec<crate::interaction::menus::KeyReader>,
     /// The channels of the audio input device open now (0 when none is); set by the app.
@@ -485,6 +492,12 @@ impl Timeline {
                 plays_notes: kind == ColumnKind::Track && track.content.notes,
                 plays_audio: kind == ColumnKind::Track && track.content.audio,
                 audio_input: track.audio_input,
+                midi_output: track.midi_output.clone(),
+                midi_targets: if kind == ColumnKind::Track && track.content.notes {
+                    crate::interaction::menus::midi_targets(project, track.id)
+                } else {
+                    Vec::new()
+                },
                 volume_db: channel.map_or(0.0, |c| gain_to_db(c.volume)),
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
@@ -559,6 +572,7 @@ impl Timeline {
             ara_activity: std::collections::HashMap::new(),
             tempo: Some(project.transport.tempo_map(1.0)),
             midi_ports: Vec::new(),
+            midi_output_ports: Vec::new(),
             key_readers: crate::interaction::menus::key_readers(project),
             input_channels: 0,
             lanes,

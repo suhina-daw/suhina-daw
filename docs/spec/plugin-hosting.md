@@ -754,7 +754,7 @@ Hiding a parameter changes only its panel. Its value stays in the project (`Devi
 automation lane still plays, and the plug-in's sound is untouched; the generated panel and the
 parameter manager know which ids to leave out from the device's `hidden_params`, and which to
 draw as knobs from its `knob_params`, both saved and read with the project
-([file format](suhina-format.md) › `device`, version 20). An earlier project hides none and draws
+([file format](suhina-format.md) › `device`, version 21). An earlier project hides none and draws
 every continuous parameter as a slider, so its panel shows every parameter its plug-in lists. A
 parameter the plug-in itself marks hidden or read-only never appears, whether it is in
 `hidden_params` or not.

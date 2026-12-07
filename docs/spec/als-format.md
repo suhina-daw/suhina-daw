@@ -3,7 +3,7 @@ description: The Live Set (.als) format as observed: container, tracks, clips, n
 read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
 type: spec
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-07
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
@@ -66,7 +66,7 @@ through files `50`–`53`. **Read the envelope first and fall back to `Manual`.*
 A tempo or time-signature change over the song is more events in the same envelope, after the
 default event: `FloatEvent` (tempo) or `EnumEvent` (time-signature code), each with `Time` in
 beats and `Value`, as every envelope ([Automation](#automation)). Corpus file
-[`311-tempo.als`](als-corpus.md#arrangement-automation-300314) confirms it for the tempo: points
+[`311-tempo.als`](als-corpus.md#arrangement-automation-300315) confirms it for the tempo: points
 at 1.1.1 `120` and 3.1.1 `140` are `Time="0" Value="120"` and `Time="8" Value="140"` in BPM. In
 its bounce, beats land within 10 ms of a tempo that moves straight in BPM over the beats, but
 7–9 ms later, more so further into the ramp **(open: how Live steps a tempo ramp)**. Two
@@ -592,7 +592,7 @@ Effect Rack, and a Max MIDI effect (series 8, file `406`).
 
 ## Automation
 
-Corpus: series 7, files `300`–`314` ([arrangement automation](als-corpus.md#arrangement-automation-300314)),
+Corpus: series 7, files `300`–`314` ([arrangement automation](als-corpus.md#arrangement-automation-300315)),
 saved with **Live 12.1** on Windows, each with a bounce of the first four bars; a contributor's own
 Live 12.1 project (25 envelopes on 12 tracks, not committed) for plug-in parameters and rack
 macros. The bounces were compared with the previous file's, in level per channel every quarter
@@ -711,6 +711,11 @@ alike), and a parameter that drives none of the device's parameters (Utility's M
 while its mode is off) is named in the warning. A point the device cannot read warns as the
 same stored value would (Utility's `ChannelMode` at 99 plays as stereo), once for the track
 however many points hold it.
+
+One stored value can drive two parameters: EQ Eight's filter type is a band's Type and, for a cut,
+its Slope ([eq.md](eq.md) › Import). The Type gets the lane. Where the envelope's cuts are all of
+one steepness, the Slope needs none: it is the band's already, or is set to it when the band is no
+cut by itself. Otherwise the Slope gets a lane of its own, with a point for each cut (file 315).
 
 Still open: clip envelopes (series 7, `320`–`323`), a MIDI clip's controller envelopes, an
 automated group or return track, and an automated main pan or mute.
