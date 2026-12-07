@@ -370,8 +370,8 @@ step.
   take notes or audio, or disarms them when all are armed. Arming disarms the other tracks, as a
   click on an arm button does, so a MIDI and an audio track selected together are armed and
   record together.
-- Without a MIDI keyboard, the computer keyboard plays notes (#944): the control bar's **Keys**
-  button, or Ctrl+K (`view.computerKeyboard`), turns it on. A W S E D F T G Y H U J K play C to
+- Without a MIDI keyboard, the computer keyboard plays notes (#944): the control bar's keyboard
+  button (a small piano), or Ctrl+K (`view.computerKeyboard`), turns it on. A W S E D F T G Y H U J K play C to
   the C above (the black keys on the upper row), O L P ; go on up; Z and X move the octave
   (A is C3 at first, C-2 to C8), C and V the velocity in tenths. The notes go through the same
   live input a controller's notes take ([ADR 0017](../decisions/0017-inputs-and-latency.md)),

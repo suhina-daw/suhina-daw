@@ -283,6 +283,7 @@ pub(super) fn track_header(
             notes: lane.plays_notes,
             takes: has_takes,
             sends: lane.sends.len(),
+            hidden: state.header_buttons.into(),
         },
     );
     // A presentation folder (an imported playlist group) has no mixer channel: no meter, track

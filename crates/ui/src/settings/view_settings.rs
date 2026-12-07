@@ -144,6 +144,67 @@ impl FolderDrop {
     }
 }
 
+/// Which of a track header's buttons the Arrangement shows (Settings › Arrangement › Track header
+/// buttons). A hidden button's state stays as it is: the mixer's strip and the commands still set
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackButtons {
+    pub solo: bool,
+    /// Off by default: the cue output is for listening ahead on a second output, which most
+    /// setups do not have.
+    pub cue: bool,
+    pub arm: bool,
+    /// The MIDI monitor button ("Auto").
+    pub monitor: bool,
+}
+
+impl Default for TrackButtons {
+    fn default() -> Self {
+        Self { solo: true, cue: false, arm: true, monitor: true }
+    }
+}
+
+impl TrackButtons {
+    /// The settings file's key of each button, and the button.
+    fn keys(&mut self) -> [(&'static str, &mut bool); 4] {
+        [
+            ("track_header_solo", &mut self.solo),
+            ("track_header_cue", &mut self.cue),
+            ("track_header_arm", &mut self.arm),
+            ("track_header_monitor", &mut self.monitor),
+        ]
+    }
+
+    fn to_text(mut self) -> String {
+        self.keys()
+            .iter()
+            .map(|(key, shown)| {
+                format!(
+                    "{key} = {}
+",
+                    if **shown { "on" } else { "off" }
+                )
+            })
+            .collect()
+    }
+
+    /// Reads one line of the settings file; `false` when it is not one of these.
+    fn parse(&mut self, key: &str, value: &str) -> bool {
+        let shown = match value {
+            "on" => true,
+            "off" => false,
+            _ => return false,
+        };
+        for (name, button) in self.keys() {
+            if name == key {
+                *button = shown;
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// The gain envelope's grid steps Settings offers, in tenths of a dB.
 pub const ENVELOPE_STEPS: [u8; 5] = [5, 10, 20, 30, 60];
 
@@ -166,6 +227,8 @@ pub struct ViewSettings {
     /// Experimental materials, independent of theme colors. Each 0..=100 strength defaults off.
     pub liquid: crate::kit::liquid::Options,
     pub track_sizes: super::track_sizes::TrackSizes,
+    /// Which buttons the Arrangement's track headers show.
+    pub track_buttons: TrackButtons,
     pub waveform: WaveformAppearance,
     /// The audio editor's waveform in the theme's `clip-waveform` color; off, in the clip's
     /// color (its own, else its track's), as the Arrangement colors the clip.
@@ -327,6 +390,7 @@ impl Default for ViewSettings {
         Self {
             liquid: crate::kit::liquid::Options::default(),
             track_sizes: super::track_sizes::TrackSizes::default(),
+            track_buttons: TrackButtons::default(),
             waveform: WaveformAppearance::default(),
             audio_editor_theme_waveform: false,
             audio_editor_line_drag: false,
@@ -489,13 +553,14 @@ selection_custom_color = {}
                 if self.envelope_free { "free" } else { "grid" },
                 if self.envelope_all { "all" } else { "one" },
             )
+            + &self.track_buttons.to_text()
             + &self.track_sizes.to_text()
     }
 
     /// Reads one line of the settings file; `false` when the key and value are not one of these
     /// settings, so the caller goes on with its own.
     pub fn parse(&mut self, key: &str, value: &str) -> bool {
-        if self.track_sizes.parse(key, value) {
+        if self.track_sizes.parse(key, value) || self.track_buttons.parse(key, value) {
             return true;
         }
         match (key, value) {
