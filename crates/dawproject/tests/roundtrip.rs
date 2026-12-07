@@ -796,6 +796,28 @@ fn a_forbidden_xml_character_is_replaced_and_reported() {
 }
 
 #[test]
+fn a_clip_with_warp_off_is_written_unwarped() {
+    let dir = folder("warp-off");
+    let wav = dir.join("kick.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
+    let mut project = sample_project(&wav);
+    let clip = &mut project.arrangement.lanes[1].clips[0];
+    clip.audio.warped = false;
+    // Markers the model keeps but playback does not use must not become live Warps.
+    clip.audio.warp_markers =
+        vec![WarpMarker { time: 0.0, audio_time: 0.0 }, WarpMarker { time: 4.0, audio_time: 2.0 }];
+    let file = dir.join("Unwarped.dawproject");
+    write_file(&file, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let xml = read_entry(&file, "project.xml");
+    assert!(!xml.contains("<Warp "), "warp off writes no Warp points: {xml}");
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let clip = &import.project.arrangement.lanes[1].clips[0];
+    assert!(!clip.audio.warped, "warp off reads back off");
+    assert!(clip.audio.warp_markers.is_empty());
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_transport_loop_and_scene_settings_are_reported() {
     let dir = folder("omitted-settings");
     let wav = dir.join("kick.wav");
@@ -1089,6 +1111,20 @@ fn a_clips_gain_transpose_and_envelope_are_reported() {
     assert!(warnings.iter().any(|warning| warning.contains("gain envelope")), "{warnings:?}");
     assert!(warnings.iter().any(|warning| warning.contains("transpose")), "{warnings:?}");
     assert!(warnings.iter().any(|warning| warning.contains("its gain")), "{warnings:?}");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn writing_a_written_file_again_gives_the_same_xml() {
+    let dir = folder("stable-write");
+    let wav = dir.join("kick.wav");
+    std::fs::write(&wav, b"RIFF").unwrap();
+    let first = dir.join("First.dawproject");
+    write_file(&first, &sample_project(&wav), Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    let import = read_file(&first).unwrap_or_else(|e| panic!("{e}"));
+    let second = dir.join("Second.dawproject");
+    write_file(&second, &import.project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read_entry(&first, "project.xml"), read_entry(&second, "project.xml"));
     let _clean = std::fs::remove_dir_all(&dir);
 }
 

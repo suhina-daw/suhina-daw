@@ -840,16 +840,22 @@ impl<'a> Writer<'a> {
                 self.xml.close("Notes");
             }
             LaneData::Audio(region) => {
-                let mut warps = attrs;
-                warps.push(("contentTimeUnit", "seconds"));
-                self.xml.open("Warps", &warps);
-                self.audio(region, clip, content.length);
-                self.xml.close("Warps");
+                if clip.audio.warped {
+                    let mut warps = attrs;
+                    warps.push(("contentTimeUnit", "seconds"));
+                    self.xml.open("Warps", &warps);
+                    self.audio(region, clip, content.length, true);
+                    self.xml.close("Warps");
+                } else {
+                    // Warp off is plain Audio in seconds: the reader then gives it no warp map,
+                    // and the markers the model keeps but does not play are not written live.
+                    self.audio(region, clip, content.length, false);
+                }
             }
         }
     }
 
-    fn audio(&mut self, region: &AudioRegion, clip: &Clip, content_length: f64) {
+    fn audio(&mut self, region: &AudioRegion, clip: &Clip, content_length: f64, warped: bool) {
         if clip.audio.gain != 1.0 {
             self.warn(format!("audio file {:?}: its gain is not written", region.file));
         }
@@ -889,10 +895,13 @@ impl<'a> Writer<'a> {
             self.xml.empty("File", &[("path", &path), ("external", "true")]);
         }
         self.xml.close("Audio");
+        if !warped {
+            return;
+        }
         let markers = &clip.audio.warp_markers;
         if markers.is_empty() {
-            // DAWproject maps audio onto the timeline through warps; an unwarped clip gets the
-            // proportion the tempo gives it as a straight two-point warp.
+            // DAWproject maps audio onto the timeline through warps; a warped clip without
+            // markers gets the proportion the tempo gives it as a straight two-point warp.
             self.xml.empty("Warp", &[("time", "0"), ("contentTime", "0")]);
             self.xml.empty("Warp", &[("time", &num(content_length)), ("contentTime", &num(duration))]);
         } else {
@@ -931,9 +940,12 @@ impl<'a> Writer<'a> {
         self.next_audio = self.next_audio.saturating_add(1);
         let name = found
             .file_name()
-            .map(|n| {
-                n.to_string_lossy()
-                    .chars()
+            .map(|name| {
+                let name = name.to_string_lossy().into_owned();
+                // An extracted entry is named `<index>-<file>`; writing it again must give the
+                // same entry, not stack another index on every round trip.
+                let name = if crate::is_cache_path(&found) { strip_embedded_prefix(&name) } else { name };
+                name.chars()
                     .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
                     .collect::<String>()
             })
@@ -1053,6 +1065,16 @@ impl<'a> Writer<'a> {
         }
         zip.finish().map_err(|e| DawProjectError::Zip(e.to_string()))?;
         Ok(())
+    }
+}
+
+/// A cache entry name without the `N-` prefix the writer gives it inside a package.
+fn strip_embedded_prefix(name: &str) -> String {
+    let Some((prefix, rest)) = name.split_once('-') else { return name.to_string() };
+    if !prefix.is_empty() && prefix.bytes().all(|byte| byte.is_ascii_digit()) && !rest.is_empty() {
+        rest.to_string()
+    } else {
+        name.to_string()
     }
 }
 

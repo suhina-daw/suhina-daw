@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Runs the tests against the local, uncommitted corpus in corpus/dawproject (see
+# docs/spec/dawproject-corpus.md).
+corpus = []
+
 [dependencies]
 suhina-model.workspace = true
 # The VST2 bank form a plug-in state is kept in (ADR 0006 decision 8).

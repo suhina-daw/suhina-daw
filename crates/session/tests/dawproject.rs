@@ -75,7 +75,8 @@ fn saving_asks_the_installed_plugins_for_the_instrument_role() {
         .devices
         .push(Device::new("Synth", DeviceKind::Vst3 { id: "00112233445566778899AABBCCDDEEFF".into() }));
     // The device came from an older import and does not say it is an instrument; the installed
-    // plug-in does. Cubase only imports notes on instrument tracks, so the role must be right.
+    // plug-in does. A host that decides a track's kind from the role only imports notes on
+    // instrument tracks, so the role must be right.
     assert!(!project.channels[0].devices[0].instrument);
     let mut session = Session::new(project);
     let mut catalog = Catalog::new();
@@ -397,6 +398,100 @@ fn a_dawproject_copy_embeds_the_audio_playback_decoded() {
 }
 
 #[test]
+fn a_native_save_copies_imported_media_beside_it() {
+    use suhina_model::{
+        AudioRegion, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
+        LaneData, Project, Track, TrackId,
+    };
+
+    use suhina_test_support::{WavFormat, write_wav};
+
+    let root = folder("collected-media");
+    let package = root.join("package");
+    std::fs::create_dir_all(&package).unwrap();
+    let wav = root.join("loop.wav");
+    write_wav(&wav, 8000, 1, WavFormat::Int16, &[8000.0 / 32767.0; 4000]);
+    let mut project = Project::default();
+    let mut master = Channel::new(ChannelId(1), "Main");
+    master.role = ChannelRole::Master;
+    project.channels.push(master);
+    project.channels.push(Channel::new(ChannelId(2), "Audio"));
+    project.tracks.push(Track {
+        content: ContentKinds { notes: false, audio: true },
+        channel: Some(ChannelId(2)),
+        ..Track::new(TrackId(1), "Audio")
+    });
+    project.contents.push(ClipContent {
+        id: ContentId(1),
+        name: "Loop".into(),
+        length: 2.0,
+        lanes: vec![ContentLane {
+            target: None,
+            data: LaneData::Audio(AudioRegion {
+                file: "loop.wav".into(),
+                absolute_file: Some(wav.display().to_string()),
+                sample_rate: Some(48_000),
+                channels: Some(2),
+                duration_seconds: Some(1.0),
+                stream: None,
+            }),
+        }]
+        .into(),
+        extensions: Default::default(),
+        scale: None,
+        linked: false,
+    });
+    project.arrangement.lanes.push(suhina_model::ArrangementLane {
+        id: Default::default(),
+        name: String::new(),
+        track: Some(TrackId(1)),
+        clips: vec![Clip::new(ContentId(1), 0.0, 2.0)],
+    });
+    let source = package.join("Song.dawproject");
+    suhina_dawproject::write_file(&source, &project, Some(&root)).unwrap_or_else(|e| panic!("{e}"));
+
+    let (mut session, warnings) = Session::open(&source).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let imported = session.imported_media().to_vec();
+    assert!(!imported.is_empty());
+    let saved = root.join("saved").join("Song.suhina");
+    session.save(&saved, false).unwrap_or_else(|e| panic!("{e}"));
+
+    // Neither the cache nor the original package's source remains; the saved project stands.
+    for media in &imported {
+        let _ = std::fs::remove_file(media);
+    }
+    let _ = std::fs::remove_file(&wav);
+    let _ = std::fs::remove_dir_all(&package);
+    let (reopened, warnings) = Session::open(&saved).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let folder = saved.parent().unwrap();
+    assert!(
+        suhina_media::missing_audio(reopened.project(), folder).is_empty(),
+        "the collected audio is found: {:?}",
+        suhina_media::missing_audio(reopened.project(), folder)
+    );
+    assert!(folder.join("Samples").join("Collected").is_dir());
+    let _clean = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_package_without_scenes_gets_the_blank_launcher() {
+    let dir = folder("no-scenes");
+    let file = dir.join("Arrangement.dawproject");
+    let xml = br#"<Project version="1.0"><Application name="A" version="1"/><Structure><Track contentType="notes" id="t1" name="T"><Channel id="c1"><Devices/><Volume unit="linear" value="1"/></Channel></Track></Structure></Project>"#;
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    writer.start_file("project.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut writer, xml).unwrap();
+    writer.finish().unwrap();
+    let (session, warnings) = Session::open(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!session.project().launcher.scenes.is_empty(), "the blank launcher's scenes");
+    assert!(!session.project().launcher.columns.is_empty(), "a column for the track");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_suhina_project_saves_a_dawproject_copy_beside_itself() {
     let dir = folder("suhina-copy");
     let mut session = Session::new(blank_project());
@@ -408,6 +503,9 @@ fn a_suhina_project_saves_a_dawproject_copy_beside_itself() {
         .execute("project.save", &json!({ "path": dir.join("Export").display().to_string(), "format": "dawproject" }))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(saved["path"].as_str(), Some(dir.join("Export.dawproject").display().to_string().as_str()));
+    // With no path, the project's own name changes extension rather than gaining a second one.
+    let saved = session.execute("project.save", &json!({ "format": "dawproject" })).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(saved["path"].as_str(), Some(dir.join("Own.dawproject").display().to_string().as_str()));
     // The session still belongs to its .suhina file and has no unsaved changes.
     assert_eq!(session.source(), Some(own.as_path()));
     assert!(!session.has_unsaved_changes());

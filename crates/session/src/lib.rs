@@ -168,7 +168,9 @@ pub fn save_destination(
         },
         Some(_) => return Err("format must be suhina or dawproject".into()),
     };
-    let mut path = match path.filter(|path| !path.trim().is_empty()) {
+    let given = path.filter(|path| !path.trim().is_empty());
+    let defaulted = given.is_none();
+    let mut path = match given {
         Some(path) => PathBuf::from(path.trim()),
         None => match source {
             Some(source) if is_project_file(source) => source.to_path_buf(),
@@ -187,12 +189,18 @@ pub fn save_destination(
         None => "suhina",
     };
     if format == "dawproject" && extension.as_deref() != Some("dawproject") {
-        let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
-        if name.is_empty() {
-            return Err("give the file a name".into());
+        if defaulted && is_project_file(&path) {
+            // The project's own `Song.suhina` becomes `Song.dawproject`, not
+            // `Song.suhina.dawproject`.
+            path.set_extension("dawproject");
+        } else {
+            let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+            if name.is_empty() {
+                return Err("give the file a name".into());
+            }
+            name.push(".dawproject");
+            path.set_file_name(name);
         }
-        name.push(".dawproject");
-        path.set_file_name(name);
     } else if format == "suhina" && !is_project_file(&path) {
         let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
         if name.is_empty() {
@@ -717,11 +725,13 @@ impl Session {
     /// ([`suhina_media::locate`]). `None` while nothing is decoded for the name, and for a path
     /// neither reaches, which is never touched (a network share a project names; #617).
     pub(crate) fn loaded_path(&self, file: &str, absolute: Option<&str>) -> Option<PathBuf> {
-        if !self.decodes(file) {
-            return None;
-        }
+        // A recorded origin is where the file was read, even if this frontend did not decode
+        // it: an imported package's extracted files are trusted without being decoded.
         if let Some(path) = self.audio.origins.get(file) {
             return Some(path.clone());
+        }
+        if !self.decodes(file) {
+            return None;
         }
         suhina_media::locate(file, absolute, &self.audio_from(), &self.audio.trusted)
     }
@@ -1577,7 +1587,11 @@ impl Session {
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dawproject")) {
             let import = suhina_dawproject::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             imported_media = import.media;
-            (import.project, import.warnings)
+            let mut project = import.project;
+            // DAWproject has no scenes in an arrangement-only package; give it the blank
+            // project's, as the other importer without scenes does.
+            crate::blank::give_empty_scenes(&mut project);
+            (project, import.warnings)
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // A zipped project opens once it is unpacked into a folder the person chose
             // (`extract_zipped_project`): the window asks where, the CLI takes --extract-to.
@@ -1600,6 +1614,11 @@ impl Session {
         let mut session = Self::new(project);
         session.source = Some(path.to_path_buf());
         session.imported_media = imported_media;
+        // The extracted files are the identities the clips now carry; an origin lets a native
+        // save collect them even when this frontend did not decode audio.
+        for media in &session.imported_media {
+            session.audio.origins.insert(media.display().to_string(), media.clone());
+        }
         session.audio.folder = path.parent().map(Path::to_path_buf);
         if let Some(base) = base {
             session.set_library_base(base.to_path_buf());
@@ -1678,6 +1697,12 @@ impl Session {
             path.set_file_name(name);
         }
         let to = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+        // A package's embedded audio lives in the temporary cache; a native project must name
+        // files that last. Collect those files beside the project before it is written.
+        if !copy && !self.imported_media.is_empty() {
+            crate::relink::collect_imported(self, &to)?;
+            self.imported_media.clear();
+        }
         let (mut project, states) = self.heard();
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
         suhina_project_file::write_file(&path, &project).map_err(|e| CommandError::new(e.0))?;

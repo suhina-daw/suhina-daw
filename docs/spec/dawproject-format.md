@@ -302,7 +302,9 @@ launches. Scenes have no tempo or time signature of their own.
   complete, so a failed import never truncates or removes a file an earlier import returned.
   The importer returns the exact files it extracted (`Import::media`), and the session vouches
   for those paths beyond the project folder, so `suhina-cli` and the MCP server read the audio
-  too (`docs/spec/missing-files.md` › Project file boundaries).
+  too (`docs/spec/missing-files.md` › Project file boundaries). A native save collects those
+  files into `Samples/Collected` beside the saved project, so it never points at the temporary
+  cache.
 - Writes audio and plug-in state into the container, so a written `.dawproject` is a single
   file. Audio that cannot be found or is not trusted is written as an external reference and
   reported; a file at or over the reader's 2 GiB per-file limit is not embedded, because the

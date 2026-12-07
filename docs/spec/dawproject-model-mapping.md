@@ -87,8 +87,8 @@ A normalized pan (`min="0" max="1"`, center 0.5) becomes `2 × value − 1`; a p
 linear.
 
 A `Send` whose `Enable` is `false` has no Suhina counterpart (the model has no disabled send);
-it is imported at its level with a warning. `Channel.audioChannels` is informational and
-ignored.
+it is left out with a warning and its XML is kept in the project's extensions, not turned into
+a live route. `Channel.audioChannels` is informational and ignored.
 
 ## Clips, contents and lanes
 
@@ -128,7 +128,7 @@ clip's duration; media in seconds are converted at the start tempo.
 | `external="false"` | extracted to the media cache; `absolute_file` points there, and the session trusts that exact file |
 | `Audio.sampleRate`, `channels`, `duration` (seconds) | `AudioRegion::sample_rate`, `channels`, `duration_seconds` |
 | `Warps` points | `ClipAudio::warp_markers` (beat and seconds) |
-| `Warps` present | `ClipAudio::warped = true` |
+| `Warps` present | `ClipAudio::warped = true`; plain `Audio` in seconds is `warped = false` and keeps no markers |
 | `Audio.algorithm` | `ClipAudio::stretch` when it names a known algorithm (`stretch`, `repitch`, …); otherwise `Smooth`, warned |
 | — | gain, transpose and the gain envelope have no DAWproject element; the writer warns |
 
@@ -152,8 +152,8 @@ about.
 | `pluginVersion`, `deviceVendor`, `loaded` | not in the model; kept in `Extensions` when they matter |
 
 For a VST3 `.vstpreset`, the `Comp` chunk becomes `Device::state` and the `Cont` chunk is kept
-in `Device::extensions` (`format="dawproject"`, `key="vst3-controller"`), as the `.als` reader
-keeps Live's controller state. The writer builds the `.vstpreset` back from the two. A VST2
+in `Device::extensions` (`format="dawproject"`, `key="Vst3ControllerState"`), as the `.als`
+reader keeps the controller state. The writer builds the `.vstpreset` back from the two. A VST2
 state that is an FXP single program is converted to the FXB bank the model stores; a state in
 an unknown container is kept verbatim and warned about. A CLAP `.clap-preset` is kept verbatim.
 
@@ -216,6 +216,10 @@ The writer produces one self-contained file:
   same notes; the loop markers are not kept.
 - The arrangement and the launcher's scenes are both written. A host without a session view,
   such as Cubase, reads the arrangement and ignores the scenes.
+- A package without `Scenes` (from an arrangement-only writer) opens with the blank project's
+  scenes and a launcher column for its tracks, as the other importer without scenes does. A clip
+  with warp off is written as plain `Audio` in seconds, without the markers the model keeps but
+  does not play.
 - Every point and value at full `f64` precision.
 
 Left out. The writer reports what it sees while writing: the loop region, scene tempo and time

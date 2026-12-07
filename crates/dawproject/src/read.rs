@@ -100,6 +100,10 @@ enum ParamOwner {
     Mixer {
         channel: ChannelId,
         param: String,
+        /// The mixer element's own unit, the fallback when a Points timeline omits one.
+        unit: Unit,
+        min: Option<f64>,
+        max: Option<f64>,
     },
     Device {
         channel: ChannelId,
@@ -520,7 +524,16 @@ impl<'c> Reader<'c> {
             if let Some(node) = child(channel_node, element)
                 && let Some(dawn) = node.attribute("id")
             {
-                self.param_owners.insert(dawn.to_string(), ParamOwner::Mixer { channel, param: param.to_string() });
+                self.param_owners.insert(
+                    dawn.to_string(),
+                    ParamOwner::Mixer {
+                        channel,
+                        param: param.to_string(),
+                        unit: Unit::read(node.attribute("unit")),
+                        min: number(node, "min"),
+                        max: number(node, "max"),
+                    },
+                );
             }
         }
     }
@@ -1482,14 +1495,25 @@ impl<'c> Reader<'c> {
                 continue;
             };
             let mut points: Vec<AutomationPoint> = match &owner {
-                ParamOwner::Mixer { param, .. } => {
-                    let unit = block.unit.as_ref().unwrap_or(&Unit::Linear);
+                ParamOwner::Mixer { param, unit, min, max, .. } => {
+                    let unit = block.unit.as_ref().unwrap_or(unit);
                     block
                         .points
                         .iter()
                         .map(|(beat, value)| AutomationPoint {
                             beat: *beat,
-                            value: mixer_value(param, *value, unit),
+                            value: match param.as_str() {
+                                "pan" => pan_from_value(*value, unit, *min, *max),
+                                "volume" => linear_value(*value, unit, *min, *max),
+                                "mute" => {
+                                    if *value != 0.0 {
+                                        1.0
+                                    } else {
+                                        0.0
+                                    }
+                                }
+                                _ => *value,
+                            },
                             curve: automation::Curve::STRAIGHT,
                         })
                         .collect()
@@ -1518,7 +1542,7 @@ impl<'c> Reader<'c> {
                 points.truncate(automation::MAX_POINTS);
             }
             match owner {
-                ParamOwner::Mixer { channel, param } => {
+                ParamOwner::Mixer { channel, param, .. } => {
                     if let Some(found) = channels.iter_mut().find(|c| c.id == channel) {
                         push_lane(&mut found.automation, param, points);
                     }
@@ -1548,48 +1572,26 @@ impl<'c> Reader<'c> {
     fn pan_value(&mut self, node: Node) -> Option<f64> {
         let value = number(node, "value")?;
         let unit = Unit::read(node.attribute("unit"));
-        let min = number(node, "min");
-        let max = number(node, "max");
-        Some(match unit {
-            Unit::Normalized => {
-                let min = min.unwrap_or(0.0);
-                let max = max.unwrap_or(1.0);
-                let share = if max > min { (value - min) / (max - min) } else { value };
-                (share * 2.0 - 1.0).clamp(-1.0, 1.0)
-            }
-            _ => value.clamp(-1.0, 1.0),
-        })
+        Some(pan_from_value(value, &unit, number(node, "min"), number(node, "max")))
+    }
+}
+
+fn pan_from_value(value: f64, unit: &Unit, min: Option<f64>, max: Option<f64>) -> f64 {
+    match unit {
+        // The writer's normalized pan puts the center at 0.5; the model's center is 0.
+        Unit::Normalized => {
+            let min = min.unwrap_or(0.0);
+            let max = max.unwrap_or(1.0);
+            let share = if max > min { (value - min) / (max - min) } else { value };
+            (share * 2.0 - 1.0).clamp(-1.0, 1.0)
+        }
+        _ => value.clamp(-1.0, 1.0),
     }
 }
 
 fn push_lane(lanes: &mut Vec<AutomationLane>, param: String, points: Vec<AutomationPoint>) {
     lanes.retain(|lane| lane.param != param);
     lanes.push(AutomationLane { param, points: points.into(), enabled: true });
-}
-
-fn mixer_value(param: &str, value: f64, unit: &Unit) -> f64 {
-    match param {
-        "pan" => match unit {
-            // The writer's normalized pan puts the center at 0.5; the model's center is 0.
-            Unit::Normalized => (value * 2.0 - 1.0).clamp(-1.0, 1.0),
-            _ => value.clamp(-1.0, 1.0),
-        },
-        // A volume lane follows the static Volume element: a decibel timeline is gain, not
-        // decibels, in the model.
-        "volume" => match unit {
-            Unit::Decibel => db_to_gain(value),
-            Unit::Percent => value / 100.0,
-            _ => value,
-        },
-        "mute" => {
-            if value != 0.0 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        _ => value,
-    }
 }
 
 fn device_value(value: f64, unit: &Unit, min: Option<f64>, max: Option<f64>) -> f64 {

@@ -183,6 +183,16 @@ fn entry_bytes(archive: &mut zip::ZipArchive<std::fs::File>, name: &str, max: u6
     Ok(Some(bytes))
 }
 
+/// The folder under the system's temporary directory that holds extracted media.
+pub(crate) fn cache_root() -> PathBuf {
+    std::env::temp_dir().join("suhina-dawproject")
+}
+
+/// Whether `path` is inside the extraction cache, whose entry names carry a `N-` prefix.
+pub(crate) fn is_cache_path(path: &Path) -> bool {
+    path.starts_with(cache_root())
+}
+
 /// The folder embedded media of `path` is extracted into: a cache folder under the system's
 /// temporary directory, named from the file's path, size and modification time.
 fn media_folder(path: &Path) -> PathBuf {
@@ -203,7 +213,7 @@ fn media_folder(path: &Path) -> PathBuf {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    std::env::temp_dir().join("suhina-dawproject").join(format!("{hash:016x}"))
+    cache_root().join(format!("{hash:016x}"))
 }
 
 /// `name` as a path inside `folder`, or `None` when it names a root, a parent or nothing.
