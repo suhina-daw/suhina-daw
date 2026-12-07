@@ -153,6 +153,44 @@ fn a_mapped_devices_parameters_become_its_lanes() {
     assert!(device.params.iter().any(|p| p.id == "gain" && p.value == 0.0));
 }
 
+/// An EQ's filter type drives two parameters, the band's Type and a cut's Slope
+/// (`docs/spec/eq.md` › Import): both follow the envelope. The Slope gets a lane only where one
+/// value cannot say it, and a type with no slope leaves no point in it.
+#[test]
+fn an_eqs_filter_type_brings_its_slope() {
+    let eq = |types: [&str; 4]| {
+        let device = format!(
+            r#"<Eq8 Id="0"><On><Manual Value="true"/></On><Bands.0><ParameterA>{}{}</ParameterA></Bands.0></Eq8>"#,
+            param("Mode", types[0], 700),
+            param("Freq", "100", 701)
+        );
+        let events: String = types.iter().enumerate().map(|(i, t)| choice(&(4 * i).to_string(), t)).collect();
+        let (p, warnings) = import(&set(&device, &envelope(700, &events), ""));
+        let device = channel(&p, "Audio").devices[0].clone();
+        let lanes: Vec<_> = device.automation.iter().map(|l| (l.param.clone(), points(l))).collect();
+        let slope = device.params.iter().find(|p| p.id == "a1Slope").map(|p| p.value);
+        (lanes, slope, warnings)
+    };
+    let types = |values: [f64; 4]| {
+        ("a1Type".to_string(), vec![(0.0, values[0]), (4.0, values[1]), (8.0, values[2]), (12.0, values[3])])
+    };
+    let none: [String; 0] = [];
+    // Bell, low shelf, notch, high shelf: no cut, so no slope.
+    assert_eq!(eq(["3", "2", "4", "5"]), (vec![types([2.0, 1.0, 3.0, 4.0])], None, none.to_vec()));
+    // A bell that becomes a 48 dB low cut: one steepness, which the band is set to.
+    assert_eq!(eq(["3", "0", "3", "0"]), (vec![types([2.0, 0.0, 2.0, 0.0])], Some(6.0), none.to_vec()));
+    // A 48 dB low cut that stays one: the Slope it has already.
+    assert_eq!(eq(["0", "0", "3", "0"]), (vec![types([0.0, 0.0, 2.0, 0.0])], Some(6.0), none.to_vec()));
+    // Low Cut 48, Low Cut 12, bell, High Cut 48: the Slope moves too.
+    let slopes = ("a1Slope".to_string(), vec![(0.0, 6.0), (4.0, 1.0), (12.0, 6.0)]);
+    assert_eq!(eq(["0", "1", "3", "7"]), (vec![types([0.0, 0.0, 2.0, 5.0]), slopes], Some(6.0), none.to_vec()));
+    // A type that cannot be read is left out, and said so once.
+    let (lanes, _, warnings) = eq(["3", "99", "0", "1"]);
+    assert_eq!(lanes[0], ("a1Type".to_string(), vec![(0.0, 2.0), (8.0, 0.0), (12.0, 0.0)]));
+    assert_eq!(lanes[1], ("a1Slope".to_string(), vec![(8.0, 6.0), (12.0, 1.0)]));
+    assert_eq!(warnings.iter().filter(|w| w.contains("could not be read")).count(), 1, "{warnings:?}");
+}
+
 /// Rack macros become the device group's `macro.N` lanes, position / 127.
 #[test]
 fn rack_macros_become_the_groups_macro_lanes() {

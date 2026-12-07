@@ -146,6 +146,7 @@ fn a_presentation_folder_assign_has_no_effect() {
                     channel: None,
                     parent: None,
                     midi_input: MidiInput::default(),
+                    midi_output: Default::default(),
                     audio_input: AudioInput::default(),
                     folder: true,
                     crossfade_assign: folder,

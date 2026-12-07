@@ -158,6 +158,7 @@ fn everything() -> Project {
         tracks: vec![
             Track {
                 color: None,
+                midi_output: MidiOutput { target: MidiTarget::Track(TrackId(2)), channel: None },
                 audio_input: AudioInput { channels: InputChannels::Mono(3), monitor: Monitor::Off },
                 ..track(1, false, Some(4), None)
             },
@@ -167,10 +168,12 @@ fn everything() -> Project {
                     channel: Some(16),
                     ..Default::default()
                 },
+                midi_output: MidiOutput { target: MidiTarget::Port("Synth MIDI 1".into()), channel: Some(10) },
                 ..track(2, true, Some(2), Some(1))
             },
             Track {
                 midi_input: MidiInput { port: MidiPort::Nothing, channel: None, ..Default::default() },
+                midi_output: Default::default(),
                 audio_input: AudioInput { channels: InputChannels::Stereo(255), monitor: Monitor::In },
                 ..track(3, false, Some(5), Some(1))
             },
@@ -1068,6 +1071,52 @@ fn a_project_that_does_not_hold_together_is_refused() {
     assert!(error.contains("used twice"), "{error}");
 }
 
+/// A track's `midi_output` that names nothing a reader can use, or that sends notes round in a
+/// loop, is refused with an error, never a crash (docs/spec/midi-output.md).
+#[test]
+fn a_malformed_midi_output_is_refused() {
+    let with = |output: serde_json::Value| {
+        let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+        root["project"]["tracks"][0]["midi_output"] = output;
+        from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone())
+    };
+    assert_eq!(with(serde_json::json!({ "to": "none", "channel": null })), Ok(MidiOutput::default()));
+    for bad in [
+        serde_json::json!({ "to": "somewhere" }),
+        serde_json::json!({ "to": 7 }),
+        serde_json::json!({ "to": { "port": "" } }),
+        serde_json::json!({ "to": { "port": "A", "track": 1 } }),
+        serde_json::json!({ "to": { "track": -1 } }),
+        serde_json::json!({ "to": { "track": u64::MAX } }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 0 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 17 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": "one" }),
+        serde_json::json!("none"),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad} was read");
+    }
+    // A track that sends to itself, and two tracks that send to each other.
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    let first = root["project"]["tracks"][0]["id"].clone();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": first } });
+    assert!(from_json(&root.to_string()).is_err(), "a track that sends to itself was read");
+    let mut project = everything();
+    let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+    project.tracks[0].midi_output = MidiOutput { target: MidiTarget::Track(b), channel: None };
+    project.tracks[1].midi_output = MidiOutput { target: MidiTarget::Track(a), channel: Some(2) };
+    assert!(from_json(&to_json(&project)).is_err(), "a loop between two tracks was read");
+}
+
+/// A MIDI output to a track the file does not hold is read as no output, so a track added later
+/// under that id is not sent notes by accident (docs/spec/midi-output.md).
+#[test]
+fn a_midi_output_to_a_missing_track_reads_as_none() {
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": 4_000 }, "channel": 5 });
+    let read = from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone());
+    assert_eq!(read, Ok(MidiOutput { target: MidiTarget::Nothing, channel: Some(5) }));
+}
+
 #[test]
 fn numbers_that_are_not_finite_are_written_as_zero() {
     let mut project = everything();
@@ -1661,14 +1710,14 @@ fn a_file_of_every_version_reads() {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
         }
-        if version < 22 {
-            // AUv3 came with version 22.
+        if version < 23 {
+            // AUv3 came with version 23.
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "Upper");
             }
         }
-        if version < 21 {
-            // Audio Units came with version 21.
+        if version < 22 {
+            // Audio Units came with version 22.
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "Lower");
             }
@@ -1690,6 +1739,12 @@ fn a_file_of_every_version_reads() {
             // Frozen tracks came with version 20.
             for track in &mut expected.tracks {
                 track.frozen = false;
+            }
+        }
+        if version < 21 {
+            // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
+            for track in &mut expected.tracks {
+                track.midi_output = MidiOutput::default();
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Where Suhina keeps its data when the person has chosen a folder of their own (Settings ›
-//! General › Settings folder). The settings live in that folder, so the choice cannot be one of
-//! them: a small file in the default folder, `data-location.txt`, names it.
+//! Projects and backups › Settings folder). The settings live in that folder, so the choice
+//! cannot be one of them: a small file in the default folder, `data-location.txt`, names it.
 
 use std::path::{Path, PathBuf};
 

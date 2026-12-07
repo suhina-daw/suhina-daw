@@ -147,11 +147,11 @@ impl App {
                 // The time signature fits "99 / 16" and its chevron in the bar's font; a theme that
                 // makes a module's font larger gives it the width as well, so styling never
                 // reflows the bar.
-                "tempo" => 56.0,
+                "tempo" => tempo_width(ui),
                 "signature" => signature_width(ui).max(40.0),
-                "keys" => 44.0,
-                "grid" => GRID_MENU + if captions { GRID_CAPTION } else { 0.0 },
-                "count-in" => COUNT_IN_MENU + if captions { COUNT_IN_CAPTION } else { 0.0 },
+                "keys" => keys_width(ui),
+                "grid" => GRID_MENU + if captions { caption_width(ui, GRID_CAPTION) } else { 0.0 },
+                "count-in" => COUNT_IN_MENU + if captions { caption_width(ui, COUNT_IN_CAPTION) } else { 0.0 },
                 "metronome" => 28.0,
                 "transport" => TRANSPORT,
                 "position" => 64.0,
@@ -298,17 +298,29 @@ impl App {
                 let (fill, ink) = lit.colors();
                 scope.paint_with(painter, outer, surface(fill));
                 drop(lit);
-                let text = if self.typing.on { self.typing.label() } else { "Keys".into() };
-                widgets::text_in(painter, rect, Align2::CENTER_CENTER, &text, theme::ui_font(theme::TEXT_SMALL), ink);
+                // A small piano; while on, the octave of A beside it ("C3").
+                if self.typing.on {
+                    let font = theme::ui_font(theme::TEXT_SMALL);
+                    let text = self.typing.label();
+                    let width = PIANO_GLYPH.x + KEYS_GAP + widgets::text_width(ui, &text, font.clone());
+                    let both = Rect::from_center_size(rect.center(), Vec2::new(width.min(rect.width()), rect.height()));
+                    let icon = Rect::from_min_size(both.min, Vec2::new(PIANO_GLYPH.x, both.height()));
+                    piano_glyph(painter, icon, ink);
+                    // The label has the room after the piano and never runs under it.
+                    let label = Rect::from_min_max(Pos2::new(icon.right() + KEYS_GAP, both.top()), both.max);
+                    widgets::text_in(painter, label, Align2::LEFT_CENTER, &text, font, ink);
+                } else {
+                    piano_glyph(painter, rect, ink);
+                }
             }
             "grid" => {
                 scope.paint_with(painter, outer, surface(egui::Color32::TRANSPARENT));
-                let (caption, menu) = captioned(rect, GRID_CAPTION, GRID_MENU);
+                let (caption, menu) = captioned(rect, caption_width(ui, GRID_CAPTION), GRID_MENU);
                 widgets::text_in(
                     painter,
                     caption,
                     Align2::LEFT_CENTER,
-                    "Quantize",
+                    GRID_CAPTION,
                     theme::ui_font(theme::TEXT_SMALL),
                     hint_ink(),
                 );
@@ -316,7 +328,7 @@ impl App {
                 // When launched clips start; the Arrangement has a grid of its own (its toolbar, Ctrl+1 to 4).
                 let current = self.session().map_or(DEFAULT_QUANTIZATION, |s| quantization_label(s.quantization()));
                 let mut chosen = current;
-                ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
+                ui.scope_builder(widgets::centered_row(menu), |ui| {
                     let response = widgets::combo_box(
                         ui,
                         egui::ComboBox::from_id_salt("quantization")
@@ -343,12 +355,12 @@ impl App {
             }
             "count-in" => {
                 scope.paint_with(painter, outer, surface(egui::Color32::TRANSPARENT));
-                let (caption, menu) = captioned(rect, COUNT_IN_CAPTION, COUNT_IN_MENU);
+                let (caption, menu) = captioned(rect, caption_width(ui, COUNT_IN_CAPTION), COUNT_IN_MENU);
                 widgets::text_in(
                     painter,
                     caption,
                     Align2::LEFT_CENTER,
-                    "Count-in",
+                    COUNT_IN_CAPTION,
                     theme::ui_font(theme::TEXT_SMALL),
                     hint_ink(),
                 );
@@ -797,11 +809,13 @@ impl App {
     }
 }
 
-/// The toolbar's measures, in points: its menus and their captions, the transport, the RAM and
-/// CPU blocks.
-const GRID_CAPTION: f32 = 26.0;
+/// The captions of the toolbar's menus. "Launch" is the launch quantization: when launched clips
+/// start. Quantizing notes and audio is the editors' own (Ctrl+U).
+const GRID_CAPTION: &str = "Launch";
+const COUNT_IN_CAPTION: &str = "Count-in";
+
+/// The toolbar's measures, in points: its menus, the transport, the RAM and CPU blocks.
 const GRID_MENU: f32 = 64.0;
-const COUNT_IN_CAPTION: f32 = 50.0;
 const COUNT_IN_MENU: f32 = 64.0;
 const TRANSPORT: f32 = 28.0 * 3.0 + 2.0;
 const RAM_BLOCK: f32 = 76.0;
@@ -836,6 +850,49 @@ struct ModuleCx<'a> {
     ram: Option<u64>,
     /// The module's element, entered.
     scope: &'a crate::kit::element::Entered,
+}
+
+/// The room a menu's `caption` takes at the module's left: its words in the captions' font, and
+/// the gap before the menu.
+fn caption_width(ui: &Ui, caption: &str) -> f32 {
+    (widgets::text_width(ui, caption, theme::ui_font(theme::TEXT_SMALL)) + PAD).ceil()
+}
+
+/// The tempo field's width: "999.000" in the bar's font with the field's padding on each side, so
+/// no tempo is cut whatever that font measures. As for the time signature, a rule that makes this
+/// one module's font larger gives it the width as well: styling a module never reflows the bar.
+pub(super) fn tempo_width(ui: &Ui) -> f32 {
+    (widgets::text_width(ui, "999.000", theme::mono_font(theme::TEXT)) + 2.0 * PAD).ceil()
+}
+
+/// The gap between the computer keyboard button's piano and the octave beside it.
+const KEYS_GAP: f32 = 4.0;
+
+/// The computer keyboard button's width: its piano and the widest octave ("C-2") in the bar's
+/// font, and no less than the button was.
+fn keys_width(ui: &Ui) -> f32 {
+    let label = widgets::text_width(ui, "C-2", theme::ui_font(theme::TEXT_SMALL));
+    (PIANO_GLYPH.x + KEYS_GAP + label + PAD).ceil().max(44.0)
+}
+
+/// The size of [`piano_glyph`].
+const PIANO_GLYPH: Vec2 = Vec2::new(15.0, 11.0);
+
+/// A small piano keyboard centered in `rect`: three white keys in an outline and the two black
+/// keys between them.
+fn piano_glyph(painter: &egui::Painter, rect: Rect, color: egui::Color32) {
+    let center = rect.center();
+    let min = Pos2::new((center.x - PIANO_GLYPH.x / 2.0).round(), (center.y - PIANO_GLYPH.y / 2.0).round());
+    let body = Rect::from_min_size(min, PIANO_GLYPH);
+    let stroke = egui::Stroke::new(1.0, color);
+    painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Inside);
+    let key = body.width() / 3.0;
+    for line in [1.0, 2.0] {
+        let x = (body.left() + key * line).round();
+        painter.vline(x, body.y_range(), stroke);
+        let black = Rect::from_min_max(Pos2::new(x - 2.0, body.top()), Pos2::new(x + 2.0, body.top() + 6.0));
+        painter.rect_filled(black, 0.0, color);
+    }
 }
 
 /// A module's caption, `caption` wide at its left when the module has room for it beside a menu

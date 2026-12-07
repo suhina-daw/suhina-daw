@@ -80,6 +80,7 @@ pub(super) fn project(contents: Vec<ClipContent>, slots: Vec<Vec<Slot>>) -> Proj
                 channel: Some(ChannelId(i)),
                 parent: None,
                 midi_input: Default::default(),
+                midi_output: Default::default(),
                 audio_input: Default::default(),
                 extensions: Extensions::default(),
             })

@@ -85,6 +85,7 @@ fn project_built() -> Project {
             channel: None,
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         }],

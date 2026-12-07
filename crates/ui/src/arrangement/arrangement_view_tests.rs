@@ -242,6 +242,8 @@ fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
         midi_input: Default::default(),
         plays_notes: false,
         plays_audio: false,
+        midi_output: Default::default(),
+        midi_targets: Vec::new(),
         audio_input: Default::default(),
         volume_db: 0.0,
         pan: 0.0,

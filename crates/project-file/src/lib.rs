@@ -29,9 +29,9 @@ use suhina_model::{
     GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
     LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
     MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
-    MidiPort, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot,
-    StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId,
-    Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
+    MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send,
+    SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange,
+    Track, TrackId, Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 22;
+pub const VERSION: u64 = 23;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -415,6 +415,15 @@ fn track_value(t: &Track) -> Value {
                 "midi_input".into(),
                 json!({ "port": port, "channel": t.midi_input.channel, "monitor": monitor }),
             );
+        }
+        // Left out while it is the default: the notes go nowhere else.
+        if t.midi_output != MidiOutput::default() {
+            let target = match &t.midi_output.target {
+                MidiTarget::Nothing => Value::String("none".into()),
+                MidiTarget::Port(name) => json!({ "port": name }),
+                MidiTarget::Track(id) => json!({ "track": id.0 }),
+            };
+            map.insert("midi_output".into(), json!({ "to": target, "channel": t.midi_output.channel }));
         }
         // Left out while it is the default: no input, monitored automatically.
         if t.audio_input != AudioInput::default() {
@@ -1113,11 +1122,21 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
             }
         }
     };
-    let tracks = list(p, "tracks", "project")?
+    let mut tracks: Vec<Track> = list(p, "tracks", "project")?
         .iter()
         .enumerate()
         .map(|(i, v)| read_track(v, &format!("project.tracks[{i}]")))
         .collect::<Result<_, _>>()?;
+    // A MIDI output to a track the file does not hold goes nowhere: it never reaches a track
+    // added later under that id (`docs/spec/midi-output.md`).
+    let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+    for track in &mut tracks {
+        if let MidiTarget::Track(to) = track.midi_output.target
+            && !ids.contains(&to)
+        {
+            track.midi_output.target = MidiTarget::Nothing;
+        }
+    }
     let channels = list(p, "channels", "project")?
         .iter()
         .enumerate()
@@ -1409,6 +1428,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
         channel: optional_whole(t, "channel", at)?.map(ChannelId),
         parent: optional_whole(t, "parent", at)?.map(TrackId),
         midi_input: read_midi_input(t.get("midi_input"), at)?,
+        midi_output: read_midi_output(t.get("midi_output"), at)?,
         audio_input: read_audio_input(t.get("audio_input"), at)?,
         folder: flag(t, "folder", false, at)? || was_folder,
         crossfade_assign: match t.get("crossfade_assign") {
@@ -1473,6 +1493,37 @@ fn read_audio_input(value: Option<&Value>, at: &str) -> Result<AudioInput, Proje
         _ => return Err(format!("{at}.monitor: expected \"auto\", \"in\" or \"off\"").into()),
     };
     Ok(AudioInput { channels, monitor })
+}
+
+/// A track's `midi_output`: `{ "to": "none" | { "port": name } | { "track": id }, "channel":
+/// 1–16 or null }`, nowhere when it is left out (`docs/spec/midi-output.md`).
+fn read_midi_output(value: Option<&Value>, at: &str) -> Result<MidiOutput, ProjectFileError> {
+    let at = format!("{at}.midi_output");
+    let Some(value) = value.filter(|v| !v.is_null()) else { return Ok(MidiOutput::default()) };
+    let m = object(value, &at)?;
+    let target = match m.get("to") {
+        None | Some(Value::Null) => MidiTarget::Nothing,
+        Some(Value::String(s)) if s == "none" => MidiTarget::Nothing,
+        Some(Value::Object(to)) => {
+            match (to.get("port").and_then(Value::as_str), to.get("track").and_then(Value::as_u64)) {
+                (Some(name), None) if !name.trim().is_empty() => MidiTarget::Port(name.to_string()),
+                (None, Some(id)) => match u32::try_from(id) {
+                    Ok(id) => MidiTarget::Track(TrackId(id)),
+                    Err(_) => return Err(format!("{at}.to.track: expected a track id").into()),
+                },
+                _ => return Err(format!("{at}.to: expected {{ \"port\": name }} or {{ \"track\": id }}").into()),
+            }
+        }
+        Some(_) => return Err(format!("{at}.to: expected \"none\", {{ \"port\" }} or {{ \"track\" }}").into()),
+    };
+    let channel = match m.get("channel") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64() {
+            Some(c @ 1..=16) => u8::try_from(c).ok(),
+            _ => return Err(format!("{at}.channel: expected 1 to 16 or null").into()),
+        },
+    };
+    Ok(MidiOutput { target, channel })
 }
 
 /// A track's `midi_input`: `{ "port": "all" | "none" | { "name" }, "channel": 1–16 or null,
