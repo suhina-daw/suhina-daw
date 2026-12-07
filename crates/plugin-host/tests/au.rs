@@ -179,6 +179,7 @@ fn au_project() -> Project {
             channel: Some(ChannelId(1)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         }],

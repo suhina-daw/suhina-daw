@@ -97,6 +97,13 @@ fn a_state_round_trips_through_class_info() {
 }
 
 #[test]
+fn a_mono_bus_is_tried_after_stereo_and_before_giving_up() {
+    assert_eq!(format_candidates(None), [2, 1]);
+    assert_eq!(format_candidates(Some(1)), [2, 1]);
+    assert_eq!(format_candidates(Some(6)), [2, 6, 1]);
+}
+
+#[test]
 fn a_system_audio_unit_publishes_its_cocoa_editor() {
     let context = Box::new(RenderContext::new(2, 48_000.0));
     let context_pointer = (&*context as *const RenderContext).cast_mut();

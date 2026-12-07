@@ -380,58 +380,53 @@ impl Unit {
     /// Sets the host's format on every input and output bus. A unit without an input side (an
     /// instrument or generator) may refuse the input scope; the output side must take it.
     fn set_formats(&mut self) -> Result<(), String> {
-        let format = AudioStreamBasicDescription {
-            mSampleRate: self.sample_rate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
-            mBytesPerPacket: size_of::<f32>() as u32,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: size_of::<f32>() as u32,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 32,
-            mReserved: 0,
-        };
         self.input_channels.clear();
         self.output_channels.clear();
         let mut output_ok = false;
         for bus in 0..self.output_buses {
-            let set = set_property(
+            let element = u32::try_from(bus).unwrap_or(u32::MAX);
+            let current = get_property::<AudioStreamBasicDescription>(
                 self.raw,
                 kAudioUnitProperty_StreamFormat,
                 kAudioUnitScope_Output,
-                u32::try_from(bus).unwrap_or(u32::MAX),
-                &format,
-            );
-            self.output_channels.push(self.channels(kAudioUnitScope_Output, bus));
+                element,
+            )
+            .map(|format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS))
+            .filter(|channels| *channels > 0);
+            let channels = self.take_format(kAudioUnitScope_Output, element, current);
+            self.output_channels.push(channels.unwrap_or(0));
             if bus == 0 {
-                output_ok = set;
-            }
-        }
-        for bus in 0..self.input_buses {
-            // An instrument or generator has no input side and may refuse it; an effect with an
-            // input bus must take the planar float format, or the callback would fill buffers
-            // in a layout it does not read.
-            let set = set_property(
-                self.raw,
-                kAudioUnitProperty_StreamFormat,
-                kAudioUnitScope_Input,
-                u32::try_from(bus).unwrap_or(u32::MAX),
-                &format,
-            );
-            let input = get_property::<AudioStreamBasicDescription>(
-                self.raw,
-                kAudioUnitProperty_StreamFormat,
-                kAudioUnitScope_Input,
-                u32::try_from(bus).unwrap_or(u32::MAX),
-            );
-            let channels = input.as_ref().map_or(0, |format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS));
-            self.input_channels.push(channels);
-            if channels > 0 && (!set || input.as_ref().is_none_or(|format| !planar_float(format, self.sample_rate))) {
-                return Err(format!("the Audio Unit {} refused the host's planar float input on bus {bus}", self.name));
+                output_ok = channels.is_some();
             }
         }
         if !output_ok {
             return Err(format!("the Audio Unit {} refused the host's audio format", self.name));
+        }
+        for bus in 0..self.input_buses {
+            // An instrument or generator has no input side and may refuse it; an effect with an
+            // input bus must take a planar float format, or the callback would fill buffers in a
+            // layout it does not read.
+            let element = u32::try_from(bus).unwrap_or(u32::MAX);
+            let current = get_property::<AudioStreamBasicDescription>(
+                self.raw,
+                kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Input,
+                element,
+            )
+            .map(|format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS))
+            .filter(|channels| *channels > 0);
+            match self.take_format(kAudioUnitScope_Input, element, current) {
+                Some(channels) => self.input_channels.push(channels),
+                None => {
+                    if current.unwrap_or(0) > 0 {
+                        return Err(format!(
+                            "the Audio Unit {} refused the host's planar float input on bus {bus}",
+                            self.name
+                        ));
+                    }
+                    self.input_channels.push(0);
+                }
+            }
         }
         let maximum = u32::try_from(self.max_frames).unwrap_or(u32::MAX);
         // A unit that does not take a block size keeps its own; the host still renders no more
@@ -439,6 +434,25 @@ impl Unit {
         let _ = set_property(self.raw, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maximum);
         self.set_callback();
         Ok(())
+    }
+
+    /// Sets the planar float format on one bus, trying two channels, the channels it already
+    /// has and one channel in turn; returns the channels it actually took.
+    fn take_format(&self, scope: u32, element: u32, current: Option<usize>) -> Option<usize> {
+        for channels in format_candidates(current) {
+            let format = stream_format(self.sample_rate, channels);
+            let _ = set_property(self.raw, kAudioUnitProperty_StreamFormat, scope, element, &format);
+            let Some(actual) =
+                get_property::<AudioStreamBasicDescription>(self.raw, kAudioUnitProperty_StreamFormat, scope, element)
+            else {
+                continue;
+            };
+            if planar_float(&actual, self.sample_rate) {
+                let channels = (actual.mChannelsPerFrame as usize).min(MAX_CHANNELS);
+                return (channels > 0).then_some(channels);
+            }
+        }
+        None
     }
 
     /// How many input or output buses the unit reports; 1 when it does not say.
@@ -506,17 +520,6 @@ impl Unit {
             return Err(format!("the Audio Unit {} did not uninitialize ({status})", self.name));
         }
         Ok(())
-    }
-
-    fn channels(&self, scope: u32, bus: usize) -> usize {
-        get_property::<AudioStreamBasicDescription>(
-            self.raw,
-            kAudioUnitProperty_StreamFormat,
-            scope,
-            u32::try_from(bus).unwrap_or(u32::MAX),
-        )
-        .map(|format| (format.mChannelsPerFrame as usize).min(MAX_CHANNELS))
-        .unwrap_or(0)
     }
 
     fn read_latency(&self) -> u32 {
@@ -623,6 +626,13 @@ impl Unit {
         let mut changes = Vec::new();
         for index in 0..self.parameter_ids.len() {
             let Some(id) = self.parameter_ids.get(index).copied() else { continue };
+            // A meter or another read-only value is the unit's to move; it is not a user's edit.
+            if self
+                .parameter_info(id)
+                .is_ok_and(|info| !info.flags.contains(AudioUnitParameterOptions::Flag_IsWritable))
+            {
+                continue;
+            }
             let Some(slot) = self.parameter_watch.values.get(index) else { continue };
             let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
             let Some(generation) = self.parameter_watch.generation.get(index) else { continue };
@@ -653,6 +663,13 @@ impl Unit {
         let mut changes = Vec::new();
         for index in 0..self.parameter_ids.len() {
             let Some(id) = self.parameter_ids.get(index).copied() else { continue };
+            // A meter or another read-only value is the unit's to move; it is not a user's edit.
+            if self
+                .parameter_info(id)
+                .is_ok_and(|info| !info.flags.contains(AudioUnitParameterOptions::Flag_IsWritable))
+            {
+                continue;
+            }
             let Some(slot) = self.parameter_watch.values.get(index) else { continue };
             let Some(engine_slot) = self.parameter_watch.engine_values.get(index) else { continue };
             let Some(generation) = self.parameter_watch.generation.get(index) else { continue };
@@ -2443,6 +2460,33 @@ pub(crate) fn value_steps(choices: usize, min: f32, max: f32) -> (u32, bool) {
     let span = f64::from(max) - f64::from(min);
     let listed = choices > 1 && span.is_finite() && (choices as f64 - (span.round() + 1.0)).abs() <= 0.5;
     if listed { (u32::try_from(choices - 1).unwrap_or(u32::MAX), true) } else { (0, false) }
+}
+
+/// The channel counts a bus is offered, in order: two for the stereo link, the channels it
+/// already has, then one for a mono bus.
+fn format_candidates(current: Option<usize>) -> Vec<usize> {
+    let mut candidates = Vec::new();
+    for channels in [2usize, current.unwrap_or(0), 1] {
+        if channels > 0 && channels <= MAX_CHANNELS && !candidates.contains(&channels) {
+            candidates.push(channels);
+        }
+    }
+    candidates
+}
+
+/// The planar float stream format the host gives a bus with `channels` channels.
+fn stream_format(sample_rate: f64, channels: usize) -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription {
+        mSampleRate: sample_rate,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+        mBytesPerPacket: size_of::<f32>() as u32,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: size_of::<f32>() as u32,
+        mChannelsPerFrame: u32::try_from(channels).unwrap_or(1),
+        mBitsPerChannel: 32,
+        mReserved: 0,
+    }
 }
 
 /// Whether the unit's stream format is the planar float layout the host's callback fills.
