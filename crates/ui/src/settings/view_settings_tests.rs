@@ -16,6 +16,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
     let view = ViewSettings {
         liquid: crate::kit::liquid::Options { panels: 40, tracks: 60, clips: 80 },
         track_sizes: super::super::track_sizes::TrackSizes::default(),
+        track_buttons: TrackButtons { solo: false, cue: true, arm: false, monitor: false },
         waveform: WaveformAppearance { mode: WaveformColor::Custom, custom: egui::Color32::from_rgb(120, 210, 80) },
         automation: AutomationAppearance {
             mode: AutomationColor::Fixed,
@@ -187,4 +188,26 @@ fn a_see_through_custom_selection_color_keeps_its_opacity() {
     let [r, g, b, a] = read.view.selection.custom.to_srgba_unmultiplied();
     assert_eq!(a, 128);
     assert!(r.abs_diff(200) <= 2 && g.abs_diff(40) <= 2 && b.abs_diff(60) <= 2, "{r} {g} {b}");
+}
+
+/// The track headers show Solo, Arm and Monitor until the file says otherwise, and no Cue button;
+/// a value that is neither word is warned about and changes nothing.
+#[test]
+fn track_header_buttons_default_to_all_but_cue_and_read_on_and_off() {
+    let (read, warnings) = Settings::from_text("");
+    assert!(warnings.is_empty());
+    assert_eq!(read.view.track_buttons, TrackButtons { solo: true, cue: false, arm: true, monitor: true });
+    let (read, warnings) = Settings::from_text(
+        "track_header_cue = on
+track_header_arm = off
+",
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(read.view.track_buttons, TrackButtons { solo: true, cue: true, arm: false, monitor: true });
+    let (read, warnings) = Settings::from_text(
+        "track_header_solo = maybe
+",
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(read.view.track_buttons, TrackButtons::default());
 }

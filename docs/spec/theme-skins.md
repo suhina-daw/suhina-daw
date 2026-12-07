@@ -1219,7 +1219,7 @@ those items to `#app-bar-center`. `piano-roll-toolbar[size]` is `normal`, `large
 **Giving way.** A bar too narrow for its items takes a sparser set of them, in the app's order,
 until one fits: an item fits when it has the width the app measured and lies inside its group or
 the bar's content box; a `width` the sheet gives an item is its own, not a lack of room. The
-toolbar takes away the captions of Quantize and Count-in, then the
+toolbar takes away the captions of Launch and Count-in, then the
 count-in and the metronome, then the agents, the mapping button, the RAM and the CPU; its start
 may run under the middle once it has left out all it can. The piano roll's toolbar gives way as
 `docs/spec/ui-clip-editor.md` › Layout says. When nothing fits, the sparsest set is drawn and
@@ -1325,7 +1325,7 @@ the theme's `id` and `name`, and under `files` every other entry's path and SHA-
 a fixed set of scenes of the demo project: the Launcher and Arrangement views, the piano roll,
 the browser (its places, a search, the plug-ins and the sample map), a MIDI clip's and an audio
 clip's panels, a device group's panel, every device in a row and each expanded panel, a menu,
-the toolbar's Quantize, Count-in, time signature and grid menus, the CPU read-out (held at 25%,
+the toolbar's Launch, Count-in, time signature and grid menus, the CPU read-out (held at 25%,
 since the renderer plays no audio), a track's devices beside the view (the device layout set to
 Stack), Settings and the New theme dialog over it, a tooltip, and hover and selected states.
 With `--scene`, `--hover <label>` rests the pointer on the first control with that label once the
