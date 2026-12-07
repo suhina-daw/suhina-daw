@@ -858,30 +858,21 @@ fn caption_width(ui: &Ui, caption: &str) -> f32 {
     (widgets::text_width(ui, caption, theme::ui_font(theme::TEXT_SMALL)) + PAD).ceil()
 }
 
-/// The font size the toolbar module `module` draws its text at, measured before the module is
-/// drawn: the size a rule gives the module itself (`toolbar-module#tempo { font-size }`), else
-/// `inherited`, what the toolbar's text has here.
-fn module_font_size(module: &str, inherited: f32) -> f32 {
-    crate::kit::element::TOOLBAR_MODULE.id(module).attribute("kind", module).probe().font_size_or(inherited)
-}
-
-/// The tempo field's width: "999.000" in the font the module draws it in, with the field's
-/// padding on each side, so no tempo is cut whatever the font measures.
+/// The tempo field's width: "999.000" in the bar's font with the field's padding on each side, so
+/// no tempo is cut whatever that font measures. As for the time signature, a rule that makes this
+/// one module's font larger gives it the width as well: styling a module never reflows the bar.
 pub(super) fn tempo_width(ui: &Ui) -> f32 {
-    let mut font = theme::mono_font(theme::TEXT);
-    font.size = module_font_size("tempo", font.size);
-    (widgets::text_width(ui, "999.000", font) + 2.0 * PAD).ceil()
+    (widgets::text_width(ui, "999.000", theme::mono_font(theme::TEXT)) + 2.0 * PAD).ceil()
 }
 
 /// The gap between the computer keyboard button's piano and the octave beside it.
 const KEYS_GAP: f32 = 4.0;
 
-/// The computer keyboard button's width: its piano and the widest octave ("C-2") in the font the
-/// module draws it in, and no less than the button was.
+/// The computer keyboard button's width: its piano and the widest octave ("C-2") in the bar's
+/// font, and no less than the button was.
 fn keys_width(ui: &Ui) -> f32 {
-    let mut font = theme::ui_font(theme::TEXT_SMALL);
-    font.size = module_font_size("keys", font.size);
-    (PIANO_GLYPH.x + KEYS_GAP + widgets::text_width(ui, "C-2", font) + PAD).ceil().max(44.0)
+    let label = widgets::text_width(ui, "C-2", theme::ui_font(theme::TEXT_SMALL));
+    (PIANO_GLYPH.x + KEYS_GAP + label + PAD).ceil().max(44.0)
 }
 
 /// The size of [`piano_glyph`].
