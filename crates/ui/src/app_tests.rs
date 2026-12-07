@@ -26,6 +26,26 @@ fn a_tab_keeps_its_device_and_piano_roll_state() {
 }
 
 #[test]
+fn switching_tabs_keeps_each_tabs_device_and_piano_roll_state() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    app.piano_roll.focused = true;
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+
+    app.projects.switch(first).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.device_focus && app.piano_roll.focused, "the first tab keeps its state");
+
+    app.projects.switch(second).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(!app.device_focus, "the second tab has no picked device");
+    assert!(app.device_picks.is_empty());
+    assert!(!app.piano_roll.focused, "the second tab has no piano-roll focus");
+}
+
+#[test]
 fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     for command in ["track.delete", "track.cut"] {
         for following in [false, true] {
