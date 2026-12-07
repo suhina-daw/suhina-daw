@@ -83,6 +83,27 @@ fn the_three_bands_sum_flat_at_their_defaults() {
 }
 
 #[test]
+fn a_band_turned_off_keeps_its_follower_up_to_date() {
+    let mut d = device(&fast(&[
+        (param::band(0, param::ON), 0.0),
+        (param::band(MID, param::ABOVE_THRESHOLD), -30.0),
+        (param::band(MID, param::ABOVE_SLOPE), 1.0),
+        (param::band(2, param::ON), 0.0),
+    ]));
+    let mut loud = sine(1_000.0, -6.0, 24_000);
+    d.process(&ProcessContext::default(), &mut loud);
+    d.set_param(param::band(MID, param::ON), 0.0);
+    let mut quiet = sine(1_000.0, -60.0, 24_000);
+    d.process(&ProcessContext::default(), &mut quiet);
+    d.set_param(param::band(MID, param::ON), 1.0);
+    let mut after = sine(1_000.0, -60.0, 480);
+    d.process(&ProcessContext::default(), &mut after);
+    // Had the follower frozen at its loud level, the first frames would still be heavily
+    // attenuated; now it followed the quiet signal while the band was off.
+    assert!(rms_db(&after, 0) > -75.0, "a stale level ducks the band after it is switched on: {}", rms_db(&after, 0));
+}
+
+#[test]
 fn the_above_stage_follows_its_slope() {
     // A 1 kHz sine 20 dB over a -30 dB threshold; the follower reads the peak level.
     for (slope, expected) in [(0.25, -15.0), (0.5, -10.0), (0.0, -20.0), (2.0, 20.0)] {

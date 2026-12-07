@@ -25,7 +25,7 @@ impl DcBlocker {
     #[inline]
     pub fn process(&mut self, x: f64) -> f64 {
         let y = x - self.x1 + self.r * self.y1;
-        self.x1 = x;
+        self.x1 = flush(x);
         self.y1 = flush(y);
         y
     }
@@ -60,5 +60,16 @@ mod tests {
             }
         }
         assert!((peak - 1.0).abs() < 0.01, "{peak}");
+    }
+
+    #[test]
+    fn one_non_finite_input_does_not_poison_the_next_frame() {
+        let mut dc = DcBlocker::new(48_000.0);
+        assert!(dc.process(f64::NAN).is_nan());
+        assert!(dc.process(0.25).is_finite(), "a NaN input stays in x1 and poisons the next frame");
+
+        let mut dc = DcBlocker::new(48_000.0);
+        assert!(dc.process(f64::INFINITY).is_infinite());
+        assert!(dc.process(0.25).is_finite(), "an infinite input stays in x1 and poisons the next frame");
     }
 }

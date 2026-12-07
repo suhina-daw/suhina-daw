@@ -662,6 +662,15 @@ impl Device for NamAmp {
                 let frames = (self.value(param::DELAY) * rate).clamp(0.0, (MAX_DELAY_SECONDS * rate).floor());
                 self.delay_frames.set_target(frames as f32);
             }
+            param::EQ_ON => {
+                // A bypassed EQ has not seen the signal; do not resume from the state it held
+                // before the bypass.
+                for side in &mut self.sides {
+                    side.bass.reset();
+                    side.mid.reset();
+                    side.treble.reset();
+                }
+            }
             param::EQ_BASS | param::EQ_MID | param::EQ_TREBLE | param::EQ_MID_FREQ => self.tune(),
             param::HQ => self.apply_hq(),
             _ => {}

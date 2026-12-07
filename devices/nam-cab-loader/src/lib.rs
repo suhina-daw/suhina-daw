@@ -374,6 +374,13 @@ impl Device for CabLoader {
                 let frames = (self.value(param::DELAY) * rate).clamp(0.0, (MAX_DELAY_SECONDS * rate).floor());
                 self.delay_frames.set_target(frames as f32);
             }
+            param::HP => {
+                // A filter that was bypassed has not seen the signal since; start its memory
+                // again rather than restarting from the samples before the bypass.
+                for side in &mut self.sides {
+                    side.hp.reset();
+                }
+            }
             param::BASS | param::MID | param::TREBLE | param::MID_FREQ => self.tune(),
             _ => {}
         }
