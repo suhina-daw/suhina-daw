@@ -90,7 +90,7 @@ Messages go over a local socket or pipe, one JSON object per message with an `op
 - **Unasked, from the host:** `editor_closed`; `editor_resized` when a plug-in gives its editor a
   new size; `latency_changed` when a running plug-in reports another latency; `memory` once a
   second, the host process's resident memory, which `host_memory` reads for the control bar's
-  total; `transport_key` when Space is pressed in a plug-in's window, so the engine starts or
+  total (a host busy with a request still counts, with its last report); `transport_key` when Space is pressed in a plug-in's window, so the engine starts or
   stops playback; `shortcut_key` when one of Suhina's shortcuts is pressed there, so the window
   runs it, and `shortcuts_toggled` when the button on the window's title bar switches where they go
   ([plug-in hosting](plugin-hosting.md) › Editors); `ara_playback` when an ARA plug-in asks the transport to play, stop, move or

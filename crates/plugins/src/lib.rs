@@ -664,9 +664,10 @@ struct Group {
     ara_notes: Vec<(u32, String, Vec<protocol::AraNote>)>,
     /// How far each ARA instance's analysis has come, as last said, not yet taken in.
     ara_analysis: Vec<(u32, Option<f32>)>,
-    /// The process's resident memory, in bytes, the host last reported; gone once the
-    /// process ends, so a dead host is never counted.
-    ram: Option<u64>,
+    /// The process's resident memory, in bytes, the host last reported (0: none); gone once the
+    /// process ends, so a dead host is never counted. Shared with the register, so the control
+    /// bar reads it while a request holds the group ([`host_memory`]).
+    ram: Arc<AtomicU64>,
     next_ping: u64,
     /// How the editors' windows look, as last sent to the current process (`window_look`).
     look_sent: Option<protocol::WindowLook>,
@@ -685,7 +686,7 @@ impl Group {
             latencies: Vec::new(),
             ara_notes: Vec::new(),
             ara_analysis: Vec::new(),
-            ram: None,
+            ram: Arc::default(),
             next_ping: 0,
             look_sent: None,
             keys_sent: None,
@@ -736,7 +737,7 @@ impl Group {
         self.resized_editors.clear();
         self.latencies.clear();
         self.ara_notes.clear();
-        self.ram = None;
+        self.ram.store(0, Ordering::Relaxed);
         // A new process has not been told how its windows look.
         self.look_sent = None;
     }
@@ -802,7 +803,7 @@ impl Group {
             Message::Memory { bytes } => {
                 // Only a process that is still there reports; the host sends it once a second,
                 // so the latest is what the control bar adds.
-                self.ram = Some(*bytes);
+                self.ram.store(*bytes, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -948,29 +949,47 @@ impl Drop for Group {
 /// A group's key: the host executable and the group's name.
 type GroupKey = (PathBuf, String);
 
+/// A group in the register, and its host's last memory report (`Group::ram`), which is read
+/// without the group's lock.
+struct Registered {
+    group: Weak<Mutex<Group>>,
+    ram: Arc<AtomicU64>,
+}
+
+impl Registered {
+    /// A new group and its entry for the register.
+    fn new() -> (Arc<Mutex<Group>>, Self) {
+        let group = Group::new();
+        let ram = Arc::clone(&group.ram);
+        let group = Arc::new(Mutex::new(group));
+        let entry = Self { group: Arc::downgrade(&group), ram };
+        (group, entry)
+    }
+}
+
 /// The groups whose process is shared, while any instance in them lives.
-static GROUPS: Mutex<BTreeMap<GroupKey, Weak<Mutex<Group>>>> = Mutex::new(BTreeMap::new());
+static GROUPS: Mutex<BTreeMap<GroupKey, Registered>> = Mutex::new(BTreeMap::new());
 
 /// The group `launch` asks for: the shared one for its host and group name, or one of its own.
 fn group_for_launch(launch: &Launch) -> Arc<Mutex<Group>> {
     let mut groups = lock(&GROUPS);
-    groups.retain(|_, group| group.strong_count() > 0);
+    groups.retain(|_, entry| entry.group.strong_count() > 0);
     let Some(name) = &launch.group else {
         // A group of its own is still one host process whose RAM the control bar counts, so it
         // is tracked like the named ones, under a key no other group takes. The last instance
         // dropping its half drops the entry with it (the register keeps weak references).
         static UNNAMED: AtomicU64 = AtomicU64::new(0);
         let key = (launch.host.clone(), format!("instance:{}", UNNAMED.fetch_add(1, Ordering::Relaxed)));
-        let group = Arc::new(Mutex::new(Group::new()));
-        groups.insert(key, Arc::downgrade(&group));
+        let (group, entry) = Registered::new();
+        groups.insert(key, entry);
         return group;
     };
     let key = (launch.host.clone(), name.clone());
-    if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
+    if let Some(group) = groups.get(&key).and_then(|entry| entry.group.upgrade()) {
         return group;
     }
-    let group = Arc::new(Mutex::new(Group::new()));
-    groups.insert(key, Arc::downgrade(&group));
+    let (group, entry) = Registered::new();
+    groups.insert(key, entry);
     group
 }
 
@@ -1743,7 +1762,7 @@ fn drain_groups() {
     let look = *lock(&WINDOW_LOOK);
     let keys = lock(&EDITOR_KEYS).clone();
     let groups = lock(&GROUPS);
-    for group in groups.values().filter_map(Weak::upgrade) {
+    for group in groups.values().filter_map(|entry| entry.group.upgrade()) {
         if let Some(mut group) = try_lock(&group) {
             group.drain();
             // Each process is told how its editors' windows look once it runs, and again when
@@ -1798,25 +1817,28 @@ pub fn take_shortcuts_toggled() -> Option<bool> {
 
 /// The resident memory, in bytes, of every host process that has reported it and still runs,
 /// once per process (the instances of one group share a process). Reads what the hosts sent;
-/// never waits: a group busy with a sibling's load keeps its last report for next time. The
-/// control bar adds these to the program's own RAM.
+/// never waits: a group busy with a request (a plug-in loading, a state read) counts with its
+/// last report, which the request takes in as the host sends it, so a busy host's share never
+/// drops out of the total. The control bar adds these to the program's own RAM.
 pub fn host_memory() -> Vec<u64> {
     let mut groups = lock(&GROUPS);
-    groups.retain(|_, group| group.strong_count() > 0);
+    groups.retain(|_, entry| entry.group.strong_count() > 0);
     groups
         .values()
-        .filter_map(Weak::upgrade)
-        .filter_map(|group| {
-            let mut group = try_lock(&group)?;
-            // What is waiting is taken in here and now, so an editor's events still reach the
-            // instances on their next request.
-            group.drain();
-            // A process that has gone may have reported before it did; its report is stale.
-            if group.alive() {
-                group.ram
-            } else {
-                group.ram = None;
-                None
+        .filter_map(|entry| {
+            let group = entry.group.upgrade()?;
+            if let Some(mut group) = try_lock(&group) {
+                // What is waiting is taken in here and now, so an editor's events still reach
+                // the instances on their next request.
+                group.drain();
+                // A process that has gone may have reported before it did; its report is stale.
+                if !group.alive() {
+                    group.ram.store(0, Ordering::Relaxed);
+                }
+            }
+            match entry.ram.load(Ordering::Relaxed) {
+                0 => None,
+                bytes => Some(bytes),
             }
         })
         .collect()

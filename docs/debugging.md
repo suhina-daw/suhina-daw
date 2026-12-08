@@ -75,6 +75,7 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `vst3 midi mapping: …` | host (`vst3/events.rs`) | a VST3 plug-in starting: how many controllers its `IMidiMapping` maps and to which parameter the mod wheel, aftertouch and pitch bend go, or that it has none (then it cannot be sent controllers at all) |
 | `vst3 events N: notes …, controllers …, bends …, pressure …; mapped …, last …` | host (`vst3.rs`) | once a second of audio, when instance N was given any: how many notes, controllers, pitch bends and pressure messages reached it, how many its `IMidiMapping` turned into parameter changes, and the last of those (id, value) |
 | `host up, connecting` / `host connected` | host | the host process starting |
+| `app memory: <total> in all, the app <own>, <n> hosts <theirs>` | app | the RAM the control bar shows, split into the window's own and the hosts' together: at first, once a minute, and when the total moved by more than a tenth. Each host's own share is its `host sends Memory` line, by the same rule |
 | `host gets <message>` / `host sends <message>` | host (`plugin-host/src/main.rs`) | every control message in and out, cut to 300–400 characters |
 | `host unloads N` / `host unloaded N in …` | host | an instance let go of, and how long it took |
 | `vst3 unload: …` / `vst3 drop: …` / `vst3 audio: …` | host (`vst3.rs`) | each step of a VST3 plug-in's teardown, to find the call that hangs |

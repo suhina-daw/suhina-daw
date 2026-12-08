@@ -723,6 +723,13 @@ pub(super) fn ram_text(bytes: u64) -> String {
     if mib >= 1024.0 { format!("{:.1} GB", mib / 1024.0) } else { format!("{mib:.0} MB") }
 }
 
+/// Whether a memory reading goes into the trace, as the hosts decide for theirs: one a minute, or
+/// when it moved by a tenth since the last one traced (`last`: that reading and its time in
+/// seconds).
+pub(super) fn memory_worth_tracing(last: Option<(u64, f64)>, bytes: u64, now: f64) -> bool {
+    last.is_none_or(|(was, at)| now - at >= 60.0 || bytes.abs_diff(was) > was / 10)
+}
+
 impl App {
     /// The tempo field, in the control bar or a theme's toolbar: its value with three decimals, a
     /// drag steps the place under the pointer where it was pressed (the integer part 1 BPM, each

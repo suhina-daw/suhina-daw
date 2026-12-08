@@ -1009,6 +1009,18 @@ fn ram_is_shown_in_megabytes_or_gigabytes() {
     assert!(memory_stats::memory_stats().is_some_and(|s| s.physical_mem > 0));
 }
 
+/// The window's memory goes into the trace at first, once a minute, and when it moved by more
+/// than a tenth, not at every reading.
+#[test]
+fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert!(memory_worth_tracing(None, GIB, 0.0));
+    assert!(!memory_worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
+    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
+    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
+    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+}
+
 /// One export runs on its worker at a time: a second is refused with where it is said, and
 /// a dialog opened over the running one shows it busy again instead of starting over the
 /// running job's receiver. What runs is the one whose result is taken, and closing the
