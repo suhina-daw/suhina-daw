@@ -1092,6 +1092,12 @@ fn the_memory_breakdown_counts_audio_and_textures() {
         ctx.load_texture("counted", egui::ColorImage::filled([64, 32], egui::Color32::WHITE), Default::default());
     let after = Parts::gather(&app.projects, &ctx);
     assert_eq!(after.audio, (before.audio.0 + 1, before.audio.1 + 384_000));
+    // The same decoded samples under a second name (the copy Collect and save makes) count once.
+    let mut pool = app.session().unwrap().audio().clone();
+    let shared = std::sync::Arc::clone(&pool.files["counted.wav"]);
+    pool.files.insert("Samples/counted.wav".into(), shared);
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    assert_eq!(Parts::gather(&app.projects, &ctx).audio, after.audio);
     assert_eq!(after.textures.0, before.textures.0 + 1);
     assert_eq!(after.textures.1, before.textures.1 + 64 * 32 * 4);
 

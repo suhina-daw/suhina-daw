@@ -1855,8 +1855,11 @@ pub fn host_processes() -> Vec<(u32, u64)> {
                 // What is waiting is taken in here and now, so an editor's events still reach
                 // the instances on their next request.
                 group.drain();
-                // A process that has gone may have reported before it did; its report is stale.
+                // A process that has gone may have reported before it did; its report is stale,
+                // and so is its id: no instance runs in it, and the system may give the number
+                // to another process.
                 if !group.alive() {
+                    group.report.id.store(0, Ordering::Relaxed);
                     group.report.ram.store(0, Ordering::Relaxed);
                 }
             }

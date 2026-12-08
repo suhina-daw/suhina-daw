@@ -12,8 +12,13 @@ covers:
 # Sending a memory report
 
 Use this when Suhina takes more memory than you expect, or when the RAM field in the control bar
-moves in a way you cannot explain. It takes about five minutes, and the file you send holds no
-audio and nothing of your project but the names of its tracks and plug-ins.
+moves in a way you cannot explain. It takes about five minutes.
+
+**What the log holds.** No audio and no notes, but more than memory: the project's name, every
+action you take with its details (the names of tracks, clips and files, and the folders they are
+in), and the files your plug-ins load from. A folder's path can hold your user name. Read the log
+before you send it, or send only its memory lines ([below](#sending-only-the-memory-lines)): those
+name the tracks and the plug-ins and nothing else of the project.
 
 Every plug-in runs outside the app, in a process called *Suhina plug-in host*, so one that
 crashes cannot take the project with it. The RAM field shows the app and all its hosts together.
@@ -45,8 +50,28 @@ Then:
    that too, and note roughly when.
 4. Close Suhina.
 
-Send `suhina-trace.log` to the person who asked for it, with what the RAM field and your system's
-process list (Task Manager on Windows) showed. The log is plain text; zip it if it is large.
+Send `suhina-trace.log` to the person who asked for it, in a private message, not a public
+channel, with what the RAM field and your system's process list (Task Manager on Windows)
+showed. The log is plain text; zip it if it is large. The whole log says the most, since it also
+shows what happened around a change in memory.
+
+### Sending only the memory lines
+
+To leave everything else out, write the memory lines to a file of their own and send that. On
+Windows in PowerShell:
+
+```powershell
+Select-String -Path "$HOME\Desktop\suhina-trace.log" -Pattern "loaded plug-ins:", "app memory", "host sends Memory" | ForEach-Object { $_.Line } | Set-Content "$HOME\Desktop\suhina-memory.log"
+```
+
+On macOS and Linux:
+
+```bash
+grep -E "loaded plug-ins:|app memory|host sends Memory" ~/suhina-trace.log > ~/suhina-memory.log
+```
+
+`suhina-memory.log` holds each plug-in host's memory over time, the app's memory, and the list of
+plug-ins with the tracks they are on.
 
 ## 2. What the log says about memory
 
@@ -74,21 +99,10 @@ app memory parts: 1 project, audio 12 files 310 MB, plug-in states 10 copies 48 
   of plug-in states it keeps, the pictures it made for the window and the undo steps. What is
   left over is the graphics driver, the browser's library and the rest.
 
-To see only these lines, on Windows in PowerShell:
-
-```powershell
-Select-String -Path "$HOME\Desktop\suhina-trace.log" -Pattern "loaded plug-ins:", "app memory"
-```
-
-and on macOS and Linux:
-
-```bash
-grep -E "loaded plug-ins:|app memory" ~/suhina-trace.log
-```
-
-With Python and Suhina's source at hand, one command makes a report of them: the list as last
-written, each host's memory from its first report to its last with its highest, and the app's
-readings over time.
+The file of memory lines made [above](#sending-only-the-memory-lines) shows only these, and each
+host's own reports (`host sends Memory`). With Python and Suhina's source at hand, one command
+makes a report of either file: the list as last written, each host's memory from its first
+report to its last with its highest, and the app's readings over time.
 
 ```bash
 python scripts/trace-summary.py suhina-trace.log --memory

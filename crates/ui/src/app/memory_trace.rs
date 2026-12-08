@@ -7,6 +7,9 @@
 //! browser's library, the rest of the heap) is the own share less these parts. And the list of
 //! loaded plug-ins: which plug-in runs in which host process, with that process's memory.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use suhina_session::{LoadedPlugin, Projects};
 
 use super::control_bar::ram_text;
@@ -46,11 +49,16 @@ impl Parts {
     /// The parts as they are now. Reads sizes only: nothing is copied or waited for.
     pub(super) fn gather(projects: &Projects, ctx: &egui::Context) -> Self {
         let mut parts = Self::default();
+        // A decoded file can stand in a pool under two names (the original and its copy in the
+        // project's folder after Collect and save): the samples are there once, and count once.
+        let mut seen = HashSet::new();
         for session in projects.ids().into_iter().filter_map(|id| projects.get(id)) {
             parts.projects += 1;
             for file in session.audio().files.values() {
-                parts.audio.0 += 1;
-                parts.audio.1 += std::mem::size_of_val(file.samples.as_slice()) as u64;
+                if seen.insert(Arc::as_ptr(file)) {
+                    parts.audio.0 += 1;
+                    parts.audio.1 += std::mem::size_of_val(file.samples.as_slice()) as u64;
+                }
             }
             let (count, bytes) = session.rack().state_bytes();
             parts.states.0 += count;

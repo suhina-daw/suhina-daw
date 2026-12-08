@@ -193,7 +193,11 @@ fn a_host_that_reports_memory_is_counted_and_one_that_died_is_not() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(host_memory().is_empty(), "a dead host's report must not be counted");
-    assert_eq!(lock(&group).report.ram.load(Ordering::Relaxed), 0, "the dead host's report is let go of");
+    assert!(host_processes().is_empty());
+    let report = Arc::clone(&lock(&group).report);
+    assert_eq!(report.ram.load(Ordering::Relaxed), 0, "the dead host's report is let go of");
+    // Its id goes with it, so an instance that ran in it names no process ([`Plugin::host_process`]).
+    assert_eq!(report.id.load(Ordering::Relaxed), 0, "the dead host's process id is let go of");
 }
 
 /// `group` in the register under `name`, as [`group_for_launch`] keeps one.
