@@ -91,17 +91,23 @@ fn living_process() -> (HostProcess, Sender<Message>) {
     let remote = connect(&address).unwrap();
     let control = listener.accept().unwrap();
     drop(remote);
-    // A child that lives on and ends by itself. `timeout` waits for a key and errors when
-    // there is no console to take it from; a ping to no host waits without input.
-    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
+    let (feed, replies) = mpsc::channel();
+    let child = living_child();
+    (HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() }, feed)
+}
+
+/// A child that lives on and ends by itself. `timeout` waits for a key and errors when there
+/// is no console to take it from; eleven pings of this machine, one a second, wait ten seconds
+/// without input. The child is the program itself, with no shell around it, so killing it
+/// leaves nothing running (#1744).
+fn living_child() -> Child {
+    let mut child = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
     if cfg!(windows) {
-        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
+        child.args(["-n", "11", "127.0.0.1"]);
     } else {
         child.arg("10");
     }
-    let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let (feed, replies) = mpsc::channel();
-    (HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() }, feed)
+    child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
 }
 
 /// An instance let go of takes its edits out of the inbox, the others' stay (#1205).
@@ -252,13 +258,7 @@ fn a_process_is_told_its_window_look_once_per_change() {
     let remote = connect(&address).unwrap();
     let control = listener.accept().unwrap();
     let lines = read_lines(remote);
-    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
-    if cfg!(windows) {
-        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
-    } else {
-        child.arg("10");
-    }
-    let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let child = living_child();
     let (_feed, replies) = mpsc::channel();
     let process =
         HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() };
