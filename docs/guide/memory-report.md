@@ -17,8 +17,9 @@ moves in a way you cannot explain. It takes about five minutes.
 **What the log holds.** No audio and no notes, but more than memory: the project's name, every
 action you take with its details (the names of tracks, clips and files, and the folders they are
 in), and the files your plug-ins load from. A folder's path can hold your user name. Read the log
-before you send it, or send only its memory lines ([below](#sending-only-the-memory-lines)): those
-name the tracks and the plug-ins and nothing else of the project.
+before you send it and take out what you would rather not share, or send only its memory lines
+([below](#sending-only-the-memory-lines)): those name the tracks and the plug-ins and nothing
+else of the project.
 
 Every plug-in runs outside the app, in a process called *Suhina plug-in host*, so one that
 crashes cannot take the project with it. The RAM field shows the app and all its hosts together.
@@ -61,17 +62,20 @@ To leave everything else out, write the memory lines to a file of their own and 
 Windows in PowerShell:
 
 ```powershell
-Select-String -Path "$HOME\Desktop\suhina-trace.log" -Pattern "loaded plug-ins:", "app memory", "host sends Memory" | ForEach-Object { $_.Line } | Set-Content "$HOME\Desktop\suhina-memory.log"
+Select-String -Path "$HOME\Desktop\suhina-trace.log" -Pattern '^\d+ \[\d+\] (loaded plug-ins:|app memory|host sends Memory)' | ForEach-Object { $_.Line } | Set-Content "$HOME\Desktop\suhina-memory.log"
 ```
 
 On macOS and Linux:
 
 ```bash
-grep -E "loaded plug-ins:|app memory|host sends Memory" ~/suhina-trace.log > ~/suhina-memory.log
+grep -E '^[0-9]+ \[[0-9]+\] (loaded plug-ins:|app memory|host sends Memory)' ~/suhina-trace.log > ~/suhina-memory.log
 ```
 
+The pattern takes a line only when it starts with one of the three, right after the time and the
+process id, so a project or a clip that happens to have such words in its name is not copied.
 `suhina-memory.log` holds each plug-in host's memory over time, the app's memory, and the list of
-plug-ins with the tracks they are on.
+plug-ins with the tracks they are on. It is short: look through it too before you send it, and
+take out a track's name you would rather keep to yourself.
 
 ## 2. What the log says about memory
 
