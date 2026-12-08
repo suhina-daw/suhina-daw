@@ -3,7 +3,7 @@ description: User guide to the keyboard shortcuts, one entry per action with its
 read_when: user guide, keyboard shortcuts, what does this key do, list of keys, every shortcut explained, keybindings, hotkeys, action ids, which action a key runs, back up keys, share keymap, keymap.json, rebind a key, keys for agents
 type: howto
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-07
 covers:
   - crates/ui/src/settings/keymap.rs
   - crates/ui/src/settings/settings_view.rs
@@ -87,7 +87,7 @@ The project you leave stops playing.
 | 1 to 6 | `arrangement.tool1` … `arrangement.tool6` | Arrangement | With the Arrangement's toolbar on (Settings › Arrangement › Toolbar) and the Arrangement clicked last, choose its Select, Range, Split, Erase, Draw and Mute tools. With the piano roll clicked last, the same keys choose the piano roll's tools. |
 | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | `arrangement.gridNarrow`, `arrangement.gridWiden`, `arrangement.gridTriplet`, `arrangement.gridSnap` | Arrangement | With the Arrangement clicked last, make its grid finer or coarser, turn triplets on or off, or turn snapping on or off. With the piano roll clicked last, the same keys change the piano roll's grid. |
 | Alt+Up, Alt+Down | `selection.takeUp`, `selection.takeDown` | Arrangement | Swaps each selected part of a comp (a part put on the track from a take lane) for the same span of the take above or below it, going round the takes. |
-| Ctrl+K | `view.computerKeyboard` | Anywhere | Turns the computer keyboard's notes on or off. While on, A W S E D F T G Y H U J K (and O L P ;) play the armed tracks like a piano's keys, Z and X move the octave and C and V the velocity, and those keys run no shortcut. The control bar's **Keys** button does the same. |
+| Ctrl+K | `view.computerKeyboard` | Anywhere | Turns the computer keyboard's notes on or off. While on, A W S E D F T G Y H U J K (and O L P ;) play the armed tracks like a piano's keys, Z and X move the octave and C and V the velocity, and those keys run no shortcut. The control bar's button with a small piano on it does the same. |
 | Ctrl+M | `view.mappingMode` | Anywhere | Starts or stops key mapping. While mapping, you click a clip slot, a scene or a stop button and press a key to launch it with. While the Launcher view is shown, a key mapped this way wins over its shortcut. |
 | Ctrl+, | `settings.open` | Anywhere | Opens Settings, or closes it when it is open. |
 | Ctrl+Plus or Ctrl+= | `view.zoomIn` | Anywhere | Makes everything in the window larger, in 10 % steps up to 200 %. Both keys work because on some keyboards Plus needs Shift. |

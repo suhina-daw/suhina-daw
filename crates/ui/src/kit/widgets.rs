@@ -919,6 +919,13 @@ pub fn text_input_at(ui: &mut Ui, rect: Rect, edit: egui::TextEdit<'_>) -> Respo
     response
 }
 
+/// A child `Ui` in `rect` that centers what it holds on the rect's height: a drop-down placed
+/// in a toolbar module sits on the module's middle line, level with the caption beside it, whatever
+/// height the theme gives its field.
+pub fn centered_row(rect: Rect) -> egui::UiBuilder {
+    egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center))
+}
+
 /// Closed choice fields show their surrounding surface; their menus retain normal styling: the
 /// rows take the `button` rules that reach them in the drop-down (`dropdown button`), not the
 /// field's own radius, border or fill (#1487). The chosen value stays on one line, as it did when egui laid the field out in a row of its

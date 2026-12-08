@@ -1018,7 +1018,7 @@ fn the_control_bar_s_words_and_switches_take_their_own_rules() {
     h.get_by_label("Computer keyboard").click();
     h.run();
     let rules = [
-        // "Quantize" and "Count-in" are hints, the keys' and the clock's words the toolbar's own.
+        // "Launch" and "Count-in" are hints, the keys' and the clock's words the toolbar's own.
         ("label[kind=\"hint\"]", "color", odd(120)),
         ("toolbar-module#keys button[checked]", "background-color", odd(121)),
         ("toolbar-module#position", "color", odd(122)),

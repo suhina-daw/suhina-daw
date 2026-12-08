@@ -533,7 +533,7 @@ fn the_drawing_tools_draw_their_icon_in_place_of_the_pointer() {
 fn the_control_bars_quantize_box_leaves_the_piano_rolls_grid_and_snap_alone() {
     let mut renderer = engine();
     let mut h = piano_app(&mut renderer, Settings::default());
-    // The control bar's Quantize value is the launch quantisation and sets nothing in the piano
+    // The control bar's Launch value is the launch quantisation and sets nothing in the piano
     // roll: not its grid lines, not what its notes snap to.
     h.state_mut().run(&Action::new("launcher.setQuantization", json!({ "value": "1/4" })));
     h.run();

@@ -208,6 +208,44 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
     Ok(json!({ "collected": relinked["relinked"], "folder": into.display().to_string() }))
 }
 
+/// Copies only the files a package's importer extracted into `folder/Samples/Collected`, for a
+/// native save of an imported project: the source project names the temporary cache, and the
+/// saved project must name files that last. External audio the person chose is left for
+/// `project.collect`.
+pub(crate) fn collect_imported(session: &mut Session, folder: &Path) -> Result<(), CommandError> {
+    let imported = session.imported_media().to_vec();
+    if imported.is_empty() {
+        return Ok(());
+    }
+    let into = COLLECTED.iter().fold(folder.to_path_buf(), |path, part| path.join(part));
+    std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let mut files = Vec::new();
+    let mut copies = Vec::new();
+    for media in imported {
+        let key = media.display().to_string();
+        let named = session.project().contents.iter().flat_map(|content| &content.lanes).any(|lane| {
+            matches!(&lane.data,
+                LaneData::Audio(region)
+                    if region.file == key || region.absolute_file.as_deref() == Some(key.as_str()))
+        });
+        if !named {
+            continue;
+        }
+        let Ok(real) = media.canonicalize() else { continue };
+        let copy = copy_name(&into, &real)?;
+        if !copy.exists() {
+            std::fs::copy(&real, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+        }
+        files.push(key);
+        copies.push(copy.display().to_string());
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    relink_files(session, &json!({ "files": files, "to": copies }))?;
+    Ok(())
+}
+
 /// Where in `into` a copy of `file` goes: its own name, or with a number when another file of
 /// that name and other contents is there already (two kits' `Kick.wav` of one length).
 fn copy_name(into: &Path, file: &Path) -> Result<PathBuf, CommandError> {

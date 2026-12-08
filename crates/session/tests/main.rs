@@ -21,6 +21,7 @@ mod commands;
 mod comping;
 mod crossfader;
 mod cue;
+mod dawproject;
 mod device_groups;
 mod devices;
 mod editing;

@@ -19,6 +19,7 @@ suhina-library.workspace = true
 suhina-soundmap.workspace = true
 suhina-instrument-analysis.workspace = true
 suhina-als.workspace = true
+suhina-dawproject.workspace = true
 suhina-flp.workspace = true
 suhina-project-file.workspace = true
 suhina-plugins.workspace = true

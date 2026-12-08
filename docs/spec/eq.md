@@ -3,7 +3,7 @@ description: The built-in parametric EQ of up to 24 bands - its parameters, the 
 read_when: eq, equaliser, equalizer, parametric eq, 24 bands, cut slope, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
 type: spec
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-07
 covers:
   - devices/eq/**
   - crates/dsp/src/svf.rs
@@ -460,6 +460,9 @@ Live's EQ Eight is the element `Eq8` ([`als-format.md`](als-format.md) › Devic
 | `…/IsOn/Manual` | true/false | `…On` |
 | `…/Mode/Manual` | 0 … 7: Low Cut 48, Low Cut 12, Low Shelf, Bell, Notch, High Shelf, High Cut 12, High Cut 48 | `…Type`, and a cut's `…Slope` (12 or 48 dB/octave): `eq_legacy_type` |
 | `…/Freq/Manual`, `…/Gain/Manual`, `…/Q/Manual` | Hz, dB, Q | `…Frequency`, `…Gain`, `…Q` |
+
+An envelope on a band's `Mode` becomes a lane of its Type, and of its Slope where the cuts differ in
+steepness ([als-format.md](als-format.md) › Automation › Suhina).
 
 A type or mode outside its list is left at the default with a warning. `Precision` other than 0
 (Live's oversampling option) is noted with a warning and not used (Decisions 3). The Edit
