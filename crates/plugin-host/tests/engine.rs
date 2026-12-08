@@ -561,7 +561,7 @@ fn the_selection_reading_gives_a_plugins_generated_sliders_to_a_controller() {
     session.execute("transport.play", &json!({})).unwrap();
     // The session's host-ready wait: the start, and its first parameter list, are answered
     // before it returns; no polling on a wall clock here.
-    session.wait_for_plugins(PATIENT);
+    session.wait_for_plugins();
     let selected = session.execute("track.select", &json!({ "track": 1 })).unwrap();
     let params = selected["device"]["params"].as_array().unwrap();
     let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();
@@ -964,7 +964,9 @@ fn plug_ins_the_engine_has_no_room_for_yet_wait_and_none_fails() {
     let p = tracks_of(COUNT, |_| vec![plugin_device("gain")]);
     let (mut session, mut renderer) = session(p, true);
     session.execute("transport.play", &json!({})).unwrap();
-    let notices = session.wait_for_plugins(PATIENT);
+    // Waits for each start's own report, not a deadline: 130 host processes may take a busy
+    // runner a while.
+    let notices = session.wait_for_plugins();
     let status = |session: &mut Session, track: u32| {
         session.execute("device.plugin", &json!({ "track": track, "device": 0 })).unwrap()
     };

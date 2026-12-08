@@ -9,6 +9,7 @@ fn repeated_misses_skip_recovery_wait_but_a_late_answer_can_recover() {
     let mut audio = PluginAudio {
         link,
         unanswered: Arc::new(AtomicU32::new(0)),
+        answered: Arc::new(AtomicU64::new(0)),
         group: std::sync::Weak::new(),
         sample_rate: Arc::new(AtomicU64::new(44100.0f64.to_bits())),
         instance: 1,
@@ -27,9 +28,13 @@ fn repeated_misses_skip_recovery_wait_but_a_late_answer_can_recover() {
     assert!(audio.ready(Instant::now()));
     assert!(audio.send(&input, &[], output.len(), Duration::ZERO));
     assert_eq!(audio.unanswered.load(Ordering::Relaxed), 0);
+    // The late answer is counted for the control half, which tells by it a host that answered
+    // between two looks at its health (#1834): the first block's going, and the late answer.
+    assert_eq!(audio.answered.load(Ordering::Relaxed), 2);
     assert!(host.serve(Duration::ZERO, |input, output| output.copy_from_slice(input)));
     assert_eq!(audio.finish(&mut output, Duration::ZERO), Outcome::Done);
     assert_eq!(output, input);
+    assert_eq!(audio.answered.load(Ordering::Relaxed), 3);
 }
 
 use super::*;
