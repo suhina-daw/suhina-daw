@@ -1013,12 +1013,53 @@ fn ram_is_shown_in_megabytes_or_gigabytes() {
 /// than a tenth, not at every reading.
 #[test]
 fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
+    use super::memory_trace::worth_tracing;
     const GIB: u64 = 1024 * 1024 * 1024;
-    assert!(memory_worth_tracing(None, GIB, 0.0));
-    assert!(!memory_worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
-    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
-    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
-    assert!(memory_worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+    assert!(worth_tracing(None, GIB, 0.0));
+    assert!(!worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+}
+
+/// The trace's breakdown counts the open project's decoded audio by its samples' bytes and the
+/// window's textures, and says them in one line.
+#[test]
+fn the_memory_breakdown_counts_audio_and_textures() {
+    use super::memory_trace::Parts;
+    const MIB: u64 = 1024 * 1024;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let ctx = egui::Context::default();
+    let before = Parts::gather(&app.projects, &ctx);
+    assert_eq!(before.projects, 1);
+
+    // A second of stereo at 48 kHz is 96 000 samples of four bytes.
+    let mut pool = app.session().unwrap().audio().clone();
+    let audio = suhina_engine::AudioData { sample_rate: 48_000, channels: 2, samples: vec![0.0; 96_000] };
+    pool.files.insert("counted.wav".into(), std::sync::Arc::new(audio));
+    let id = app.projects.active().unwrap();
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    let _texture =
+        ctx.load_texture("counted", egui::ColorImage::filled([64, 32], egui::Color32::WHITE), Default::default());
+    let after = Parts::gather(&app.projects, &ctx);
+    assert_eq!(after.audio, (before.audio.0 + 1, before.audio.1 + 384_000));
+    assert_eq!(after.textures.0, before.textures.0 + 1);
+    assert_eq!(after.textures.1, before.textures.1 + 64 * 32 * 4);
+
+    let parts = Parts {
+        projects: 2,
+        audio: (3, 87 * MIB),
+        states: (9, 12 * MIB),
+        undo: 34,
+        textures: (214, 96 * MIB),
+        committed: Some(612 * MIB),
+    };
+    assert_eq!(
+        parts.text(),
+        "2 projects, audio 3 files 87 MB, plug-in states 9 copies 12 MB, textures 214 in 96 MB, undo 34 steps, \
+         committed 612 MB"
+    );
 }
 
 /// One export runs on its worker at a time: a second is refused with where it is said, and

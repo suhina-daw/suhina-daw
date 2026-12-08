@@ -436,3 +436,13 @@ fn block_counts_keep_the_longest_and_the_average_processing_time() {
     // The round trip is kept apart.
     assert_eq!(counts.longest_us(), 0);
 }
+
+/// The trace's memory breakdown counts every state copy the rack holds, controller states too.
+#[test]
+fn state_bytes_counts_the_states_kept() {
+    let mut rack = Rack::default();
+    assert_eq!(rack.state_bytes(), (0, 0));
+    rack.kept.insert(1, SavedState { data: vec![0; 300], controller: None });
+    rack.kept.insert(2, SavedState { data: vec![0; 50], controller: Some(vec![0; 20]) });
+    assert_eq!(rack.state_bytes(), (2, 370));
+}

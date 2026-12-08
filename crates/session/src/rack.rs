@@ -847,6 +847,17 @@ impl Rack {
         states
     }
 
+    /// How many copies of plug-in states the rack holds and their bytes together, for the trace's
+    /// memory breakdown: the ones kept for stopped plug-ins, each instance's last read, and the
+    /// one its control half keeps for a restart. Each is a buffer of its own.
+    pub fn state_bytes(&self) -> (usize, u64) {
+        let bytes = |state: &SavedState| (state.data.len() + state.controller.as_ref().map_or(0, Vec::len)) as u64;
+        let held = self.kept.values().chain(self.instances.values().flat_map(|instance| {
+            instance.last_state.iter().chain(instance.control.as_ref().and_then(Plugin::last_state))
+        }));
+        held.fold((0, 0), |(count, total), state| (count + 1, total + bytes(state)))
+    }
+
     /// Asks every running plug-in for its state, each on a thread of its own, and waits for the
     /// answers: at most [`SAVE_WAIT`] in all, with the time it takes a plug-in lent out for
     /// something else (a read just after it started) to come back first.

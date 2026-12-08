@@ -24,6 +24,7 @@ pub mod folder_drop_dialog;
 mod group_removal_dialog;
 mod keys;
 pub mod loading_dialog;
+mod memory_trace;
 mod menu_bar;
 pub mod menus;
 pub mod missing_files;
@@ -85,7 +86,7 @@ use crate::settings::{
 use self::actions::*;
 use self::browser_panel::*;
 #[cfg(test)]
-use self::control_bar::{memory_worth_tracing, ram_text};
+use self::control_bar::ram_text;
 use self::drops::*;
 use self::keys::*;
 
@@ -798,7 +799,7 @@ pub struct App {
     /// bar shows it and once a second is often enough for a number that moves that slowly.
     ram: Option<u64>,
     next_ram: Option<f64>,
-    /// The memory last written to the trace and when ([`memory_worth_tracing`]).
+    /// The memory last written to the trace and when ([`memory_trace::worth_tracing`]).
     traced_ram: Option<(u64, f64)>,
     /// The CPU load the control bar shows instead of the engine's, in per mille: a fixed figure
     /// for renders (`hold_cpu`).
@@ -3844,7 +3845,7 @@ impl App {
             // The window's own share beside the hosts', which each host traces for itself: a
             // trace then tells which process's memory moved.
             if let Some(total) = self.ram.filter(|_| suhina_plugins::trace::on())
-                && control_bar::memory_worth_tracing(self.traced_ram, total, ui.ctx().time())
+                && memory_trace::worth_tracing(self.traced_ram, total, ui.ctx().time())
             {
                 self.traced_ram = Some((total, ui.ctx().time()));
                 suhina_plugins::trace!(
@@ -3853,6 +3854,10 @@ impl App {
                     own.map_or_else(|| "unknown".to_string(), control_bar::ram_text),
                     reports.len(),
                     control_bar::ram_text(hosts.unwrap_or(0)),
+                );
+                suhina_plugins::trace!(
+                    "app memory parts: {}",
+                    memory_trace::Parts::gather(&self.projects, ui.ctx()).text()
                 );
             }
             self.trace_audio();
