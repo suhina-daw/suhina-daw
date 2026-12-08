@@ -95,13 +95,14 @@ run the same code.
    calls too) and when another output is chosen, so there is still one stream at a time.
 11. **Opening a project reads only the audio the person chose.** Clip and Sampler references
     resolve inside the project's folder without following symlinks or junctions. Outside it,
-    the desktop app reads files on a local disk, and the CLI and the MCP server read only trusted
-    paths, library folders and the folders the project's audio came from; anything else is
-    reported as missing and is relinked by hand ([missing files](../spec/missing-files.md) ›
-    Project file boundaries). Loading a sample and the relink commands decode the paths chosen.
-    Shared decoders refuse rates outside 1000..384000 Hz and 1..32 channels before creating a
-    decoder, and cap decoded PCM at 1 GiB per file, checked before each packet is copied (all
-    streams combined for Stems).
+    the desktop app, and the CLI for a project named on its command line, read files on a local
+    disk, and the MCP server reads only trusted paths, library folders and the folders the
+    project's audio came from; anything else is reported as missing and is relinked by hand
+    ([missing files](../spec/missing-files.md) › Project file boundaries). Loading a sample and
+    the relink commands decode the paths chosen. Shared decoders refuse rates outside
+    1000..384000 Hz and 1..32 channels before creating a decoder, and cap decoded PCM at 1 GiB
+    per file, checked before each packet is copied (all streams combined for Stems).
+    *Amended 2026-12-08, see Amendment: the CLI reads a named project's audio as the window does.*
 
 ## Consequences
 
@@ -124,3 +125,13 @@ run the same code.
   instrument, and offline renders could not test it.
 - **Sending decoded audio to the audio thread as a message** for the graph to pick up: the
   graph already carries its pool; a new pool with the next graph needs no new path.
+
+## Amendment: the CLI reads a named project's audio as the window does (2026-12-08)
+
+[#1531](https://github.com/suhina-daw/suhina-daw/issues/1531). Decision 11 held the CLI to the
+MCP server's rule, so a project the app plays from a sample folder beside its own rendered without
+those samples. A project named on the CLI's command line is one the person chose, as one opened
+in the window is, so the CLI reads the files it names on a local disk as the window does, and its
+trust comes from the same `browser.json`, in Suhina's data folder. A network share or a device
+path is still not read until the person chooses it. The MCP server keeps the stricter rule,
+since its projects and paths can come from an agent.

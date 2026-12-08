@@ -358,6 +358,31 @@ fn an_export_plays_the_file_only_while_it_is_the_tracks() {
     assert!(sounds(&exported(&mut opened, &folder, track, SR)), "a damaged file");
 }
 
+/// A project opened from disk finds its frozen tracks' files in the cache beside the file library,
+/// as the window and the MCP server render them, with no frame run first: `suhina-cli render`
+/// plays the files the app wrote (`docs/spec/track-freeze.md` › The cache).
+#[test]
+fn a_project_opened_from_disk_plays_the_files_beside_its_library() {
+    let folder = Folder::new("opened");
+    let (mut session, track) = session();
+    session.set_implicit_tones(true);
+    run(&mut session, "track.freeze", track);
+    assert_eq!(finish(&mut session, &folder), (1, vec![]));
+    silence_the_cache(&folder);
+    let path = folder.0.join("song.suhina");
+    session.execute("project.save", &json!({ "path": path })).unwrap_or_else(|e| panic!("{e}"));
+
+    for library in [Some(folder.0.clone()), None] {
+        let mut projects = crate::Projects::new();
+        projects.set_file_library(suhina_library::Library::new(library.clone()));
+        let options = crate::OpenOptions { audio: false };
+        let (mut opened, _) = projects.open_path(&path, options).unwrap_or_else(|e| panic!("{e}"));
+        opened.set_implicit_tones(true);
+        let heard = sounds(&exported(&mut opened, &folder, track, SR));
+        assert_eq!(heard, library.is_none(), "library: {library:?}");
+    }
+}
+
 #[test]
 fn the_setting_for_tones_keeps_a_file_from_an_export_only_without_an_instrument() {
     for instrument in [false, true] {
