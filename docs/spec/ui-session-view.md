@@ -3,7 +3,7 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-12-07
+last_verified: 2026-12-08
 covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
@@ -379,7 +379,8 @@ when controllers are built; keys keep working as below.
 - MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
   the Arrangement header's I/O row.
 - Main: cue out and main out. A click on Main's header or strip selects it, and the detail area
-  shows its devices; a device or plug-in dropped on its column goes onto it (`device.add`,
+  shows its devices; a double-click also opens a hidden detail area on them, as on a track's
+  (#1800); a device or plug-in dropped on its column goes onto it (`device.add`,
   `device.addPlugin` with `track: "main"`), as on a track's. Its devices run over the whole mix
   and its volume comes after them (#687).
 
