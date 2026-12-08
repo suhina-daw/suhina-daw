@@ -97,6 +97,7 @@ fn project(chains: &[usize]) -> Project {
         p.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("T{id}"),
             color: None,
@@ -104,6 +105,7 @@ fn project(chains: &[usize]) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });

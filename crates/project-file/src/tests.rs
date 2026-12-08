@@ -150,6 +150,7 @@ fn everything() -> Project {
         tracks: vec![
             Track {
                 color: None,
+                midi_output: MidiOutput { target: MidiTarget::Track(TrackId(2)), channel: None },
                 audio_input: AudioInput { channels: InputChannels::Mono(3), monitor: Monitor::Off },
                 ..track(1, false, Some(4), None)
             },
@@ -159,10 +160,12 @@ fn everything() -> Project {
                     channel: Some(16),
                     ..Default::default()
                 },
+                midi_output: MidiOutput { target: MidiTarget::Port("Synth MIDI 1".into()), channel: Some(10) },
                 ..track(2, true, Some(2), Some(1))
             },
             Track {
                 midi_input: MidiInput { port: MidiPort::Nothing, channel: None, ..Default::default() },
+                midi_output: Default::default(),
                 audio_input: AudioInput { channels: InputChannels::Stereo(255), monitor: Monitor::In },
                 ..track(3, false, Some(5), Some(1))
             },
@@ -1060,6 +1063,52 @@ fn a_project_that_does_not_hold_together_is_refused() {
     assert!(error.contains("used twice"), "{error}");
 }
 
+/// A track's `midi_output` that names nothing a reader can use, or that sends notes round in a
+/// loop, is refused with an error, never a crash (docs/spec/midi-output.md).
+#[test]
+fn a_malformed_midi_output_is_refused() {
+    let with = |output: serde_json::Value| {
+        let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+        root["project"]["tracks"][0]["midi_output"] = output;
+        from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone())
+    };
+    assert_eq!(with(serde_json::json!({ "to": "none", "channel": null })), Ok(MidiOutput::default()));
+    for bad in [
+        serde_json::json!({ "to": "somewhere" }),
+        serde_json::json!({ "to": 7 }),
+        serde_json::json!({ "to": { "port": "" } }),
+        serde_json::json!({ "to": { "port": "A", "track": 1 } }),
+        serde_json::json!({ "to": { "track": -1 } }),
+        serde_json::json!({ "to": { "track": u64::MAX } }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 0 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 17 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": "one" }),
+        serde_json::json!("none"),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad} was read");
+    }
+    // A track that sends to itself, and two tracks that send to each other.
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    let first = root["project"]["tracks"][0]["id"].clone();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": first } });
+    assert!(from_json(&root.to_string()).is_err(), "a track that sends to itself was read");
+    let mut project = everything();
+    let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+    project.tracks[0].midi_output = MidiOutput { target: MidiTarget::Track(b), channel: None };
+    project.tracks[1].midi_output = MidiOutput { target: MidiTarget::Track(a), channel: Some(2) };
+    assert!(from_json(&to_json(&project)).is_err(), "a loop between two tracks was read");
+}
+
+/// A MIDI output to a track the file does not hold is read as no output, so a track added later
+/// under that id is not sent notes by accident (docs/spec/midi-output.md).
+#[test]
+fn a_midi_output_to_a_missing_track_reads_as_none() {
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": 4_000 }, "channel": 5 });
+    let read = from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone());
+    assert_eq!(read, Ok(MidiOutput { target: MidiTarget::Nothing, channel: Some(5) }));
+}
+
 #[test]
 fn numbers_that_are_not_finite_are_written_as_zero() {
     let mut project = everything();
@@ -1512,6 +1561,8 @@ fn every_feature() -> Project {
     // Version 17: the crossfader and one track's side.
     project.crossfader = Crossfader(0.25);
     project.tracks[0].crossfade_assign = CrossfadeAssign::B;
+    // Version 20: one frozen track.
+    project.tracks[0].frozen = true;
     project.channels[0].devices.extend(with_a_group().channels[0].devices.clone());
     // Version 4: take lanes (#909).
     let lane = project.arrangement.lanes.iter().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
@@ -1662,6 +1713,18 @@ fn a_file_of_every_version_reads() {
             expected.crossfader = Crossfader::default();
             for track in &mut expected.tracks {
                 track.crossfade_assign = CrossfadeAssign::Off;
+            }
+        }
+        if version < 20 {
+            // Frozen tracks came with version 20.
+            for track in &mut expected.tracks {
+                track.frozen = false;
+            }
+        }
+        if version < 21 {
+            // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
+            for track in &mut expected.tracks {
+                track.midi_output = MidiOutput::default();
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2118,4 +2181,24 @@ fn the_crossfader_and_its_assigns_round_trip() {
     let plain = from_json(&to_json(&Project::default())).unwrap();
     assert_eq!(plain.crossfader.0, Crossfader::CENTER);
     assert_eq!(plain.track(TrackId(1)).map(|t| t.crossfade_assign), None);
+}
+
+#[test]
+fn a_frozen_track_round_trips_and_only_a_frozen_one_says_so() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project);
+    assert_eq!(text.matches("\"frozen\"").count(), 1, "only the frozen track writes the field");
+    let read = from_json(&text).unwrap_or_else(|e| panic!("{e}"));
+    assert!(read.tracks[0].frozen);
+    assert!(read.tracks.iter().skip(1).all(|t| !t.frozen));
+}
+
+#[test]
+fn a_frozen_that_is_not_a_bool_is_refused() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project).replacen("\"frozen\": true", "\"frozen\": 1", 1);
+    let error = from_json(&text).unwrap_err().to_string();
+    assert!(error.contains("project.tracks[0].frozen"), "{error}");
 }

@@ -368,6 +368,9 @@ struct Instance {
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
+    /// The engine plays its track's file instead ([`Rack::rest`]), so its processor goes with the
+    /// graph that had it: it stops then, and starts anew if its track is wanted again.
+    leaving: bool,
     /// Last completed state read, retained while the control half is on a worker.
     last_state: Option<SavedState>,
     generation: u64,
@@ -567,6 +570,7 @@ impl Instance {
             texts_next: None,
             list_tried: None,
             control: None,
+            leaving: false,
             last_state: None,
             generation,
             state_refused: None,
@@ -666,6 +670,11 @@ pub struct Rack {
     /// The last state of plug-ins that were stopped (a device removed, the project no longer
     /// playing), so they come back as they were.
     kept: HashMap<u64, SavedState>,
+    /// The tracks whose plug-ins rest, their files playing instead ([`Rack::rest`]), and the ones
+    /// whose plug-ins are not started yet.
+    frozen: (Vec<suhina_model::TrackId>, Vec<suhina_model::TrackId>),
+    /// The plug-in devices on the first, by key.
+    resting: std::collections::HashSet<u64>,
     sender: Sender<Started>,
     receiver: Receiver<Started>,
     next_generation: u64,
@@ -733,6 +742,8 @@ impl Default for Rack {
             instances: HashMap::new(),
             state_gather: None,
             kept: HashMap::new(),
+            frozen: Default::default(),
+            resting: std::collections::HashSet::new(),
             sender,
             receiver,
             next_generation: 0,
@@ -825,6 +836,8 @@ impl Rack {
     /// them now: for a backup, which must not hold the window up while a busy plug-in answers.
     pub(crate) fn known_states(&self) -> HashMap<u64, SavedState> {
         let mut states = self.kept.clone();
+        // A frozen track's file was rendered with the states in the project.
+        states.retain(|key, _| !self.resting.contains(key));
         for (key, instance) in &self.instances {
             if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref())
             {
@@ -1131,7 +1144,9 @@ impl Rack {
                 // A plug-in loaded again with new clips starts with this state.
                 self.rebinding.remove(&key);
                 if let Some(state) = state {
-                    self.edits.read(key, &state);
+                    if !self.resting.contains(&key) {
+                        self.edits.read(key, &state);
+                    }
                     self.kept.insert(key, state);
                 }
                 continue;
@@ -1451,7 +1466,8 @@ impl Rack {
             self.stop_all();
             self.sample_rate = sample_rate;
         }
-        let devices = plugin_devices(project);
+        let mut devices = plugin_devices(project);
+        let mut changed = self.rest_plugins(&mut devices, player);
         for device in &devices {
             let Some(instance) = self.instances.get_mut(&device.key) else { continue };
             if instance.editor_open && !instance.editor_embedded {
@@ -1463,7 +1479,6 @@ impl Rack {
                 instance.title_sent = None;
             }
         }
-        let mut changed = false;
         // Devices that are gone.
         let gone: Vec<u64> = self.instances.keys().copied().filter(|k| !devices.iter().any(|d| d.key == *k)).collect();
         for key in gone {
@@ -1482,6 +1497,7 @@ impl Rack {
             if self.instances.contains_key(&found.key)
                 || self.rebinding.contains(&found.key)
                 || self.only.is_some_and(|only| only != found.key)
+                || found.track.is_some_and(|t| self.frozen.1.contains(&t))
             {
                 continue;
             }
@@ -1757,6 +1773,80 @@ impl Rack {
             }
         }
         !rebind.is_empty()
+    }
+
+    /// Says which tracks' plug-ins rest from the next [`Rack::sync`] on, since the engine plays
+    /// the tracks' files instead (`docs/spec/track-freeze.md` › The plug-ins), and which tracks'
+    /// plug-ins that do not run are not started yet, since a file may be about to play.
+    pub(crate) fn rest(&mut self, resting: Vec<suhina_model::TrackId>, waiting: Vec<suhina_model::TrackId>) {
+        self.frozen = (resting, waiting);
+    }
+
+    /// Closes the open editors of `tracks`' plug-ins. One that is opening now is closed at a later
+    /// call, once it is open.
+    pub(crate) fn close_editors(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {
+        if !self.instances.values().any(|i| i.editor_open) {
+            return;
+        }
+        for device in plugin_devices(project) {
+            if device.track.is_some_and(|t| tracks.contains(&t))
+                && self.instances.get(&device.key).is_some_and(|i| i.editor_open && i.control.is_some())
+            {
+                // One that does not close goes with its plug-in, once the file plays.
+                let _ = self.close_editor(device.key);
+            }
+        }
+    }
+
+    /// The engine's next graph leaves out `tracks`' devices, so the processors of their plug-ins
+    /// go with the one before it.
+    pub(crate) fn leave(&mut self, project: &Project, tracks: &[suhina_model::TrackId]) {
+        for device in plugin_devices(project) {
+            if device.track.is_some_and(|t| tracks.contains(&t))
+                && let Some(instance) = self.instances.get_mut(&device.key)
+            {
+                instance.leaving = true;
+            }
+        }
+    }
+
+    /// Whether some plug-in of `track` has yet to start.
+    pub(crate) fn starting(&self, project: &Project, track: suhina_model::TrackId) -> bool {
+        self.env.is_some()
+            && plugin_devices(project).iter().filter(|d| d.track == Some(track)).any(|d| {
+                self.instances.get(&d.key).map_or(self.only.is_none_or(|only| only == d.key), |i| {
+                    i.leaving || i.status == PluginStatus::Loading
+                })
+            })
+    }
+
+    /// Takes the plug-ins that rest out of `devices` and stops the running ones once the engine
+    /// has let go of them, so no sound is cut off; returns whether any stopped. Their states are
+    /// kept for when they start again.
+    fn rest_plugins(&mut self, devices: &mut Vec<suhina_engine::PluginDevice>, player: &mut Player) -> bool {
+        let rests = |d: &suhina_engine::PluginDevice| d.track.is_some_and(|t| self.frozen.0.contains(&t));
+        self.resting = devices.iter().filter(|d| rests(d)).map(|d| d.key).collect();
+        if !self.instances.values().any(|i| i.leaving) {
+            devices.retain(|d| !self.resting.contains(&d.key));
+            return false;
+        }
+        player.collect();
+        // The processor shares its counts with the instance: alone with them, it is gone.
+        let let_go = |i: &Instance| i.counts.as_ref().is_none_or(|counts| Arc::strong_count(counts) == 1);
+        // One lent out is waited for: it comes back here.
+        let here = |i: &Instance| i.control.is_some() || i.status != PluginStatus::Running;
+        let stopped: Vec<u64> =
+            self.instances.iter().filter(|(_, i)| i.leaving && let_go(i) && here(i)).map(|(key, _)| *key).collect();
+        for key in &stopped {
+            if let Some(control) = self.instances.remove(key).and_then(|i| i.control) {
+                // It starts again only once its state is back.
+                self.rebinding.insert(*key);
+                self.stop(*key, control);
+            }
+        }
+        // What still leaves is not to be stopped as a device that is gone.
+        devices.retain(|d| !self.resting.contains(&d.key) || self.instances.contains_key(&d.key));
+        !stopped.is_empty()
     }
 
     /// Takes in plug-ins that have started: hands each one's audio half to the engine. Returns

@@ -116,6 +116,7 @@ pub(crate) fn insert_track(
     let track = Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id,
         name: name.to_string(),
         color: None,
@@ -123,6 +124,7 @@ pub(crate) fn insert_track(
         channel: Some(channel),
         parent,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: AudioInput {
             channels: input.filter(|_| kind == TrackKind::Audio).unwrap_or_default(),
             ..AudioInput::default()

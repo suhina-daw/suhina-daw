@@ -95,6 +95,7 @@ fn project(length: f64, two: bool, devices: Vec<Device>) -> Project {
         tracks: vec![Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(1),
             name: "T".into(),
             color: None,
@@ -102,6 +103,7 @@ fn project(length: f64, two: bool, devices: Vec<Device>) -> Project {
             channel: Some(ChannelId(1)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         }],

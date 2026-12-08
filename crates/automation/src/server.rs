@@ -555,12 +555,13 @@ impl SuhinaMcp {
                 let audio = audio_snapshot(session);
                 // The NAM devices' files, read when the project opened.
                 let assets = session.device_assets().clone();
-                Ok((path, workspace, env, project, audio, assets, launches))
+                let frozen = session.frozen_files();
+                Ok((path, workspace, env, project, audio, assets, frozen, launches))
             })
             .await;
         let result = match prepared {
             Err(e) => Err(e),
-            Ok((path, workspace, env, project, audio, assets, launches)) => {
+            Ok((path, workspace, env, project, audio, assets, frozen, launches)) => {
                 tokio::task::spawn_blocking(move || -> Result<Value, String> {
                     // Files the session has not decoded yet are decoded here, off the window's thread.
                     let (audio, warnings) = audio.complete(&project);
@@ -586,7 +587,7 @@ impl SuhinaMcp {
                             "steps": steps,
                         }));
                     }
-                    let summary = render_wav(&project, &audio, &assets, &path, sample_rate, Some(&env))?;
+                    let summary = render_wav(&project, &audio, &assets, &path, sample_rate, Some(&env), &frozen)?;
                     Ok(json!({
                         "output": display_path(&path),
                         "warnings": warnings,
@@ -808,7 +809,7 @@ mod refused_tests {
         use suhina_session::{ParamType, PathKind};
 
         // Parameters of these commands name something other than a place on disk to read or write.
-        const NOT_A_PLACE: [(&str, &str); 8] = [
+        const NOT_A_PLACE: [(&str, &str); 9] = [
             ("plugin.setFolderEnabled", "toggles a folder the user added; touches no files"),
             ("plugin.scanFile", "reads again a file in the plug-in catalog; any other is refused"),
             ("library.refresh", "reads again a folder the user added; any other is refused"),
@@ -817,6 +818,7 @@ mod refused_tests {
             ("library.setFolderOpen", "names a tag folder, not a place on disk; touches no files"),
             ("library.moveTag", "names the folder a tag moves under, not a place on disk"),
             ("library.setTag", "names the tag folder a made tag lands in, not a place on disk ([#1254] review)"),
+            ("track.setMidiOutput", "`to` names a MIDI output port or a track, not a place on disk"),
         ];
         let dir = std::env::temp_dir().join(format!("suhina-confine-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

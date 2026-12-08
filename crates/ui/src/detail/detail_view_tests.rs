@@ -2542,9 +2542,12 @@ fn sidechain_to_searches_the_keyed_devices() {
                 into: &[],
                 out: None,
                 midi: None,
+                midi_out: None,
                 audio: None,
                 tracks_copied: false,
                 key_readers: &readers,
+                frozen: Some(false),
+                freeze_with: &[],
             };
             // Inside a right-click menu, as the views open it.
             ui.button("Kick").context_menu(|ui| track_menu(ui, &menu, actions));

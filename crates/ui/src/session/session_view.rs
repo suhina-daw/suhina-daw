@@ -113,6 +113,13 @@ pub struct SessionViewState {
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
+    /// The mixer strips show their I/O sections (the I/O button over Main's strip).
+    pub show_io: bool,
+    /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
+    /// the I/O sections are hidden again; `None` while the button has not changed it.
+    pub io_restore: Option<f32>,
+    /// How far the I/O sections are scrolled up, while the mixer is too low to show them whole.
+    pub io_scroll: f32,
     /// A column header being dragged to move its track, and where it was let go.
     track_drag: Option<nesting::TrackDrag>,
     track_drop: Option<(nesting::TrackDrag, f32)>,
@@ -515,6 +522,7 @@ pub fn show(
             .map(|c| (c.track, c.name.clone()))
             .collect(),
         midi_ports: &grid.midi_ports,
+        midi_output_ports: &grid.midi_output_ports,
         key_readers: &grid.key_readers,
         input_channels: grid.input_channels,
         tracks_copied: state.tracks_copied,
@@ -812,8 +820,11 @@ pub fn show(
     let level = state.meters.main;
     // The main meter stands where a track's does: beside the fader, or at the top of the strip
     // while the mixer is too low for a fader.
-    let shared =
-        crate::session::mixer_strip::Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown() };
+    let shared = crate::session::mixer_strip::Shared {
+        reserve_input: state.reserve_input,
+        fader: state.strip_fader_shown(),
+        io: state.show_io,
+    };
     let parts = crate::session::mixer_strip::layout_in(
         crate::session::mixer_strip::Host::In(&style_class),
         main_mixer,
@@ -822,6 +833,16 @@ pub fn show(
         shared,
         crate::session::mixer_strip::Strip::Main,
     );
+    // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
+    if let Some(row) = parts.name {
+        io_button(ui, &painter.with_clip_rect(main_mixer), row, state, mixer_height);
+    }
+    if let Some(section) = parts.io {
+        crate::session::mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
+        let whole = crate::session::mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
+        let clip = section.intersect(main_mixer);
+        crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
+    }
     if let Some(list) = parts.devices {
         crate::session::mixer_strip::main_devices(
             ui,
@@ -861,8 +882,59 @@ pub fn show(
     if let Some(click) = parts.metronome {
         main_metronome(ui, &painter.with_clip_rect(main_mixer), click, (&grid.metronome, grid.click_route), actions);
     }
-    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom);
+    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom, state.show_io);
     mixer_edge(ui, &painter, (area, mixer), mixer_height, bounds, state);
+}
+
+/// The I/O button over Main's strip, at its right end: lit while the strips show their I/O
+/// sections; a click or a tap shows or hides them.
+fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionViewState, mixer_height: f32) {
+    let width = 30.0_f32.min(row.width());
+    let rect = Rect::from_min_max(Pos2::new(row.right() - width, row.top()), row.max);
+    let response = widgets::button_area(
+        ui,
+        rect.intersect(painter.clip_rect()),
+        Id::unique("mixer-io-toggle"),
+        if state.show_io { "Hide the mixer's I/O" } else { "Show the mixer's I/O" },
+    );
+    let widgets::Lit { el, toggle, lit } = widgets::lit_toggle_words(
+        ui,
+        &response,
+        crate::kit::element::BUTTON.id("mixer-io"),
+        &[crate::kit::element::Checked],
+        state.show_io,
+        "toggle",
+    );
+    let (fill, ink) = toggle.at(lit);
+    widgets::toggle_surface(painter, rect, &el, &response, fill, toggle.image(lit), 2.0);
+    drop(el);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, "I/O", theme::ui_font(theme::TEXT_SMALL), ink);
+    if response.clicked() {
+        toggle_io(state, mixer_height);
+    }
+}
+
+/// The mixer's height the I/O button grows it to: the I/O section whole, and a fader as long as
+/// at the default height under it (`docs/spec/ui-session-view.md` › Mixer › I/O).
+pub const IO_MIXER_HEIGHT: f32 = 320.0;
+
+/// Shows or hides the strips' I/O sections. Shown, the mixer grows to [`IO_MIXER_HEIGHT`] when it
+/// is lower (`shown` is its height this frame) and the height it had is kept; hidden, the mixer
+/// goes back to that height. The view keeps the mixer under its header either way.
+pub fn toggle_io(state: &mut SessionViewState, shown: f32) {
+    state.show_io = !state.show_io;
+    state.io_scroll = 0.0;
+    if state.show_io {
+        if shown < IO_MIXER_HEIGHT {
+            let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+            state.io_restore = Some(if state.mixer_height > 0.0 { state.mixer_height } else { default });
+            state.mixer_height = IO_MIXER_HEIGHT;
+        } else {
+            state.io_restore = None;
+        }
+    } else if let Some(height) = state.io_restore.take() {
+        state.mixer_height = height;
+    }
 }
 
 /// The main strip's metronome button: a click turns the click on or off; held, a slider shows
@@ -910,15 +982,17 @@ fn main_metronome(
 fn mixer_height(state: &SessionViewState, view_height: f32, scenes: usize, rows_insets: f32) -> f32 {
     let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
     let saved = if state.mixer_height > 0.0 { state.mixer_height } else { default };
-    let (least, most) = mixer_bounds(view_height, scenes, rows_insets);
+    let (least, most) = mixer_bounds(view_height, scenes, rows_insets, state.show_io);
     state.mixer_dragged.unwrap_or(saved).clamp(least, most)
 }
 
 /// The least and the most height the mixer may have: up to just under the stop row under the
-/// last scene, and always up to the default height; never over the header.
-fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32) -> (f32, f32) {
+/// last scene, and always up to the default height (up to [`IO_MIXER_HEIGHT`] while the I/O
+/// sections show, over the slots if need be); never over the header.
+pub fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32, io: bool) -> (f32, f32) {
     let (least, default, _) = crate::settings::view_settings::MIXER_HEIGHTS;
     let (least, default) = (least as f32, default as f32);
+    let default = if io { default.max(IO_MIXER_HEIGHT) } else { default };
     let under_slots = view_height - header_height() - 1.0 - (scenes as f32 + 1.0) * slot_pitch() - rows_insets - 1.0;
     (least, under_slots.max(default).min(view_height - header_height() - 1.0).max(least))
 }
@@ -955,10 +1029,13 @@ fn mixer_edge(
     if response.double_clicked() {
         state.mixer_dragged = None;
         state.mixer_height = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+        state.io_restore = None;
     } else if let Some(size) = divider.size {
         state.mixer_dragged = Some(size);
     } else if response.drag_stopped_by(egui::PointerButton::Primary) && state.mixer_dragged.take().is_some() {
         state.mixer_height = height.round();
+        // A height set by hand stays when the I/O sections are hidden.
+        state.io_restore = None;
     }
     if response.hovered() || response.dragged() {
         painter.hline(area.x_range(), line, egui::Stroke::new(2.0, divider.style.color()));
@@ -987,6 +1064,7 @@ struct Bands<'a> {
     /// The MIDI input ports there are, and the audio input device's channels, for the tracks'
     /// menus.
     midi_ports: &'a [String],
+    midi_output_ports: &'a [String],
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     key_readers: &'a [crate::interaction::menus::KeyReader],
     input_channels: u16,
@@ -1054,9 +1132,13 @@ fn draw_column(
         &mixer_painter,
         mixer_rect,
         column,
-        &bands.outputs,
+        &crate::session::mixer_io::Ports {
+            midi_in: bands.midi_ports,
+            midi_out: bands.midi_output_ports,
+            input_channels: bands.input_channels,
+            groups: &bands.outputs,
+        },
         track_number,
-        bands.input_channels,
         state,
         id,
         actions,
@@ -1159,9 +1241,16 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
             into: &into,
             out: nesting::out_of_group(&bands.places, column.track),
             midi: column.plays_notes.then_some((&column.midi_input, bands.midi_ports)),
+            midi_out: column.plays_notes.then_some(menus::MidiTo {
+                output: &column.midi_output,
+                ports: bands.midi_output_ports,
+                tracks: &column.midi_targets,
+            }),
             audio: column.plays_audio.then_some((&column.audio_input, bands.input_channels)),
             tracks_copied: bands.tracks_copied,
             key_readers: bands.key_readers,
+            frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
+            freeze_with: &[],
         };
         menus::track_menu(ui, &menu, actions);
     });
@@ -1285,6 +1374,12 @@ fn column_header(
             color,
         );
         text.min.x = (type_rect.right() + 3.0).min(text.right());
+    }
+    if let Some(frozen) = &column.frozen {
+        let at = Rect::from_min_size(text.min, Vec2::new(16.0, text.height()));
+        let id = Id::unique(("session-frozen", column.track.0));
+        crate::kit::mixer_controls::frozen_mark(ui, painter, at, id, &column.name, frozen, color);
+        text.min.x = (at.right() + 3.0).min(text.right());
     }
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
     if !crate::app::renaming(ui.ctx(), name_key) {
@@ -1933,6 +2028,9 @@ fn slot_cell(
     if selection_fill.is_some() {
         let edge = Rect::from_min_size(rect.min, Vec2::new(SELECTED_BAND, rect.height()));
         painter.rect_filled(edge, 0.0, clip_color);
+    }
+    if holds_clip && column.frozen.is_some() {
+        painter.rect_filled(rect, 0.0, crate::kit::mixer_controls::frozen_veil("clip"));
     }
     // A selected clip is outlined as a selected arrangement clip is; a queued one keeps its
     // breathing outline.

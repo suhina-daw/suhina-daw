@@ -22,6 +22,7 @@ fn track(id: u32, name: &str, audio_input: InputChannels) -> Track {
     Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(id),
         name: name.into(),
         color: None,
@@ -29,6 +30,7 @@ fn track(id: u32, name: &str, audio_input: InputChannels) -> Track {
         channel: Some(ChannelId(id)),
         parent: None,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: AudioInput { channels: audio_input, monitor: Monitor::Off },
         extensions: Extensions::default(),
     }

@@ -70,6 +70,7 @@ fn project(tracks: u32) -> Project {
         p.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("Synth {id}"),
             color: None,
@@ -77,6 +78,7 @@ fn project(tracks: u32) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });

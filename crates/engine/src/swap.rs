@@ -127,6 +127,7 @@ pub(crate) struct Updater {
     audio: Arc<AudioPool>,
     /// The file-backed devices' files ([docs/spec/nam-amp-and-cab.md]), for every graph built.
     assets: Arc<crate::DeviceAssets>,
+    frozen: crate::FrozenTracks,
     /// What makes the devices of every graph built (#1147).
     devices: crate::Devices,
     sample_rate: u32,
@@ -216,6 +217,7 @@ impl Renderer {
             retired,
             audio: Arc::clone(&self.audio),
             assets: Arc::clone(&self.assets),
+            frozen: self.frozen.clone(),
             devices: Arc::clone(&self.devices),
             sample_rate: self.sample_rate,
             stretch: None,
@@ -423,6 +425,15 @@ impl Renderer {
         if !was_on_map && self.graph.launcher.follows_map() {
             self.clock_to_map();
         }
+        // A track that plays its file from this graph on has it in its delays too; where the
+        // old graph's delay was as long, that one carries on below.
+        if self.transport.running {
+            let time = self.time();
+            let Graph { chains, launcher, .. } = &mut *self.graph;
+            for chain in chains.iter_mut().filter(|c| !launcher.overrides(c.column)) {
+                chain.prime_frozen(time);
+            }
+        }
         // A chain with the same devices on the same track keeps them running, so held notes,
         // envelopes and tails carry on; the new parameter values apply (ADR 0004).
         for chain in &mut self.graph.chains {
@@ -432,6 +443,8 @@ impl Renderer {
                 }
             }
         }
+        // A MIDI output that changed lets go of what it held where it went (midi-output.md).
+        self.midi_routes_changed(&old);
         // Running plug-ins carry over to their slots in the new graph wherever the chain around
         // them changed, and waiting ones take theirs if it has them now.
         for chain in &mut self.graph.chains {
@@ -830,6 +843,7 @@ impl Controller {
             updater.sample_rate,
             &mut plugins,
             None,
+            &updater.frozen,
         )
         .map_err(crate::ControlError::Build)?;
         crate::build_report::add(&format!("old graphs dropped {:.1} ms", collect_took.as_secs_f64() * 1000.0));
@@ -1002,6 +1016,13 @@ impl Controller {
     /// next [`Controller::update`].
     pub fn set_assets(&mut self, assets: Arc<crate::DeviceAssets>) {
         self.updater.assets = assets;
+    }
+
+    /// Builds the graphs from now on with `frozen`, the sounds of the frozen tracks
+    /// (`docs/spec/track-freeze.md` › The player). Takes effect with the next
+    /// [`Controller::update`].
+    pub fn set_frozen(&mut self, frozen: crate::FrozenTracks) {
+        self.updater.frozen = frozen;
     }
 
     /// The files the graphs are built with.

@@ -154,6 +154,16 @@ pub struct Projects {
     /// A track with no instrument plays its notes as sine tones (#1384): the user's setting, off
     /// by default; every project opened gets it.
     implicit_tones: bool,
+    freeze_cleanup: FreezeCleanup,
+}
+
+/// The cleanup of the frozen tracks' files (`docs/spec/track-freeze.md` › The cache).
+#[derive(Default)]
+struct FreezeCleanup {
+    /// The most bytes they may take; `None` is no limit, and no cleanup.
+    limit: Option<u64>,
+    /// The limit is new, or a file was written: there may be too many.
+    due: bool,
 }
 
 /// How often an output whose device reported an error is opened again.
@@ -241,8 +251,13 @@ pub fn keep_saved_trust(library: &mut suhina_library::Library, session: &Session
             folders.push(folder.to_path_buf());
         }
     }
-    // The devices' files are the person's choice as well.
-    let files: Vec<PathBuf> = files.into_iter().chain(session.loaded_device_files()).collect();
+    // The devices' files are the person's choice as well, and the files an imported package
+    // carried stay readable after a native save.
+    let files: Vec<PathBuf> = files
+        .into_iter()
+        .chain(session.loaded_device_files())
+        .chain(session.imported_media().iter().cloned())
+        .collect();
     if let Err(e) = library.trust_audio(files) {
         suhina_plugins::trace!("trusted audio not kept: {e}");
     }
@@ -324,6 +339,11 @@ impl Projects {
     /// the window polls), by name: what a track's MIDI input can be set to.
     pub fn midi_ports(&self) -> &[String] {
         &self.devices.midi.ports
+    }
+
+    /// The MIDI output ports there were at the last look, which a track's MIDI To can name.
+    pub fn midi_output_ports(&self) -> &[String] {
+        self.devices.midi.output_ports()
     }
 
     pub(crate) fn midi_mut(&mut self) -> &mut crate::midi::MidiInputs {
@@ -499,13 +519,25 @@ impl Projects {
         if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
             self.devices.midi.input.connect(sender);
         }
+        // The tracks' MIDI output (docs/spec/midi-output.md): the new player's queue, and the
+        // ports the active project's tracks send to, opened as soon as one is chosen.
+        if let Some(receiver) = self.session_mut(None).ok().and_then(Session::take_midi_out) {
+            self.devices.midi.track_out.connect(receiver);
+        }
+        let wanted = self.session_mut(None).map(|s| s.midi_output_ports()).unwrap_or_default();
+        let mut notices = Vec::new();
+        if wanted != self.devices.midi.track_out.wanted() {
+            notices = self.devices.midi.sync_track_outputs(&wanted);
+        }
+        // The writing thread opens the ports: a port it could not open is said once it tried.
+        notices.extend(self.devices.midi.track_out.take_notices());
         if self.devices.midi.system.is_some()
             && (self.devices.midi.synced_epoch != self.extensions.claims_epoch
                 || self.devices.midi.checked.is_none_or(|t| t.elapsed() >= crate::midi::MIDI_RESCAN))
         {
-            return self.look_at_ports();
+            notices.extend(self.look_at_ports());
         }
-        Vec::new()
+        notices
     }
 
     pub fn output_choice(&self) -> &crate::OutputChoice {
@@ -880,6 +912,8 @@ impl Projects {
         let Some(copied) = from.and_then(|t| self.tabs.open.iter().find(|o| o.id == t)) else { return };
         let mut clipboards = copied.session.clipboards.clone();
         clipboards.tracks.clear();
+        // A copied sender's route to a track left behind names a track of this project only.
+        clipboards.whole_tracks.forget_routes_left_behind();
         // A file the person chose for a copied device goes with the copy, so the Amp Modeler
         // pasted in another project runs its model there (`Session::resolve_device_file`). Only
         // the files the copied devices name, and only for a paste: another project naming the
@@ -1004,6 +1038,34 @@ impl Projects {
         for open in &mut self.tabs.open {
             open.session.set_implicit_tones(on);
         }
+    }
+
+    /// The most bytes the files of frozen tracks may take in the settings folder (the user's
+    /// setting); `None` is no limit. Until it is set, as in the CLI and the MCP server, none is
+    /// removed.
+    pub fn set_freeze_limit(&mut self, limit: Option<u64>) {
+        if self.freeze_cleanup.limit != limit {
+            self.freeze_cleanup = FreezeCleanup { limit, due: true };
+        }
+    }
+
+    /// What [`Self::set_freeze_limit`] set.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        self.freeze_cleanup.limit
+    }
+
+    /// The cleanup to run now, off this thread: there is a limit, there may be too many files,
+    /// and it is known which ones the open projects use.
+    pub(crate) fn freeze_cleanup(&mut self, settings: &Path) -> Option<impl FnOnce() -> usize + Send + 'static> {
+        for open in &mut self.tabs.open {
+            self.freeze_cleanup.due |= open.session.take_freeze_written();
+        }
+        let limit = self.freeze_cleanup.limit.filter(|_| self.freeze_cleanup.due)?;
+        let in_use: Option<Vec<Vec<String>>> = self.tabs.open.iter().map(|open| open.session.freeze_keys()).collect();
+        let in_use = in_use?.into_iter().flatten().collect();
+        self.freeze_cleanup.due = false;
+        let settings = settings.to_path_buf();
+        Some(move || crate::freeze_cache::clean(&settings, limit, &in_use, std::time::SystemTime::now()))
     }
 
     /// Uses `library` for the `plugin.*` commands instead of the one in Suhina's settings
@@ -1161,11 +1223,15 @@ impl Projects {
         // file state may be a library-relative path, which resolves against it, and a load
         // that ran without it is built again when the base arrives ([ADR 0036] › 4, the
         // review).
-        let trusted = self.trusted_audio_for(Some(path));
+        let mut trusted = self.trusted_audio_for(Some(path));
         let (mut session, mut warnings) =
             Session::open_with_import_samples(path, self.devices.library_base.as_deref(), &trusted, |files| {
                 self.browser.files.resolve_import_samples(files)
             })?;
+        // The files an imported package carried are the importer's own, trusted whether or not
+        // audio is decoded in this frontend.
+        trusted.files.extend(session.imported_media().iter().cloned());
+        session.set_trusted(trusted);
         if options.audio {
             warnings.extend(self.load_audio(&mut session));
         }
@@ -1185,7 +1251,10 @@ impl Projects {
             .or_else(|| session.source().and_then(Path::parent).map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
         let source = session.source().map(Path::to_path_buf);
-        let trusted = self.trusted_audio_for(source.as_deref());
+        let mut trusted = self.trusted_audio_for(source.as_deref());
+        // The files an imported DAWproject package carried are the importer's own, vouched for
+        // by the exact paths it extracted (`docs/spec/missing-files.md` › Project file boundaries).
+        trusted.files.extend(session.imported_media().iter().cloned());
         let decoded = suhina_media::decode_project_audio_found(session.project(), &folder, &trusted);
         session.set_trusted(trusted);
         // With where each file was read from, which saving uses for it (#617).
@@ -1256,6 +1325,8 @@ impl Projects {
             notices.push(error.to_string());
         }
         notices.extend(self.check_output());
+        // First, so a frozen track whose file is there starts no plug-ins.
+        notices.extend(self.sync_active_freezes());
         notices.extend(self.sync_active_plugins());
         notices.extend(self.poll_midi());
         notices
@@ -1334,6 +1405,24 @@ impl Projects {
             }
         }
         notices
+    }
+
+    /// Renders what the active project's frozen tracks need ([`Session::sync_freezes`]) at its
+    /// output's sample rate, into the settings folder the file library is kept in: nothing is
+    /// rendered for a project without an output, or where Suhina keeps no settings.
+    fn sync_active_freezes(&mut self) -> Vec<String> {
+        let Some(settings) = self.browser.files.settings().map(Path::to_path_buf) else { return Vec::new() };
+        // An export of any open project looks there.
+        for open in &mut self.tabs.open {
+            open.session.set_freeze_folder(&settings);
+        }
+        if let Some(clean) = self.freeze_cleanup(&settings) {
+            // Without a thread for it, the next file that is written tries again.
+            let _ = std::thread::Builder::new().name("suhina-freeze-cleanup".into()).spawn(clean);
+        }
+        let Some(session) = self.tabs.active.and_then(|id| self.get_mut(id)) else { return Vec::new() };
+        let Some(sample_rate) = session.player().map(crate::Player::sample_rate) else { return Vec::new() };
+        session.sync_freezes(&settings, sample_rate)
     }
 
     /// Runs command `id`: a `project.*` (on the open projects) or `plugin.*` command on the open projects (and the

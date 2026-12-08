@@ -46,6 +46,7 @@ fn project_built() -> Project {
     let track = Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(1),
         name: "Keys".into(),
         color: None,
@@ -53,6 +54,7 @@ fn project_built() -> Project {
         channel: None,
         parent: None,
         extensions: Extensions::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     };

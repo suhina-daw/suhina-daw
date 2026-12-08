@@ -204,6 +204,59 @@
       "workInProgress": false
     },
     {
+      "id": "Projects/Frozen tracks/freeze_space",
+      "page": "Projects",
+      "section": "Frozen tracks",
+      "name": "Space for frozen tracks",
+      "note": "Limit how much disk space the sound files of frozen tracks take.",
+      "keys": [
+        "freeze_space"
+      ],
+      "sourceFingerprint": "2fd74a78e850fb983ee59f67cbb04fc2c756b64a36afa5774e7541a55509f2bc",
+      "helpStatus": "reviewed",
+      "description": "A frozen track plays a sound file that Suhina keeps in a cache shared by all projects. When the files take more than this, Suhina deletes the ones that have gone unused the longest. It never deletes a file a project you have open uses, so the files can take more than the limit while you work.\n\nNothing is lost when a file is deleted: the project keeps the track, its clips and its devices, and Suhina renders the file again the next time you open that project.",
+      "options": [
+        {
+          "name": "2 GB",
+          "description": "Keep few files, for a small disk."
+        },
+        {
+          "name": "5 GB",
+          "description": "Keep up to 5 GB. This is the default."
+        },
+        {
+          "name": "10 GB",
+          "description": "Keep the files of more or longer projects."
+        },
+        {
+          "name": "Custom",
+          "description": "Uses the number of GB set in Custom space."
+        },
+        {
+          "name": "No limit",
+          "description": "Never delete the files automatically."
+        }
+      ],
+      "whenToChange": "Raise it when projects with frozen tracks often have to render them again after opening. Lower it when disk space is short.",
+      "workInProgress": false
+    },
+    {
+      "id": "Projects/Frozen tracks/freeze_space_custom",
+      "page": "Projects",
+      "section": "Frozen tracks",
+      "name": "Custom space",
+      "note": "The room for the sound files of frozen tracks when Space for frozen tracks is Custom",
+      "keys": [
+        "freeze_space_custom"
+      ],
+      "sourceFingerprint": "ac2d27b66fa82713f1b92489c496630fc3a48ebe9594adb59221e42a53441ec6",
+      "helpStatus": "reviewed",
+      "description": "The room for the sound files of frozen tracks, from 1 to 1000 GB, used when Space for frozen tracks is set to Custom. It has no effect with the other choices, and the row shows only with Custom. It starts at 20 GB. A number you type counts once you press Enter or click elsewhere, and one you drag once you let go, so no files are deleted on the way to it.",
+      "options": [],
+      "whenToChange": "Set it when 2, 5 and 10 GB do not suit your disk or the number of projects with frozen tracks.",
+      "workInProgress": false
+    },
+    {
       "id": "Audio/Status/Audio status",
       "page": "Audio",
       "section": "Status",
@@ -1381,6 +1434,106 @@
         }
       ],
       "whenToChange": "Pick The one under the pointer when you want to make one track or one automation lane bigger without changing the others.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/Track header buttons/track_header_solo",
+      "page": "Arrangement",
+      "section": "Track header buttons",
+      "name": "Show Solo button",
+      "note": "Show or hide the Solo button in Arrangement track headers.",
+      "keys": [
+        "track_header_solo"
+      ],
+      "sourceFingerprint": "344ca45c2dc784f2c8462a838faf4ae3a38dccd7b944a428f05db09b2bbb7c32",
+      "helpStatus": "reviewed",
+      "description": "Solo (the S button) lets you hear one track without the others. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Show the S button in every track header. This is the default."
+        },
+        {
+          "name": "Off",
+          "description": "Leave the S button out of the track headers."
+        }
+      ],
+      "whenToChange": "Turn it off if you solo tracks from the mixer strips and want more room for track names.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/Track header buttons/track_header_cue",
+      "page": "Arrangement",
+      "section": "Track header buttons",
+      "name": "Show Cue button",
+      "note": "Show or hide the Cue button in Arrangement track headers.",
+      "keys": [
+        "track_header_cue"
+      ],
+      "sourceFingerprint": "4f5a8b2162ab1376c78289f89c8466e2872b6e96185d5799cf92c67a5e8f44d3",
+      "helpStatus": "reviewed",
+      "description": "Cue (the headphones button) also sends a track to the cue output, a second output such as headphones that you choose in the Audio settings, so you can listen to it apart from the main mix. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. A track that is cued stays cued while the button is hidden.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Show the headphones button in every track header."
+        },
+        {
+          "name": "Off",
+          "description": "Leave the headphones button out of the track headers. This is the default."
+        }
+      ],
+      "whenToChange": "Turn it on if your audio interface has a second output for headphones and you listen to tracks apart from the main mix; leave it off otherwise.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/Track header buttons/track_header_arm",
+      "page": "Arrangement",
+      "section": "Track header buttons",
+      "name": "Show Arm button",
+      "note": "Show or hide the Arm button in Arrangement track headers.",
+      "keys": [
+        "track_header_arm"
+      ],
+      "sourceFingerprint": "e428da3024c939361fa83f3909573762541897556deefe23abbbf338fe0d0f40",
+      "helpStatus": "reviewed",
+      "description": "Arm (the round button) chooses the tracks that record and that the keyboard plays. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Return tracks have no Arm button; their headers keep its room empty so every track's buttons line up.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Show the round button in the header of every track that can record. This is the default."
+        },
+        {
+          "name": "Off",
+          "description": "Leave the round button out of the track headers."
+        }
+      ],
+      "whenToChange": "Turn it off if you only arrange existing clips, or arm tracks from the mixer strips, and want more room for track names.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/Track header buttons/track_header_monitor",
+      "page": "Arrangement",
+      "section": "Track header buttons",
+      "name": "Show Monitor button",
+      "note": "Show or hide the MIDI monitor button in Arrangement track headers.",
+      "keys": [
+        "track_header_monitor"
+      ],
+      "sourceFingerprint": "9f0c29dd7510b7811c9bad9b69cc6980bf59c98322c4b3206029fb65edb2b49b",
+      "helpStatus": "reviewed",
+      "description": "The monitor button (it reads Auto, In or Off) chooses when you hear the MIDI input of a track that plays notes. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Audio and return tracks have no monitor button; their headers keep its room empty so every track's name starts at the same place.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Show the monitor button in the header of every track that plays notes, where the header is wide enough. This is the default."
+        },
+        {
+          "name": "Off",
+          "description": "Leave the monitor button out of the track headers."
+        }
+      ],
+      "whenToChange": "Turn it off if you never change MIDI monitoring from the Arrangement view and want more room for track names.",
       "workInProgress": false
     },
     {

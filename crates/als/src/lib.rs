@@ -194,6 +194,7 @@ impl Reader {
             tracks.push(Track {
                 folder: false,
                 crossfade_assign: Default::default(),
+                frozen: false,
                 id: entry.track,
                 name: entry.name.clone(),
                 color: None,
@@ -201,6 +202,7 @@ impl Reader {
                 channel: Some(entry.channel),
                 parent,
                 midi_input: Default::default(),
+                midi_output: Default::default(),
                 audio_input: Default::default(),
                 extensions: Extensions::default(),
             });

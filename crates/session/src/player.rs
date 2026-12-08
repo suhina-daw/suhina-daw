@@ -339,6 +339,17 @@ impl Player {
         self.controller.set_assets(assets);
     }
 
+    /// Builds the engine's graphs from now on with the frozen tracks' sounds
+    /// (`docs/spec/track-freeze.md` › The player).
+    pub(crate) fn set_frozen(&mut self, frozen: suhina_engine::FrozenTracks) {
+        self.controller.set_frozen(frozen);
+    }
+
+    /// Drops what the engine has let go of: the plug-in processors of old graphs among it.
+    pub(crate) fn collect(&mut self) {
+        self.controller.collect();
+    }
+
     /// The models and IRs the engine's graphs are built with now.
     pub fn device_assets(&self) -> &std::sync::Arc<suhina_engine::DeviceAssets> {
         self.controller.assets()
@@ -416,6 +427,12 @@ impl Player {
     /// The sending end of the engine's live-note queue (ADR 0017); `None` once taken.
     pub fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.live_input.take().or_else(|| self.controller.take_live_input())
+    }
+
+    /// The reading end of the engine's MIDI output queue (`docs/spec/midi-output.md`); `None`
+    /// once taken.
+    pub fn take_midi_out(&mut self) -> Option<suhina_engine::MidiOutReceiver> {
+        self.controller.take_midi_out()
     }
 
     pub(crate) fn retain_live_input(&mut self, sender: suhina_engine::LiveSender) {

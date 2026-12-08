@@ -1091,6 +1091,7 @@ names! {
     SCENE = "scene";
     SLOT = "slot";
     MAPPING_OVERLAY = "mapping-overlay";
+    FROZEN = "frozen";
     SLOT_RECORD = "slot-record";
     SLOT_MARK = "slot-mark";
     DROP_TARGET = "drop-target";

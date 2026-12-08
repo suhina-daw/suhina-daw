@@ -37,6 +37,7 @@ pub mod start_panel;
 mod tabs;
 mod themed_toolbar;
 mod typing_keys;
+mod unfreeze_dialog;
 mod window_layout;
 
 use crate::kit::native_css::Region;
@@ -54,8 +55,8 @@ use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
 use crate::app::folder_drop_dialog::FolderDropChoice;
 use crate::app::name_clash_dialog::NameClashChoice;
 use crate::app::project_dialog::{
-    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SavePrompt,
-    UnsavedChoice,
+    AboutChoice, AgentChoice, AraEditsChoice, Choice, DialogState, Lists, RecoveryChoice, SaveChoice, SaveFormat,
+    SavePrompt, UnsavedChoice,
 };
 use crate::app::start_panel::{AudioSummary, StartChoice, StartState};
 use crate::arrangement::arrangement_view::{self, ArrangementViewState};
@@ -417,6 +418,21 @@ struct AutoArm {
     armed: std::collections::BTreeMap<ProjectId, TrackId>,
 }
 
+/// What a save did: wrote the file, started a worker for a DAWproject copy, or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveResult {
+    Saved,
+    Pending,
+    Failed,
+}
+
+/// A DAWproject copy being packaged off the window thread.
+struct SaveWorker {
+    path: PathBuf,
+    result: std::sync::mpsc::Receiver<Result<Vec<String>, String>>,
+    handle: std::thread::JoinHandle<()>,
+}
+
 pub struct App {
     color_window: color_window::ColorWindow,
     background: background::Background,
@@ -452,6 +468,11 @@ pub struct App {
     /// A failed edit waiting for consent to remove group processing. Bound to its project.
     group_removal: Option<(ProjectId, Action, Vec<String>)>,
     group_removal_remember: bool,
+    /// An action a frozen track's lock refused, waiting for Unfreeze or Cancel, with the track and
+    /// its name. Bound to its project.
+    unfreeze: Option<(ProjectId, Action, TrackId, String)>,
+    /// That question is on screen, so a drag under way is one inside it.
+    unfreeze_shown: bool,
     /// Samples going into a browser folder that has files of the same names, waiting for Keep
     /// both, Skip or Cancel: the files, the folder, whether they are copied, and the taken names.
     name_clash: Option<(Vec<PathBuf>, PathBuf, bool, Vec<String>)>,
@@ -695,6 +716,8 @@ pub struct App {
     /// the project's id, the job, the deadline the one-second read wait keeps, and the
     /// project's name at the launch, for the feedback that outlives the tab.
     export_gather: Option<(suhina_session::ProjectId, ExportJob, std::time::Instant, String)>,
+    /// A DAWproject copy packaging on its worker; its result is taken each frame.
+    save_worker: Option<SaveWorker>,
     /// Help › About Suhina is open.
     about_open: bool,
     /// A theme package whose theme is here already, by its file and the theme's name, waiting
@@ -845,6 +868,8 @@ impl App {
             folder_drop_remember: false,
             group_removal: None,
             group_removal_remember: false,
+            unfreeze: None,
+            unfreeze_shown: false,
             save_then: None,
             quit_confirmed: false,
             quit_now: false,
@@ -951,6 +976,7 @@ impl App {
             export: None,
             export_project: None,
             export_gather: None,
+            save_worker: None,
             about_open: false,
             theme_import: None,
             folder_move: None,
@@ -1205,7 +1231,10 @@ impl App {
             match suhina_session::zipped_project(&path) {
                 Ok(Some(found)) => self.zip_prompt = Some(tabs::ZipPrompt::new(path, found)),
                 Ok(None) => {
-                    self.status = Status::Error(format!("{} holds no project (.flp, .als or .suhina)", path.display()))
+                    self.status = Status::Error(format!(
+                        "{} holds no project (.flp, .als, .suhina or .dawproject)",
+                        path.display()
+                    ))
                 }
                 Err(e) => self.status = Status::Error(e),
             }
@@ -1378,6 +1407,11 @@ impl App {
     /// Every project was answered for: their backups are written, and they are let go of while
     /// the window says so ([`closing_dialog`]); it closes once they are, or after [`QUIT_WAIT`].
     fn start_quitting(&mut self, ctx: &egui::Context) {
+        // A DAWproject copy already being packaged finishes before the process goes; its
+        // temporary file is renamed whole or not at all.
+        if let Some(worker) = self.save_worker.take() {
+            let _ = worker.handle.join();
+        }
         let _finished_in_time = self.finish_backups();
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
@@ -1398,7 +1432,7 @@ impl App {
         }
         match self.own_file(leaving.project) {
             Some(path) => {
-                if self.save_to(&path, false) {
+                if matches!(self.save_to(&path, false, None), SaveResult::Saved) {
                     self.leave(leaving);
                 }
             }
@@ -1709,6 +1743,7 @@ impl App {
             self.render_threads_applied = Some(settings.render_threads);
         }
         self.projects.set_backup_settings(settings.backup, settings.backup_clean_up);
+        self.projects.set_freeze_limit(settings.freeze_limit());
         self.projects.set_implicit_tones(settings.implicit_tones);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
@@ -1718,6 +1753,7 @@ impl App {
         self.arrangement.waveform_appearance = settings.view.waveform;
         self.arrangement.audio_color_strength = settings.view.audio_color_strength;
         self.arrangement.header_color_strength = settings.view.header_color_strength;
+        self.arrangement.header_buttons = settings.view.track_buttons;
         if settings.map_window {
             self.sample_map.set_window(true, &mut self.browser);
         }
@@ -2341,7 +2377,7 @@ impl App {
         match self.own_file(id) {
             Some(path) if !ask => {
                 if !collect || self.collect_into(&path) {
-                    self.save_to(&path, false);
+                    let _ = self.save_to(&path, false, None);
                 }
             }
             own => {
@@ -2354,6 +2390,8 @@ impl App {
                     folder: folder.display().to_string(),
                     focus: true,
                     collect,
+                    format: SaveFormat::Suhina,
+                    replace: None,
                 });
             }
         }
@@ -2369,12 +2407,55 @@ impl App {
         let Some(id) = self.projects.active() else { return };
         let name = self.projects.name(id).unwrap_or("Template").to_string();
         let folder = self.templates_folder().display().to_string();
-        self.save_prompt = Some(SavePrompt { template: true, name, folder, focus: true, collect: false });
+        self.save_prompt = Some(SavePrompt {
+            template: true,
+            name,
+            folder,
+            focus: true,
+            collect: false,
+            format: SaveFormat::Suhina,
+            replace: None,
+        });
     }
 
-    /// Runs `project.save` on the active project; a template is a copy. Returns whether it was
-    /// saved.
-    fn save_to(&mut self, path: &Path, template: bool) -> bool {
+    /// Runs `project.save` on the active project; a template is a copy. A DAWproject copy's
+    /// packaging runs on a worker, so the window keeps painting while its audio is deflated.
+    fn save_to(&mut self, path: &Path, template: bool, format: Option<&str>) -> SaveResult {
+        let dawproject = format == Some("dawproject")
+            || (format.is_none()
+                && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dawproject")));
+        if dawproject {
+            if template {
+                self.status = Status::Error("a template is a Suhina project, not a DAWproject copy".into());
+                return SaveResult::Failed;
+            }
+            if self.save_worker.is_some() {
+                self.status = Status::Hint("A save is already running".into());
+                return SaveResult::Failed;
+            }
+            let Some(id) = self.projects.active() else {
+                self.status = Status::Error("no project is open".into());
+                return SaveResult::Failed;
+            };
+            let Some(session) = self.projects.get_mut(id) else {
+                self.status = Status::Error("no project is open".into());
+                return SaveResult::Failed;
+            };
+            let prepared = match session.prepare_dawproject(path.to_path_buf()) {
+                Ok(prepared) => prepared,
+                Err(e) => {
+                    self.status = Status::Error(e.message().to_owned());
+                    return SaveResult::Failed;
+                }
+            };
+            let (sender, result) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let _ = sender.send(prepared.write());
+            });
+            self.save_worker = Some(SaveWorker { path: path.to_path_buf(), result, handle });
+            self.status = Status::Hint(format!("Saving {}…", path.display()));
+            return SaveResult::Pending;
+        }
         let params = json!({ "path": path.display().to_string(), "copy": template });
         match self.projects.execute("project.save", &params) {
             Ok(saved) => {
@@ -2384,17 +2465,47 @@ impl App {
                 if !template {
                     self.saved_path = Some(written);
                 }
-                true
+                SaveResult::Saved
             }
             Err(e) => {
                 self.status = Status::Error(e.message().to_owned());
-                false
+                SaveResult::Failed
+            }
+        }
+    }
+
+    /// Takes the result of a DAWproject copy's worker, if it has finished.
+    fn poll_save_worker(&mut self) {
+        let Some(worker) = self.save_worker.take() else { return };
+        match worker.result.try_recv() {
+            Ok(Ok(warnings)) => {
+                let _ = worker.handle.join();
+                let what = format!("Saved a copy {}", worker.path.display());
+                self.status = if warnings.is_empty() {
+                    Status::Done(what)
+                } else {
+                    Status::Hint(format!("{what}. Warnings: {}", warnings.join("; ")))
+                };
+            }
+            Ok(Err(e)) => {
+                let _ = worker.handle.join();
+                self.status = Status::Error(e);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.save_worker = Some(worker),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let _ = worker.handle.join();
+                self.status = Status::Error("the save worker stopped before it wrote the file".into());
             }
         }
     }
 
     /// The project dialog and the save prompt, over the window, and what was chosen in them.
     fn project_dialogs(&mut self, ui: &Ui, window: Rect) {
+        self.poll_save_worker();
+        // Keep painting while a copy packages, so its result is taken as soon as it is there.
+        if self.save_worker.is_some() {
+            ui.ctx().request_repaint();
+        }
         let name = self.projects.active().and_then(|id| self.projects.name(id)).unwrap_or("the project").to_string();
         match self.missing.panel(ui, window, &name) {
             Some(crate::app::missing_files::Outcome::Apply(files)) => self.relink(files),
@@ -2419,12 +2530,29 @@ impl App {
         if let Some(mut prompt) = self.save_prompt.take() {
             match project_dialog::show_save(ui, window, &mut prompt) {
                 Some(SaveChoice::Save(path)) => {
-                    let collected = !prompt.collect || self.collect_into(&path);
-                    let saved = collected && self.save_to(&path, prompt.template);
-                    if let Some(leaving) = self.save_then.take()
-                        && saved
-                    {
-                        self.leave(leaving);
+                    // A DAWproject write is a copy and cannot satisfy Save-before-quit; ask for
+                    // the Suhina file before spending a packaging pass on it.
+                    if prompt.format == SaveFormat::Dawproject && self.save_then.is_some() {
+                        prompt.format = SaveFormat::Suhina;
+                        project_dialog::retarget_name(&mut prompt.name, SaveFormat::Suhina);
+                        prompt.replace = None;
+                        self.save_prompt = Some(prompt);
+                        self.status = Status::Hint("Save the project as a Suhina project to quit.".into());
+                    } else {
+                        let collected = !prompt.collect || self.collect_into(&path);
+                        let result = if collected {
+                            self.save_to(&path, prompt.template, Some(prompt.format.extension()))
+                        } else {
+                            SaveResult::Failed
+                        };
+                        match result {
+                            SaveResult::Saved => {
+                                if let Some(leaving) = self.save_then.take() {
+                                    self.leave(leaving);
+                                }
+                            }
+                            SaveResult::Pending | SaveResult::Failed => self.save_then = None,
+                        }
                     }
                 }
                 // Cancelling the name also cancels closing or quitting.
@@ -2462,6 +2590,7 @@ impl App {
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.name_clash.is_some();
         if !other_dialog && let Some(offer) = self.recovery.first().cloned() {
             let written = suhina_session::backup::date_time(offer.written);
@@ -2746,6 +2875,28 @@ impl App {
                 self.group_removal_remember = false;
             }
         }
+        // A drag that was refused is let go first: the dialog would not take the pointer from it.
+        if (self.unfreeze_shown || ui.ctx().dragged_id().is_none())
+            && let Some((project, action, track, name)) = self.unfreeze.take()
+        {
+            self.unfreeze_shown = false;
+            if self.projects.active() == Some(project) {
+                match unfreeze_dialog::show(ui, window, &name) {
+                    Some(unfreeze_dialog::Choice::Unfreeze) => {
+                        self.run(&Action::new("track.unfreeze", json!({ "track": track.0 })));
+                        // A drag is not made again: the value refused was one of many.
+                        if action.params.get("gesture").is_none() {
+                            self.run(&action);
+                        }
+                    }
+                    Some(unfreeze_dialog::Choice::Cancel) => {}
+                    None => {
+                        self.unfreeze = Some((project, action, track, name));
+                        self.unfreeze_shown = true;
+                    }
+                }
+            }
+        }
         if let Some(leaving) = self.unsaved_prompt.take() {
             let name = self.projects.name(leaving.project).unwrap_or("Untitled").to_string();
             let doing = match leaving.then {
@@ -2857,6 +3008,9 @@ impl App {
     pub fn wait_for_workers(&mut self) {
         self.background.wait();
         self.sample_map.wait_for_workers();
+        if let Some(worker) = self.save_worker.take() {
+            let _ = worker.handle.join();
+        }
     }
 
     /// A theme file read again after it changed on disk; the window redraws in it if it is the
@@ -3378,6 +3532,13 @@ impl App {
                     self.group_removal_remember = false;
                 }
             }
+            Err(e) if let (Some(track), Some(project)) = (e.frozen_track(), active_project) => {
+                // A drag is refused in every frame: that is one question.
+                if self.unfreeze.is_none() {
+                    let name = session.project().shown_track_name(track);
+                    self.unfreeze = Some((project, action.clone(), track, name));
+                }
+            }
             // Recording and consolidating audio write files next to the project: an unsaved one
             // is saved first, so the next try works (#682, #704).
             Err(e) if e.message().to_owned().starts_with("save the project first") => {
@@ -3538,6 +3699,7 @@ impl App {
         self.arrangement.time_select_ctrl = self.settings.view.time_select_ctrl;
         self.arrangement.name_bar_moves = !self.settings.view.clip_halves;
         self.arrangement.grid_in_clips = self.settings.view.grid_in_clips;
+        self.arrangement.header_buttons = self.settings.view.track_buttons;
         let take_crossfade = f64::from(self.settings.view.take_crossfade_ms());
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_take_crossfade_ms(take_crossfade);
@@ -3645,13 +3807,17 @@ impl App {
         let grid = self.session().map(|s| {
             let mut grid = TrackGrid::build(s.project(), s.player().map(|p| p.monitor()));
             grid.midi_ports = self.projects.midi_ports().to_vec();
+            grid.midi_output_ports = self.projects.midi_output_ports().to_vec();
             grid.metronome = s.metronome();
             grid.click_route = s.click_route();
             grid.input_channels =
                 s.player().and_then(suhina_session::Player::output_info).map_or(0, |i| i.input_channels);
+            grid.output_device =
+                s.player().and_then(suhina_session::Player::output_info).map_or_else(String::new, |i| i.device.clone());
             grid.control_surfaces = s.control_surface_windows().to_vec();
             for column in &mut grid.columns {
                 column.armed = s.is_armed(column.track);
+                column.frozen = s.freeze_state(column.track);
                 column.recording = s.recording_slot(column.track);
             }
             grid
@@ -4074,6 +4240,8 @@ impl App {
                         self.view.folded = self.arrangement.folds.groups();
                         self.view.mixer_height = self.settings.view.mixer_height as f32;
                         self.view.strip_fader = self.settings.view.strip_fader as f32;
+                        self.view.show_io = self.settings.view.mixer_io;
+                        self.view.io_restore = Some(self.settings.view.mixer_io_restore as f32).filter(|h| *h > 0.0);
                         self.view.double_click_does_nothing = !self.settings.view.double_click_clip;
                         self.view.device_picks = self.device_picks();
                         // Both views select the same tracks (#208): the Arrangement view keeps them.
@@ -4210,8 +4378,12 @@ impl App {
                             timeline.follow_automation(session.project());
                             timeline.follow_drag(self.arrangement.automation.dragged.as_ref());
                             self.frame_trace.mark("lane values");
+                            for lane in &mut timeline.lanes {
+                                lane.frozen = session.freeze_state(lane.track);
+                            }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();
+                            timeline.midi_output_ports = self.projects.midi_output_ports().to_vec();
                             // What ARA plug-ins found in the audio clips, as it is now (#720).
                             timeline.ara_notes = timeline
                                 .lanes
@@ -4589,6 +4761,12 @@ impl App {
         let fader = self.view.strip_fader.round() as u32;
         if fader != self.settings.view.strip_fader {
             self.settings.view.strip_fader = fader;
+            self.settings_changed = true;
+        }
+        let restore = self.view.io_restore.map_or(0, |height| height.round() as u32);
+        if self.view.show_io != self.settings.view.mixer_io || restore != self.settings.view.mixer_io_restore {
+            self.settings.view.mixer_io = self.view.show_io;
+            self.settings.view.mixer_io_restore = restore;
             self.settings_changed = true;
         }
         if std::mem::take(&mut self.view.open_detail) {

@@ -1792,6 +1792,14 @@ pub(super) fn describe(action: &Action, track_name: &dyn Fn(&serde_json::Value) 
     Some(match action.id {
         "clip.launch" => format!("Launched scene {} on {}", shown_scene(&p["scene"]), track_name(&p["track"])),
         "scene.launch" => format!("Launched scene {}", shown_scene(&p["scene"])),
+        "track.freeze" | "track.unfreeze" => {
+            let did = if action.id == "track.freeze" { "Froze" } else { "Unfroze" };
+            match p["tracks"].as_array().map(Vec::as_slice) {
+                Some([track]) => format!("{did} {}", track_name(track)),
+                Some(tracks) => format!("{did} {} tracks", tracks.len()),
+                None => format!("{did} {}", track_name(&p["track"])),
+            }
+        }
         "track.stop" => format!("Stopping track {}", p["track"]),
         "launcher.stopAll" => "Stopping all clips".into(),
         "mapping.add" => format!(

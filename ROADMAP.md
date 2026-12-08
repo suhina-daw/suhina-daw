@@ -12,7 +12,7 @@ primary platform; Windows and macOS are supported.
 | M4 | **Clip launching:** launch quantisation, scenes, stop buttons, follow actions | in progress: launching, scenes, stops, quantisation, follow actions, the metronome, launch modes, legato, per-clip quantisation and launch keys work; launching from live MIDI notes to come |
 | M5 | **Audio playback:** imported audio clips with gain, transpose, warping and time-stretching | done (verified by ear on a heavily warped set) |
 | M6 | **Plug-ins:** CLAP and VST3 hosting, sandboxed out of process (AGENTS.md rule 5, ADR 0006), and projects with VST2 plug-ins opened through their VST3 versions | in progress: CLAP and VST3 plug-ins load, play in the app and in renders with latency compensation, keep their state and survive crashes in their own process; editors on Windows, Linux X11 and macOS (there in a window of their own); their parameters automated from lanes in the Arrangement view; still to do: Wayland editors ([#30](https://github.com/suhina-daw/suhina-daw/issues/30)) |
-| M7 | **More formats:** DAWproject import and export | not started |
+| M7 | **More formats:** DAWproject import and export | import and export work: tracks, channels, clips, notes, audio with warps, scenes, markers, automation and plug-in state; the format's generic devices come in as placeholders ([spec](docs/spec/dawproject-format.md)) |
 | M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, MSI) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes and a nightly build work; installers and signed builds to come ([#180](https://github.com/suhina-daw/suhina-daw/issues/180)) |
 
 What Suhina aims at, what it leaves out and the order the missing parts are built in:
@@ -395,6 +395,8 @@ refused or suspended, never by losing its edits.
   device row, with the selected band's controls floating under the curve once the strip is tall;
   while it is open the compact panel lists the bands. Eight stock presets ship with it. Projects
   saved with the old two curves, or with the old fixed cuts, load with the same sound.
+
+- **DAWproject import and export:** open a `.dawproject` file and save a copy as one — tracks and channels, arrangement and launcher clips, notes, audio with warp markers, markers, tempo and time-signature changes, channel and device automation, scenes, and VST2, VST3 and CLAP state; audio and state travel inside the package, and what the format cannot hold is listed after the open or save.
 
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
@@ -792,6 +794,14 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - Delay compensation keeps transport and device automation history for the full two-second
   horizon, including one-frame processing blocks. Paths beyond that limit report an error
   instead of silently losing alignment, including nested groups, buses, returns and Main.
+
+- **Freeze a track:** **Freeze** in a track's right-click menu renders its clips and devices into a
+  file once and plays that file, so its plug-ins are unloaded and cost no CPU. Fader, pan, mute,
+  solo and sends stay live; its clips and devices are locked until **Unfreeze**, which brings the
+  plug-ins back with their states. The project records only that the track is frozen: the files
+  are kept in the settings folder, within a limit (Settings › Projects and backups › Space for
+  frozen tracks), and rendered again when one is missing. Exports play them too (`track.freeze`,
+  `track.unfreeze`; `docs/spec/track-freeze.md`).
 
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it
@@ -1414,4 +1424,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   keyboard page navigation changes only the view, and narrow windows scroll the editor.
 
 - Native audio effects follow the tempo and song position of their delayed input audio, including inside nested groups, on buses, returns and Main, and across historical transport boundaries.
+
+- **MIDI To:** a track that plays notes also sends them, after its MIDI effects, to a MIDI output
+  port or to another track's input, on a channel or all of them; a loop between tracks is refused,
+  a port's messages leave when their frame is heard, the destination track plays the notes in
+  the same block, a muted track sends no new notes, and a stop or a change ends every note it
+  held (`track.setMidiOutput`, `docs/spec/midi-output.md`). MIDI clock
+  and CC automation out are still to come.
 

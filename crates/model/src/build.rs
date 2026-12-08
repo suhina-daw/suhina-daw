@@ -48,9 +48,11 @@ impl Track {
             channel: None,
             parent: None,
             midi_input: MidiInput::default(),
+            midi_output: Default::default(),
             audio_input: AudioInput::default(),
             folder: false,
             crossfade_assign: crate::CrossfadeAssign::default(),
+            frozen: false,
             extensions: Extensions::default(),
         }
     }

@@ -578,6 +578,8 @@ pub struct Controller {
     live: Option<crate::live::LiveSender>,
     /// The recording rings' reading end, until taken (`docs/spec/recording.md`).
     recorder: Option<crate::record::RecordReceiver>,
+    /// The MIDI output queue's reading end, until taken (`docs/spec/midi-output.md`).
+    midi_out: Option<crate::MidiOutReceiver>,
 }
 
 impl Controller {
@@ -591,6 +593,12 @@ impl Controller {
     /// back on; `None` once taken.
     pub fn take_live_input(&mut self) -> Option<crate::live::LiveSender> {
         self.live.take()
+    }
+
+    /// The reading end of the renderer's MIDI output queue (`docs/spec/midi-output.md`), for
+    /// the thread that writes the ports; `None` once taken.
+    pub fn take_midi_out(&mut self) -> Option<crate::MidiOutReceiver> {
+        self.midi_out.take()
     }
 
     /// Queues a command for the start of the next audio block. Fails only if the queue is full,
@@ -779,6 +787,9 @@ pub(crate) struct Column {
     /// The frame from which the track records into the arrangement, its arrangement silent
     /// meanwhile ([`LaunchCommand::RecordArrangement`]).
     recording_since: Option<u64>,
+    /// The track is frozen: none of its slots launches, and a scene leaves it as it is
+    /// (`docs/spec/track-freeze.md` › What is frozen).
+    frozen: bool,
 }
 
 pub(crate) struct ClipLauncher {
@@ -819,17 +830,19 @@ impl ClipLauncher {
             .launcher
             .columns
             .iter()
-            .map(|column| Column {
+            .map(|column| (column, project.track(column.track).is_some_and(|t| t.frozen)))
+            .map(|(column, frozen)| Column {
                 track: column.track,
+                frozen,
                 slots: column
                     .slots
                     .iter()
                     .map(|slot| SlotPlan {
-                        clip: slot.clip.as_ref().filter(|c| c.enabled).and_then(|c| {
+                        clip: slot.clip.as_ref().filter(|c| c.enabled && !frozen).and_then(|c| {
                             plan_clip(project, audio, chains, c, column.track, frames_per_beat, sample_rate)
                         }),
                         launch: slot.clip.as_ref().map(|c| SlotLaunch::new(&c.launch)).unwrap_or_default(),
-                        has_clip: slot.clip.is_some(),
+                        has_clip: frozen || slot.clip.is_some(),
                         has_stop: slot.has_stop,
                     })
                     .collect(),
@@ -913,6 +926,11 @@ impl ClipLauncher {
             new.recording_since = old.columns.iter().find(|c| c.track == new.track).and_then(|c| c.recording_since);
         }
         for (new, old) in self.columns.iter_mut().zip(old.columns.iter_mut()) {
+            // A track frozen while a launched clip played goes back to its arrangement: the clip
+            // cannot play on, and the file holds the arrangement.
+            if new.frozen && !old.frozen {
+                continue;
+            }
             new.overrides_since = old.overrides_since;
             new.held = old.held;
             new.pending = old.pending.and_then(|p| match p.action {
@@ -1256,7 +1274,9 @@ fn plan_clip(
 
 impl Renderer {
     /// A controller for sending launch commands from another thread. The renderer applies them
-    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue.
+    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue,
+    /// and the MIDI output queue too: the receiver an earlier controller handed out
+    /// ([`Controller::take_midi_out`]) gets nothing more and reports itself abandoned.
     pub fn controller(&mut self) -> Controller {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         self.graph.launcher.control = Some(consumer);
@@ -1271,6 +1291,7 @@ impl Renderer {
             meter_monitor: Arc::clone(&self.meters.monitor),
             live: Some(self.live.sender()),
             recorder: Some(self.recorder.receiver()),
+            midi_out: Some(self.midi_out_receiver()),
         }
     }
 

@@ -15,7 +15,7 @@ use crate::settings::settings_view::{Entry, Page, block, row};
 use crate::settings::track_sizes::TrackSize;
 use crate::settings::view_settings::{AutomationColor, DetailLayout, FolderDrop, WaveformColor};
 use crate::settings::{
-    AtStart, DeviceLayout, EditorPlacement, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
+    AtStart, DeviceLayout, EditorPlacement, FreezeSpace, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
     PianoKeyStyle, PianoRollTop, PlayFrom, Side, StopReturn, ToolbarSize, WarpMode,
 };
 use suhina_update::Channel;
@@ -145,6 +145,32 @@ pub(crate) static ROWS: &[Entry] = &[
         &["backup_clean_up"],
         |cx, r| cx.on_off(r, |s| &mut s.backup_clean_up),
     ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Space for frozen tracks",
+        "How much room the sound files of frozen tracks may take before the longest unused ones are deleted",
+        &["freeze_space"],
+        |cx, r| {
+            let options = [
+                ("2 GB", FreezeSpace::Gb2),
+                ("5 GB", FreezeSpace::Gb5),
+                ("10 GB", FreezeSpace::Gb10),
+                ("Custom", FreezeSpace::Custom),
+                ("No limit", FreezeSpace::NoLimit),
+            ];
+            cx.choose(r, &options, |s| &mut s.freeze_space);
+        },
+    ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Custom space",
+        "The room for the sound files of frozen tracks when Space for frozen tracks is Custom",
+        &["freeze_space_custom"],
+        |cx, r| cx.freeze_space_custom(r),
+    )
+    .when(|s| s.freeze_space == FreezeSpace::Custom),
     block(
         Page::Audio,
         "Status",
@@ -572,6 +598,38 @@ pub(crate) static ROWS: &[Entry] = &[
         |cx, r| {
             cx.choose(r, &[("All tracks", false), ("The one under the pointer", true)], |s| &mut s.view.alt_wheel_one)
         },
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Solo button",
+        "Track headers in the Arrangement view have the S button that solos the track",
+        &["track_header_solo"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.solo),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Cue button",
+        "Track headers in the Arrangement view have the headphones button that sends the track to the cue output",
+        &["track_header_cue"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.cue),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Arm button",
+        "Track headers in the Arrangement view have the round button that arms the track for recording",
+        &["track_header_arm"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.arm),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Monitor button",
+        "Track headers in the Arrangement view have the button that chooses when you hear the MIDI input",
+        &["track_header_monitor"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.monitor),
     ),
     row(
         Page::Arrangement,

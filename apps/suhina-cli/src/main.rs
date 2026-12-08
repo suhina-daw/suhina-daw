@@ -22,6 +22,7 @@ use suhina_engine::model::*;
 const USAGE: &str = "\
 usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>] [--scene <n>] [--sample-rate <hz>]
                          [--source <track or group>] [<fm>]
+       suhina-cli save (<project.als> | --demo) -o (<out.suhina> | <out.dawproject>)
        suhina-cli play (<project.als> | --demo) [--scene <n> | --launcher] [<fm>] [<output>]
        suhina-cli fm-synth voices <file.syx>
        suhina-cli theme (pack <theme-folder> [-o <out.theme.suhina>] | validate (<file.theme.suhina> | <folder>))
@@ -44,6 +45,8 @@ commands:
   render    render a project offline to a 32-bit float stereo WAV file; --source renders one
             track or group (its id or name) through project.export instead — the sum at that
             node, with the file's extension choosing the format there (wav, flac, ogg or mp3)
+  save      open a project and save it whole to -o: a Suhina project, or a DAWproject copy
+            when the path ends in .dawproject; writes what the format cannot keep
   play      play a project once on the default audio output, or with --launcher launch its
             clips and scenes by typing commands
   commands  list every command the MCP server and the UI run, with what it does; --markdown
@@ -93,7 +96,7 @@ commands:
             device.closeEditor commands
 
 options:
-  <project.als>      a project to import (.als or .flp), or a Suhina project (.suhina) to open;
+  <project.als>      a project to import (.als, .flp or .dawproject), or a Suhina project (.suhina) to open;
                      a zip holding one is unpacked first into --extract-to <folder>
   --extract-to <dir> where a zipped project is unpacked (made if missing; nothing is written over)
   --demo             use the built-in demo project instead
@@ -146,6 +149,7 @@ struct FmChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     Render,
+    Save,
     Play,
 }
 
@@ -159,12 +163,17 @@ fn main() -> ExitCode {
         eprintln!("warning: {warning}");
     }
     match args.first().map(String::as_str) {
-        Some(name @ ("render" | "play")) => {
-            let command = if name == "render" { Command::Render } else { Command::Play };
+        Some(name @ ("render" | "save" | "play")) => {
+            let command = match name {
+                "render" => Command::Render,
+                "save" => Command::Save,
+                _ => Command::Play,
+            };
             let result = parse_args(args.get(1..).unwrap_or_default(), command).and_then(|a| match command {
                 Command::Render => render(&a),
+                Command::Save => save(&a),
                 Command::Play => {
-                    let (project, audio, assets, access) = load_project(&a)?;
+                    let (project, audio, assets, access, _) = load_project(&a)?;
                     if a.launcher {
                         play::launcher(project, &audio, &assets, access, &a.audio_output)
                     } else {
@@ -332,9 +341,12 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
         }
     }
     match (command, &output) {
-        (Command::Render, None) => return Err(format!("missing --output\n\n{USAGE}")),
+        (Command::Render | Command::Save, None) => return Err(format!("missing --output\n\n{USAGE}")),
         (Command::Play, Some(_)) => return Err(format!("play does not write a file; use render\n\n{USAGE}")),
         _ => {}
+    }
+    if command == Command::Save && (scene.is_some() || fm.is_some()) {
+        return Err(format!("save writes the project whole; --scene and --fm are for render or play\n\n{USAGE}"));
     }
     if cue.is_some() && command != Command::Render {
         return Err(format!("--cue works with render\n\n{USAGE}"));
@@ -349,7 +361,8 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
         return Err(format!("--launcher works with play, without --scene\n\n{USAGE}"));
     }
     Ok(Args {
-        source: source.ok_or(format!("missing project: give a .suhina, .als or .flp file, or --demo\n\n{USAGE}"))?,
+        source: source
+            .ok_or(format!("missing project: give a .suhina, .als, .flp or .dawproject file, or --demo\n\n{USAGE}"))?,
         output,
         cue,
         node,
@@ -363,19 +376,17 @@ fn parse_args(args: &[String], command: Command) -> Result<Args, String> {
 }
 
 /// A project opened to play or render: the project, its decoded audio and devices' files, and
-/// where its files are read from.
-type Loaded = (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess);
+/// where its files are read from, and its frozen tracks' files.
+type Loaded =
+    (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess, suhina_session::FrozenFiles);
 
 /// Opens the project named by the arguments and the audio files it uses, printing warnings, and
 /// applies `--scene`.
-fn load_project(args: &Args) -> Result<Loaded, String> {
-    let (project, audio, assets, access) = match &args.source {
-        Source::Demo => (
-            suhina_session::demo_project(),
-            AudioPool::new(),
-            suhina_engine::DeviceAssets::new(),
-            suhina_session::FileAccess::default(),
-        ),
+/// Opens the project named by the arguments, with its audio decoded or not, printing the
+/// importer's warnings. The window, the CLI and the MCP server open projects the same way.
+fn open_session(args: &Args, audio: bool) -> Result<suhina_session::Session, String> {
+    match &args.source {
+        Source::Demo => Ok(suhina_session::Session::new(suhina_session::demo_project())),
         Source::Als(given) => {
             // A zipped project is unpacked first, into the folder --extract-to names; it then
             // opens from there with its samples beside it.
@@ -390,10 +401,6 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
             } else {
                 given
             };
-            // A Suhina project (.suhina) or a Live Set to import.
-            // Opened, and its audio trusted, as the window and the MCP server do (#764 › 3).
-            let started = std::time::Instant::now();
-            let options = suhina_session::OpenOptions { audio: true };
             // The person's library (browser.json beside the settings), for what they trust outside
             // the project's folder: the files they saved projects with, their library folders.
             let mut projects = suhina_session::Projects::new();
@@ -402,18 +409,31 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
             // say a library-relative path ([ADR 0036]), which resolves against it — the open
             // takes it, so the files load once, from the library and not the working folder.
             projects.set_library_base(suhina_session::documents_base());
-            let (session, warnings) = projects.open_path(path, options).map_err(|e| e.message().to_owned())?;
+            let (mut session, warnings) =
+                projects.open_path(path, suhina_session::OpenOptions { audio }).map_err(|e| e.message().to_owned())?;
             for warning in &warnings {
                 eprintln!("warning: {warning}");
             }
-            let audio = session.audio().clone();
-            if !audio.files.is_empty() {
-                eprintln!("audio: {} files decoded in {:.1} s", audio.files.len(), started.elapsed().as_secs_f64());
+            if let Some(settings) = suhina_plugins::library::settings_folder() {
+                session.set_freeze_folder(&settings);
             }
-            (session.project().clone(), audio, session.device_assets().clone(), session.file_access())
+            Ok(session)
         }
-    };
-    let mut project = match args.scene {
+    }
+}
+
+fn load_project(args: &Args) -> Result<Loaded, String> {
+    let started = std::time::Instant::now();
+    let mut session = open_session(args, true)?;
+    let audio = session.audio().clone();
+    if !audio.files.is_empty() {
+        eprintln!("audio: {} files decoded in {:.1} s", audio.files.len(), started.elapsed().as_secs_f64());
+    }
+    let frozen = session.frozen_files();
+    let mut project = session.project().clone();
+    let assets = session.device_assets().clone();
+    let access = session.file_access();
+    project = match args.scene {
         Some(scene) => scene_as_arrangement(&project, scene)?,
         None => project,
     };
@@ -422,7 +442,28 @@ fn load_project(args: &Args) -> Result<Loaded, String> {
         eprintln!("FM synth: {}", if patch.name().is_empty() { "(no name)".to_string() } else { patch.name() });
         put_fm_synth_on_note_tracks(&mut project, &patch);
     }
-    Ok((project, audio, assets, access))
+    Ok((project, audio, assets, access, frozen))
+}
+
+/// `suhina-cli save`: open a project and write it whole, choosing the format by the path's
+/// extension (`.dawproject` or the Suhina project).
+fn save(args: &Args) -> Result<(), String> {
+    let path = args.output.as_ref().ok_or("missing --output")?;
+    let mut session = open_session(args, false)?;
+    let mut params = serde_json::json!({ "path": path.display().to_string() });
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dawproject")) {
+        params["format"] = "dawproject".into();
+    }
+    let saved = session.execute("project.save", &params).map_err(|e| e.message().to_owned())?;
+    if let Some(warnings) = saved["warnings"].as_array() {
+        for warning in warnings {
+            if let Some(warning) = warning.as_str() {
+                eprintln!("warning: {warning}");
+            }
+        }
+    }
+    eprintln!("saved {}", saved["path"].as_str().unwrap_or_default());
+    Ok(())
 }
 
 /// The voice `--fm` asks for: from a DX7 voice or bank file, or the initial voice.
@@ -506,7 +547,7 @@ fn fm_synth(args: &[String]) -> Result<(), String> {
 
 fn render(args: &Args) -> Result<(), String> {
     let path = args.output.as_ref().ok_or("missing --output")?;
-    let (project, audio, assets, _) = load_project(args)?;
+    let (project, audio, assets, _, frozen) = load_project(args)?;
     let mut library = suhina_plugins::library::Library::default();
     let env = suhina_session::PluginEnv::from_library(&mut library);
     if let Some(node) = &args.node {
@@ -529,6 +570,7 @@ fn render(args: &Args) -> Result<(), String> {
             // A track with no instrument is silent, as in the app by default (#1384); the
             // built-in demo is made of such tracks and plays their sine tones.
             implicit_tones: matches!(args.source, Source::Demo),
+            frozen,
         };
         let params = serde_json::json!({
             "path": path.display().to_string(),
@@ -553,7 +595,8 @@ fn render(args: &Args) -> Result<(), String> {
         }
         return Ok(());
     }
-    let summary = render_wavs(&project, &audio, &assets, path, args.cue.as_deref(), args.sample_rate, Some(&env))?;
+    let summary =
+        render_wavs(&project, &audio, &assets, path, args.cue.as_deref(), args.sample_rate, Some(&env), &frozen)?;
     for notice in &summary.plugins {
         eprintln!("plug-ins: {notice}");
     }

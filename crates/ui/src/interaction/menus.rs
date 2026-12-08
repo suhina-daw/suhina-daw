@@ -31,6 +31,9 @@ pub struct TrackMenu<'a> {
     pub out: Option<Action>,
     /// For a track that plays notes: what it hears while armed, and the MIDI ports there are.
     pub midi: Option<(&'a MidiInput, &'a [String])>,
+    /// For a track that plays notes: where its notes also go (MIDI To), the MIDI output ports
+    /// there are, and the other tracks it can send to.
+    pub midi_out: Option<MidiTo<'a>>,
     /// For a track that plays audio: its audio input, and the channels the input device has
     /// (0 while none is open).
     pub audio: Option<(&'a AudioInput, u16)>,
@@ -38,6 +41,111 @@ pub struct TrackMenu<'a> {
     pub tracks_copied: bool,
     /// The project's devices that read a key (sidechain), for Sidechain to.
     pub key_readers: &'a [KeyReader],
+    /// Whether the track is frozen; `None` for one that cannot be (a group, return or folder).
+    pub frozen: Option<bool>,
+    /// The other selected tracks that Freeze or Unfreeze takes with this one ([`freeze_with`]).
+    pub freeze_with: &'a [TrackId],
+}
+
+/// The tracks of `selection` that Freeze or Unfreeze on `track` takes with it: those that can be
+/// frozen and are as it is. `frozen` says what [`TrackMenu::frozen`] does of a track. Nothing when
+/// `track` is not selected.
+pub fn freeze_with(track: TrackId, selection: &[TrackId], frozen: impl Fn(TrackId) -> Option<bool>) -> Vec<TrackId> {
+    let now = frozen(track);
+    if now.is_none() || !selection.contains(&track) {
+        return Vec::new();
+    }
+    selection.iter().copied().filter(|t| *t != track && frozen(*t) == now).collect()
+}
+
+/// What a track's MIDI To menu offers (`docs/spec/midi-output.md`).
+#[derive(Clone, Copy)]
+pub struct MidiTo<'a> {
+    pub output: &'a suhina_engine::model::MidiOutput,
+    pub ports: &'a [String],
+    /// Each other track that plays notes: id, name, and whether it is refused.
+    pub tracks: &'a [(TrackId, String, bool)],
+}
+
+/// The tracks `track`'s MIDI To can name: every other track that plays notes, with whether it
+/// is refused because its own MIDI output leads back to `track`.
+pub fn midi_targets(project: &suhina_engine::model::Project, track: TrackId) -> Vec<(TrackId, String, bool)> {
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.id != track && t.content.notes && !t.folder)
+        .map(|t| (t.id, project.shown_track_name(t.id), project.midi_route_cycles(track, t.id)))
+        .collect()
+}
+
+/// How a track's MIDI To reads: "No output", the port, or the track's name, with the channel.
+pub fn midi_output_text(output: &suhina_engine::model::MidiOutput, tracks: &[(TrackId, String, bool)]) -> String {
+    use suhina_engine::model::MidiTarget;
+    let to = match &output.target {
+        MidiTarget::Nothing => return "No output".to_string(),
+        MidiTarget::Port(name) => name.clone(),
+        MidiTarget::Track(id) => {
+            tracks.iter().find(|(t, ..)| t == id).map_or_else(|| "Missing track".into(), |(_, n, _)| n.clone())
+        }
+    };
+    match output.channel {
+        Some(channel) => format!("{to} · Ch {channel}"),
+        None => format!("{to} · All"),
+    }
+}
+
+/// The choices of a track's MIDI To: none, each other track (grayed when it would send the
+/// notes back round), each output port (and the one chosen, if it is not there now); then
+/// every channel or one. A pick runs `track.setMidiOutput`.
+pub fn midi_output_choices(ui: &mut Ui, track: TrackId, to: MidiTo<'_>, actions: &mut Vec<Action>) {
+    use suhina_engine::model::MidiTarget;
+    let output = to.output;
+    let mut pick = |ui: &mut Ui, label: &str, on: bool, params: serde_json::Value| {
+        if menu::item(ui, label, on).clicked() && !on {
+            let mut params = params;
+            params["track"] = json!(track.0);
+            actions.push(Action::new("track.setMidiOutput", params));
+            ui.close();
+        }
+    };
+    pick(ui, "No output", output.target == MidiTarget::Nothing, json!({ "to": "none" }));
+    if !to.tracks.is_empty() {
+        menu::separator(ui);
+        menu::heading(ui, "Tracks");
+    }
+    for (id, name, refused) in to.tracks {
+        let on = output.target == MidiTarget::Track(*id);
+        ui.add_enabled_ui(!*refused, |ui| {
+            pick(ui, name, on, json!({ "to": format!("track:{}", id.0) }));
+        })
+        .response
+        .on_disabled_hover_text("This track sends its notes back to this one");
+    }
+    menu::separator(ui);
+    menu::heading(ui, "MIDI ports");
+    let chosen = match &output.target {
+        MidiTarget::Port(name) if !to.ports.contains(name) => Some(name),
+        _ => None,
+    };
+    for name in to.ports.iter().chain(chosen) {
+        let label = if Some(name) == chosen { format!("{name} (not connected)") } else { name.clone() };
+        pick(ui, &label, output.target == MidiTarget::Port(name.clone()), json!({ "to": name }));
+    }
+    if to.ports.is_empty() && chosen.is_none() {
+        menu::hint(ui, "No MIDI output port found");
+    }
+    menu::separator(ui);
+    pick(ui, "All channels", output.channel.is_none(), json!({ "channel": 0 }));
+    let cell = Vec2::new(((ui.available_width() - 6.0) / 4.0).max(40.0), theme::ROW);
+    for row in 0..4u8 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for channel in row * 4 + 1..=row * 4 + 4 {
+                let on = output.channel == Some(channel);
+                ui.allocate_ui(cell, |ui| pick(ui, &format!("Ch {channel}"), on, json!({ "channel": channel })));
+            }
+        });
+    }
 }
 
 /// A device that reads a key (sidechain), as a track's Sidechain to menu lists it.
@@ -434,6 +542,19 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
         each("track.renameClips", &|t| json!({ "track": t }), actions);
         ui.close();
     }
+    if let Some(frozen) = menu.frozen {
+        let (label, command) = match (frozen, menu.freeze_with.is_empty()) {
+            (false, true) => ("Freeze", "track.freeze"),
+            (false, false) => ("Freeze selected tracks", "track.freeze"),
+            (true, true) => ("Unfreeze", "track.unfreeze"),
+            (true, false) => ("Unfreeze selected tracks", "track.unfreeze"),
+        };
+        if menu::entry(ui, label, None, true).clicked() {
+            let tracks: Vec<u32> = std::iter::once(track).chain(menu.freeze_with.iter().map(|t| t.0)).collect();
+            actions.push(Action::new(command, json!({ "tracks": tracks })));
+            ui.close();
+        }
+    }
     if let Some((input, channels)) = menu.audio {
         menu::submenu(ui, &format!("Audio input: {}", audio_input_text(input)), false, |ui| {
             audio_input_choices(ui, menu.track, input, channels, actions);
@@ -442,6 +563,11 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     if let Some((input, ports)) = menu.midi {
         menu::submenu(ui, &format!("MIDI input: {}", midi_input_text(input)), false, |ui| {
             midi_input_choices(ui, menu.track, input, ports, actions);
+        });
+    }
+    if let Some(to) = menu.midi_out {
+        menu::submenu(ui, &format!("MIDI To: {}", midi_output_text(to.output, to.tracks)), false, |ui| {
+            midi_output_choices(ui, menu.track, to, actions);
         });
     }
     // The devices on other tracks that can read this track as their key (sidechain): a pick

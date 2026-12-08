@@ -17,6 +17,7 @@ fn project_with(lanes: Vec<ContentLane>, clips: Vec<Clip>, tracks: u32) -> Proje
             .map(|i| Track {
                 folder: false,
                 crossfade_assign: Default::default(),
+                frozen: false,
                 id: TrackId(i),
                 name: format!("T{i}"),
                 color: None,
@@ -24,6 +25,7 @@ fn project_with(lanes: Vec<ContentLane>, clips: Vec<Clip>, tracks: u32) -> Proje
                 channel: Some(ChannelId(i)),
                 parent: None,
                 midi_input: Default::default(),
+                midi_output: Default::default(),
                 audio_input: Default::default(),
                 extensions: Extensions::default(),
             })

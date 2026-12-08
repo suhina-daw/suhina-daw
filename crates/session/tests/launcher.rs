@@ -23,6 +23,7 @@ fn project_built() -> Project {
     let track = |id: u32, name: &str| Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(id),
         name: name.into(),
         color: None,
@@ -30,6 +31,7 @@ fn project_built() -> Project {
         channel: Some(ChannelId(id)),
         parent: None,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         extensions: Extensions::default(),
     };
