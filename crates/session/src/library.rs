@@ -519,7 +519,7 @@ fn describe(projects: &mut Projects, item: Item) -> Option<(Found, String)> {
             let format = Some(plugin.plugin_format());
             let haystack = plugin_haystack(plugin);
             Some((
-                Found { name: plugin.name.clone(), kind, detail, plugin: true, format, folder: None, item },
+                Found { name: plugin.shown_name(), kind, detail, plugin: true, format, folder: None, item },
                 haystack,
             ))
         }
@@ -824,14 +824,14 @@ pub fn prepare_search(
             let kind = if crate::is_instrument(plugin) { "instrument" } else { "effect" };
             let found = Found {
                 item: Item::Plugin(plugin.spec()),
-                name: plugin.name.clone(),
+                name: plugin.shown_name(),
                 kind,
                 detail: Some(format!("{} {}", plugin.format(), plugin.vendor).trim().to_string()),
                 plugin: true,
                 format: Some(plugin.plugin_format()),
                 folder: None,
             };
-            if let Some(rank) = suhina_library::rank(&words, &plugin.name, &plugin_haystack(plugin))
+            if let Some(rank) = suhina_library::rank(&words, &found.name, &plugin_haystack(plugin))
                 && fits(&found, category)
                 && tagged(projects.file_library_mut(), &found.item.key())
             {

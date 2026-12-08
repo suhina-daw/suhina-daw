@@ -41,6 +41,10 @@ the name keeps at least 96 points: a column that would leave it less drops, the 
 before the name is cut. Rows say nothing else at their right end (no "plug-in" note), so a
 column never shares its place with other text.
 
+A plug-in whose features say `mono` is named `<name> (mono)` in the list, the tree and
+searches, so a vendor's mono build that reports its stereo twin's name is told apart, and the
+word *mono* finds it ([plug-in hosting](plugin-hosting.md) › Scanning).
+
 Rows behave the same in the list and in the tree: select, drag onto a track (one row, or
 several with the modifiers), pin, tag, right-click menu.
 

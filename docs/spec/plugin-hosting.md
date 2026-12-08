@@ -446,7 +446,9 @@ searched in order of how sure the answer is: the same id; an installed VST3 that
 replaces the plug-in (`Compatibility` in `moduleinfo.json`, or the module's
 `Plugin Compatibility Class`, which the scanner asks through `IPluginCompatibility`); the
 scanned VST2 plug-in itself, by its id, when exactly one has it (installation copies with
-identical name, vendor, version and features count as one, chosen by stable path order); a
+identical name, vendor, version and features count as one, chosen by stable path order; the
+channel words `mono` and `stereo` are not compared, and of a mono and a stereo build that share
+the id the one that is not mono is chosen); a
 VST3 whose class id is derived from the VST2 id by the SDK's convention (`VST`, the 4-byte id,
 the first nine bytes of the name in lower case; the name part is not compared, as a project
 keeps the name its host showed), which promises no state conversion: one answered a saved
@@ -541,8 +543,18 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
-as it is. A failure's reason is kept to its first line (a loader can list every path it
+The catalog (format 5) keeps when each file was last read; a catalog in format 2 is read
+as it is. In one older than format 4 the VST3 files that hold plug-ins are read again by the
+next scan, to learn which support ARA; in one older than format 5 the VST2 files are, to learn
+which effects are mono.
+- A VST2 effect's features name its channels from the input count it declares
+(`numInputs`): `mono` for one input, `stereo` for two, CLAP's words for them; an instrument,
+or an effect of another width, gets neither. Some vendors install a plug-in's mono build as a
+library of its own that reports the stereo one's name, version and vendor, and only the id
+tells them apart; a list shows a plug-in whose features say `mono` (a VST3's `Mono`
+sub-category and CLAP's `mono` too) as `<name> (mono)` (`suhina_plugins::scan::shown_name`,
+#1816). The name a project, a spec, an owned mark and `plugin.list` keep is the one the
+plug-in reports. A failure's reason is kept to its first line (a loader can list every path it
 tried).
 - Each added folder is for one format (VST3, CLAP or VST2) or for every format Suhina hosts, and
 any folder, standard or added, can be switched off without removing it; its plug-ins leave

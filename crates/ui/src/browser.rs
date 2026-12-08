@@ -1006,7 +1006,7 @@ impl BrowserState {
             };
             let kind = if instrument { ItemKind::Instrument } else { ItemKind::Effect };
             let item =
-                BrowserItem { key: format!("plugin:{}", plugin.spec()), name: plugin.name.clone(), kind, plugin: true };
+                BrowserItem { key: format!("plugin:{}", plugin.spec()), name: plugin.shown_name(), kind, plugin: true };
             match vendors.iter_mut().find(|(v, _)| *v == vendor) {
                 Some((_, list)) => list.push(item),
                 None => vendors.push((vendor, vec![item])),
@@ -1060,7 +1060,7 @@ impl BrowserState {
                 let kind = if instrument { ItemKind::Instrument } else { ItemKind::Effect };
                 let item = BrowserItem {
                     key: format!("plugin:{}", plugin.spec()),
-                    name: plugin.name.clone(),
+                    name: plugin.shown_name(),
                     kind,
                     plugin: true,
                 };
