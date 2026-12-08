@@ -406,7 +406,8 @@ state; the host makes the messages and attribute lists they send each other,
 some plug-ins crash as soon as they are connected and others when given a state), `setProcessing` and `process` on the audio thread, the link on the main buses (by the rule above) and
 silent buffers for any other bus. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
 in a bundle, the executable is looked up per system: `Contents/<arch>-win/<name>` on Windows,
-`Contents/x86_64-linux/<stem>.so` on Linux, and on macOS in `Contents/MacOS` (the file named
+`Contents/<arch>-linux/<stem>.so` on Linux (`aarch64-linux` on 64-bit Arm, `x86_64-linux`
+otherwise; `arch::LINUX_BUNDLE_FOLDER`), and on macOS in `Contents/MacOS` (the file named
 after the bundle without the extension, or else the first non-hidden file in the folder, as
 the bundle format lets the executable be named anything). The module's entry is called the
 same way per system, and it is optional: `InitDll`/`ExitDll` on Windows,

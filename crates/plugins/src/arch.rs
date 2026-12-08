@@ -132,7 +132,17 @@ pub fn read(header: &[u8]) -> Option<Vec<Arch>> {
 /// The executable that holds a plug-in's code: the file itself, or in a bundle (a folder) the
 /// one the plug-in host loads: `Contents/MacOS/<name>` (or the folder's first file) on macOS,
 /// `Contents/x86_64-win/<name>.vst3` on Windows (or `Contents/x86-win/<name>.vst3` in a bundle
-/// with only 32-bit code), `Contents/x86_64-linux/<name>.so` on Linux.
+/// with only 32-bit code), `Contents/<arch>-linux/<name>.so` on Linux ([`LINUX_BUNDLE_FOLDER`]).
+/// The folder of a VST3 bundle's `Contents` that holds the Linux code for this program's
+/// processor, as the VST3 bundle format names them: `aarch64-linux` on 64-bit Arm,
+/// `x86_64-linux` otherwise.
+pub const LINUX_BUNDLE_FOLDER: &str = linux_bundle_folder(cfg!(target_arch = "aarch64"));
+
+/// [`LINUX_BUNDLE_FOLDER`] for a 64-bit Arm program or another one.
+pub const fn linux_bundle_folder(arm64: bool) -> &'static str {
+    if arm64 { "aarch64-linux" } else { "x86_64-linux" }
+}
+
 pub fn executable(plugin: &Path) -> Option<PathBuf> {
     if plugin.is_file() {
         return Some(plugin.to_path_buf());
@@ -160,7 +170,7 @@ pub fn executable(plugin: &Path) -> Option<PathBuf> {
         let native = contents.join("x86_64-win").join(name);
         if native.is_file() { native } else { contents.join("x86-win").join(name) }
     } else {
-        contents.join("x86_64-linux").join(stem).with_extension("so")
+        contents.join(LINUX_BUNDLE_FOLDER).join(stem).with_extension("so")
     };
     inner.is_file().then_some(inner)
 }
@@ -186,6 +196,29 @@ pub fn reason(archs: &[Arch]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linux_bundle_is_read_from_the_folder_of_this_processor() {
+        assert_eq!(linux_bundle_folder(true), "aarch64-linux");
+        assert_eq!(linux_bundle_folder(false), "x86_64-linux");
+        let here = if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" };
+        assert_eq!(LINUX_BUNDLE_FOLDER, here);
+        if cfg!(target_os = "linux") {
+            let dir = std::env::temp_dir().join(format!("suhina-arch-{}", std::process::id()));
+            let bundle = dir.join("Synth.vst3");
+            let folder = bundle.join("Contents").join(LINUX_BUNDLE_FOLDER);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Synth.so"), b"").unwrap();
+            // The other processor's folder alone is not this program's code.
+            let other =
+                dir.join("Other.vst3").join("Contents").join(linux_bundle_folder(!cfg!(target_arch = "aarch64")));
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("Other.so"), b"").unwrap();
+            assert_eq!(executable(&bundle), Some(folder.join("Synth.so")));
+            assert_eq!(executable(&dir.join("Other.vst3")), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     fn fat(entries: &[u32]) -> Vec<u8> {
         let mut bytes = 0xCAFE_BABE_u32.to_be_bytes().to_vec();
