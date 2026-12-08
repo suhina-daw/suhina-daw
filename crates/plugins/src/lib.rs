@@ -158,6 +158,9 @@ pub struct PluginAudio {
     sample_rate: Arc<AtomicU64>,
     link: Link,
     unanswered: Arc<AtomicU32>,
+    /// Blocks its host has answered, ever: shared with the control half, which tells by it a host
+    /// that answered between two looks at its health from one that never did.
+    answered: Arc<AtomicU64>,
     /// The instance's number in its host process.
     instance: u32,
     /// The host process it was loaded into (its group's generation then).
@@ -248,7 +251,7 @@ impl PluginAudio {
         timeout: Duration,
     ) -> Outcome {
         if self.link.ready() {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         }
         let outcome = self.link.process_with_events(input, events, output, timeout);
         self.note(outcome);
@@ -264,6 +267,7 @@ impl PluginAudio {
             sample_rate: Arc::new(AtomicU64::new(48_000f64.to_bits())),
             link: Link::create(channels, max_frames)?,
             unanswered: Arc::new(AtomicU32::new(0)),
+            answered: Arc::new(AtomicU64::new(0)),
             instance: 0,
             process: 0,
         })
@@ -289,7 +293,7 @@ impl PluginAudio {
         if sent {
             // Accepting a new request proves the previous one was answered, even
             // if its reply arrived too late to be used for audio.
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.note(Outcome::Busy);
         }
@@ -321,7 +325,7 @@ impl PluginAudio {
             sent = self.link.send_joint(input, events, followers, room);
         }
         if sent {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.note(Outcome::Busy);
         }
@@ -335,7 +339,7 @@ impl PluginAudio {
         // A missed joint request was accepted, so the previous joint request
         // finished. Busy means no new request could go and keeps the hang count.
         if outcome == Outcome::Missed {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         }
         self.note(outcome);
     }
@@ -396,10 +400,17 @@ impl PluginAudio {
 
     fn note(&self, outcome: Outcome) {
         if outcome == Outcome::Done {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.unanswered.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Notes that the host answered a block: its run of unanswered blocks ends, and the count of
+    /// answers the control half reads grows. Real-time safe.
+    fn answer(&self) {
+        self.unanswered.store(0, Ordering::Relaxed);
+        self.answered.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -996,6 +1007,8 @@ pub struct Plugin {
     /// The group's generation this instance was loaded into.
     generation: u64,
     unanswered: Arc<AtomicU32>,
+    /// Blocks its audio half's host has answered ([`Plugin::answered`]).
+    answered: Arc<AtomicU64>,
     latency: u32,
     /// The plug-in supports ARA, as the host found when it loaded it.
     edits_clips: bool,
@@ -1031,6 +1044,7 @@ impl Plugin {
             (generation, latency, edits_clips, link, locked.edit_inbox())
         };
         let unanswered = Arc::new(AtomicU32::new(0));
+        let answered = Arc::new(AtomicU64::new(0));
         let sample_rate = Arc::new(AtomicU64::new(launch.sample_rate.to_bits()));
         let audio_group = Arc::downgrade(&group);
         let plugin = Self {
@@ -1040,6 +1054,7 @@ impl Plugin {
             instance,
             generation,
             unanswered: unanswered.clone(),
+            answered: answered.clone(),
             latency,
             edits_clips,
             kept: KeptState::default(),
@@ -1049,7 +1064,10 @@ impl Plugin {
             editor_size: None,
             last_health: Health::Running,
         };
-        Ok((plugin, PluginAudio { link, unanswered, instance, process: generation, group: audio_group, sample_rate }))
+        Ok((
+            plugin,
+            PluginAudio { link, unanswered, answered, instance, process: generation, group: audio_group, sample_rate },
+        ))
     }
 
     /// Delay the plug-in adds, in frames, as it last reported: when it loaded, or since (see
@@ -1138,6 +1156,13 @@ impl Plugin {
             Health::Running
         };
         self.last_health
+    }
+
+    /// How many blocks its host has answered since the plug-in started (or restarted); it only
+    /// grows. A plug-in [`Health::Hung`] at two looks whose host answered in between (it
+    /// recovered and stalled again) shows a larger count at the second. Never waits.
+    pub fn answered(&self) -> u64 {
+        self.answered.load(Ordering::Relaxed)
     }
 
     /// Whether the host's control thread answers within the launch timeout.
@@ -1598,12 +1623,14 @@ impl Plugin {
         self.editor_open = false;
         self.editor_size = None;
         self.unanswered = Arc::new(AtomicU32::new(0));
+        self.answered = Arc::new(AtomicU64::new(0));
         // What `health` says while the group is busy (#188): the new instance, not the old one's
         // `Crashed` or `Hung`.
         self.last_health = Health::Running;
         let audio = PluginAudio {
             link,
             unanswered: self.unanswered.clone(),
+            answered: self.answered.clone(),
             instance,
             process: generation,
             group: Arc::downgrade(&self.group),

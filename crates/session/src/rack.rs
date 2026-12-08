@@ -47,6 +47,28 @@ pub use self::offline::*;
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the session looks whether its plug-ins still run.
 const HEALTH_EVERY: Duration = Duration::from_millis(250);
+/// How long a plug-in may stay hung (its host leaving blocks unanswered) before the session gives
+/// up on it. A hung host that answers again within this time plays on: an emulator that reboots
+/// its DSP when its ROM is switched, or that warms up after loading, stalls for a second or two
+/// and then keeps up, while `HUNG_AFTER` blocks last only about 21 ms at 32-frame blocks.
+const HUNG_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether a plug-in found hung at `now`, its host having answered `answered` blocks so far
+/// ([`suhina_plugins::Plugin::answered`]), is still given time to answer again. The first hung
+/// look starts [`HUNG_GRACE`], and so does one that finds the host has answered since the last:
+/// it recovered and stalled again between two looks. The grace is up once the plug-in has stayed
+/// hung that long without a single answer.
+fn still_in_grace(hung_since: &mut Option<(Instant, u64)>, answered: u64, now: Instant) -> bool {
+    let since = match *hung_since {
+        Some((since, seen)) if seen == answered => since,
+        _ => {
+            *hung_since = Some((now, answered));
+            now
+        }
+    };
+    now.saturating_duration_since(since) < HUNG_GRACE
+}
+
 /// How often the state of each running plug-in is read, so a restart after a crash gets back
 /// what the user set in its editor (ADR 0006, decision 5).
 const SAVE_EVERY: Duration = Duration::from_secs(30);
@@ -416,6 +438,13 @@ struct Instance {
     force_floating: bool,
     /// How it keeps up with the engine, while its audio half runs there.
     counts: Option<Arc<BlockCounts>>,
+    /// Its audio half while the engine has no room for it: the engine's queue to the audio
+    /// thread was full when it started, so it waits here and is handed over at a later sync
+    /// ([`Rack::send_waiting`], #1831).
+    unsent: Option<Box<dyn suhina_engine::PluginProcessor>>,
+    /// Since when its host has been hung, while it is, and how many blocks it had answered then
+    /// ([`still_in_grace`]).
+    hung_since: Option<(Instant, u64)>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
@@ -463,6 +492,20 @@ struct Instance {
 }
 
 impl Instance {
+    /// Makes it generation `generation`, starting again in a fresh host process ([`Rack::restart`]):
+    /// what was the old process's goes with it.
+    fn restarted(&mut self, generation: u64) {
+        self.generation = generation;
+        self.status = PluginStatus::Loading;
+        // An audio half still waiting for the engine.
+        self.unsent = None;
+        // A hang: the new process gets a grace of its own.
+        self.hung_since = None;
+        // The parameters: the new process may list others, and its panel waits for its own list.
+        self.listed = None;
+        self.list_tried = None;
+    }
+
     /// Whether its parameters are to be listed again for the panel: it runs, no listing is under
     /// way and the last one, answered or not, ended [`LIST_EVERY`] ago or never.
     fn list_due(&self, now: Instant) -> bool {
@@ -592,6 +635,8 @@ impl Instance {
             reopen_editor: false,
             force_floating: false,
             counts: None,
+            unsent: None,
+            hung_since: None,
             ara_layout: None,
             ara_sources: Vec::new(),
             ara_changed: None,
@@ -1093,6 +1138,33 @@ impl Rack {
         // A start still in flight has no processor in the returned renderer and therefore
         // was not reconfigured. Retire its old-generation result and start it at the new rate.
         self.instances.retain(|_, instance| !matches!(instance.status, PluginStatus::Loading));
+        // Neither has one whose audio half still waits here for the engine's queue
+        // ([`Rack::send_waiting`]): it stops, and starts at the new rate once its state is back.
+        let waiting: Vec<u64> =
+            self.instances.iter().filter(|(_, i)| i.unsent.is_some()).map(|(key, _)| *key).collect();
+        for key in waiting {
+            self.restart_with_state(key);
+        }
+    }
+
+    /// Takes plug-in `key` out, to be started again by [`Rack::sync`] once its last state is back
+    /// (`rebinding`): it is stopped here, or, while its control half is lent out (a state read,
+    /// an editor), when that comes back, since [`Rack::take_returned`] stops one whose instance is
+    /// gone. Either way the stop's state reaches `kept` before the new start reads it. An open
+    /// editor opens again with it.
+    fn restart_with_state(&mut self, key: u64) {
+        let Some(instance) = self.instances.remove(&key) else { return };
+        if instance.editor_open {
+            self.reopen_after_rebind.insert(key);
+        }
+        // A plug-in that runs has its control half here or lent out, and its stop brings the
+        // state; one with none at all brings nothing, so its start waits for nothing.
+        if instance.control.is_some() || instance.status == PluginStatus::Running {
+            self.rebinding.insert(key);
+        }
+        if let Some(control) = instance.control {
+            self.stop(key, control);
+        }
     }
 
     /// Reads `control`'s last state and lets it go, on a thread of its own; the state comes
@@ -1763,14 +1835,7 @@ impl Rack {
         }
         for key in &rebind {
             suhina_plugins::trace!("rack rebinds key {key}");
-            let Some(instance) = self.instances.remove(key) else { continue };
-            if instance.editor_open {
-                self.reopen_after_rebind.insert(*key);
-            }
-            if let Some(control) = instance.control {
-                self.rebinding.insert(*key);
-                self.stop(*key, control);
-            }
+            self.restart_with_state(*key);
         }
         !rebind.is_empty()
     }
@@ -1887,10 +1952,10 @@ impl Rack {
                         .with_parameter_identity(instance.parameter_identity_matches)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
-                    match player.send_plugin(started.key, Box::new(hosted)) {
-                        Ok(()) => instance.status = PluginStatus::Running,
-                        Err(e) => instance.status = PluginStatus::Failed(e.message),
-                    }
+                    // It runs from here on. The engine takes its audio half below, or at a later
+                    // sync when its queue is full: that passes, and is no failure to start.
+                    instance.unsent = Some(Box::new(hosted));
+                    instance.status = PluginStatus::Running;
                     // The host found it supports ARA where the catalog did not say so: the
                     // catalog learns it. The device stays as it was loaded: an insert is not
                     // bound to the clips for supporting ARA.
@@ -1909,9 +1974,7 @@ impl Rack {
                     // Loaded again with its track's new clips: its editor was open, so it opens
                     // again where it was.
                     let wanted = instance.editor_wanted.take() == Some(true);
-                    if (self.reopen_after_rebind.remove(&started.key) || wanted)
-                        && instance.status == PluginStatus::Running
-                    {
+                    if self.reopen_after_rebind.remove(&started.key) || wanted {
                         reopen.push(started.key);
                     }
                 }
@@ -1922,12 +1985,33 @@ impl Rack {
                 }
             }
         }
+        self.send_waiting(player);
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
             }
         }
         changed
+    }
+
+    /// Hands the engine the audio halves that wait for it ([`Instance::unsent`]): the ones that
+    /// started since the last sync, and the ones its queue had no room for then. The queue to the
+    /// audio thread holds a fixed number, and a big project's plug-ins finish starting faster
+    /// than the audio thread takes them, so what does not fit stays here for the next sync
+    /// rather than being lost with its plug-in marked as failed (#1831). One whose plug-in no
+    /// longer plays (it crashed meanwhile, or its track rests) is let go instead.
+    fn send_waiting(&mut self, player: &mut Player) {
+        for (key, instance) in &mut self.instances {
+            let Some(processor) = instance.unsent.take() else { continue };
+            if instance.leaving || instance.status != PluginStatus::Running {
+                continue;
+            }
+            if let Err(suhina_engine::PluginNotTaken(processor)) = player.send_plugin(*key, processor) {
+                instance.unsent = Some(processor);
+                suhina_plugins::trace!("rack: the engine's plug-in queue is full; key {key} waits for the next sync");
+                break;
+            }
+        }
     }
 
     /// Takes in the latencies running plug-ins reported since they started (a lookahead the user
@@ -2067,6 +2151,7 @@ impl Rack {
             let name = instance.plugin.as_ref().map_or("A plug-in", |p| p.0.as_str());
             match control.health() {
                 Health::Running => {
+                    instance.hung_since = None;
                     // Processing and MIDI can change state even without an editor, and not
                     // every format/plug-in sends dirty notifications. Refresh all states for
                     // backups. Defer an open ARA editor's expensive archive until it closes.
@@ -2080,7 +2165,9 @@ impl Rack {
                         .push(format!("{name} crashed; the project plays on without it (restart it from its device)"));
                     instance.status = PluginStatus::Crashed("its host process exited".into());
                 }
+                Health::Hung if still_in_grace(&mut instance.hung_since, control.answered(), Instant::now()) => {}
                 Health::Hung => {
+                    instance.hung_since = None;
                     notices.push(format!(
                         "{name} stopped answering; the project plays on without it (restart it from its device)"
                     ));
@@ -2113,11 +2200,7 @@ impl Rack {
             };
         };
         self.next_generation += 1;
-        instance.generation = self.next_generation;
-        instance.status = PluginStatus::Loading;
-        // The new process may list other parameters: its panel waits for its own list.
-        instance.listed = None;
-        instance.list_tried = None;
+        instance.restarted(self.next_generation);
         let (sender, generation) = (self.sender.clone(), self.next_generation);
         let spawned = std::thread::Builder::new().name("suhina-plugin-restart".into()).spawn(move || {
             let mut control = control;
@@ -2380,18 +2463,18 @@ impl Rack {
     }
 
     /// Waits until no plug-in is starting any more, taking each in as it comes (tests, and
-    /// callers that need every plug-in before going on), at most `timeout`.
-    pub fn wait_started(
-        &mut self,
-        project: &Project,
-        audio: &AudioPool,
-        player: &mut Player,
-        timeout: Duration,
-    ) -> Vec<String> {
-        let deadline = Instant::now() + timeout;
+    /// callers that need every plug-in before going on). It blocks on the starts' own reports,
+    /// so a slow machine only makes it take longer (AGENTS.md › Tests are the gate).
+    pub fn wait_started(&mut self, project: &Project, audio: &AudioPool, player: &mut Player) -> Vec<String> {
         let mut notices = self.sync(project, audio, Some(player));
-        while self.instances.values().any(|i| i.status == PluginStatus::Loading) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        while self.instances.values().any(|i| i.status == PluginStatus::Loading) {
+            // Each start reports on the rack's channel, also one that fails (`spawn_start`,
+            // `Rack::restart`), within its launch's timeout: wait for the next report there, not
+            // on a clock, and leave it on the channel for the sync that takes it in.
+            let Ok(started) = self.receiver.recv() else { break };
+            if self.sender.send(started).is_err() {
+                break;
+            }
             notices.extend(self.sync(project, audio, Some(player)));
         }
         notices

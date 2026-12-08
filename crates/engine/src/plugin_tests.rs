@@ -2113,3 +2113,66 @@ fn a_latency_reported_later_moves_the_song_the_next_plug_in_is_told() {
     blocks(&mut renderer, 4, 480);
     assert_eq!(gap(&heard_first, &heard_second), u64::from(LATENCY));
 }
+
+/// More plug-ins can finish starting between two blocks than the queue to the audio thread
+/// holds (a big project opening, #1831). The ones it has no room for come back, are sent again
+/// once the audio thread has taken the first, and every one of them plays.
+#[test]
+fn a_full_plug_in_queue_hands_a_processor_back_and_takes_it_after_a_block() {
+    // Five tracks of thirty: a channel holds at most 64 devices.
+    const COUNT: usize = 150;
+    let mut p = project(vec![note(0.0, 8.0, 69)], 8.0, (0..30).map(|_| plug(vst3())).collect());
+    for id in 2..=5 {
+        let (mut track, mut channel) = (p.tracks[0].clone(), p.channels[0].clone());
+        (track.id, track.channel, channel.id) = (TrackId(id), Some(ChannelId(id)), ChannelId(id));
+        let mut lane = p.arrangement.lanes[0].clone();
+        lane.track = Some(TrackId(id));
+        p.tracks.push(track);
+        p.channels.push(channel);
+        p.arrangement.lanes.push(lane);
+    }
+    p.launcher.columns.clear();
+    let keys: Vec<u64> = plugin_devices(&p).iter().map(|d| d.key).collect();
+    assert_eq!(keys.len(), COUNT);
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    controller.set_plugin_info(keys.iter().map(|key| (*key, EFFECT)).collect());
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 4, 480);
+
+    let mut heard = Vec::new();
+    let mut waiting = Vec::new();
+    for key in &keys {
+        let stand = Stand::new(Behavior::Gain(1.0));
+        heard.push(Arc::clone(&stand.songs));
+        if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(*key, Box::new(stand)) {
+            waiting.push((*key, back));
+        }
+    }
+    assert!(!waiting.is_empty() && waiting.len() < COUNT, "{} of {COUNT} came back", waiting.len());
+    // Each block the audio thread takes what the queue holds, so the rest fit after it.
+    let mut rounds = 0;
+    while !waiting.is_empty() {
+        blocks(&mut renderer, 1, 480);
+        let before = waiting.len();
+        let mut still = Vec::new();
+        for (key, processor) in waiting {
+            if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(key, processor) {
+                still.push((key, back));
+            }
+        }
+        waiting = still;
+        assert!(waiting.len() < before, "a block made no room in the queue");
+        rounds += 1;
+        assert!(rounds <= COUNT, "the queue never emptied");
+    }
+    blocks(&mut renderer, 2, 480);
+    let silent = heard.iter().filter(|songs| songs.lock().unwrap().is_empty()).count();
+    assert_eq!(silent, 0, "{silent} of {COUNT} plug-ins were never run");
+}

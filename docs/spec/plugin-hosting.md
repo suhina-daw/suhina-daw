@@ -181,7 +181,13 @@ audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windo
 engine's audio workgroup on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
-*crashed* or *hung*; the engine kills the process and offers a restart. Offline renders wait
+*crashed* or *hung*; the engine kills the process and offers a restart. A *hung* plug-in is
+given 5 s (`HUNG_GRACE` in `crates/session/src/rack.rs`) to answer again before the session
+gives up on it, since `HUNG_AFTER` blocks are only about 21 ms at 32 frames and a plug-in that
+reloads its engine (an emulator after a ROM change) stalls longer and then keeps up. The grace
+counts only time without a single answer: a host that answers between two looks at its health
+(every 250 ms) and stalls again gets a new grace, told by the count of blocks it has answered
+(`Plugin::answered`), and a restarted plug-in starts without the old process's. Offline renders wait
 without a deadline (with a long timeout), so they run as fast as the plug-in allows; a block
 left unanswered there says whether the process died (the plug-in crashed) or is still stuck.
 the host's audio threads and the desktop app's render thread take their priority
@@ -763,6 +769,15 @@ the first of two handed the second the first one's process and state); its proce
 (`Controller::send_plugin`), waits there for a graph that has its slot, and is handed from
 graph to graph; a restarted plug-in's processor replaces the crashed one, which goes back to
 be dropped off the audio thread.
+The queue that carries the processors to the audio thread holds 64, and the audio thread empties
+it block by block. When a big project opens, more plug-ins can finish starting between two
+blocks than that: `Controller::send_plugin` then hands the processor back, the session keeps it
+(`Rack::send_waiting`) and hands it over at a later sync, so every plug-in reaches the engine and
+none is marked as failed for it (#1831). The plug-in itself runs meanwhile; one that crashes, or
+whose track is frozen, while its processor waits has it dropped instead, and a change of sample
+rate starts the plug-in again at the new rate, with the state it had: its start waits until that
+state is read, also when its control half is out on another thread (a state read, an editor) and
+the state is read once it comes back.
 
 ## Projects
 

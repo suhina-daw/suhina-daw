@@ -567,7 +567,8 @@ call it too) keeps the active project's running plug-ins in line with it. A new 
 is looked up in the catalog and started with its saved state on a thread of its own; once it
 runs, its audio half goes to the audio thread as a message (`Controller::send_plugin`) and takes
 its slot, and every later graph takes it over from the one before; what it replaces goes back
-to be dropped on the main thread. Its latency, once known, makes a new graph with the delays of
+to be dropped on the main thread. An audio half the queue to the audio thread has no room for
+waits in the session for the next poll. Its latency, once known, makes a new graph with the delays of
 latency compensation, and so does a latency it reports while it runs (the host tells the engine
 unasked). A plug-in that is not installed is *missing*: it has no slot and its
 state stays in the project untouched. Offline renders start the plug-ins first and run the same
