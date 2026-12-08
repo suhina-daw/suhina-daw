@@ -171,6 +171,8 @@ fn hp_turning_back_on_starts_from_a_cleared_filter() {
     for _ in 0..100 {
         let _ = l.sides[0].hp.process(1.0);
     }
+    l.set_param(param::HP, 1.0);
+    assert_ne!(l.sides[0].hp.process(0.0), 0.0, "a write that keeps HP on keeps its history");
     l.set_param(param::HP, 0.0);
     l.set_param(param::HP, 1.0);
     assert_eq!(l.sides[0].hp.process(0.0), 0.0, "the highpass kept its bypassed state");

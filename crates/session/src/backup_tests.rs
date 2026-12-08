@@ -73,6 +73,20 @@ fn a_failed_backup_stays_due_and_is_tried_again() {
 }
 
 #[test]
+fn a_snapshot_already_being_written_is_not_queued_twice() {
+    let settings = temporary("pending");
+    let (mut projects, id) = changed_projects(&settings);
+    projects.set_backup_settings(Interval::Critical, true);
+    assert!(projects.back_up(id).unwrap());
+    assert!(!projects.backup_due(id), "the revision is on its way to the writer");
+    let _ = projects.back_up(id).unwrap();
+    wait_for_backup(&mut projects, id);
+    let files = files_in(&settings).iter().filter(|n| n.ends_with(".suhina")).count();
+    assert_eq!(files, 1, "one snapshot, not a duplicate");
+    let _ = std::fs::remove_dir_all(settings);
+}
+
+#[test]
 fn unsaved_changes_are_backed_up_once_the_interval_has_passed() {
     let settings = temporary("interval");
     let (mut projects, id) = changed_projects(&settings);

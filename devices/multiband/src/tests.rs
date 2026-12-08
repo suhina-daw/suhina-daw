@@ -87,7 +87,7 @@ fn a_band_turned_off_keeps_its_follower_up_to_date() {
     let mut d = device(&fast(&[
         (param::band(0, param::ON), 0.0),
         (param::band(MID, param::ABOVE_THRESHOLD), -30.0),
-        (param::band(MID, param::ABOVE_SLOPE), 1.0),
+        (param::band(MID, param::ABOVE_SLOPE), 0.0),
         (param::band(2, param::ON), 0.0),
     ]));
     let mut loud = sine(1_000.0, -6.0, 24_000);

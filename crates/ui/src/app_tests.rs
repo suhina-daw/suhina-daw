@@ -9,6 +9,7 @@ use super::*;
 fn a_tab_keeps_its_device_and_piano_roll_state() {
     let mut app = App::new();
     let id = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
     app.device_focus = true;
     app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
     app.piano_roll.focused = true;
@@ -29,6 +30,8 @@ fn a_tab_keeps_its_device_and_piano_roll_state() {
 fn switching_tabs_keeps_each_tabs_device_and_piano_roll_state() {
     let mut app = App::new();
     let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
+    app.piano_roll.quantize.amount = 37.0;
     app.device_focus = true;
     app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
     app.piano_roll.focused = true;
@@ -37,12 +40,31 @@ fn switching_tabs_keeps_each_tabs_device_and_piano_roll_state() {
     app.projects.switch(first).unwrap();
     app.follow_active(&egui::Context::default());
     assert!(app.device_focus && app.piano_roll.focused, "the first tab keeps its state");
+    assert_eq!(app.piano_roll.quantize.amount, 37.0);
 
     app.projects.switch(second).unwrap();
     app.follow_active(&egui::Context::default());
     assert!(!app.device_focus, "the second tab has no picked device");
     assert!(app.device_picks.is_empty());
     assert!(!app.piano_roll.focused, "the second tab has no piano-roll focus");
+    assert_eq!(app.piano_roll.quantize.amount, 37.0, "quantise stays with the window, not the tab");
+}
+
+#[test]
+fn a_device_removed_while_a_tab_is_inactive_is_not_picked_on_return() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute_in(Some(first), "device.remove", &json!({"track": 1, "device": 0})).unwrap();
+
+    app.projects.switch(first).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(!app.device_focus);
+    assert!(app.device_picks.is_empty(), "the removed device does not leave an index pick behind");
+    assert_ne!(second, first);
 }
 
 #[test]

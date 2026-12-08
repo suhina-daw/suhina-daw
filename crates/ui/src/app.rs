@@ -167,10 +167,36 @@ struct Stash {
     selected_device: Option<(TrackId, detail_view::DeviceAt)>,
     device_focus: bool,
     device_picks: Vec<(TrackId, detail_view::DeviceAt)>,
+    /// The project's edit count when the picks were stashed: a project changed while inactive
+    /// can have moved a device into a picked index.
+    device_changes: u64,
     piano_roll: PianoRollState,
     revision: u64,
     timeline: Option<(u64, Folds, Timeline)>,
     waveforms: std::sync::Arc<crate::kit::waveform::Waveforms>,
+}
+
+/// The piano roll's settings that belong to the window, not a project or clip: they stay as they
+/// are while tabs switch, as the note tools' and quantise's docs say.
+struct PianoRollWindow {
+    quantize: crate::detail::piano_roll::QuantizeSettings,
+    tools: crate::detail::midi_tools::ToolSettings,
+    tools_open: bool,
+    tools_tab: crate::detail::midi_tools::ToolsTab,
+    transform: crate::detail::midi_tools::Transform,
+}
+
+impl Default for PianoRollWindow {
+    fn default() -> Self {
+        Self {
+            quantize: crate::detail::piano_roll::QuantizeSettings::default(),
+            tools: crate::detail::midi_tools::ToolSettings::default(),
+            // `PianoRollState` starts with the tools part open.
+            tools_open: true,
+            tools_tab: crate::detail::midi_tools::ToolsTab::default(),
+            transform: crate::detail::midi_tools::Transform::default(),
+        }
+    }
 }
 
 /// A clip carried from one view to the other with the mouse: where it comes from, and its name
@@ -783,6 +809,8 @@ pub struct App {
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
     /// The piano roll a selected MIDI clip shows in the detail area.
     piano_roll: PianoRollState,
+    /// The piano roll settings that stay with the window while tabs switch.
+    piano_roll_window: PianoRollWindow,
     /// The audio editor's zoom and scroll, for the audio clip it shows.
     audio_editor: crate::detail::audio_editor::AudioEditorState,
     /// Whether the audio editor drew its reset dialog in the last frame: it holds the keys and the
@@ -1006,6 +1034,7 @@ impl App {
             expanded_panel: None,
             sample_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
+            piano_roll_window: PianoRollWindow::default(),
             audio_editor: crate::detail::audio_editor::AudioEditorState::default(),
             audio_reset_shown: false,
             transients_waiting: Vec::new(),

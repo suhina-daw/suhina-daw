@@ -609,12 +609,15 @@ fn frames_equal(signal: &[f32]) -> bool {
 
 #[test]
 fn eq_turning_back_on_starts_from_cleared_filters() {
-    let mut amp = loader(None, &[(param::EQ_ON, 1.0)]);
+    let mut amp =
+        loader(None, &[(param::EQ_ON, 1.0), (param::EQ_BASS, 6.0), (param::EQ_MID, -6.0), (param::EQ_TREBLE, 3.0)]);
     for _ in 0..100 {
         let _ = amp.sides[0].bass.process(1.0);
         let _ = amp.sides[0].mid.process(1.0);
         let _ = amp.sides[0].treble.process(1.0);
     }
+    amp.set_param(param::EQ_ON, 1.0);
+    assert_ne!(amp.sides[0].bass.process(0.0), 0.0, "a write that keeps the EQ on keeps its history");
     amp.set_param(param::EQ_ON, 0.0);
     amp.set_param(param::EQ_ON, 1.0);
     assert_eq!(amp.sides[0].bass.process(0.0), 0.0, "the bass filter kept its bypassed state");

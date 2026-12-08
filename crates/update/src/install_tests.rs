@@ -177,6 +177,25 @@ fn a_package_without_an_app_bundle_is_refused_while_the_running_one_is_a_bundle(
 }
 
 #[test]
+fn a_user_entry_beside_the_program_is_not_removed_for_an_aside_name() {
+    let dir = folder("aside-existing");
+    let program = dir.join("program");
+    std::fs::create_dir(&program).unwrap();
+    std::fs::write(program.join(program_name()), b"old").unwrap();
+    // The name `aside_name` would pick first may be a user's folder; keep it and use `.old2`.
+    let aside = program.join(format!("{}.{OLD}", program_name()));
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("keep"), b"user").unwrap();
+    let new = dir.join("new");
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join(program_name()), b"new").unwrap();
+
+    replace(&new, &program).unwrap();
+    assert_eq!(std::fs::read(program.join(program_name())).unwrap(), b"new");
+    assert_eq!(std::fs::read(aside.join("keep")).unwrap(), b"user");
+}
+
+#[test]
 fn a_failed_replace_puts_the_files_already_moved_back() {
     let dir = folder("replace-rollback");
     let program = dir.join("program");

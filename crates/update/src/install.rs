@@ -217,7 +217,9 @@ pub fn replace(from: &Path, dir: &Path) -> Result<usize, String> {
 }
 
 /// `suhina.exe.old` (or `Suhina.app.old`), or `suhina.exe.old2` and on while an older one is
-/// still there (still running, so it could not be deleted).
+/// still there (still running, so it could not be deleted). An existing entry is never removed:
+/// a user may have a file or folder of that name beside the program, and the aside path must not
+/// take its contents.
 fn aside_name(target: &Path) -> PathBuf {
     let base = target.as_os_str().to_owned();
     let mut n = 1;
@@ -225,8 +227,7 @@ fn aside_name(target: &Path) -> PathBuf {
         let mut name = base.clone();
         name.push(if n == 1 { format!(".{OLD}") } else { format!(".{OLD}{n}") });
         let path = PathBuf::from(name);
-        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        if !path.exists() || removed.is_ok() {
+        if std::fs::symlink_metadata(&path).is_err() {
             return path;
         }
         n += 1;

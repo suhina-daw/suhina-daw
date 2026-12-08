@@ -492,7 +492,8 @@ pub(crate) struct MixLanes {
     /// This block's factors at the fader itself, right after the chain's devices, for what is
     /// taken there before the compensation delay (a key's post-fader tap).
     fader: Vec<f32>,
-    /// This block's mute factor at the fader, one value a frame: 0 while the mute lane is on.
+    /// This block's mute factor at the fader, one value a frame: 0 while the mute lane is on,
+    /// interpolated over the same brief ramp as the other lanes.
     mute: Vec<f32>,
 }
 
@@ -573,9 +574,9 @@ impl MixLanes {
         pair(&self.gains, frame)
     }
 
-    /// Whether the mute lane silences frame `frame` at the fader.
-    pub(crate) fn muted(&self, frame: usize) -> bool {
-        self.mute.get(frame).is_some_and(|on| *on == 0.0)
+    /// Whether the mute lane silences frame `frame` at the fader, as a smooth factor.
+    pub(crate) fn mute_gains(&self, frame: usize) -> f32 {
+        self.mute.get(frame).copied().unwrap_or(1.0)
     }
 
     /// The fader's factors of frame `frame` of the block, before the compensation delay.
@@ -664,15 +665,29 @@ impl MixCurves {
     }
 
     fn fill_mute_span(&self, mute: &mut [f32], offset: usize, frames: usize, time: u64, running: bool) {
+        let step = MIX_STEP as u64;
         let start = offset.min(mute.len());
         let end = offset.saturating_add(frames).min(mute.len());
-        for frame in start..end {
+        let mut frame = start;
+        while frame < end {
             let at = if running { time.saturating_add((frame - start) as u64) } else { time };
-            let muted = self.mute.as_ref().is_some_and(|envelope| envelope.value_at(at) >= 0.5);
-            if let Some(slot) = mute.get_mut(frame) {
-                *slot = if muted { 0.0 } else { 1.0 };
+            let grid = at - at % step;
+            let a = self.mute_factor(grid);
+            let b = self.mute_factor(grid.saturating_add(step));
+            let until = if running { frame.saturating_add(MIX_STEP - (at % step) as usize).min(end) } else { end };
+            for f in frame..until {
+                let t = if running { time.saturating_add((f - start) as u64) } else { time };
+                let x = t.saturating_sub(grid) as f32 / MIX_STEP as f32;
+                if let Some(slot) = mute.get_mut(f) {
+                    *slot = a + (b - a) * x;
+                }
             }
+            frame = until.max(frame + 1);
         }
+    }
+
+    fn mute_factor(&self, time: u64) -> f32 {
+        if self.mute.as_ref().is_some_and(|envelope| envelope.value_at(time) >= 0.5) { 0.0 } else { 1.0 }
     }
 }
 

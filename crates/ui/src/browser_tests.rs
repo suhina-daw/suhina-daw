@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn a_rebuilt_row_list_forgets_the_shift_anchor() {
-    let mut state = BrowserState { anchor: Some(8), ..BrowserState::default() };
+    let mut state = BrowserState { anchor: Some("old row".into()), ..BrowserState::default() };
     state.set_rows(Vec::new());
     assert_eq!(state.anchor, None, "an anchor into an older list must not stretch into the new one");
 }

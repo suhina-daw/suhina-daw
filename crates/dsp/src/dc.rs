@@ -25,7 +25,7 @@ impl DcBlocker {
     #[inline]
     pub fn process(&mut self, x: f64) -> f64 {
         let y = x - self.x1 + self.r * self.y1;
-        self.x1 = flush(x);
+        self.x1 = if x.is_finite() { x } else { 0.0 };
         self.y1 = flush(y);
         y
     }
@@ -71,5 +71,10 @@ mod tests {
         let mut dc = DcBlocker::new(48_000.0);
         assert!(dc.process(f64::INFINITY).is_infinite());
         assert!(dc.process(0.25).is_finite(), "an infinite input stays in x1 and poisons the next frame");
+
+        // A large but finite input is still the previous sample: the filter must remove it as DC.
+        let mut dc = DcBlocker::new(48_000.0);
+        assert_eq!(dc.process(1e20), 1e20);
+        assert_eq!(dc.process(1e20), 0.0);
     }
 }

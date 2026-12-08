@@ -183,6 +183,23 @@ fn a_return_plays_into_a_group_bus_like_any_track() {
 }
 
 #[test]
+fn a_delayed_send_follows_the_mute_lane_at_the_source() {
+    let mut project = sending(1.0, true, vec![device("limiter", &[])]);
+    project.channels[0].volume = 0.0;
+    project.channels[0].automation.push(AutomationLane {
+        param: "mute".into(),
+        points: vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(0.05, 0.0)].into(),
+        enabled: true,
+    });
+    let out = render_offline(&project, SR, 512, suhina_device_registry::factory()).unwrap();
+    let mute_at = (0.05 * f64::from(SR) / 2.0).round() as usize;
+    // The source is silent until the mute lane turns off; the return must stay silent through
+    // the send's compensation delay too. Applying the lane after that delay starts it at
+    // `mute_at`.
+    assert!(first_sound(&out) > mute_at, "the delayed send started before its source did");
+}
+
+#[test]
 fn latency_on_a_return_is_compensated_on_the_dry_path() {
     let reference = first_sound(&dry());
     // A limiter's lookahead on the return: the dry track waits for it, so both arrive together.

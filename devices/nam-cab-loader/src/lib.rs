@@ -364,6 +364,7 @@ impl Device for CabLoader {
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        let was_on = self.value(param::HP) >= 0.5;
         if self.params.set(index, value).is_none() {
             return;
         }
@@ -376,9 +377,12 @@ impl Device for CabLoader {
             }
             param::HP => {
                 // A filter that was bypassed has not seen the signal since; start its memory
-                // again rather than restarting from the samples before the bypass.
-                for side in &mut self.sides {
-                    side.hp.reset();
+                // again rather than restarting from the samples before the bypass. A write that
+                // keeps it on keeps its history.
+                if !was_on && self.value(param::HP) >= 0.5 {
+                    for side in &mut self.sides {
+                        side.hp.reset();
+                    }
                 }
             }
             param::BASS | param::MID | param::TREBLE | param::MID_FREQ => self.tune(),

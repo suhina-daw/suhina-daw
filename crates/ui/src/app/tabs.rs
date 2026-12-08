@@ -10,15 +10,18 @@ impl App {
     /// Puts the shown project's view state aside, under its id.
     pub(super) fn stash_shown(&mut self) {
         let Some(id) = self.shown_project.take() else { return };
+        self.remember_piano_roll_window();
         if self.projects.get(id).is_none() {
             return;
         }
+        let device_changes = self.projects.get(id).map_or(0, |session| session.change_count());
         let stash = Stash {
             view: std::mem::take(&mut self.view),
             arrangement: Some(std::mem::take(&mut self.arrangement)),
             selected_device: self.selected_device.take(),
             device_focus: std::mem::take(&mut self.device_focus),
             device_picks: std::mem::take(&mut self.device_picks),
+            device_changes,
             piano_roll: std::mem::take(&mut self.piano_roll),
             // The removal is another project's: its undo and redo say nothing here.
             revision: self.revision,
@@ -55,10 +58,97 @@ impl App {
         self.device_focus = stash.device_focus;
         self.device_picks = stash.device_picks;
         self.piano_roll = stash.piano_roll;
+        self.apply_piano_roll_window();
+        self.reconcile_device_picks(stash.device_changes);
+        self.reconcile_piano_roll();
         self.revision = stash.revision.wrapping_add(1);
         self.timeline = stash.timeline;
         self.waveforms = stash.waveforms;
         self.shown_project = Some(id);
+    }
+
+    fn remember_piano_roll_window(&mut self) {
+        self.piano_roll_window = PianoRollWindow {
+            quantize: self.piano_roll.quantize,
+            tools: self.piano_roll.tools.clone(),
+            tools_open: self.piano_roll.tools_open,
+            tools_tab: self.piano_roll.tools_tab,
+            transform: self.piano_roll.transform,
+        };
+    }
+
+    fn apply_piano_roll_window(&mut self) {
+        self.piano_roll.quantize = self.piano_roll_window.quantize;
+        self.piano_roll.tools = self.piano_roll_window.tools.clone();
+        self.piano_roll.tools_open = self.piano_roll_window.tools_open;
+        self.piano_roll.tools_tab = self.piano_roll_window.tools_tab;
+        self.piano_roll.transform = self.piano_roll_window.transform;
+    }
+
+    /// A project can change while its tab is inactive (an agent's command names it). Every pick
+    /// is checked against the project now, not only the primary one. A project whose edits moved
+    /// devices between indices gives up its picks rather than targeting the devices now there.
+    pub(super) fn reconcile_device_picks(&mut self, stashed_changes: u64) {
+        let Some(session) = self.session() else {
+            self.device_picks.clear();
+            self.selected_device = None;
+            self.device_focus = false;
+            return;
+        };
+        if session.change_count() != stashed_changes {
+            self.device_picks.clear();
+            self.selected_device = None;
+            self.device_focus = false;
+            return;
+        }
+        let project = session.project();
+        let valid: Vec<(TrackId, detail_view::DeviceAt)> = self
+            .device_picks
+            .iter()
+            .filter(|(track, at)| {
+                project
+                    .channel_of_track(*track)
+                    .is_some_and(|channel| suhina_engine::model::device_at(&channel.devices, &at.0).is_some())
+            })
+            .cloned()
+            .collect();
+        self.device_picks = valid;
+        if !self.device_picks.iter().any(|pick| Some(pick) == self.selected_device.as_ref()) {
+            self.selected_device = self.device_picks.first().cloned();
+        }
+        if self.selected_device.is_none() {
+            self.device_focus = false;
+        }
+    }
+
+    /// A project can change while its tab is inactive; the stashed note indices must follow
+    /// their notes before the first key of the restored tab reads them.
+    pub(super) fn reconcile_piano_roll(&mut self) {
+        let Some(address) = self.piano_roll.shown_address().cloned() else { return };
+        let Some(track) = address.get("track").and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok())
+        else {
+            self.piano_roll.hide();
+            return;
+        };
+        let track = TrackId(track);
+        let at = if let Some(clip) = address.get("clip").and_then(serde_json::Value::as_u64) {
+            u32::try_from(clip).ok().map(ClipId).map(|clip| detail_view::ClipRef::Arrangement(track, clip))
+        } else {
+            address
+                .get("scene")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .map(|scene| detail_view::ClipRef::Slot(track, scene))
+        };
+        let Some(at) = at else {
+            self.piano_roll.hide();
+            return;
+        };
+        let Some(clip) = self.piano_clip(Some(at)) else {
+            self.piano_roll.hide();
+            return;
+        };
+        self.piano_roll.reconcile_selection(&clip.notes);
     }
 
     /// Follows a change of the active project (a tab switched or closed): swaps the view state

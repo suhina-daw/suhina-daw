@@ -109,12 +109,17 @@ fn pieces_under(p: &Project, take: &TakeLane, spans: &[&Span]) -> Vec<Clip> {
 /// What of `piece` is not on `track`'s takes yet: a clip of the same content lined up the same way
 /// plays the same audio at the same place, so that much of the piece is there already.
 fn not_there_yet(p: &Project, track: TrackId, piece: Clip) -> Vec<Clip> {
-    let lined_up = piece.offset - piece.start;
+    let piece_rate = crate::editing::content_rate(p, &piece);
+    let lined_up = piece.offset - piece.start * piece_rate;
     let mut rest = vec![piece];
     let on_track = p.arrangement.takes.iter().filter(|t| t.track == track).flat_map(|t| &t.clips);
     for clip in on_track {
+        let rate = crate::editing::content_rate(p, clip);
         let same = rest.first().is_some_and(|r| r.content == clip.content);
-        if same && (clip.offset - clip.start - lined_up).abs() < ALIGNED {
+        if same
+            && (rate - piece_rate).abs() < f64::EPSILON
+            && (clip.offset - clip.start * rate - lined_up).abs() < ALIGNED
+        {
             make_room(p, &mut rest, clip.start, clip.start + clip.length);
         }
     }

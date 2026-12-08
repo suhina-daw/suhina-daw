@@ -1560,17 +1560,20 @@ impl Renderer {
         // This block's audio input, and which tracks hear it: In always, Auto while armed.
         self.input.read(frames);
         // Where this block is, for what is recorded in it: the beats of its first frame. The
-        // arrangement's tempo map, not the launcher's scene tempo, is what the arrangement beat
-        // advances at: using the launcher's rate records a false jump while a scene tempo plays.
+        // launcher clock and the arrangement beat can run at different rates while a scene tempo
+        // plays, so each has its own.
         let arrangement_beat = crate::tempo::beat_at(&self.graph.tempo, self.time());
-        let beats_per_frame =
+        let arrangement_beats_per_frame =
             crate::tempo::beats_per_frame(self.graph.tempo.bpm_at(arrangement_beat), f64::from(self.sample_rate));
+        let clock_beats_per_frame =
+            crate::tempo::beats_per_frame(self.graph.launcher.tempo_bpm(), f64::from(self.sample_rate));
         self.recorder.begin(
             self.transport.running,
             self.transport.position,
             self.graph.launcher.beat(),
             arrangement_beat,
-            beats_per_frame,
+            clock_beats_per_frame,
+            arrangement_beats_per_frame,
             self.live.delay(),
             self.input.waiting(),
             self.input.frames_consumed(),

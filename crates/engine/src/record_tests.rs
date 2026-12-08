@@ -474,6 +474,30 @@ fn a_scene_tempo_does_not_read_as_a_playhead_jump() {
 }
 
 #[test]
+fn a_scene_tempo_records_the_launcher_and_arrangement_at_their_rates() {
+    let mut renderer =
+        Renderer::stopped(&input_track(), &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let (mut ring, consumer) = rtrb::RingBuffer::new(BLOCK * 8);
+    renderer.set_audio_input(consumer, 1, Arc::new(AtomicU64::new(0)));
+    let mut controller = renderer.controller();
+    let mut recorder = controller.take_recorder().unwrap();
+    arm(&mut controller, 1);
+    controller.send(LaunchCommand::Play).unwrap();
+    controller.send(LaunchCommand::SetRecording { on: true }).unwrap();
+    controller.send(LaunchCommand::SetLaunchTempo { bpm: 60.0 }).unwrap();
+    for _ in 0..BLOCK * 2 {
+        ring.push(0.1).unwrap();
+    }
+    let mut block = vec![0.0f32; BLOCK * 2];
+    renderer.process(&mut block);
+    let chunk = recorder.next_audio().expect("the input is recorded");
+    let clock_rate = 60.0 / 60.0 / f64::from(SR);
+    let arrangement_rate = 120.0 / 60.0 / f64::from(SR);
+    assert!((chunk.clock_beats_per_frame - clock_rate).abs() < 1e-12, "{chunk:?}");
+    assert!((chunk.beats_per_frame - arrangement_rate).abs() < 1e-12, "{chunk:?}");
+}
+
+#[test]
 fn a_jump_of_the_playhead_while_recording_goes_out_with_its_frame_and_beats() {
     let (mut renderer, mut controller, mut live, mut recorder) = armed();
     controller.send(LaunchCommand::Play).unwrap();
