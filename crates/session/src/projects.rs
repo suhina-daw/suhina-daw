@@ -1199,9 +1199,9 @@ impl Projects {
     }
 
     /// Lets the projects opened from now on read their audio wherever it is on a local disk, as
-    /// the desktop app does (`docs/spec/missing-files.md` › Project file boundaries); off, only
-    /// the trusted files and folders outside a project's folder are read (the CLI, the MCP
-    /// server).
+    /// the desktop app and the CLI do for a project the person names
+    /// (`docs/spec/missing-files.md` › Project file boundaries); off, only the trusted files and
+    /// folders outside a project's folder are read (the MCP server).
     pub fn read_local_audio(&mut self, on: bool) {
         self.devices.local_audio = on;
     }

@@ -205,9 +205,9 @@ everything the project plays, so it can be moved or shared as it is.
 
 On project open, audio clips and sampler sources are resolved inside the project
 folder, without following symbolic links or junctions. Outside it, the desktop app, and the CLI
-for a project named on its command line (`render`, `play`, `plugin run-device`), read a file the
-project names wherever it is on a local disk (a drive letter on Windows), as the person opened
-the project themselves; a network share or a device path is not read until they choose it. The
+for a project named on its command line (`render`, `play`, `save`, `plugin run-device`), read a
+file the project names wherever it is on a local disk (a drive letter on Windows), as the person
+opened the project themselves; a network share or a device path is not read until they choose it. The
 MCP server, whose projects and paths can come from an agent, reads only what the person chose
 themselves. All three open a project the same way (`Projects::open_path`, #764 › 3) and read
 their trust from the same `browser.json`, in Suhina's data folder (Settings › Projects and

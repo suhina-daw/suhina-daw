@@ -381,7 +381,7 @@ type Loaded =
     (Project, AudioPool, suhina_engine::DeviceAssets, suhina_session::FileAccess, suhina_session::FrozenFiles);
 
 /// The projects a project the person names on the command line opens in (`render`, `play`,
-/// `plugin run-device`), as the window opens one (`docs/spec/missing-files.md` › Project file
+/// `save`, `plugin run-device`), as the window opens one (`docs/spec/missing-files.md` › Project file
 /// boundaries, #1531): the person's library from the app's data folder `data` (its
 /// `browser.json`: the files they saved projects with, their library folders, the folders a
 /// project's audio came from), and a file the project names anywhere on a local disk read; a
