@@ -118,10 +118,10 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
   enable it.
 - **Real-time engine.** The audio thread never allocates, locks or touches the disk; offline
   rendering runs the same engine code. Drawn with egui and played through cpal.
-- **Your projects, not locked in.** Open Ableton Live (`.als`) and FL Studio (`.flp`) projects,
-  bring in audio and MIDI, and save in Suhina's own format. FL Studio import brings patterns,
-  samplers, audio clips, plug-ins with their state, mixer routing and automation, and names what it
-  could not bring in; DAWproject comes next.
+- **Your projects, not locked in.** Open Ableton Live (`.als`), FL Studio (`.flp`) and DAWproject
+  (`.dawproject`) projects, bring in audio and MIDI, and save in Suhina's own format or as a
+  DAWproject copy. FL Studio import brings patterns, samplers, audio clips, plug-ins with their
+  state, mixer routing and automation; both importers name what they could not bring in.
 - **Your own devices.** Build audio effects, MIDI effects and instruments with the Rust device SDK
   and share each as a single `.sd` file ([Device SDK](#device-sdk)).
 
@@ -136,8 +136,8 @@ or Image-Line products; see [`CONTRIBUTING.md`](CONTRIBUTING.md) › Clean-room.
 
 - A real-time audio engine that never glitches, with offline rendering on the same code path.
 - Session-style clip launching with quantisation, plus a linear arrangement.
-- Reading `.als` and `.flp` projects you made yourself, and later DAWproject, so projects are not
-  locked to one program.
+- Reading `.als` and `.flp` projects you made yourself, and reading and writing DAWproject, so
+  projects are not locked to one program.
 - CLAP and VST3 plug-in hosting, sandboxed outside Suhina's process: a crashing plug-in never takes the project down.
 - Every action available headlessly: CLI and MCP for automation and agents.
 
