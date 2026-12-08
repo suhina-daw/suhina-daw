@@ -85,7 +85,6 @@ use crate::settings::{
 
 use self::actions::*;
 use self::browser_panel::*;
-#[cfg(test)]
 use self::control_bar::ram_text;
 use self::drops::*;
 use self::keys::*;
@@ -801,6 +800,9 @@ pub struct App {
     next_ram: Option<f64>,
     /// The memory last written to the trace and when ([`memory_trace::worth_tracing`]).
     traced_ram: Option<(u64, f64)>,
+    /// The list of loaded plug-ins last written to the trace, without its memory
+    /// ([`memory_trace::loaded_lines`]).
+    traced_plugins: Option<String>,
     /// The CPU load the control bar shows instead of the engine's, in per mille: a fixed figure
     /// for renders (`hold_cpu`).
     held_cpu: Option<u32>,
@@ -1016,6 +1018,7 @@ impl App {
             held_cpu: None,
             next_ram: None,
             traced_ram: None,
+            traced_plugins: None,
             effects_when_still: false,
             audio_traced: (0, 0, 0, 0, 0, 0),
             render_threads_applied: None,
@@ -1574,6 +1577,33 @@ impl App {
     /// shows.
     pub fn selected_tracks(&self) -> &[TrackId] {
         &self.arrangement.selected_tracks
+    }
+
+    /// Writes the memory to the trace when it is due ([`memory_trace::worth_tracing`]): the
+    /// total with the window's own share and the hosts', what the window can count of its own,
+    /// and the list of loaded plug-ins by host process. The list is also written whenever it
+    /// changes (a plug-in started, stopped, or in another process).
+    fn trace_memory(&mut self, ctx: &egui::Context, own: Option<u64>, hosts: &[(u32, u64)]) {
+        let now = ctx.time();
+        let due = self.ram.is_some_and(|total| memory_trace::worth_tracing(self.traced_ram, total, now));
+        if let Some(total) = self.ram.filter(|_| due) {
+            self.traced_ram = Some((total, now));
+            suhina_plugins::trace!(
+                "app memory: {} in all, the app {}, {} {}",
+                ram_text(total),
+                own.map_or_else(|| "unknown".to_string(), ram_text),
+                memory_trace::counted(hosts.len(), "host", "hosts"),
+                ram_text(hosts.iter().fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes))),
+            );
+            suhina_plugins::trace!("app memory parts: {}", memory_trace::Parts::gather(&self.projects, ctx).text());
+        }
+        let (lines, shape) = memory_trace::loaded_lines(&memory_trace::loaded_plugins(&self.projects), hosts);
+        if due || self.traced_plugins.as_deref() != Some(shape.as_str()) {
+            self.traced_plugins = Some(shape);
+            for line in lines {
+                suhina_plugins::trace!("loaded plug-ins: {line}");
+            }
+        }
     }
 
     /// Shows `bytes` as the program's RAM from now on and never measures it, so that renders of
@@ -3835,30 +3865,13 @@ impl App {
         // and their share is added: the number is what Suhina and its hosts use together.
         if self.next_ram.is_none_or(|at| ui.ctx().time() >= at) {
             let own = memory_stats::memory_stats().map(|s| s.physical_mem as u64);
-            let mut hosts: Option<u64> = None;
-            let reports = suhina_plugins::host_memory();
-            for bytes in &reports {
-                hosts = Some(hosts.unwrap_or(0).saturating_add(*bytes));
-            }
-            self.ram = own.map_or(hosts, |own| Some(own.saturating_add(hosts.unwrap_or(0)))).or(hosts);
+            let hosts = suhina_plugins::host_processes();
+            let theirs =
+                (!hosts.is_empty()).then(|| hosts.iter().fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes)));
+            self.ram = own.map_or(theirs, |own| Some(own.saturating_add(theirs.unwrap_or(0))));
             self.next_ram = Some(ui.ctx().time() + 1.0);
-            // The window's own share beside the hosts', which each host traces for itself: a
-            // trace then tells which process's memory moved.
-            if let Some(total) = self.ram.filter(|_| suhina_plugins::trace::on())
-                && memory_trace::worth_tracing(self.traced_ram, total, ui.ctx().time())
-            {
-                self.traced_ram = Some((total, ui.ctx().time()));
-                suhina_plugins::trace!(
-                    "app memory: {} in all, the app {}, {} hosts {}",
-                    control_bar::ram_text(total),
-                    own.map_or_else(|| "unknown".to_string(), control_bar::ram_text),
-                    reports.len(),
-                    control_bar::ram_text(hosts.unwrap_or(0)),
-                );
-                suhina_plugins::trace!(
-                    "app memory parts: {}",
-                    memory_trace::Parts::gather(&self.projects, ui.ctx()).text()
-                );
+            if suhina_plugins::trace::on() {
+                self.trace_memory(ui.ctx(), own, &hosts);
             }
             self.trace_audio();
         }

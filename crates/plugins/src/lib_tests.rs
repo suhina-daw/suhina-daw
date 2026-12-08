@@ -164,6 +164,9 @@ fn a_host_that_reports_memory_is_counted_and_one_that_died_is_not() {
         // The request takes in what the host sends while it waits for its answer.
         busy.note(&Message::Memory { bytes: 400 });
         assert_eq!(host_memory(), vec![400], "the report a request took in is the one counted");
+        // The process is named beside its memory, also while it is busy.
+        busy.report.id.store(4812, Ordering::Relaxed);
+        assert_eq!(host_processes(), vec![(4812, 400)]);
     }
 
     // A process that has stopped is not counted, even with its last report in hand.
@@ -184,15 +187,15 @@ fn a_host_that_reports_memory_is_counted_and_one_that_died_is_not() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(host_memory().is_empty(), "a dead host's report must not be counted");
-    assert_eq!(lock(&group).ram.load(Ordering::Relaxed), 0, "the dead host's report is let go of");
+    assert_eq!(lock(&group).report.ram.load(Ordering::Relaxed), 0, "the dead host's report is let go of");
 }
 
 /// `group` in the register under `name`, as [`group_for_launch`] keeps one.
 fn register(name: &str, group: Group) -> Arc<Mutex<Group>> {
-    let ram = Arc::clone(&group.ram);
+    let report = Arc::clone(&group.report);
     let group = Arc::new(Mutex::new(group));
     lock(&GROUPS)
-        .insert((PathBuf::from("the test host"), name.into()), Registered { group: Arc::downgrade(&group), ram });
+        .insert((PathBuf::from("the test host"), name.into()), Registered { group: Arc::downgrade(&group), report });
     group
 }
 

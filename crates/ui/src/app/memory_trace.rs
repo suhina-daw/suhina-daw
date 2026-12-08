@@ -4,11 +4,17 @@
 //! The window's memory in the trace (`docs/debugging.md`): the total the control bar shows, and
 //! what the window can count of its own share (decoded audio, plug-in states, textures, undo
 //! steps), so a trace tells which part moved. What is not counted here (the graphics driver, the
-//! browser's library, the rest of the heap) is the own share less these parts.
+//! browser's library, the rest of the heap) is the own share less these parts. And the list of
+//! loaded plug-ins: which plug-in runs in which host process, with that process's memory.
 
-use suhina_session::Projects;
+use suhina_session::{LoadedPlugin, Projects};
 
 use super::control_bar::ram_text;
+
+/// `count` of a thing: `1 host process`, `2 host processes`.
+pub(super) fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
 
 /// Whether a memory reading goes into the trace, as the hosts decide for theirs: one a minute, or
 /// when it moved by a tenth since the last one traced (`last`: that reading and its time in
@@ -65,19 +71,76 @@ impl Parts {
     /// The parts as the trace's `app memory parts:` line says them.
     pub(super) fn text(&self) -> String {
         let mut text = format!(
-            "{} projects, audio {} files {}, plug-in states {} copies {}, textures {} in {}, undo {} steps",
-            self.projects,
-            self.audio.0,
+            "{}, audio {} {}, plug-in states {} {}, textures {} in {}, undo {}",
+            counted(self.projects, "project", "projects"),
+            counted(self.audio.0, "file", "files"),
             ram_text(self.audio.1),
-            self.states.0,
+            counted(self.states.0, "copy", "copies"),
             ram_text(self.states.1),
             self.textures.0,
             ram_text(self.textures.1),
-            self.undo,
+            counted(self.undo, "step", "steps"),
         );
         if let Some(committed) = self.committed {
             text.push_str(&format!(", committed {}", ram_text(committed)));
         }
         text
     }
+}
+
+/// Every open project's plug-in devices that have an instance, in tab and project order.
+pub(super) fn loaded_plugins(projects: &Projects) -> Vec<LoadedPlugin> {
+    projects.ids().into_iter().filter_map(|id| projects.get(id)).flat_map(|session| session.loaded_plugins()).collect()
+}
+
+/// The trace's list of loaded plug-ins: a line of totals, a line for each host process (`hosts`:
+/// its id and the memory it reported) naming the plug-ins in it, and a line for the plug-ins no
+/// host process is known for. Each plug-in reads `name [format, how it was found] on "track"`,
+/// with its status when it is not running. Returns the lines, and the same without the memory:
+/// the list is written again when that changes (a plug-in started, stopped or moved to another
+/// process), not at every reading of the memory.
+pub(super) fn loaded_lines(plugins: &[LoadedPlugin], hosts: &[(u32, u64)]) -> (Vec<String>, String) {
+    let entry = |plugin: &LoadedPlugin| {
+        let name = if plugin.name.is_empty() { "an unknown plug-in" } else { plugin.name.as_str() };
+        let format = plugin.spec.split_once(':').map_or("", |(format, _)| format);
+        let found: Vec<&str> = [format, plugin.found].into_iter().filter(|part| !part.is_empty()).collect();
+        let mut text = name.to_string();
+        if !found.is_empty() {
+            text.push_str(&format!(" [{}]", found.join(", ")));
+        }
+        text.push_str(&format!(" on {:?}", plugin.place));
+        if plugin.status != "running" {
+            text.push_str(&format!(" ({})", plugin.status));
+        }
+        text
+    };
+    // The processes that reported memory, then the ones only a plug-in names, each once.
+    let mut ids: Vec<u32> = hosts.iter().map(|(id, _)| *id).collect();
+    for id in plugins.iter().filter_map(|plugin| plugin.process) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut lines = vec![format!(
+        "{} in {}",
+        counted(plugins.len(), "plug-in", "plug-ins"),
+        counted(ids.len(), "host process", "host processes")
+    )];
+    let mut shape = lines.clone();
+    for id in ids {
+        let inside: Vec<String> = plugins.iter().filter(|plugin| plugin.process == Some(id)).map(entry).collect();
+        let inside = if inside.is_empty() { "no plug-in listed".to_string() } else { inside.join("; ") };
+        let memory = hosts.iter().find(|(host, _)| *host == id).map(|(_, bytes)| ram_text(*bytes));
+        lines.push(format!("host {id}, {}: {inside}", memory.as_deref().unwrap_or("no memory report yet")));
+        shape.push(format!("host {id}: {inside}"));
+    }
+    let outside: Vec<String> = plugins.iter().filter(|plugin| plugin.process.is_none()).map(entry).collect();
+    if !outside.is_empty() {
+        let line = format!("no host process known: {}", outside.join("; "));
+        lines.push(line.clone());
+        shape.push(line);
+    }
+    (lines, shape.join("\n"))
 }

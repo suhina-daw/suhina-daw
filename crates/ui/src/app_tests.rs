@@ -1022,6 +1022,51 @@ fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
     assert!(worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
 }
 
+/// The trace lists the loaded plug-ins by host process, each process with its memory, and the
+/// ones no process is known for apart; the list's shape leaves the memory out, so it is written
+/// again only when a plug-in starts, stops or moves.
+#[test]
+fn the_trace_lists_loaded_plug_ins_by_host_process() {
+    use super::memory_trace::loaded_lines;
+    use suhina_session::LoadedPlugin;
+    const MIB: u64 = 1024 * 1024;
+    let plugin =
+        |name: &str, found: &'static str, status: &'static str, process: Option<u32>, place: &str| LoadedPlugin {
+            name: name.into(),
+            spec: if name.is_empty() { String::new() } else { format!("vst3:/plug-ins/{name}.vst3#id") },
+            found,
+            status,
+            process,
+            place: place.into(),
+        };
+    let plugins = [
+        plugin("Sampler 8", "same", "running", Some(4812), "guitar"),
+        plugin("Piano", "newer-version", "running", Some(5120), "piano"),
+        plugin("Sampler 8", "same", "running", Some(4812), "melody"),
+        plugin("Echo", "same", "loading", None, "A-Delay"),
+        plugin("", "", "missing", None, "bass"),
+    ];
+    let (lines, shape) = loaded_lines(&plugins, &[(5120, 800 * MIB), (4812, 1865 * MIB)]);
+    assert_eq!(
+        lines,
+        [
+            "5 plug-ins in 2 host processes",
+            "host 4812, 1.8 GB: Sampler 8 [vst3, same] on \"guitar\"; Sampler 8 [vst3, same] on \"melody\"",
+            "host 5120, 800 MB: Piano [vst3, newer-version] on \"piano\"",
+            "no host process known: Echo [vst3, same] on \"A-Delay\" (loading); an unknown plug-in on \"bass\" (missing)",
+        ]
+    );
+    // The same plug-ins with other memory readings are the same list.
+    let (_, later) = loaded_lines(&plugins, &[(5120, 900 * MIB), (4812, 2000 * MIB)]);
+    assert_eq!(shape, later);
+    // A process named by a plug-in before its first memory report is listed too.
+    let (early, _) = loaded_lines(&plugins[..1], &[]);
+    assert_eq!(early[1], "host 4812, no memory report yet: Sampler 8 [vst3, same] on \"guitar\"");
+    assert_eq!(early[0], "1 plug-in in 1 host process");
+    let (none, _) = loaded_lines(&[], &[]);
+    assert_eq!(none, ["0 plug-ins in 0 host processes"]);
+}
+
 /// The trace's breakdown counts the open project's decoded audio by its samples' bytes and the
 /// window's textures, and says them in one line.
 #[test]

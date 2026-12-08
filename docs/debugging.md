@@ -77,6 +77,7 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `host up, connecting` / `host connected` | host | the host process starting |
 | `app memory: <total> in all, the app <own>, <n> hosts <theirs>` | app | the RAM the control bar shows, split into the window's own and the hosts' together: at first, once a minute, and when the total moved by more than a tenth. Each host's own share is its `host sends Memory` line, by the same rule |
 | `app memory parts: <n> projects, audio <n> files <size>, plug-in states <n> copies <size>, textures <n> in <size>, undo <n> steps[, committed <size>]` | app (`ui/src/app/memory_trace.rs`) | with each `app memory:` line, what the window can count of its own share: the open projects' decoded audio (32-bit float samples), the copies of plug-in states their racks hold, the textures the window made (theme artwork, text, waveforms) before the graphics driver's own copy, the undo steps, and on Windows the memory committed to the process. The own share less these parts is the graphics driver, the browser's library and the rest of the heap |
+| `loaded plug-ins: <n> plug-ins in <n> host processes`, then one `loaded plug-ins: host <pid>, <size>: <name> [<format>, <how>] on "<track>"; ...` for each process and a `loaded plug-ins: no host process known: ...` for the rest | app (`ui/src/app/memory_trace.rs`) | the open projects' plug-ins by the host process that runs them, so the list does not have to be pieced together from the `host gets Load` lines: each process's id and memory, and for each plug-in its name, format, how the installed plug-in was matched (`same`, `declared`, `vst2-id`, `same-name`, `newer-version`, `itself`: `crates/plugins/src/matching.rs`) and the track or channel it is on. A plug-in with no process (still loading, missing, failed) is listed with its status. Written when the list changes (a plug-in added, taken off, moved to another process) and with each `app memory:` line. `grep "loaded plug-ins:"` shows it alone; [`guide/memory-report.md`](guide/memory-report.md) is the guide for a tester |
 | `host gets <message>` / `host sends <message>` | host (`plugin-host/src/main.rs`) | every control message in and out, cut to 300–400 characters |
 | `host unloads N` / `host unloaded N in …` | host | an instance let go of, and how long it took |
 | `vst3 unload: …` / `vst3 drop: …` / `vst3 audio: …` | host (`vst3.rs`) | each step of a VST3 plug-in's teardown, to find the call that hangs |
@@ -312,12 +313,18 @@ Start with the summary, which sums up what was heard and seen and says when:
 python scripts/trace-summary.py trace.log            # the whole session
 python scripts/trace-summary.py trace.log --since 120  # its last two minutes
 python scripts/trace-summary.py trace.log --follow     # live, only the lines worth acting on
+python scripts/trace-summary.py trace.log --memory     # only the memory: who holds it, and how it moved
 ```
 
 It lists the processes and the plug-ins each host runs, the audio counters with their times and
 the plug-in most often late, the slowest frames by the part that took the time, the slow engine
 updates, plug-ins loaded twice, failed, slow to let go or never let go, the ARA documents and
 notes, and the last actions. Then read the log around the times it names.
+
+`--memory` leaves the rest out: the loaded plug-ins by host process as the app last listed them,
+each host's memory from its first report to its last with its highest, and each `app memory:`
+reading with its parts. It is the report to ask a tester's log for when the RAM is in question
+([`guide/memory-report.md`](guide/memory-report.md)).
 
 - **Order and gaps:** the timestamps show what came before what, and how long each step took. A
   plug-in that stayed "Loading" showed as `host unloads 1` with no `host unloaded 1` after it, for
