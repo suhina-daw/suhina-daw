@@ -107,7 +107,6 @@ ignore = [
     # It also comes with resvg's text support (usvg > fontdb), which draws `<text>` in theme
     # artwork with the bundled fonts. Remove this when winit and resvg move off it.
     { id = "RUSTSEC-2026-0192", reason = "unmaintained, no replacement upstream; winit's Wayland title bar and resvg's SVG text use it" },
-    # chrono is unmaintained in favour of jiff. It is not a vulnerability, and Suhina's own code
     # zbus 5 and its zvariant, zvariant_derive and zbus_names are unmaintained since development
     # moved to zbus 6. It is not a vulnerability, and it is Linux only. Two things pull in zbus 5:
     # the realtime crate, which asks rtkit for real-time priority over D-Bus (ADR 0006), and
