@@ -284,10 +284,37 @@ fn an_editor_move_of_a_mapped_parameter_keeps_the_macro_s_value() {
     // its own, not sent back every frame.
     let restores = macro_restores(&project, &[(key, 0, 0.9), (key, 1, 0.9)], &[], &[]);
     assert_eq!(restores.len(), 1, "only the mapped parameter");
-    assert_eq!((restores[0].0, restores[0].1, restores[0].2), (key, 0, 0.9));
-    assert_eq!(restores[0].3.value, 0.25);
-    assert!(macro_restores(&project, &[(key, 0, 0.9)], &[], &[(key, 0, 0.9)]).is_empty());
+    assert_eq!((restores[0].key, restores[0].id, restores[0].reported, restores[0].stored), (key, 0, 0.9, 0.25));
+    assert!(restores[0].send);
+    assert_eq!(restores[0].edit.map(|e| e.value), Some(0.25));
+    // The same value reported on every later poll is not sent again while it lasts: the record
+    // stays, so the third poll does not send it either.
+    let mut restored = vec![(key, 0, 0.9, 0.25)];
+    for _ in 0..2 {
+        let again = macro_restores(&project, &[(key, 0, 0.9)], &[], &restored);
+        assert_eq!(again.iter().map(|r| r.send).collect::<Vec<_>>(), vec![false]);
+        restored = again.iter().map(|r| (r.key, r.id, r.reported, r.stored)).collect();
+    }
+    // A moved macro, or another reported value, is sent back again.
+    assert!(macro_restores(&project, &[(key, 0, 0.9)], &[], &[(key, 0, 0.9, 0.5)])[0].send);
+    assert!(macro_restores(&project, &[(key, 0, 0.8)], &[], &restored)[0].send);
     // The macro's own value echoed back, or rounded within the parameter's step, is not a move.
     assert!(macro_restores(&project, &[(key, 0, 0.25)], &[], &[]).is_empty());
     assert!(macro_restores(&project, &[(key, 0, 0.3)], &[(key, 0, Echo::Step(0.1))], &[]).is_empty());
+}
+
+#[test]
+fn a_mapped_plugin_parameter_past_16_bits_is_restored_by_a_new_graph() {
+    let mut project = mapped_project();
+    if let Some(group) = project.channels[0].devices[0].as_group_mut() {
+        group.macros[0].mappings[0].param = "70000".into();
+    }
+    if let Some(plugin) = suhina_model::device_at_mut(&mut project.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.push(DeviceParam::new("70000", 0.25));
+    }
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let restores = macro_restores(&project, &[(key, 70_000, 0.9)], &[], &[]);
+    assert_eq!(restores.len(), 1);
+    assert!(restores[0].send);
+    assert_eq!(restores[0].edit, None, "a nested message holds 16 bits: a new graph sends it");
 }

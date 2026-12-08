@@ -1777,12 +1777,21 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
 /// (docs/spec/device-groups.md › Macros); otherwise [`set_param_free`].
 pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     crate::macros::refuse_mapped(session, params)?;
-    set_param_free(session, params)
+    set_param_free(session, params, None)
 }
 
 /// Sets a device's parameter as `device.setParam` does, a mapped one too: the path a macro sets
 /// the parameters it maps through. A group's `macro.N` sets those parameters in turn.
-pub(crate) fn set_param_free(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+///
+/// `by` is the macro setting the parameter (its group's path and number), `None` for
+/// `device.setParam`. An edit that also writes other parameters (a `.sd` device's linked pair, a
+/// sampler's tempo cleared by its beats) is refused when one of those is mapped by another macro,
+/// so a mapped parameter keeps following its own macro.
+pub(crate) fn set_param_free(
+    session: &mut Session,
+    params: &Value,
+    by: Option<(&[usize], usize)>,
+) -> Result<Value, CommandError> {
     let param = Args::new(params).raw_str("param").ok_or("param must be a parameter id, from device.list")?;
     let mut value = Args::new(params).opt_f64("value")?;
     let normalized = Args::new(params).opt_f64("normalized")?;
@@ -1807,6 +1816,7 @@ pub(crate) fn set_param_free(session: &mut Session, params: &Value) -> Result<Va
         };
         return set_plugin_param(session, params, track, &path, param, value);
     }
+    let mapped = crate::macros::mapped_params(&channel.devices, &path);
     let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let mut edits = Vec::new();
@@ -1893,6 +1903,24 @@ pub(crate) fn set_param_free(session: &mut Session, params: &Value) -> Result<Va
         && let Some(index) = suhina_device_sdk::sample_instrument::INFO.param_index("warp_tempo")
     {
         edits.push((index, "warp_tempo".into(), 0.));
+    }
+    // Every other parameter the edit writes must be free, or mapped by the macro setting this one.
+    for (_, id, _) in &edits {
+        if id == param {
+            continue;
+        }
+        if let Some(m) = crate::macros::find_mapped(&mapped, id, false)
+            && by != Some((&m.group[..], m.number))
+        {
+            return Err(format!(
+                "setting {param} also sets {id}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
+                m.number,
+                m.name,
+                m.group_name,
+                path_value(&m.group)
+            )
+            .into());
+        }
     }
     let mut messages = Vec::new();
     let mut off = false;
@@ -2231,13 +2259,23 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     }
     // A move of a parameter a macro maps is not kept: the plug-in gets the macro's value back.
     let restores = macro_restores(&session.project, &edits, &stepped, &session.macro_restored);
-    session.macro_restored = restores.iter().map(|(key, id, reported, _)| (*key, *id, *reported)).collect();
+    session.macro_restored = restores.iter().map(|r| (r.key, r.id, r.reported, r.stored)).collect();
+    // One no message reaches takes a new graph, which holds the macro's value.
+    let mut rebuild = false;
     if let Some(player) = session.sync.player.as_mut() {
-        for (_, _, _, edit) in &restores {
-            let _ = player.set_device_param(*edit);
+        for restore in restores.iter().filter(|r| r.send) {
+            match restore.edit {
+                Some(edit) => {
+                    let _ = player.set_device_param(edit);
+                }
+                None => rebuild = true,
+            }
         }
     }
     let (changed, off) = take_in_param_edits(&mut session.project, &edits, at, &stepped);
+    if rebuild && !off {
+        let _ = session.update_player(None);
+    }
     if changed || off {
         session.history.changes = session.history.changes.wrapping_add(1);
     }
@@ -2395,25 +2433,44 @@ pub(crate) fn take_in_param_edits(
     (changed, off)
 }
 
+/// A move of a plug-in parameter a device group's macro maps away from the macro's value
+/// (`macro_restores`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MacroRestore {
+    /// The plug-in.
+    pub key: u64,
+    /// The parameter.
+    pub id: u32,
+    /// The value the plug-in reported.
+    pub reported: f64,
+    /// The macro's value, which the project keeps.
+    pub stored: f64,
+    /// Whether the macro's value goes back to the plug-in now: not when the plug-in reports the
+    /// same value again while the macro's is the same, so a plug-in that keeps a value of its own
+    /// is not set every frame.
+    pub send: bool,
+    /// The message that sets the macro's value in the plug-in; `None` for one inside a group
+    /// whose numbers do not fit a nested message (a parameter id past 16 bits), which takes a new
+    /// graph instead.
+    pub edit: Option<ParamEdit>,
+}
+
 /// The edits of `edits` that moved a parameter a device group's macro maps away from the value
-/// the macro gave it (`docs/spec/device-groups.md` › Macros), each with the message that sets the
-/// macro's value in the plug-in again: the plug-in, the parameter, the value it reported and the
-/// message. A value within the parameter's step of the macro's is the plug-in's own rounding of
-/// it, and a switch or a list of choices plays the step it rounds to, so neither is sent back; nor
-/// is a value the plug-in reports again right after the last call sent it back (`restored`), so a
-/// plug-in that keeps a value of its own is not set every frame.
+/// the macro gave it (`docs/spec/device-groups.md` › Macros). A value within the parameter's
+/// step of the macro's is the plug-in's own rounding of it, and a switch or a list of choices
+/// plays the step it rounds to, so neither is one. `restored` holds the moves sent back before,
+/// as (plug-in, parameter, reported value, macro's value): the same move again is kept with
+/// `send` false, so the record lasts while the plug-in keeps that value and a new value, a moved
+/// macro or a removed mapping ends it.
 pub(crate) fn macro_restores(
     project: &Project,
     edits: &[(u64, u32, f64)],
     stepped: &[(u64, u32, Echo)],
-    restored: &[(u64, u32, f64)],
-) -> Vec<(u64, u32, f64, ParamEdit)> {
+    restored: &[(u64, u32, f64, f64)],
+) -> Vec<MacroRestore> {
     let devices = suhina_engine::plugin_devices(project);
     let mut restores = Vec::new();
     for (key, id, value) in edits {
-        if restored.iter().any(|(k, i, v)| k == key && i == id && v == value) {
-            continue;
-        }
         let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
         let Some(track) = found.track else { continue };
         let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
@@ -2432,12 +2489,11 @@ pub(crate) fn macro_restores(
         if (stored - value).abs() <= 1e-6f64.max(stored.abs() * 1e-4).max(step) {
             continue;
         }
-        let Ok(param) = usize::try_from(*id) else { continue };
-        let Some(edit) = LiveDevice::of(&channel.devices, &found.path).and_then(|live| live.edit(track, param, stored))
-        else {
-            continue;
-        };
-        restores.push((*key, *id, *value, edit));
+        let send = !restored.iter().any(|&(k, i, v, s)| k == *key && i == *id && v == *value && s == stored);
+        let edit = usize::try_from(*id)
+            .ok()
+            .and_then(|param| LiveDevice::of(&channel.devices, &found.path)?.edit(track, param, stored));
+        restores.push(MacroRestore { key: *key, id: *id, reported: *value, stored, send, edit });
     }
     restores
 }
