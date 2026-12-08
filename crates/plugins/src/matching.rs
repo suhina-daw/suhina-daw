@@ -182,6 +182,20 @@ fn natives<'a>(candidates: impl Iterator<Item = &'a PluginInfo>) -> Vec<&'a Plug
     if native.is_empty() { all } else { native }
 }
 
+/// Whether `feature` is one of the channel words a scan records (`mono`, `stereo`).
+fn channel_word(feature: &str) -> bool {
+    feature.eq_ignore_ascii_case("mono") || feature.eq_ignore_ascii_case("stereo")
+}
+
+/// A plug-in's features without the channel words: what kind of product it is.
+fn kind_features(plugin: &PluginInfo) -> impl Iterator<Item = &String> {
+    plugin.features.iter().filter(|f| !channel_word(f))
+}
+
+fn is_mono(plugin: &PluginInfo) -> bool {
+    plugin.features.iter().any(|f| f.eq_ignore_ascii_case("mono"))
+}
+
 impl Catalog {
     fn vst3_plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.plugins().filter(|p| p.format() == "vst3")
@@ -220,14 +234,19 @@ impl Catalog {
         // copy, nor makes a native copy ambiguous because a 32-bit one has another version.
         let itself = natives(self.plugins().filter(|p| p.format() == "vst2" && p.id == wanted));
         if let Some(first) = itself.first() {
+            // A mono and a stereo build of one product may share the id: the scan's channel
+            // words (`mono`, `stereo`) tell the lists' rows apart and are not part of what the
+            // product is. A project does not keep which of the two it used, so the one that is
+            // not mono plays it: that one takes a track of either width.
             let same_product = itself.iter().all(|other| {
                 other.name == first.name
                     && other.vendor == first.vendor
                     && other.version == first.version
-                    && other.features == first.features
+                    && kind_features(other).eq(kind_features(first))
             });
             if same_product {
-                return found(How::Itself, first);
+                let plugin = itself.iter().find(|p| !is_mono(p)).unwrap_or(first);
+                return found(How::Itself, plugin);
             }
         }
         let exact = vst2_class_id(id, name);

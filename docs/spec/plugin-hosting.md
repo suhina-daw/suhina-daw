@@ -446,7 +446,9 @@ searched in order of how sure the answer is: the same id; an installed VST3 that
 replaces the plug-in (`Compatibility` in `moduleinfo.json`, or the module's
 `Plugin Compatibility Class`, which the scanner asks through `IPluginCompatibility`); the
 scanned VST2 plug-in itself, by its id, when exactly one has it (installation copies with
-identical name, vendor, version and features count as one, chosen by stable path order); a
+identical name, vendor, version and features count as one, chosen by stable path order; the
+channel words `mono` and `stereo` are not compared, and of a mono and a stereo build that share
+the id the one that is not mono is chosen); a
 VST3 whose class id is derived from the VST2 id by the SDK's convention (`VST`, the 4-byte id,
 the first nine bytes of the name in lower case; the name part is not compared, as a project
 keeps the name its host showed), which promises no state conversion: one answered a saved
