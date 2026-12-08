@@ -396,6 +396,8 @@ refused or suspended, never by losing its edits.
   while it is open the compact panel lists the bands. Eight stock presets ship with it. Projects
   saved with the old two curves, or with the old fixed cuts, load with the same sound.
 
+- **DAWproject import and export:** open a `.dawproject` file and save a copy as one — tracks and channels, arrangement and launcher clips, notes, audio with warp markers, markers, tempo and time-signature changes, channel and device automation, scenes, and VST2, VST3 and CLAP state; audio and state travel inside the package, and what the format cannot hold is listed after the open or save.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.

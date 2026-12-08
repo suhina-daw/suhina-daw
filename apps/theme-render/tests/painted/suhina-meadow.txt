@@ -42,7 +42,7 @@ menu suhina-meadow 428bd18f4695a8a9
 missing-files suhina-meadow aae2bd0360f809f7
 new-theme-dialog suhina-meadow 1cc3d666622b8667
 piano-roll suhina-meadow 457c855a082936ac
-project-dialog suhina-meadow 61328a319f03031b
+project-dialog suhina-meadow 931561fdaab50153
 quantize-menu suhina-meadow 9976ad25bd86a93d
 quick-add suhina-meadow e95add14be1767a5
 sample-map suhina-meadow fe20d41511a23781
@@ -59,7 +59,7 @@ settings-menu suhina-meadow 164ac8e7e8b70f72
 settings-midi suhina-meadow 28b9828ed0e29d3e
 settings-plug-ins suhina-meadow 816e9c478517885f
 settings-themes suhina-meadow 77e3f6018a4ba75a
-start-panel suhina-meadow 3c1839332e04a55c
+start-panel suhina-meadow c1c079429bf1ca64
 time-signature-menu suhina-meadow 06993c5ae745ab77
 tooltip suhina-meadow 7a320f175238c41a
 unsaved-dialog suhina-meadow 351e3850b7948f74

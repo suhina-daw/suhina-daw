@@ -3,7 +3,7 @@ description: How DAWproject elements map onto the Suhina model on import and exp
 read_when: DAWproject import, DAWproject export, model mapping, tempo automation, pan normalized, clip content, shared clips, device state, VST3 vstpreset, what DAWproject leaves out
 type: spec
 status: draft
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 covers:
   - crates/dawproject/src/lib.rs
   - crates/dawproject/src/read.rs

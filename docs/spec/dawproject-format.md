@@ -3,7 +3,7 @@ description: The DAWproject (.dawproject) container and project.xml as read and 
 read_when: reading or writing .dawproject, DAWproject container, project.xml, metadata.xml, scenes, clip slots, warps, plug-in state files, embedded audio, time units
 type: spec
 status: draft
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 covers:
   - crates/dawproject/src/lib.rs
   - crates/dawproject/src/read.rs

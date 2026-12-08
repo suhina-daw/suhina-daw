@@ -42,7 +42,7 @@ menu nord 20ece0cba1b9f94a
 missing-files nord f5c736a69c12f456
 new-theme-dialog nord 9e0d84bade53ad3f
 piano-roll nord a09cd259d1cb7f4b
-project-dialog nord b0290047bda406a7
+project-dialog nord a8d7e61824e7acb5
 quantize-menu nord 7c5ce47100852db6
 quick-add nord e1764583db110967
 sample-map nord 1d4ebb0a73be9d58
@@ -59,7 +59,7 @@ settings-menu nord 830b81447b22841f
 settings-midi nord 988520667417abfa
 settings-plug-ins nord 7e2b0cf757193040
 settings-themes nord 5c0d675d00cf6366
-start-panel nord 0e083104a67a540e
+start-panel nord b180b689912ce8c2
 time-signature-menu nord 18b4f7ec704037a8
 tooltip nord 7cd533a7ebf69292
 unsaved-dialog nord 37856125f0fd2a68

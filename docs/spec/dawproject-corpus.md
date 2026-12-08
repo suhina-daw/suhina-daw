@@ -3,7 +3,7 @@ description: How to author the DAWproject files used to test the reader and writ
 read_when: making DAWproject test files, corpus, new series, round trip, Cubase, Bitwig, Studio One, save as DAWproject
 type: howto
 status: current
-last_verified: 2026-12-07
+last_verified: 2026-12-08
 covers:
   - crates/dawproject/tests/corpus.rs
 ---
