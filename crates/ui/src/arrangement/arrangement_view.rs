@@ -1930,14 +1930,20 @@ fn show_lanes(
         let main_lanes = state.automation.height(TrackId::MAIN, &timeline.automation);
         let y = fixed.bottom() - main_lanes - state.main_height;
         let header = Rect::from_x_y_ranges(headers, egui::Rangef::new(y, y + state.main_height));
-        // A click on Main's header selects it, so the detail area shows its devices (#687).
+        // A click on Main's header selects it, so the detail area shows its devices (#687); a
+        // double-click also opens a hidden detail area on them, as a track's header does (#1800).
         let selected = state.selected_tracks.first() == Some(&TrackId::MAIN);
-        if ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click()).clicked() {
+        let response = ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
+        if response.clicked() {
             state.selected_tracks = vec![TrackId::MAIN];
             state.focus = None;
             state.track_focus = false;
             // A selected clip would keep its track's devices in the detail area.
             state.clear_selected_clip();
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
         // Main's header is `track-header[kind="main"]`.
         let main_header = crate::kit::element::TRACK_HEADER
