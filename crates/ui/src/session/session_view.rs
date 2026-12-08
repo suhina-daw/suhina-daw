@@ -785,8 +785,8 @@ pub fn show(
     );
     let main_mixer = Rect::from_x_y_ranges(scene_span, mixer.y_range());
     // Main: a click on its header or its strip selects it, so the detail area shows its devices,
-    // and devices dropped there go onto it (#687). Under the strip's own controls, which keep
-    // their clicks.
+    // and devices dropped there go onto it (#687); a double-click also opens a hidden detail area
+    // on them, as a column's does (#1800). Under the strip's own controls, which keep their clicks.
     for (rect, id) in [(header_rect, "session-main-header"), (main_mixer, "session-main-strip")] {
         let response = ui.interact(rect, Id::unique(id), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
@@ -795,6 +795,9 @@ pub fn show(
             state.selected_tracks = vec![TrackId::MAIN];
             state.selected_slot = None;
             state.track_focus = false;
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
     }
     if let Some(probe) = state.drop.as_mut()

@@ -130,7 +130,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   editing](arrangement-editing.md) › Tracks), on a Launcher column's name, or on the
   Launcher channel strip's own background ([Launcher view](ui-session-view.md) › Mixer).
   A group or folder header instead toggles its fold state; the group's channel-strip
-  background still opens its devices. The track
+  background still opens its devices. **Main** answers the same way on its Arrangement header,
+  its Launcher header and its channel strip's own background
+  ([#1800](https://github.com/suhina-daw/suhina-daw/issues/1800)). The track
   is selected (the first click of the two already does that), the detail area opens if it was
   hidden (Shift+Tab, View › Hide detail area, or the splitter), and it shows that track's device
   chain. A device's panel answers a click with its selection (a 1 px `selection` outline in the
