@@ -1,0 +1,105 @@
+# Launchkey 61 MK4 — Suhina's surface program
+
+The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip launcher or the
+selected clip's 16-step sequencer, the pad bank and Scene Launch buttons, the Function button's
+Stop/Mute/Solo pages for the lower pad row, the eight faders and their buttons, the ninth fader
+and its button, the Track buttons and Shift banking, the eight encoders in Plugin, Mixer, Sends
+and Transport modes, the transport and workflow buttons, the selected track and each encoder's
+name and value on the screen, and feedback on every LED.
+
+Suhina ships it: the manifest, the script, this README and `LICENSE-CC0.txt` ride inside the
+executable and unpack into the library's `Scripts/MIDI/launchkey-61-mk4/` folder, and the app
+installs the program into its extensions store so the port scan starts it for the device it
+names (`docs/spec/shipped-scripts.md`).
+
+## Where the knowledge comes from
+
+Suhina's own, written from public documentation alone — the repository's clean-room rules:
+
+- **Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0**: the DAW mode
+  handshake (Enable DAW Mode `9Fh 0Ch 7Fh`, Disable DAW Mode `9Fh 0Ch 00h`), the Control Change
+  map of the buttons, encoders and faders, the pad notes and their color channels, the color
+  palette and the custom-color SysEx, the screen's configure and text messages, the mode reports
+  on Channel 7, and the buttons' and fader buttons' Control Changes on Channel 1.
+- **Novation's public *Launchkey 61 User Guide***: the physical layout, the default DAW control
+  modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
+  their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
+  modes, the transport and workflow semantics, the pad bank buttons, Scene Launch, the Function
+  button's lower-row pages, the encoder modes, and the Shift + DAW pad Clip/Sequencer pad modes
+  with their 16-step, Pad Up/Down-paged layout.
+
+The pads' notes in DAW layout are 96–103 on the upper row and 112–119 on the lower, on MIDI
+channel 1; the encoders are CC 21–28 and the faders CC 5–13 on MIDI channel 16; the buttons,
+the fader buttons among them, are CC on MIDI channel 1. The script claims only the controller's
+DAW interface:
+the `*Launchkey MK4*DAW*` names on macOS and Linux, and the second `MIDIIN2`/`MIDIOUT2`
+interface (including the `LKMK4` name) on Windows, so the keyboard, pads in performance modes
+and the regular MIDI port stay with Suhina's armed tracks.
+
+No part of it comes from another product's code, content or script. Suhina's own content:
+**CC0-1.0** (the SPDX line in `script.lua`; `license` in `extension.json`; the full text in
+`LICENSE-CC0.txt`). Suhina has no affiliation with Novation or Focusrite, and the name says what
+hardware the script is for — no endorsement.
+
+## What it wires, and what it does not yet
+
+On its ports opening the script enters DAW mode, sets the pads to the DAW layout, the encoders to
+Plugin and the faders to Volume, and reports the 2x8 Launcher window (`surface.setWindow`);
+unplugging clears the outline (`surface.clearWindow`), and quitting sends the controller's own
+reset and leaves DAW mode.
+
+- **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
+  lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
+  shows the clip's exact color through the pads' custom-color SysEx; a queued clip flashes green,
+  a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move
+  the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
+  Scene Launch stops every clip.
+- **Sequencer**: Shift + the DAW pad (the bottom-left pad, pad 9) turns the 16 pads into the selected
+  clip's 16-step editor, and each further Shift + DAW press returns to the launcher or the editor
+  again. The device reports the DAW pad on Channel 7 as its pad-mode report (CC 29, value 2) on
+  every press, and the script toggles its two pages on that report (it accepts the pad's own note
+  too, if a firmware sends it). Each pad is a
+  sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
+  Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
+  start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
+  selected track and sounds it through that track's instrument. The selected clip opens in
+  Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
+  with no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
+  is left alone. Play launches that clip and Stop stops its track, while the clip launcher's
+  Play and Stop keep their transport meaning. The screen says `Pad Mode` and `Clip` or
+  `Sequencer`.
+- **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
+  Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
+  Function button takes the page's color.
+- **Faders**: the first eight set the eight tracks' volume, the ninth the main output. The fader
+  buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
+  switches them to Select mode, where they select tracks and light the selected one white. Each
+  move is one undo step.
+- **Track buttons**: previous and next select tracks; Shift + Track moves the eight-track bank
+  by eight. The pad window and the mixer bank follow the selected track.
+- **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
+  Bank buttons page the bank, and Shift + Encoder Bank steps to the previous or next device.
+  Mixer pages track volume and pan, Sends pages the eight tracks' sends to each return, and
+  Transport turns the first encoder into a relative playhead scrub and the eighth into a
+  relative tempo control.
+- **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
+  on the stationary two-line display; a track change brings it up as a temporary display.
+  Each encoder's own three-line display shows the track's name, an abbreviated parameter name and
+  the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
+  its eighth encoder.
+- **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
+  sequencer, where Play launches the selected clip and Stop stops its track; Metronome toggles
+  the click; Undo and Shift + Undo run undo and redo. The Play, Stop, Record, Loop, Metronome and
+  Undo lights follow the session; Capture MIDI and Quantise are left dark, as Suhina has no
+  command for them yet.
+- **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
+  through its Channel 7 report; Custom modes are left to the user.
+
+Not yet: the faders' own temporary displays (a fader's raw control name), the Transport mode's
+zoom, loop points and markers, the Custom encoder and pad modes, aftertouch, and the sequencer's
+note key from the keyboard or its per-step velocity, length and nudge (a step takes the nearest
+note's key, or C3 when the clip is empty). The fader
+buttons' Select page uses the selected white and a dim gray because the track reading carries no
+track color; Scene Launch is green while its scene plays and white
+when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on
+the beat; a queued clip flashes at the device's own rate.

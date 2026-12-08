@@ -90,7 +90,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   Dropping an instrument, effect or plug-in there adds it to
   that track as it always does. **Clip** brings the piano roll back. **Ctrl+Shift+D** (the keymap
   action `view.devices`) and **View › Show devices** / **Show clip** do the same; they open the
-  detail area first when it is hidden. An audio clip has no switch: its track's devices already
+  detail area first when it is hidden. A surface program's `view.clip` opens the selected clip's
+  editor and switches to the Launcher or the Arrangement as the clip sits. An audio clip has no
+  switch: its track's devices already
   show beside its properties, and the key leaves it as it is, unless its track has a plug-in that
   edits clips (below).
 - **Built ([#594](https://github.com/suhina-daw/suhina-daw/issues/594)):** an **audio clip on a

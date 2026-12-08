@@ -1,0 +1,2028 @@
+-- The Launchkey 61 MK4 as a Suhina surface program: the 2x8 pad grid as a clip launcher or the
+-- selected clip's 16-step sequencer, the pad bank and Scene Launch buttons, the Function
+-- button's lower-row pages, the eight faders and their buttons, the ninth fader and its button,
+-- the Track buttons and Shift banking, the eight encoders in Plugin, Mixer, Sends and Transport
+-- modes, the transport and workflow buttons, and feedback on every LED.
+--
+-- Suhina's own, written from public documentation alone (the repository's clean-room rules):
+-- Novation's public *Launchkey MK4 Programmer's Reference Guide*, Version 3.0, for the DAW mode
+-- handshake, the Control Change map, the pad notes and color channels, the color palette and
+-- the mode reports; and the public *Launchkey 61 User Guide* for the layout and the meanings of
+-- the controls. See README.md beside this file. Suhina content: CC0-1.0.
+-- SPDX-License-Identifier: CC0-1.0
+
+local TRACKS = 8
+local SCENES = 2
+
+-- The pad notes of the DAW layout: the upper row 96-103, the lower 112-119, on MIDI channel 1
+-- (the protocol document's Figure 3/4). A pad's color is the same note on channel 1 for a
+-- stationary color, channel 2 for a flashing one and channel 3 for a pulsing one.
+local PAD_TOP = 96
+local PAD_BOTTOM = 112
+local PAD_STATIC, PAD_FLASH, PAD_PULSE = 0, 1, 2
+
+-- MIDI channels, zero-based: the controller's buttons report on channel 1 (status B0h, the same
+-- channel their LEDs take); the encoders and faders on channel 16 (status BFh); the Shift button
+-- and the mode reports on channel 7 (status B6h).
+local CHANNEL_BUTTONS = 0
+local CHANNEL_ANALOG = 15
+local CHANNEL_FEATURE = 6
+local CHANNEL_LED = 0
+
+-- The faders, their buttons and the encoders, as the protocol document numbers them on the DAW
+-- port. The ninth fader and its button are the main output and the fader-button mode.
+local FADER_FIRST = 5
+local FADER_MAIN = 13
+local FADER_BUTTON_FIRST = 37
+local FADER_BUTTON_MAIN = 45
+local ENCODER_FIRST = 21
+local ENCODER_LAST = 28
+-- In Transport mode the encoders report relatively on CC 85-92.
+local TRANSPORT_FIRST = 85
+local TRANSPORT_LAST = 92
+
+-- The buttons' Control Changes (the protocol document, Figure 3/4). Shift, pad mode, encoder
+-- mode and fader mode come on channel 7 as feature changes.
+local SHIFT_CC = 63
+local PAD_MODE_CC = 29
+local ENCODER_MODE_CC = 30
+local FADER_MODE_CC = 31
+local PLAY, STOP, RECORD, LOOP = 115, 116, 117, 118
+local CAPTURE, QUANTISE, METRONOME, UNDO = 74, 75, 76, 77
+local TRACK_PREVIOUS, TRACK_NEXT = 103, 102
+-- While Shift is held, the Launchkey sends these instead of 103/102.
+local TRACK_PREVIOUS_SHIFTED, TRACK_NEXT_SHIFTED = 109, 108
+local ENCODER_UP, ENCODER_DOWN = 51, 52
+local PAD_UP, PAD_DOWN = 106, 107
+local SCENE_LAUNCH, FUNCTION = 104, 105
+
+-- The modes' values in the protocol document.
+local PAD_DAW = 2
+local ENCODER_MIXER, ENCODER_PLUGIN, ENCODER_SENDS, ENCODER_TRANSPORT = 1, 2, 4, 5
+local FADER_VOLUME = 1
+
+-- Enable and disable DAW mode: note 12 on channel 16, as the document prescribes. The mode
+-- lasts until the device is powered off, so it goes out whenever the DAW ports are (re)opened,
+-- and the quit reset leaves it before the output closes.
+local DAW_MODE_ON = string.char(0x9F, 0x0C, 0x7F)
+local DAW_MODE_OFF = string.char(0x9F, 0x0C, 0x00)
+
+-- The color palette's indices (the protocol document's color table): off, the greys, white,
+-- reds, orange, yellows, green and blue, in the bright and dim variants the surface uses.
+local OFF, WHITE_DIM, DIM, WHITE = 0, 1, 2, 3
+local RED, DIM_RED = 5, 7
+local ORANGE = 9
+local YELLOW, DIM_YELLOW = 13, 15
+local GREEN = 21
+local CYAN = 37
+local BLUE, DIM_BLUE = 41, 43
+local PURPLE = 49
+
+-- The lower pad row's pages, cycled by Function: clip launching, stop, mute and solo.
+local PAGE_CLIP, PAGE_STOP, PAGE_MUTE, PAGE_SOLO = "clip", "stop", "mute", "solo"
+
+-- The pads' two views: the clip launcher ("clip"), and the selected clip's 16-step sequencer
+-- ("sequencer") that Shift + the DAW pad (the bottom-left pad, pad 9) switches to and back. The sequencer's
+-- state and step size live together in one table, so the script stays under Lua's local limit.
+local seq = {
+    mode = "clip",
+    current = nil,
+    notes = nil,
+    page = 0,
+    token = nil,
+    requested = nil,
+    viewed = nil,
+    last_toggle_at = nil,
+    slot_key = nil,
+    creating = nil,
+    create_failed = nil,
+    STEPS = 16,
+    STEP_BEATS = 0.25,
+    DEFAULT_KEY = 60,
+}
+seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
+
+-- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
+-- after a control's temporary display) and on the global temporary screen (shown on a
+-- selection change).
+local SCREEN_STATIONARY = 0x20
+local SCREEN_GLOBAL = 0x21
+local SCREEN_CONFIGURE = 0x04
+local SCREEN_TEXT = 0x06
+local SCREEN_NAME_VALUE = 0x01
+local SCREEN_THREE_LINE = 0x02
+local SCREEN_AUTO = 0x60
+local SCREEN_TRIGGER = 0x7F
+local SCREEN_CANCEL = 0x00
+-- The contextual displays of the eight encoders: a CC's own index is its temp display.
+local ENCODER_SCREEN_FIRST = 0x15
+local ENCODER_SCREEN_LAST = 0x1C
+
+-- What the subscriptions last reported.
+local grid, state, strips, selection, record_state, info = nil, nil, nil, nil, nil, nil
+
+-- The first track and scene the 2x8 window shows. The pad grid, the faders and the encoders all
+-- follow the track bank; Shift + Track moves it by eight, and the selection keeps its track in
+-- view. Pad Bank moves the scene window by two.
+local track_offset, scene_offset = 0, 0
+-- The window last reported, so a box follows it without a command on every look.
+local reported_window = nil
+-- Whether the controller's DAW ports are open: the outline goes while it is unplugged.
+local ports_open = false
+local out = nil
+
+-- The device's modes, as its reports give them. They start at the values the DAW mode sets on
+-- the device; a user's change on the surface arrives on channel 7.
+local pad_mode = PAD_DAW
+local encoder_mode = "plugin"
+local fader_mode = "volume"
+-- The lower row's page, the encoder mode's page, and the current send in Sends mode.
+local page = PAGE_CLIP
+local mixer_page = 0
+local send_index = 0
+-- What the pads' sequencer shows is in `seq` above: the mode, the clip (id, track, length and
+-- colour), the note list the subscription last gave, the first step of the page, and the tokens
+-- and guards around them.
+-- The bank of eight device dials the encoders show.
+local bank = 0
+local bank_device = nil
+-- Whether the fader buttons arm tracks or select them.
+local fader_mode_buttons = "arm"
+-- Shift is held while its button is down.
+local shift_down = false
+
+-- What each LED last had, so a refresh writes only what changed: pads by note, buttons by
+-- controller.
+local leds = {}
+-- The screen's last name and value, so a refresh writes the text only when it changes; the
+-- selected track it last popped up for; and the per-encoder three-line screens by target.
+local screen_cache = nil
+local screen_selected_track = nil
+local screen_encoder_cache = {}
+
+-- The subscriptions, by the token each returned.
+local kinds = {}
+
+-- Defined with the state handlers below, and named here because the mode and button handlers
+-- call them before their bodies appear.
+local refresh
+
+-- JSON null crosses as suhina.null, which is neither nil nor false.
+local function is_nil(value)
+    return value == nil or value == suhina.null
+end
+
+local function send(bytes)
+    if out ~= nil then
+        suhina.send(out, bytes)
+    end
+end
+
+-- A pad's LED: the color is the note on the channel its mode names. A change of mode first
+-- clears the old channel, so a pulsing pad does not keep a stationary color underneath.
+local function pad_led(note, mode, color)
+    local key = "p" .. note
+    local previous = leds[key]
+    if previous ~= nil and previous.mode ~= mode then
+        send(suhina.midi.note_on(previous.mode, note, 0))
+    end
+    local was_rgb = previous ~= nil and previous.rgb ~= nil
+    if previous == nil or previous.mode ~= mode or previous.color ~= color or was_rgb then
+        send(suhina.midi.note_on(mode, note, color))
+        leds[key] = { mode = mode, color = color }
+    end
+end
+
+-- A pad's exact RGB color through the protocol's custom-color SysEx. The device's palette is
+-- 128 fixed LEDs; a DAW track's color is not one of them, so an available clip's pad takes the
+-- exact color, and the pulse/flash states keep the palette's green, yellow or red over it.
+local function pad_rgb(note, r, g, b)
+    local key = "p" .. note
+    local previous = leds[key]
+    local r7 = math.floor(r * 127 / 255 + 0.5)
+    local g7 = math.floor(g * 127 / 255 + 0.5)
+    local b7 = math.floor(b * 127 / 255 + 0.5)
+    local rgb = r7 .. ":" .. g7 .. ":" .. b7
+    if previous ~= nil and previous.rgb == rgb then
+        return
+    end
+    -- A pulsing or flashing color would keep animating over the new static color.
+    if previous ~= nil and previous.mode ~= PAD_STATIC then
+        send(suhina.midi.note_on(previous.mode, note, 0))
+    end
+    send(suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, note, r7, g7, b7)))
+    leds[key] = { mode = PAD_STATIC, color = 0, rgb = rgb }
+end
+
+-- A button's LED: a color from the palette, at its Control Change on channel 1.
+local function button_led(controller, color)
+    local key = "c" .. controller
+    if leds[key] == color then
+        return
+    end
+    leds[key] = color
+    send(suhina.midi.cc(CHANNEL_LED, controller, color))
+end
+
+-- The Launchkey's screen: a configure or trigger command, or a text field. The two-line
+-- name/value arrangement is all the track display needs.
+local function screen_message(command, target, value, text)
+    local data = string.char(0x00, 0x20, 0x29, 0x02, 0x14, command, target, value)
+    if text ~= nil then
+        data = data .. text
+    end
+    return suhina.midi.sysex(data)
+end
+
+local function screen_configure(target, arrangement)
+    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_AUTO | arrangement, nil))
+end
+
+local function screen_set(target, field, text)
+    send(screen_message(SCREEN_TEXT, target, field, text))
+end
+
+local function screen_trigger(target)
+    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_TRIGGER, nil))
+end
+
+-- Printable ASCII within the screen's field width; a non-ASCII byte is left out rather than
+-- shown as a broken glyph.
+local function screen_text(text, cap)
+    if type(text) ~= "string" then
+        return ""
+    end
+    local out = {}
+    for index = 1, #text do
+        local byte = text:byte(index)
+        if byte >= 0x20 and byte <= 0x7E then
+            out[#out + 1] = string.char(byte)
+        elseif byte == 0x09 then
+            out[#out + 1] = " "
+        end
+        if #out >= cap then
+            break
+        end
+    end
+    return table.concat(out)
+end
+
+-- The names a panel and a screen share, shortened to the row the device gives them.
+local PARAM_ABBREVIATIONS = {
+    frequency = "Freq",
+    resonance = "Reso",
+    threshold = "Thresh",
+    release = "Rel",
+    attack = "Att",
+    amount = "Amt",
+    feedback = "Fdbk",
+    sustain = "Sust",
+    saturation = "Sat",
+    temperature = "Temp",
+    algorithm = "Algo",
+    harmonics = "Harm",
+    character = "Char",
+    balance = "Bal",
+    volume = "Vol",
+    compressor = "Comp",
+    equalizer = "EQ",
+    highpass = "HP",
+    lowpass = "LP",
+}
+
+local function param_name(param)
+    local name = param.name
+    if type(name) ~= "string" or name == "" then
+        name = tostring(param.id)
+    end
+    local short = PARAM_ABBREVIATIONS[name:lower()]
+    if short ~= nil then
+        return short
+    end
+    return screen_text(name, 16)
+end
+
+local function param_value(param)
+    local value = param.value
+    if type(value) ~= "number" then
+        return ""
+    end
+    local unit = param.unit
+    if type(unit) ~= "string" then
+        unit = ""
+    end
+    if unit == "Hz" then
+        if math.abs(value) >= 1000 then
+            return string.format("%.1f kHz", value / 1000)
+        end
+        return string.format("%.0f Hz", value)
+    elseif unit == "dB" then
+        return string.format("%.1f dB", value)
+    elseif unit == "%" then
+        return string.format("%.0f%%", value)
+    elseif unit == "s" then
+        if math.abs(value) < 1 then
+            return string.format("%.0f ms", value * 1000)
+        end
+        return string.format("%.2f s", value)
+    elseif unit ~= "" then
+        return string.format("%.2f %s", value, unit)
+    end
+    return string.format("%.2f", value)
+end
+
+local function db_text(db)
+    if type(db) ~= "number" or db <= -150 then
+        return "-inf dB"
+    end
+    return string.format("%.1f dB", db)
+end
+
+local function pan_text(pan)
+    if type(pan) ~= "number" then
+        return ""
+    end
+    return string.format("%.2f", pan)
+end
+
+-- One encoder's three-line contextual screen: the track's name, the parameter's short name and
+-- its value. The device shows it when the encoder turns (the display's auto trigger).
+local function screen_encoder(index, title, name, value)
+    local target = ENCODER_SCREEN_FIRST + index
+    title = screen_text(title, 16)
+    name = screen_text(name, 16)
+    value = screen_text(value, 16)
+    local key = title .. "\0" .. name .. "\0" .. value
+    if screen_encoder_cache[target] == key then
+        return
+    end
+    screen_encoder_cache[target] = key
+    screen_set(target, 0, title)
+    screen_set(target, 1, name)
+    screen_set(target, 2, value)
+end
+
+-- The window's first track and scene, and the grid's limits.
+local function max_track_offset()
+    if is_nil(grid) then
+        return 0
+    end
+    return math.max(0, #grid.tracks - TRACKS)
+end
+
+local function max_scene_offset()
+    if is_nil(grid) then
+        return 0
+    end
+    return math.max(0, #grid.scenes - SCENES)
+end
+
+local function clamp_window()
+    track_offset = math.max(0, math.min(track_offset, max_track_offset()))
+    scene_offset = math.max(0, math.min(scene_offset, max_scene_offset()))
+end
+
+-- The project track and scene behind a column or pad.
+local function column_at(track)
+    if is_nil(grid) then
+        return nil
+    end
+    return grid.tracks[track_offset + track + 1]
+end
+
+local function track_id(track)
+    local column = column_at(track)
+    if column == nil or is_nil(column.track) then
+        return nil
+    end
+    return column.track
+end
+
+local function window_scene(scene)
+    return scene_offset + scene
+end
+
+local function slot_at(track, scene)
+    local column = column_at(track)
+    if column == nil then
+        return nil
+    end
+    return column.slots[window_scene(scene) + 1]
+end
+
+local function scene_row(scene)
+    if is_nil(grid) then
+        return nil
+    end
+    return grid.scenes[window_scene(scene) + 1]
+end
+
+-- The launcher state of a column, by the track's id (the columns and the state list follow the
+-- same order, but a group or a moved track must not put another track under a pad).
+local function state_at(track)
+    if is_nil(state) or is_nil(state.tracks) then
+        return nil
+    end
+    local id = track_id(track)
+    local entry = state.tracks[track_offset + track + 1]
+    if id == nil then
+        return entry
+    end
+    if entry ~= nil and (is_nil(entry.track) or entry.track == id) then
+        return entry
+    end
+    for index = 1, #state.tracks do
+        if state.tracks[index].track == id then
+            return state.tracks[index]
+        end
+    end
+    return nil
+end
+
+local function playing_scene(track)
+    local entry = state_at(track)
+    if entry == nil or is_nil(entry.playing) then
+        return nil
+    end
+    return entry.playing.scene
+end
+
+local function queued_scene(track)
+    local entry = state_at(track)
+    if entry == nil or is_nil(entry.queued) or type(entry.queued) ~= "table" then
+        return nil
+    end
+    return entry.queued.scene
+end
+
+-- The playing and queued scene of a track by its id, wherever the bank is: the sequencer's
+-- selected clip need not be in the eight-track window's first column.
+function seq.state_entry(id)
+    if id == nil or is_nil(state) or is_nil(state.tracks) then
+        return nil
+    end
+    for index = 1, #state.tracks do
+        if state.tracks[index].track == id then
+            return state.tracks[index]
+        end
+    end
+    return nil
+end
+
+function seq.playing_scene(id)
+    local entry = seq.state_entry(id)
+    if entry == nil or is_nil(entry.playing) then
+        return nil
+    end
+    return entry.playing.scene
+end
+
+function seq.queued_scene(id)
+    local entry = seq.state_entry(id)
+    if entry == nil or is_nil(entry.queued) or type(entry.queued) ~= "table" then
+        return nil
+    end
+    return entry.queued.scene
+end
+
+local function scene_playing(scene)
+    local target = window_scene(scene)
+    if is_nil(state) or is_nil(state.tracks) then
+        return false
+    end
+    for _, entry in ipairs(state.tracks) do
+        if not is_nil(entry.playing) and entry.playing.scene == target then
+            return true
+        end
+    end
+    return false
+end
+
+local function scene_has_clips(scene)
+    if is_nil(grid) then
+        return false
+    end
+    local target = window_scene(scene)
+    for _, column in ipairs(grid.tracks) do
+        local slot = column.slots[target + 1]
+        if slot ~= nil and not is_nil(slot.clip) then
+            return true
+        end
+    end
+    return false
+end
+
+local function strip_by_id(id)
+    if id == nil or is_nil(strips) then
+        return nil
+    end
+    for index = 1, #strips do
+        if strips[index].id == id then
+            return strips[index]
+        end
+    end
+    return nil
+end
+
+local function strip_of(track)
+    return strip_by_id(track_id(track))
+end
+
+-- Whether a slot's take is recording, so the pad pulses red and a second press ends it.
+local function slot_recording(track, scene)
+    local id = track_id(track)
+    if id == nil or record_state == nil or type(record_state.takes) ~= "table" then
+        return false
+    end
+    local target = window_scene(scene)
+    for _, take in ipairs(record_state.takes) do
+        if take.track == id and type(take.into) == "table" and take.into.scene == target then
+            return true
+        end
+    end
+    return false
+end
+
+-- A #rrggbb color as its three 0-255 numbers, or nil for anything else.
+local function color_rgb(text)
+    if type(text) ~= "string" or #text ~= 7 or text:sub(1, 1) ~= "#" then
+        return nil
+    end
+    local r = tonumber(text:sub(2, 3), 16)
+    local g = tonumber(text:sub(4, 5), 16)
+    local b = tonumber(text:sub(6, 7), 16)
+    if r == nil or g == nil or b == nil then
+        return nil
+    end
+    return r, g, b
+end
+
+-- A #rrggbb color snapped to one of the palette's families, for a pad whose custom color the
+-- device cannot take (a color it does not read, or a disabled slot).
+local function nearest_color(text)
+    local r, g, b = color_rgb(text)
+    if r == nil then
+        return DIM
+    end
+    local brightest = math.max(r, g, b)
+    if brightest < 32 then
+        return DIM
+    end
+    if r > g * 1.4 and r > b * 1.4 then
+        return RED
+    elseif g > r * 1.3 and b > r * 1.3 then
+        return CYAN
+    elseif g > r * 1.3 and g > b * 1.3 then
+        return GREEN
+    elseif b > r * 1.3 and b > g * 1.3 then
+        return BLUE
+    elseif r > b * 1.4 and g > b * 1.2 then
+        if g > r * 0.85 then
+            return YELLOW
+        end
+        return ORANGE
+    elseif r > g * 1.2 and b > g * 1.2 then
+        return PURPLE
+    end
+    return WHITE
+end
+
+-- The lower row's pads: their page's meaning and color.
+local function lower_pad(track, note)
+    local id = track_id(track)
+    if id == nil then
+        pad_led(note, PAD_STATIC, OFF)
+        return
+    end
+    local strip = strip_of(track)
+    if page == PAGE_STOP then
+        pad_led(note, PAD_STATIC, playing_scene(track) ~= nil and RED or DIM_RED)
+    elseif page == PAGE_MUTE then
+        pad_led(note, PAD_STATIC, (strip ~= nil and strip.mute == true) and DIM_YELLOW or YELLOW)
+    elseif page == PAGE_SOLO then
+        pad_led(note, PAD_STATIC, (strip ~= nil and strip.solo == true) and BLUE or DIM_BLUE)
+    end
+end
+
+local function clip_pad(track, scene, note)
+    local slot = slot_at(track, scene)
+    if slot == nil or is_nil(slot.clip) then
+        pad_led(note, PAD_STATIC, OFF)
+        return
+    end
+    local target = window_scene(scene)
+    if slot_recording(track, scene) then
+        pad_led(note, PAD_PULSE, RED)
+    elseif playing_scene(track) == target then
+        pad_led(note, PAD_PULSE, GREEN)
+    elseif queued_scene(track) == target then
+        pad_led(note, PAD_FLASH, GREEN)
+    elseif slot.enabled == false then
+        pad_led(note, PAD_STATIC, DIM)
+    else
+        local r, g, b = color_rgb(slot.color)
+        if r ~= nil then
+            pad_rgb(note, r, g, b)
+        else
+            pad_led(note, PAD_STATIC, nearest_color(slot.color))
+        end
+    end
+end
+
+local function clear_pads()
+    for track = 0, TRACKS - 1 do
+        pad_led(PAD_TOP + track, PAD_STATIC, OFF)
+        pad_led(PAD_BOTTOM + track, PAD_STATIC, OFF)
+    end
+end
+
+-- Every pad on all three color channels, for a port opening: the device may still carry a
+-- pulsing or flashing light from the process before, and a static write does not clear those
+-- channels.
+local function reset_pads()
+    for track = 0, TRACKS - 1 do
+        for mode = PAD_STATIC, PAD_PULSE do
+            send(suhina.midi.note_on(mode, PAD_TOP + track, 0))
+            send(suhina.midi.note_on(mode, PAD_BOTTOM + track, 0))
+        end
+    end
+end
+
+local function draw_pads()
+    if pad_mode ~= PAD_DAW then
+        -- The device has another layout: the pads are the device's, not the launcher's.
+        clear_pads()
+        return
+    end
+    if seq.mode == "sequencer" then
+        seq.draw()
+        return
+    end
+    if is_nil(grid) then
+        return
+    end
+    for track = 0, TRACKS - 1 do
+        local column = column_at(track)
+        if column == nil then
+            pad_led(PAD_TOP + track, PAD_STATIC, OFF)
+            pad_led(PAD_BOTTOM + track, PAD_STATIC, OFF)
+        else
+            clip_pad(track, 0, PAD_TOP + track)
+            if page == PAGE_CLIP then
+                clip_pad(track, 1, PAD_BOTTOM + track)
+            else
+                lower_pad(track, PAD_BOTTOM + track)
+            end
+        end
+    end
+end
+
+-- The device section: the selected track's device and its panel dials.
+local function selected_device()
+    if is_nil(selection) or is_nil(selection.device) then
+        return nil
+    end
+    return selection.device
+end
+
+local function device_dials()
+    local device = selected_device()
+    if device == nil or is_nil(device.params) then
+        return nil
+    end
+    if not is_nil(device.dials) and #device.dials > 0 then
+        local by_id = {}
+        for _, param in ipairs(device.params) do
+            by_id[tostring(param.id)] = param
+        end
+        local dials = {}
+        for _, id in ipairs(device.dials) do
+            local param = by_id[tostring(id)]
+            if param ~= nil then
+                dials[#dials + 1] = param
+            end
+        end
+        return dials
+    end
+    local dials = {}
+    local controls = {
+        knob = true,
+        log_knob = true,
+        slider = true,
+        log_slider = true,
+        number = true,
+        vertical_slider = true,
+        integer = true,
+    }
+    for _, param in ipairs(device.params) do
+        local continuous = (not is_nil(param.kind) and (param.kind == "continuous" or param.kind == "integer"))
+            or (not is_nil(param.control) and controls[param.control] == true)
+            or (is_nil(param.kind) and is_nil(param.control) and type(param.min) == "number" and type(param.max) == "number")
+        if continuous then
+            dials[#dials + 1] = param
+        end
+    end
+    return dials
+end
+
+local function device_identity(device, track)
+    if device == nil then
+        return nil
+    end
+    local key = tostring(track) .. ":" .. tostring(device.path)
+    if not is_nil(device.device_id) then
+        key = key .. "#" .. tostring(device.device_id)
+    end
+    return key
+end
+
+local function last_bank(dials)
+    if dials == nil or #dials == 0 then
+        return 0
+    end
+    return math.floor((#dials - 1) / TRACKS)
+end
+
+local function sync_bank()
+    local device = selected_device()
+    local key = device_identity(device, selection ~= nil and selection.track or nil)
+    if key ~= bank_device then
+        bank_device = key
+        bank = 0
+    end
+    local last = last_bank(device_dials())
+    if bank > last then
+        bank = last
+    end
+end
+
+local function stepped_value(param, value)
+    if type(param.steps) == "number" and param.steps > 0 then
+        local step = (param.max - param.min) / param.steps
+        if step > 0 then
+            value = param.min + math.floor((value - param.min) / step + 0.5) * step
+        end
+    end
+    return math.max(param.min, math.min(param.max, value))
+end
+
+-- The sends the eight visible tracks have, and one track's send at the open page.
+local function send_count()
+    local most = 0
+    for track = 0, TRACKS - 1 do
+        local strip = strip_of(track)
+        local sends = (strip ~= nil) and strip.sends or nil
+        if type(sends) == "table" and #sends > most then
+            most = #sends
+        end
+    end
+    return most
+end
+
+local function send_of(track)
+    local strip = strip_of(track)
+    local sends = (strip ~= nil) and strip.sends or nil
+    if type(sends) ~= "table" then
+        return nil
+    end
+    return sends[send_index + 1]
+end
+
+-- The selection's index in the Launcher's columns, and the window following it.
+local function selection_index()
+    if is_nil(selection) or is_nil(selection.track) or is_nil(grid) then
+        return nil
+    end
+    for index = 1, #grid.tracks do
+        if grid.tracks[index].track == selection.track then
+            return index - 1
+        end
+    end
+    return nil
+end
+
+local function follow_selection()
+    local index = selection_index()
+    if index == nil then
+        return
+    end
+    if index < track_offset then
+        track_offset = index
+    elseif index >= track_offset + TRACKS then
+        track_offset = index - TRACKS + 1
+    end
+    clamp_window()
+end
+
+-- The selected clip, as `project.selection` gives it: id, track, kind, length, colour and the
+-- slot or arrangement index it sits at.
+function seq.selected()
+    if is_nil(selection) or is_nil(selection.clip) then
+        return nil
+    end
+    return selection.clip
+end
+
+-- The first clip in the Launcher's column of `track`, when it has one: what the sequencer edits
+-- when the track has no clip selected yet.
+-- The selected Launcher slot, empty or filled, as `project.selection` gives it.
+function seq.slot()
+    if is_nil(selection) or is_nil(selection.slot) then
+        return nil
+    end
+    local slot = selection.slot
+    if is_nil(slot.track) or is_nil(slot.scene) then
+        return nil
+    end
+    return slot
+end
+
+-- The clip in a Launcher slot now, after a clip.create or an edit elsewhere, when it has one.
+function seq.clip_in_slot(track, scene)
+    if is_nil(grid) then
+        return nil
+    end
+    for _, column in ipairs(grid.tracks) do
+        if column.track == track then
+            local slot = column.slots[scene + 1]
+            if slot ~= nil and not is_nil(slot.clip) and not is_nil(slot.id) then
+                return slot
+            end
+        end
+    end
+    return nil
+end
+
+function seq.first_clip(track)
+    if is_nil(grid) then
+        return nil
+    end
+    for _, column in ipairs(grid.tracks) do
+        if column.track == track then
+            for _, slot in ipairs(column.slots) do
+                if not is_nil(slot.clip) and not is_nil(slot.id) then
+                    return { id = slot.id, track = track }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function seq.length()
+    local clip = seq.selected()
+    if clip ~= nil and type(clip.length) == "number" then
+        return clip.length
+    end
+    return 0
+end
+
+-- The last page of 16 steps the clip has; a clip of one bar has page 0 alone.
+function seq.max_page()
+    if seq.length() <= 0 then
+        return 0
+    end
+    return math.max(0, math.ceil(seq.length() / seq.STEP_PAGE_BEATS) - 1)
+end
+
+-- The step behind a pad, or nil for a note that is not a pad.
+function seq.step(note)
+    local row = nil
+    if note >= PAD_TOP and note <= PAD_TOP + TRACKS - 1 then
+        row = note - PAD_TOP
+    elseif note >= PAD_BOTTOM and note <= PAD_BOTTOM + TRACKS - 1 then
+        row = note - PAD_BOTTOM + TRACKS
+    end
+    if row == nil then
+        return nil
+    end
+    return seq.page * seq.STEPS + row
+end
+
+-- The notes that start in a step: the step is lit while one is, and pressing it takes them out.
+function seq.step_notes(notes, step)
+    local found = {}
+    local start = step * seq.STEP_BEATS
+    local stop = start + seq.STEP_BEATS
+    for _, note in ipairs(notes) do
+        if type(note.time) == "number" and note.time >= start and note.time < stop then
+            found[#found + 1] = note
+        end
+    end
+    return found
+end
+
+-- The key a new step takes: the nearest note's, so a melody written on one key continues on it,
+-- and C3 for a clip with no notes yet.
+function seq.key(notes, step)
+    local start = step * seq.STEP_BEATS
+    local key, distance = nil, nil
+    for _, note in ipairs(notes) do
+        if type(note.time) == "number" and type(note.key) == "number" then
+            local gap = math.abs(note.time - start)
+            if distance == nil or gap < distance then
+                key, distance = note.key, gap
+            end
+        end
+    end
+    return key or seq.DEFAULT_KEY
+end
+
+-- The selected clip's colour, or the Launcher slot's, snapped from #rrggbb to the three numbers
+-- the pads' custom colour takes.
+function seq.color()
+    local clip = seq.selected()
+    if clip == nil then
+        return nil
+    end
+    local color = clip.color
+    if (color == nil or is_nil(color)) and not is_nil(grid) then
+        for _, column in ipairs(grid.tracks) do
+            if column.track == clip.track then
+                for _, slot in ipairs(column.slots) do
+                    if clip.scene ~= nil and not is_nil(clip.scene) and slot.scene == clip.scene then
+                        color = slot.color
+                    end
+                end
+            end
+        end
+    end
+    return color_rgb(color)
+end
+
+-- The 16-step editor: a lit pad is a step with a note, its colour the clip's. Empty steps are
+-- dark; the Pad Up and Down buttons page through a clip longer than a bar.
+function seq.draw()
+    local clip = seq.selected()
+    if clip == nil or clip.kind ~= "notes" then
+        clear_pads()
+        return
+    end
+    local notes = type(seq.notes) == "table" and seq.notes or {}
+    local r, g, b = seq.color()
+    local length = seq.length()
+    for row = 0, seq.STEPS - 1 do
+        local note = (row < TRACKS) and (PAD_TOP + row) or (PAD_BOTTOM + row - TRACKS)
+        local step = seq.page * seq.STEPS + row
+        if length > 0 and step * seq.STEP_BEATS >= length then
+            pad_led(note, PAD_STATIC, OFF)
+        elseif #seq.step_notes(notes, step) > 0 then
+            if r ~= nil then
+                pad_rgb(note, r, g, b)
+            else
+                pad_led(note, PAD_STATIC, WHITE)
+            end
+        else
+            pad_led(note, PAD_STATIC, OFF)
+        end
+    end
+end
+
+-- The screen's answer to Shift + the DAW pad: which of the two pad views is showing.
+function seq.show_mode()
+    screen_set(SCREEN_GLOBAL, 0, "Pad Mode")
+    screen_set(SCREEN_GLOBAL, 1, seq.mode == "sequencer" and "Sequencer" or "Clip")
+    screen_trigger(SCREEN_GLOBAL)
+end
+
+-- Keeps the sequencer's clip, notes subscription and piano roll in step with the selection. A
+-- track with no clip selected takes its first clip, so the pads have something to edit.
+function seq.sync()
+    if seq.mode ~= "sequencer" then
+        if seq.token ~= nil then
+            suhina.unsubscribe(seq.token)
+            kinds[seq.token] = nil
+            seq.token = nil
+        end
+        seq.current = nil
+        seq.notes = nil
+        seq.requested = nil
+        seq.viewed = nil
+        seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+        return
+    end
+    local clip = seq.selected()
+    if clip ~= nil and clip.kind == "notes" then
+        seq.requested = nil
+        seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+        if seq.current == nil or seq.current.id ~= clip.id then
+            if seq.token ~= nil then
+                suhina.unsubscribe(seq.token)
+                kinds[seq.token] = nil
+            end
+            seq.current = { id = clip.id, track = clip.track, length = clip.length, color = clip.color }
+            seq.notes = nil
+            seq.token = suhina.subscribe("note.list", { track = clip.track, clip = clip.id })
+            kinds[seq.token] = "notes"
+            seq.page = 0
+        else
+            seq.current.length = clip.length
+            seq.current.color = clip.color
+        end
+        seq.page = math.min(seq.page, seq.max_page())
+        if seq.viewed ~= clip.id then
+            seq.viewed = clip.id
+            suhina.command("view.clip", {})
+        end
+        return
+    end
+    -- An empty Launcher slot is the place to write: make its clip, then select it once the
+    -- launcher update carries its id. Only a notes track gets one.
+    local slot = seq.slot()
+    if slot ~= nil and is_nil(slot.clip) then
+        local found = seq.clip_in_slot(slot.track, slot.scene)
+        if found ~= nil then
+            seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+            suhina.command("clip.select", { track = slot.track, clip = found.id })
+            return
+        end
+        local key = tostring(slot.track) .. ":" .. tostring(slot.scene)
+        if seq.slot_key ~= key then
+            seq.slot_key = key
+            seq.creating, seq.create_failed = nil, nil
+        end
+        if seq.creating ~= key and seq.create_failed ~= key then
+            local strip = strip_by_id(slot.track)
+            if strip ~= nil and not is_nil(strip.plays) and strip.plays ~= "notes" then
+                seq.create_failed = key
+                return
+            end
+            seq.creating = key
+            local ok = suhina.command("clip.create", { track = slot.track, scene = slot.scene })
+            if not ok then
+                seq.creating = nil
+                seq.create_failed = key
+            end
+        end
+        return
+    end
+    -- No MIDI clip is selected: take the selected track's first clip, once, and let the
+    -- selection subscription bring it back.
+    if clip == nil and not is_nil(selection) and not is_nil(selection.track) then
+        local found = seq.first_clip(selection.track)
+        if found ~= nil and seq.requested ~= found.id then
+            seq.requested = found.id
+            suhina.command("clip.select", { track = found.track, clip = found.id })
+            return
+        end
+    end
+    if seq.token ~= nil then
+        suhina.unsubscribe(seq.token)
+        kinds[seq.token] = nil
+        seq.token = nil
+    end
+    seq.current = nil
+    seq.notes = nil
+end
+
+-- Shift + the DAW pad (the bottom-left pad, pad 9) turns the pads between the clip launcher and
+-- the selected clip's step editor. The device reports the DAW pad as the pad-mode report when it
+-- is already in DAW mode, and some firmware sends the pad's own note too: either path lands here,
+-- and one press within a sixth of a second toggles once.
+function seq.toggle_mode(timestamp)
+    if timestamp ~= nil and timestamp > 0 and seq.last_toggle_at ~= nil and seq.last_toggle_at > 0
+        and timestamp >= seq.last_toggle_at and timestamp - seq.last_toggle_at < 150000 then
+        return
+    end
+    if timestamp ~= nil then
+        seq.last_toggle_at = timestamp
+    end
+    seq.set_mode(seq.mode == "sequencer" and "clip" or "sequencer")
+end
+
+function seq.set_mode(mode)
+    if seq.mode == mode then
+        return
+    end
+    seq.mode = mode
+    seq.page = 0
+    seq.requested = nil
+    seq.viewed = nil
+    seq.sync()
+    refresh()
+    seq.show_mode()
+end
+
+-- A step press: take out every note that starts there, or add one at the nearest existing
+-- note's key (C3 on an empty clip) for the selected track's instrument.
+function seq.toggle(step)
+    local clip = seq.selected()
+    if clip == nil or clip.kind ~= "notes" then
+        return
+    end
+    local params = { track = clip.track, clip = clip.id }
+    local current, error = suhina.read("note.list", params)
+    if error ~= nil then
+        return
+    end
+    if type(current) ~= "table" then
+        current = {}
+    end
+    local in_step = seq.step_notes(current, step)
+    if #in_step > 0 then
+        local notes = {}
+        for _, note in ipairs(in_step) do
+            notes[#notes + 1] = { id = note.id }
+        end
+        suhina.command("note.delete", { track = clip.track, clip = clip.id, notes = notes })
+    else
+        local key = seq.key(current, step)
+        local note = {
+            time = step * seq.STEP_BEATS,
+            length = seq.STEP_BEATS,
+            key = key,
+            velocity = 100,
+        }
+        suhina.command("note.add", {
+            track = clip.track,
+            clip = clip.id,
+            notes = { note },
+            replace = true,
+        })
+        -- Sound the step through the selected track's instrument, as the piano roll's keys do.
+        suhina.command("preview.noteOn", {
+            track = clip.track,
+            key = key,
+            velocity = 100,
+            length = seq.STEP_BEATS,
+        })
+    end
+end
+
+-- The values the faders and encoders set, from a 0-127 control position.
+local function fader_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    return math.floor((-60 + (value / 127) * 66) * 10 + 0.5) / 10
+end
+
+local function send_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    return math.floor((-60 + (value / 127) * 60) * 10 + 0.5) / 10
+end
+
+local function pan_value(value)
+    local pan = (value - 64) / 63.5
+    return math.max(-1, math.min(1, pan))
+end
+
+-- The tempo the engine plays, read back after the previous click's command was answered. A
+-- subscription can trail a burst or an edit elsewhere; the reading is the one base a relative
+-- step must use, so values that repeat while feedback arrives cannot lose a step.
+local function read_state()
+    local value, error = suhina.read("launcher.state", {})
+    if error == nil and type(value) == "table" then
+        return value
+    end
+    return nil
+end
+
+local function current_tempo()
+    local value = read_state()
+    if value ~= nil and type(value.tempo_bpm) == "number" then
+        return value.tempo_bpm
+    end
+    if state ~= nil and type(state.tempo_bpm) == "number" then
+        return state.tempo_bpm
+    end
+    return 120
+end
+
+local function set_tempo(bpm, gesture)
+    bpm = math.max(20, math.min(999, math.floor(bpm * 100 + 0.5) / 100))
+    suhina.command("transport.setTempo", { bpm = bpm }, gesture)
+end
+
+-- The mode names behind the device's report values.
+local function encoder_name(value)
+    if value == ENCODER_MIXER then
+        return "mixer"
+    elseif value == ENCODER_PLUGIN then
+        return "plugin"
+    elseif value == ENCODER_SENDS then
+        return "sends"
+    elseif value == ENCODER_TRANSPORT then
+        return "transport"
+    end
+    return "custom"
+end
+
+local function set_encoder_mode(value)
+    local name = encoder_name(value)
+    if name == encoder_mode then
+        return
+    end
+    encoder_mode = name
+    bank = 0
+    mixer_page = 0
+    send_index = 0
+    refresh()
+end
+
+local function set_fader_mode(value)
+    local name = (value == FADER_VOLUME) and "volume" or "custom"
+    if name ~= fader_mode then
+        fader_mode = name
+        refresh()
+    end
+end
+
+-- A fader or the fader button above it.
+local function fader(controller, value)
+    if fader_mode ~= "volume" then
+        return
+    end
+    if controller == FADER_MAIN then
+        suhina.command("mixer.setMainVolume", { db = fader_db(value) }, "launchkey-61-mk4 main volume")
+        return
+    end
+    local track = controller - FADER_FIRST
+    local id = track_id(track)
+    if id == nil then
+        return
+    end
+    suhina.command(
+        "track.setVolume",
+        { tracks = { id }, db = fader_db(value) },
+        "launchkey-61-mk4 volume " .. id
+    )
+end
+
+-- An encoder's absolute position in Plugin, Mixer and Sends modes.
+local function plugin_encoder(index, value)
+    local device = selected_device()
+    local dials = device_dials()
+    if device == nil or dials == nil then
+        return
+    end
+    local param = dials[bank * TRACKS + index + 1]
+    if param == nil or type(param.min) ~= "number" or type(param.max) ~= "number" then
+        return
+    end
+    local args = {
+        track = selection.track,
+        device = device.path,
+        param = tostring(param.id),
+    }
+    if type(param.normalized) == "number" then
+        args.normalized = value / 127
+    else
+        args.value = stepped_value(param, param.min + (value / 127) * (param.max - param.min))
+    end
+    suhina.command(
+        "device.setParam",
+        args,
+        "launchkey-61-mk4 device " .. tostring(selection.track) .. ":" .. tostring(device.path) .. ":" .. tostring(param.id)
+    )
+end
+
+local function mixer_encoder(index, value)
+    local id = track_id(index)
+    if id == nil then
+        return
+    end
+    if mixer_page == 0 then
+        suhina.command(
+            "track.setVolume",
+            { tracks = { id }, db = fader_db(value) },
+            "launchkey-61-mk4 mixer volume " .. id
+        )
+    else
+        suhina.command(
+            "track.setPan",
+            { tracks = { id }, pan = pan_value(value) },
+            "launchkey-61-mk4 mixer pan " .. id
+        )
+    end
+end
+
+local function sends_encoder(index, value)
+    local id = track_id(index)
+    local send = send_of(index)
+    if id == nil or send == nil or is_nil(send["return"]) then
+        return
+    end
+    suhina.command(
+        "track.setSend",
+        { track = id, ["return"] = send["return"], level = send_db(value) },
+        "launchkey-61-mk4 send " .. id
+    )
+end
+
+-- Transport mode's relative encoders: encoder 1 scrubs, encoder 8 turns the tempo, and the
+-- others are left to the device (its panel has no zoom, loop-point or marker commands yet).
+-- The protocol's relative mode pivots on 64: 65 is one step clockwise, 63 one anticlockwise.
+local function transport_encoder(index, value)
+    local delta = value - 64
+    if delta == 0 then
+        return
+    end
+    if index == 0 then
+        local current = read_state()
+        if current ~= nil and type(current.beat) == "number" then
+            local beat = math.max(0, math.min(120000, current.beat + delta))
+            suhina.command("transport.jump", { beats = beat })
+        end
+    elseif index == 7 then
+        set_tempo(current_tempo() + delta, "launchkey-61-mk4 tempo")
+    end
+end
+
+local function encoder_absolute(controller, value)
+    local index = controller - ENCODER_FIRST
+    if encoder_mode == "plugin" then
+        plugin_encoder(index, value)
+    elseif encoder_mode == "mixer" then
+        mixer_encoder(index, value)
+    elseif encoder_mode == "sends" then
+        sends_encoder(index, value)
+    end
+end
+
+local function encoder_relative(controller, value)
+    if encoder_mode == "transport" then
+        transport_encoder(controller - TRANSPORT_FIRST, value)
+    end
+end
+
+-- The fader button above a track, and the ninth button switching the mode.
+local function fader_button(controller)
+    if controller == FADER_BUTTON_MAIN then
+        fader_mode_buttons = (fader_mode_buttons == "arm") and "select" or "arm"
+        refresh()
+        return
+    end
+    local track = controller - FADER_BUTTON_FIRST
+    local id = track_id(track)
+    if id == nil then
+        return
+    end
+    if fader_mode_buttons == "arm" then
+        local strip = strip_of(track)
+        local armed = strip ~= nil and strip.armed == true
+        suhina.command("track.setArm", { track = id, armed = not armed })
+    else
+        suhina.command("track.select", { track = id })
+    end
+end
+
+local function bank_tracks(direction)
+    track_offset = track_offset + direction * TRACKS
+    clamp_window()
+    refresh()
+end
+
+local function scroll_tracks(direction)
+    if shift_down then
+        bank_tracks(direction)
+    elseif direction < 0 then
+        suhina.command("track.selectPrevious")
+    else
+        suhina.command("track.selectNext")
+    end
+end
+
+local function encoder_bank(direction)
+    if encoder_mode == "plugin" then
+        if shift_down then
+            if direction < 0 then
+                suhina.command("device.selectPrevious")
+            else
+                suhina.command("device.selectNext")
+            end
+        else
+            local last = last_bank(device_dials())
+            bank = math.max(0, math.min(last, bank + direction))
+            refresh()
+        end
+    elseif encoder_mode == "mixer" then
+        mixer_page = (direction < 0) and 0 or 1
+        refresh()
+    elseif encoder_mode == "sends" then
+        local count = send_count()
+        if count > 0 then
+            send_index = math.max(0, math.min(count - 1, send_index + direction))
+            refresh()
+        end
+    end
+end
+
+local function pad_bank(direction)
+    if seq.mode == "sequencer" then
+        seq.page = math.max(0, math.min(seq.max_page(), seq.page + direction))
+        refresh()
+        return
+    end
+    scene_offset = scene_offset + direction
+    clamp_window()
+    refresh()
+end
+
+local function scene_launch_button()
+    if seq.mode == "sequencer" then
+        return
+    end
+    if shift_down then
+        suhina.command("launcher.stopAll")
+        return
+    end
+    local row = scene_row(0)
+    if row == nil then
+        return
+    end
+    if scene_playing(0) then
+        suhina.command("scene.stop", { scene = { id = row.scene_id } })
+    else
+        suhina.command("scene.launch", { scene = { id = row.scene_id } })
+    end
+end
+
+local function function_button()
+    if seq.mode == "sequencer" then
+        return
+    end
+    if page == PAGE_CLIP then
+        page = PAGE_STOP
+    elseif page == PAGE_STOP then
+        page = PAGE_MUTE
+    elseif page == PAGE_MUTE then
+        page = PAGE_SOLO
+    else
+        page = PAGE_CLIP
+    end
+    refresh()
+end
+
+-- The selected Launcher clip while the pads are in the sequencer: Play launches it and Stop
+-- stops its track. An arrangement clip, or the clip launcher's own view, keeps the transport's
+-- Play and Stop.
+function seq.transport_clip()
+    if seq.mode ~= "sequencer" then
+        return nil
+    end
+    local clip = seq.selected()
+    if clip == nil or is_nil(clip.scene) or is_nil(clip.track) then
+        return nil
+    end
+    return clip
+end
+
+function seq.stop_clip(clip)
+    suhina.command("track.stop", { track = clip.track })
+end
+
+local function transport_button(controller)
+    local clip = seq.transport_clip()
+    if controller == PLAY then
+        if clip ~= nil then
+            local playing = seq.playing_scene(clip.track)
+            local queued = seq.queued_scene(clip.track)
+            if shift_down and state ~= nil and state.running == true then
+                seq.stop_clip(clip)
+            elseif state == nil or state.running ~= true or (playing ~= clip.scene and queued ~= clip.scene) then
+                suhina.command("clip.launch", { track = clip.track, scene = clip.scene })
+            end
+            return
+        end
+        if shift_down and state ~= nil and state.running == true then
+            suhina.command("transport.stop")
+        else
+            suhina.command("transport.play")
+        end
+    elseif controller == STOP then
+        if clip ~= nil then
+            seq.stop_clip(clip)
+        else
+            suhina.command("transport.stop")
+        end
+    elseif controller == RECORD then
+        local on = not (record_state ~= nil and record_state.arrangement == true)
+        suhina.command("transport.record", { on = on })
+    elseif controller == LOOP then
+        local enabled = not (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true)
+        suhina.command("transport.setLoopEnabled", { enabled = enabled })
+    elseif controller == METRONOME then
+        local on = not (state ~= nil and state.metronome == true)
+        suhina.command("transport.setMetronome", { on = on })
+    elseif controller == UNDO then
+        if shift_down then
+            suhina.command("edit.redo")
+        else
+            suhina.command("edit.undo")
+        end
+    end
+end
+
+local function button(controller)
+    if controller == PLAY or controller == STOP or controller == RECORD or controller == LOOP
+        or controller == METRONOME or controller == UNDO then
+        transport_button(controller)
+    elseif controller == TRACK_PREVIOUS then
+        scroll_tracks(-1)
+    elseif controller == TRACK_NEXT then
+        scroll_tracks(1)
+    elseif controller == TRACK_PREVIOUS_SHIFTED then
+        bank_tracks(-1)
+    elseif controller == TRACK_NEXT_SHIFTED then
+        bank_tracks(1)
+    elseif controller == ENCODER_UP then
+        encoder_bank(-1)
+    elseif controller == ENCODER_DOWN then
+        encoder_bank(1)
+    elseif controller == PAD_UP then
+        pad_bank(-1)
+    elseif controller == PAD_DOWN then
+        pad_bank(1)
+    elseif controller == SCENE_LAUNCH then
+        scene_launch_button()
+    elseif controller == FUNCTION then
+        function_button()
+    end
+end
+
+-- A pad press: the upper row always launches clips; the lower row does what its page says.
+-- While Shift is held, the DAW pad (the bottom-left one, pad 9) turns the pads between the
+-- launcher and the selected clip's step editor.
+local function pad_press(note, timestamp)
+    if pad_mode ~= PAD_DAW then
+        return
+    end
+    if shift_down then
+        if note == PAD_BOTTOM then
+            seq.toggle_mode(timestamp)
+        end
+        return
+    end
+    if seq.mode == "sequencer" then
+        local step = seq.step(note)
+        if step ~= nil then
+            seq.toggle(step)
+        end
+        return
+    end
+    local track, scene
+    if note >= PAD_TOP and note <= PAD_TOP + TRACKS - 1 then
+        track, scene = note - PAD_TOP, 0
+    elseif note >= PAD_BOTTOM and note <= PAD_BOTTOM + TRACKS - 1 then
+        track, scene = note - PAD_BOTTOM, 1
+    else
+        return
+    end
+    local id = track_id(track)
+    if id == nil then
+        return
+    end
+    if scene == 0 or page == PAGE_CLIP then
+        local slot = slot_at(track, scene)
+        if slot == nil or is_nil(slot.clip) then
+            return
+        end
+        if playing_scene(track) == window_scene(scene) or queued_scene(track) == window_scene(scene) then
+            suhina.command("track.stop", { track = id })
+        else
+            suhina.command("clip.launch", { track = id, scene = window_scene(scene) })
+        end
+        return
+    end
+    if page == PAGE_STOP then
+        suhina.command("track.stop", { track = id })
+    elseif page == PAGE_MUTE then
+        local strip = strip_of(track)
+        local mute = not (strip ~= nil and strip.mute == true)
+        suhina.command("track.setMute", { tracks = { id }, mute = mute })
+    elseif page == PAGE_SOLO then
+        local strip = strip_of(track)
+        local solo = not (strip ~= nil and strip.solo == true)
+        suhina.command("track.setSolo", { tracks = { id }, solo = solo })
+    end
+end
+
+-- A Control Change from the controller.
+local function cc_received(channel, controller, value, timestamp)
+    if channel == CHANNEL_FEATURE then
+        if controller == SHIFT_CC then
+            shift_down = value > 0
+            refresh()
+        elseif controller == PAD_MODE_CC then
+            local changed = pad_mode ~= value
+            pad_mode = value
+            if changed then
+                refresh()
+            elseif value == PAD_DAW and shift_down then
+                seq.toggle_mode(timestamp)
+            end
+        elseif controller == ENCODER_MODE_CC then
+            set_encoder_mode(value)
+        elseif controller == FADER_MODE_CC then
+            set_fader_mode(value)
+        end
+        return
+    end
+    if channel == CHANNEL_BUTTONS then
+        -- The buttons, the fader buttons among them, carry the Shift button's own state too.
+        if controller == SHIFT_CC then
+            shift_down = value > 0
+            refresh()
+        elseif controller >= FADER_BUTTON_FIRST and controller <= FADER_BUTTON_MAIN then
+            if value > 0 then
+                fader_button(controller)
+            end
+        elseif value > 0 then
+            button(controller)
+        end
+        return
+    end
+    if channel ~= CHANNEL_ANALOG then
+        return
+    end
+    if controller >= FADER_FIRST and controller <= FADER_MAIN then
+        fader(controller, value)
+    elseif controller >= ENCODER_FIRST and controller <= ENCODER_LAST then
+        encoder_absolute(controller, value)
+    elseif controller >= TRANSPORT_FIRST and controller <= TRANSPORT_LAST then
+        encoder_relative(controller, value)
+    end
+end
+
+-- The encoder bank arrows light where there is another page.
+local function encoder_bank_lights()
+    if encoder_mode == "plugin" then
+        return bank > 0 and WHITE or OFF, bank < last_bank(device_dials()) and WHITE or OFF
+    elseif encoder_mode == "mixer" then
+        return mixer_page == 0 and WHITE or OFF, mixer_page == 1 and WHITE or OFF
+    elseif encoder_mode == "sends" then
+        return send_index > 0 and WHITE or OFF, send_index < send_count() - 1 and WHITE or OFF
+    end
+    return OFF, OFF
+end
+
+local function refresh_buttons()
+    -- Transport and workflow: the active state is bright, the other dim, so the pair reads
+    -- even on the buttons' single-color LEDs.
+    button_led(PLAY, (state ~= nil and state.running == true) and WHITE or WHITE_DIM)
+    button_led(STOP, (state ~= nil and state.running ~= true) and WHITE or WHITE_DIM)
+    button_led(RECORD, (record_state ~= nil and record_state.arrangement == true) and RED or DIM_RED)
+    button_led(LOOP, (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true) and YELLOW or WHITE_DIM)
+    button_led(METRONOME, (state ~= nil and state.metronome == true) and WHITE or WHITE_DIM)
+    local undo = (not is_nil(info) and not is_nil(info.can_undo) and info.can_undo == true)
+        or (shift_down and not is_nil(info) and not is_nil(info.can_redo) and info.can_redo == true)
+    button_led(UNDO, undo and WHITE or WHITE_DIM)
+    button_led(CAPTURE, OFF)
+    button_led(QUANTISE, OFF)
+
+    -- The track bank: previous and next light while another track is there.
+    local index = selection_index()
+    local last = is_nil(grid) and 0 or math.max(0, #grid.tracks - 1)
+    button_led(TRACK_PREVIOUS, (index ~= nil and index > 0) and WHITE or WHITE_DIM)
+    button_led(TRACK_NEXT, (index ~= nil and index < last) and WHITE or WHITE_DIM)
+
+    -- Pad and encoder banks; the pad arrows page the sequencer's steps while it shows.
+    if seq.mode == "sequencer" then
+        button_led(PAD_UP, (seq.page > 0) and WHITE or WHITE_DIM)
+        button_led(PAD_DOWN, (seq.page < seq.max_page()) and WHITE or WHITE_DIM)
+    else
+        button_led(PAD_UP, (scene_offset > 0) and WHITE or WHITE_DIM)
+        button_led(PAD_DOWN, (not is_nil(grid) and scene_offset + SCENES < #grid.scenes) and WHITE or WHITE_DIM)
+    end
+    local up, down = encoder_bank_lights()
+    button_led(ENCODER_UP, up == OFF and WHITE_DIM or up)
+    button_led(ENCODER_DOWN, down == OFF and WHITE_DIM or down)
+
+    -- The scene's own button, and the lower row's page, which a sequencer leaves alone.
+    if seq.mode == "sequencer" then
+        button_led(SCENE_LAUNCH, OFF)
+        button_led(FUNCTION, OFF)
+    else
+        if scene_playing(0) then
+            button_led(SCENE_LAUNCH, GREEN)
+        elseif scene_has_clips(0) then
+            button_led(SCENE_LAUNCH, WHITE)
+        else
+            button_led(SCENE_LAUNCH, OFF)
+        end
+        if page == PAGE_STOP then
+            button_led(FUNCTION, RED)
+        elseif page == PAGE_MUTE then
+            button_led(FUNCTION, YELLOW)
+        elseif page == PAGE_SOLO then
+            button_led(FUNCTION, BLUE)
+        else
+            button_led(FUNCTION, OFF)
+        end
+    end
+
+    -- The fader buttons: arm or select, and the ninth button's mode.
+    for track = 0, TRACKS - 1 do
+        local controller = FADER_BUTTON_FIRST + track
+        local id = track_id(track)
+        if id == nil then
+            button_led(controller, OFF)
+        elseif fader_mode_buttons == "arm" then
+            local strip = strip_of(track)
+            button_led(controller, (strip ~= nil and strip.armed == true) and RED or DIM_RED)
+        else
+            local selected = not is_nil(selection) and selection.track == id
+            button_led(controller, selected and WHITE or DIM)
+        end
+    end
+    button_led(FADER_BUTTON_MAIN, fader_mode_buttons == "arm" and RED or WHITE)
+end
+
+-- Tells the window which slots this surface sees, for its outline in the Launcher.
+local function report_window()
+    if not ports_open or is_nil(grid) then
+        return
+    end
+    local key = tostring(#grid.tracks) .. ":" .. tostring(#grid.scenes) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset)
+    if key == reported_window then
+        return
+    end
+    reported_window = key
+    suhina.command("surface.setWindow", {
+        id = "launchkey-61-mk4",
+        name = "Launchkey 61 MK4",
+        track = track_offset,
+        scene = scene_offset,
+        tracks = TRACKS,
+        scenes = SCENES,
+    })
+end
+
+-- The selected track's name and volume, with M/S/R for mute, solo and record arm. A fader's
+-- own temporary display still covers the volume while it moves; the stationary display returns
+-- to this line.
+local function screen_value(strip)
+    if strip == nil then
+        return "Vol -inf"
+    end
+    local value = "Vol -inf"
+    if type(strip.volume_db) == "number" and strip.volume_db > -150 then
+        value = string.format("Vol %.1f dB", strip.volume_db)
+    end
+    local flags = ""
+    if strip.mute == true then
+        flags = flags .. "M "
+    end
+    if strip.solo == true then
+        flags = flags .. "S "
+    end
+    if strip.armed == true then
+        flags = flags .. "R "
+    end
+    return flags .. value
+end
+
+-- The eight encoders' contextual screens, by the mode and page they show now: the track's
+-- name, the parameter's short name and its value, which the device brings up as each knob turns.
+local function screen_encoders()
+    if encoder_mode == "plugin" then
+        local dials = device_dials()
+        local title = "Suhina"
+        if not is_nil(selection) and not is_nil(selection.track_name) then
+            title = selection.track_name
+        end
+        for index = 0, TRACKS - 1 do
+            local param = dials and dials[bank * TRACKS + index + 1] or nil
+            if param ~= nil then
+                screen_encoder(index, title, param_name(param), param_value(param))
+            else
+                screen_encoder(index, title, "", "")
+            end
+        end
+    elseif encoder_mode == "mixer" then
+        for index = 0, TRACKS - 1 do
+            local strip = strip_by_id(track_id(index))
+            if strip == nil then
+                screen_encoder(index, "", "", "")
+            elseif mixer_page == 0 then
+                screen_encoder(index, strip.name, "Volume", db_text(strip.volume_db))
+            else
+                screen_encoder(index, strip.name, "Pan", pan_text(strip.pan))
+            end
+        end
+    elseif encoder_mode == "sends" then
+        for index = 0, TRACKS - 1 do
+            local strip = strip_by_id(track_id(index))
+            local send = send_of(index)
+            if strip == nil or send == nil then
+                screen_encoder(index, "", "", "")
+            else
+                local name = (not is_nil(send.name)) and send.name or ""
+                screen_encoder(index, strip.name, name, db_text(send.level_db))
+            end
+        end
+    elseif encoder_mode == "transport" then
+        for index = 0, TRACKS - 1 do
+            if index == 7 then
+                local tempo = state ~= nil and type(state.tempo_bpm) == "number" and state.tempo_bpm or nil
+                screen_encoder(index, "Transport", "Tempo", tempo and string.format("%.1f BPM", tempo) or "")
+            else
+                screen_encoder(index, "Transport", "", "")
+            end
+        end
+    else
+        for index = 0, TRACKS - 1 do
+            screen_encoder(index, "", "", "")
+        end
+    end
+end
+
+-- The selected track's identity, for the pop-up: a track's id, "main" for the main channel,
+-- or nil when nothing is selected.
+local function selected_track_key()
+    if is_nil(selection) then
+        return nil
+    end
+    if is_nil(selection.track) then
+        return "main"
+    end
+    return tostring(selection.track)
+end
+
+-- Writes the selected track to the stationary screen and, on a track change, brings the global
+-- temporary screen up so the new track is seen at once; a parameter or fader change only updates
+-- the stationary line behind the device's own value display.
+local function screen_track(show)
+    local name, value = "Suhina", "Select a track"
+    if not is_nil(selection) then
+        if not is_nil(selection.track_name) then
+            name = selection.track_name
+        end
+        if is_nil(selection.track) then
+            value = "Main output"
+        else
+            value = screen_value(strip_by_id(selection.track))
+        end
+    end
+    name = screen_text(name, 16)
+    value = screen_text(value, 16)
+    local key = name .. "\0" .. value
+    if key ~= screen_cache then
+        screen_cache = key
+        screen_set(SCREEN_STATIONARY, 0, name)
+        screen_set(SCREEN_STATIONARY, 1, value)
+    end
+    if show then
+        screen_set(SCREEN_GLOBAL, 0, name)
+        screen_set(SCREEN_GLOBAL, 1, value)
+        screen_trigger(SCREEN_GLOBAL)
+    end
+end
+
+refresh = function()
+    clamp_window()
+    if selection ~= nil then
+        sync_bank()
+    end
+    draw_pads()
+    refresh_buttons()
+    report_window()
+    screen_track(false)
+    screen_encoders()
+end
+
+-- The ports opening and closing.
+suhina.on_ports(function(inputs, outputs)
+    out = outputs[1]
+    ports_open = #inputs + #outputs > 0
+    if not ports_open then
+        reported_window = nil
+        leds = {}
+        screen_cache = nil
+        screen_selected_track = nil
+        screen_encoder_cache = {}
+        if seq.token ~= nil then
+            suhina.unsubscribe(seq.token)
+            kinds[seq.token] = nil
+            seq.token = nil
+        end
+        seq.mode = "clip"
+        seq.current, seq.notes, seq.page = nil, nil, 0
+        seq.requested, seq.viewed = nil, nil
+        suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
+        return
+    end
+    -- The device may hold LEDs from before, and its modes may have been changed elsewhere:
+    -- the mode messages put it in the DAW layout, Plugin encoders and Volume faders before
+    -- the first refresh writes the lights.
+    leds = {}
+    pad_mode = PAD_DAW
+    encoder_mode = "plugin"
+    fader_mode = "volume"
+    page = PAGE_CLIP
+    mixer_page = 0
+    send_index = 0
+    bank = 0
+    bank_device = nil
+    fader_mode_buttons = "arm"
+    shift_down = false
+    reported_window = nil
+    screen_cache = nil
+    screen_selected_track = nil
+    screen_encoder_cache = {}
+    if seq.token ~= nil then
+        suhina.unsubscribe(seq.token)
+        kinds[seq.token] = nil
+        seq.token = nil
+    end
+    seq.mode = "clip"
+    seq.current, seq.notes, seq.page = nil, nil, 0
+    seq.requested, seq.viewed = nil, nil
+    send(DAW_MODE_ON)
+    send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
+    send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
+    send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
+    screen_configure(SCREEN_STATIONARY, SCREEN_NAME_VALUE)
+    screen_configure(SCREEN_GLOBAL, SCREEN_NAME_VALUE)
+    for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
+        screen_configure(target, SCREEN_THREE_LINE)
+    end
+    reset_pads()
+    refresh()
+    screen_track(true)
+    screen_selected_track = selected_track_key()
+end)
+
+suhina.on_port_message(function(bytes, port, timestamp)
+    local message = suhina.midi.parse(bytes)
+    if message == nil then
+        return
+    end
+    if message.kind == "note_on" then
+        if message.channel == 0 and message.velocity > 0 then
+            pad_press(message.note, timestamp)
+        end
+    elseif message.kind == "cc" then
+        cc_received(message.channel, message.controller, message.value, timestamp)
+    end
+end)
+
+suhina.on_state(function(token, value)
+    local kind = kinds[token]
+    if kind == "grid" then
+        grid = value
+        follow_selection()
+    elseif kind == "state" then
+        state = value
+    elseif kind == "strips" then
+        strips = value
+    elseif kind == "selection" then
+        selection = value
+        follow_selection()
+    elseif kind == "record" then
+        record_state = value
+    elseif kind == "info" then
+        info = value
+    elseif kind == "notes" then
+        seq.notes = value
+    end
+    if kind == "selection" or kind == "grid" then
+        seq.sync()
+    end
+    refresh()
+    if kind == "selection" then
+        local key = selected_track_key()
+        if key ~= screen_selected_track then
+            screen_selected_track = key
+            screen_track(true)
+        end
+    end
+end)
+
+local function subscribe(id, kind)
+    kinds[suhina.subscribe(id)] = kind
+end
+
+subscribe("project.launcher", "grid")
+subscribe("launcher.state", "state")
+subscribe("project.tracks", "strips")
+subscribe("project.selection", "selection")
+subscribe("record.state", "record")
+subscribe("project.info", "info")
+
+-- The controller's own quit reset: every pad and button LED off, then DAW mode left, so the
+-- surface is dark and back in its standalone mode when the app is gone. It stays well under
+-- the protocol's 4096-message and 64 KiB caps.
+local quit_reset = {}
+for channel = 0, 2 do
+    for note = PAD_TOP, PAD_TOP + TRACKS - 1 do
+        quit_reset[#quit_reset + 1] = suhina.midi.note_on(channel, note, 0)
+    end
+    for note = PAD_BOTTOM, PAD_BOTTOM + TRACKS - 1 do
+        quit_reset[#quit_reset + 1] = suhina.midi.note_on(channel, note, 0)
+    end
+end
+for controller = 0, 127 do
+    quit_reset[#quit_reset + 1] = suhina.midi.cc(CHANNEL_LED, controller, 0)
+    quit_reset[#quit_reset + 1] = suhina.midi.cc(3, controller, 0)
+end
+quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_STATIONARY, SCREEN_CANCEL, nil)
+quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, SCREEN_GLOBAL, SCREEN_CANCEL, nil)
+for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
+    quit_reset[#quit_reset + 1] = screen_message(SCREEN_CONFIGURE, target, SCREEN_CANCEL, nil)
+end
+quit_reset[#quit_reset + 1] = DAW_MODE_OFF
+suhina.quit_reset(quit_reset)

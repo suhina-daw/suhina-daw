@@ -6,15 +6,20 @@
 //! the session's own state: not an edit, so undo never moves it, and it is not saved with the
 //! project.
 
-use suhina_model::{DeviceId, Project, TrackId, device_at, walk_devices};
+use suhina_model::{ClipId, ClipPlace, DeviceId, Project, TrackId, device_at, walk_devices};
 
 /// What is selected: a track (the main channel among them, which the device commands address
-/// as `"main"`) and, when one is, a device of that track's chain — the device held by its
-/// stable id, so editing the chain around it keeps the selection on the device itself.
+/// as `"main"`), when one is, a device of that track's chain — the device held by its stable id,
+/// so editing the chain around it keeps the selection on the device itself — and, when one is,
+/// a clip on that track, held by its stable id too.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Selection {
     track: Option<TrackId>,
     device: Option<DeviceId>,
+    clip: Option<ClipId>,
+    /// The selected Launcher slot's scene on the selected track, filled or empty. An
+    /// arrangement clip has no slot.
+    slot: Option<usize>,
 }
 
 impl Selection {
@@ -23,10 +28,78 @@ impl Selection {
         self.track
     }
 
+    /// The selected clip and the track it is on, found where it is now: a clip moved in the
+    /// Launcher or the Arrangement stays selected while it is on the selected track. `None`
+    /// when nothing is selected, the clip is gone, or it moved to another track.
+    pub fn clip(&self, project: &Project) -> Option<(TrackId, ClipId)> {
+        let id = self.clip?;
+        let track = place_track(project, project.clip_place(id)?)?;
+        (self.track == Some(track)).then_some((track, id))
+    }
+
+    /// The selected Launcher slot on the selected track, with its clip when it has one. `None`
+    /// when an arrangement clip is selected or no slot is.
+    pub fn slot(&self, project: &Project) -> Option<(TrackId, usize, Option<ClipId>)> {
+        let scene = self.slot?;
+        let track = self.track?;
+        let column = project.launcher.columns.iter().find(|column| column.track == track)?;
+        let slot = column.slots.get(scene)?;
+        Some((column.track, scene, slot.clip.as_ref().map(|clip| clip.id)))
+    }
+
     /// Nothing is selected.
     pub fn clear(&mut self) {
         self.track = None;
         self.device = None;
+        self.clip = None;
+        self.slot = None;
+    }
+
+    /// Lets go of the clip and its slot, keeping the track and device selected.
+    pub fn clear_clip(&mut self) {
+        self.clip = None;
+        self.slot = None;
+    }
+
+    /// Lets go of the slot, keeping the track and device selected; a clip in it goes too.
+    pub fn clear_slot(&mut self) {
+        if self.slot.is_some() {
+            self.slot = None;
+            self.clip = None;
+        }
+    }
+
+    /// Selects the Launcher slot at `scene` on `track`, selecting the track too and its clip when
+    /// the slot has one. `false` when the track has no such slot.
+    pub fn select_slot(&mut self, project: &Project, track: TrackId, scene: usize) -> bool {
+        let Some(column) = project.launcher.columns.iter().find(|column| column.track == track) else {
+            return false;
+        };
+        let Some(slot) = column.slots.get(scene) else { return false };
+        if self.track != Some(track) {
+            self.select_track(project, track);
+        }
+        self.slot = Some(scene);
+        self.clip = slot.clip.as_ref().map(|clip| clip.id);
+        true
+    }
+
+    /// Selects `id`, selecting the track it is on too. A track that is already selected keeps
+    /// its device. `false` when no clip has that id.
+    pub fn select_clip(&mut self, project: &Project, id: ClipId) -> bool {
+        let Some(place) = project.clip_place(id) else { return false };
+        let Some(track) = place_track(project, place) else { return false };
+        match place {
+            ClipPlace::Slot { slot, .. } => self.select_slot(project, track, slot),
+            ClipPlace::Lane { .. } => {
+                if self.track != Some(track) {
+                    self.select_track(project, track);
+                }
+                self.slot = None;
+                self.clip = Some(id);
+                true
+            }
+        }
     }
 
     /// The path the selected device now sits at, found by its id — a device moved around the
@@ -53,6 +126,31 @@ impl Selection {
         if self.device.is_some() && self.device_path(project).is_none() {
             self.device = None;
         }
+        if let Some(scene) = self.slot {
+            match self
+                .track
+                .and_then(|track| project.launcher.columns.iter().find(|column| column.track == track))
+                .and_then(|column| column.slots.get(scene))
+            {
+                Some(slot) => self.clip = slot.clip.as_ref().map(|clip| clip.id),
+                None => {
+                    self.slot = None;
+                    self.clip = None;
+                }
+            }
+        } else if let Some(id) = self.clip {
+            match project.clip_place(id) {
+                None => self.clip = None,
+                Some(ClipPlace::Slot { slot, .. }) => {
+                    if self.clip(project).is_some() {
+                        self.slot = Some(slot);
+                    } else {
+                        self.clip = None;
+                    }
+                }
+                Some(ClipPlace::Lane { .. }) => {}
+            }
+        }
     }
 
     /// Selects a track: a different track selects its first device (none when its chain is
@@ -67,10 +165,16 @@ impl Selection {
             .and_then(|channel| channel.devices.first())
             .map(|device| device.id)
             .filter(|id| id.is_some());
+        self.clip = None;
+        self.slot = None;
     }
 
     /// Selects `id` on `track`, selecting the track too.
     pub fn select_device(&mut self, track: TrackId, id: DeviceId) {
+        if self.track != Some(track) {
+            self.clip = None;
+            self.slot = None;
+        }
         self.track = Some(track);
         self.device = Some(id);
     }
@@ -120,5 +224,13 @@ impl Selection {
         if let Some(device) = next {
             self.device = Some(device.id);
         }
+    }
+}
+
+/// The track a clip place belongs to: a launcher column's, or an arrangement lane's.
+fn place_track(project: &Project, place: ClipPlace) -> Option<TrackId> {
+    match place {
+        ClipPlace::Lane { lane, .. } => project.arrangement.lanes.get(lane)?.track,
+        ClipPlace::Slot { column, .. } => project.launcher.columns.get(column).map(|column| column.track),
     }
 }

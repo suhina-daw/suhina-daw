@@ -508,6 +508,10 @@ label[kind="accent"] { color: var(--accent); }
 /* The plug-in manager's states: a plug-in ready, a file that needs attention, words on a lit fill. */
 label[kind="ok"] { color: var(--meter-normal); }
 label[kind="warning"] { color: var(--meter-hot); }
+
+/* The second control surface's Launcher window: the surface orange beside the first one's
+   recording red. */
+label[kind="surface-outline-second"] { color: var(--surface-outline-second); }
 label[kind="inverse"] { color: var(--text-inverse); }
 label[kind="on-light"] { color: var(--text-onColorLight); }
 label[kind="on-dark"] { color: var(--text-onColorDark); }
