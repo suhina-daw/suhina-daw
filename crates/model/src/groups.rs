@@ -354,7 +354,7 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
     }
     // Every mapped parameter of the channel by its absolute path, so a parameter mapped by an
     // outer and an inner group's macro both is caught too.
-    let mut mapped: Vec<(Vec<usize>, &str)> = Vec::new();
+    let mut mapped: Vec<(Vec<usize>, &str, bool)> = Vec::new();
     for (path, device) in walk_devices(devices) {
         let Some(group) = device.as_group() else { continue };
         let at = |error: fn(ChannelId, Vec<usize>) -> ValidationError| error(channel, path.clone());
@@ -386,12 +386,13 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
                 bad_mapping = true;
                 continue;
             }
+            let plugin = group.device_at(&relative).is_some_and(|d| is_plugin(&d.kind));
             let mut target = path.clone();
             target.extend(relative.iter().map(|&i| i as usize));
-            if mapped.iter().any(|(p, param)| *p == target && same_param(param, &mapping.param)) {
+            if mapped.iter().any(|(p, param, _)| *p == target && same_param(param, &mapping.param, plugin)) {
                 twice = true;
             } else {
-                mapped.push((target, &mapping.param));
+                mapped.push((target, &mapping.param, plugin));
             }
         }
         if bad_mapping {
@@ -403,10 +404,16 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
     }
 }
 
-/// Whether two mapped parameter ids name one parameter: the same text, or for a plug-in the same
-/// number written two ways (`"7"`, `"07"`), as the session reads them.
-fn same_param(a: &str, b: &str) -> bool {
-    a == b || matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(x), Ok(y)) if x == y)
+/// Whether two mapped parameter ids of one device name one parameter: the same text, or for a
+/// plug-in (`plugin`) the same number written two ways (`"7"`, `"07"`), as the session reads them.
+/// A `.sd` device may name two parameters `"7"` and `"07"`, so its ids compare as text.
+fn same_param(a: &str, b: &str, plugin: bool) -> bool {
+    a == b || (plugin && matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(x), Ok(y)) if x == y))
+}
+
+/// Whether `kind` is a plug-in, whose parameters are numbers.
+fn is_plugin(kind: &DeviceKind) -> bool {
+    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
 }
 
 #[cfg(test)]

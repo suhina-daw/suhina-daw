@@ -27,20 +27,20 @@ pub(crate) fn macro_number(param: &str) -> Option<usize> {
     (1..=MACROS).contains(&n).then_some(n)
 }
 
-/// Whether two parameter ids name the same parameter: the same text, or for a plug-in the same
-/// number written two ways (`"7"`, `"07"`).
-fn same_param(a: &str, b: &str) -> bool {
-    a == b || matches!((suhina_engine::param_id(a), suhina_engine::param_id(b)), (Some(x), Some(y)) if x == y)
+/// Whether two parameter ids of one device name the same parameter: the same text, or for a
+/// plug-in (`plugin`) the same number written two ways (`"7"`, `"07"`). A `.sd` device may name two
+/// parameters `"7"` and `"07"`, so its ids compare as text.
+fn same_param(a: &str, b: &str, plugin: bool) -> bool {
+    a == b
+        || (plugin && matches!((suhina_engine::param_id(a), suhina_engine::param_id(b)), (Some(x), Some(y)) if x == y))
 }
 
-/// The macro that maps parameter `param` of the device at `path` among a channel's `devices`:
-/// the path of its group, the macro (1 … 8) and the macro's and the group's names. A parameter
-/// is mapped by at most one macro (`Project::validate`), so the first found is the one.
-pub(crate) fn mapped_by(
-    devices: &[Device],
-    path: &[usize],
-    param: &str,
-) -> Option<(Vec<usize>, usize, String, String)> {
+/// Every parameter of the device at `path` among a channel's `devices` that a macro maps: its id
+/// as the mapping keeps it, the path of the macro's group and the macro (1 … 8), with the
+/// macro's and the group's names. A parameter is mapped by at most one macro
+/// (`Project::validate`).
+pub(crate) fn mapped_params(devices: &[Device], path: &[usize]) -> Vec<MappedParam> {
+    let mut out = Vec::new();
     // Each group the device sits in: the path up to an index on the way, every other entry.
     for end in (1..path.len()).step_by(2) {
         let (outer, inside) = path.split_at(end);
@@ -50,14 +50,51 @@ pub(crate) fn mapped_by(
             continue;
         };
         for (m, macro_) in group.macros.iter().enumerate() {
-            if macro_.mappings.iter().any(|mapping| {
-                same_param(&mapping.param, param) && group.mapped_path(mapping.device).as_deref() == Some(&relative[..])
-            }) {
-                return Some((outer.to_vec(), m + 1, macro_.name.clone(), holder.name.clone()));
+            for mapping in &macro_.mappings {
+                if group.mapped_path(mapping.device).as_deref() == Some(&relative[..]) {
+                    out.push(MappedParam {
+                        param: mapping.param.clone(),
+                        group: outer.to_vec(),
+                        number: m + 1,
+                        name: macro_.name.clone(),
+                        group_name: holder.name.clone(),
+                    });
+                }
             }
         }
     }
-    None
+    out
+}
+
+/// A parameter a macro maps, from [`mapped_params`].
+pub(crate) struct MappedParam {
+    /// The parameter's id, as the mapping keeps it.
+    pub param: String,
+    /// The path of the macro's group on the track.
+    pub group: Vec<usize>,
+    /// The macro, 1 … 8.
+    pub number: usize,
+    /// The macro's name.
+    pub name: String,
+    /// The group's name.
+    pub group_name: String,
+}
+
+/// Of `mapped`, the mapping of parameter `param` of a device, a plug-in when `plugin`.
+pub(crate) fn find_mapped<'a>(mapped: &'a [MappedParam], param: &str, plugin: bool) -> Option<&'a MappedParam> {
+    mapped.iter().find(|m| same_param(&m.param, param, plugin))
+}
+
+/// The macro that maps parameter `param` of the device at `path` among a channel's `devices`:
+/// the path of its group, the macro (1 … 8) and the macro's and the group's names.
+pub(crate) fn mapped_by(
+    devices: &[Device],
+    path: &[usize],
+    param: &str,
+) -> Option<(Vec<usize>, usize, String, String)> {
+    let plugin = device_at(devices, path).is_some_and(|d| is_plugin(&d.kind));
+    find_mapped(&mapped_params(devices, path), param, plugin)
+        .map(|m| (m.group.clone(), m.number, m.name.clone(), m.group_name.clone()))
 }
 
 /// The refusal `device.setParam` gives on a parameter a macro maps, naming the macro.
@@ -124,14 +161,16 @@ pub(crate) fn apply(
                 .and_then(|key| session.plugins.param_range(key, id))
                 .flatten();
             let Some((min, max)) = range else { continue };
-            call.insert("value".into(), json!(min + travel * (max - min)));
+            let grid = crate::plugin_key_at_path(&session.project, track, &path)
+                .and_then(|key| session.plugins.param_grid(key, id));
+            call.insert("value".into(), json!(plugin_point(min, max, grid, travel)));
             call.remove("normalized");
         } else {
             call.insert("normalized".into(), json!(travel));
             call.remove("value");
         }
         session.sync.param_edits.clear();
-        if set_param_free(session, &Value::Object(call.clone())).is_err() {
+        if set_param_free(session, &Value::Object(call.clone()), Some((group, number))).is_err() {
             continue;
         }
         let sent = std::mem::take(&mut session.sync.param_edits);
@@ -139,6 +178,16 @@ pub(crate) fn apply(
         messages.extend(sent);
     }
     Ok(live.then_some(messages))
+}
+
+/// A plug-in parameter's value at `travel` (0 … 1) over its range `min` … `max`: on a stepped one
+/// (`grid` apart), the nearest step, the value the plug-in plays and keeps.
+fn plugin_point(min: f64, max: f64, grid: Option<f64>, travel: f64) -> f64 {
+    let value = min + travel * (max - min);
+    match grid {
+        Some(grid) if grid > 0.0 => (min + ((value - min) / grid).round() * grid).clamp(min.min(max), max.max(min)),
+        _ => value,
+    }
 }
 
 /// The `macro` parameter: 1 … 8.
@@ -197,6 +246,10 @@ fn mappable_param(
                 suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
             info.param_index(param)
                 .ok_or_else(|| format!("{} has no parameter {param:?}; device.list lists them", info.name))?;
+            // The EQ's audition is passing state that `device.setParam` refuses: no macro sets it.
+            if id == "eq" && matches!(param, "audition" | "auditionLevel" | "auditionKind") {
+                return Err("the EQ's audition is not saved, so no macro can set it: device.audition sets it".into());
+            }
             Ok(param.to_owned())
         }
         DeviceKind::Sd => {
@@ -298,11 +351,12 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
 pub(crate) fn unmap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let number = macro_arg(params)?;
     let param = Args::new(params).text("param")?.to_owned();
-    let (group, target) = {
+    let (group, target, plugin) = {
         let channel = device_channel_read(session, params)?;
         let group = group_path(&channel.devices, params)?;
         let target = target_path(&channel.devices, &group, params)?;
-        (group, target)
+        let plugin = device_at(&channel.devices, &target).is_some_and(|d| is_plugin(&d.kind));
+        (group, target, plugin)
     };
     let relative: Vec<u32> = target[group.len()..].iter().map(|&i| u32::try_from(i).unwrap_or(u32::MAX)).collect();
     edit_group(session, params, |holder| {
@@ -319,7 +373,7 @@ pub(crate) fn unmap(session: &mut Session, params: &Value) -> Result<Value, Comm
             .mappings
             .iter()
             .zip(&paths)
-            .position(|(m, path)| same_param(&m.param, &param) && path.as_deref() == Some(&relative[..]))
+            .position(|(m, path)| same_param(&m.param, &param, plugin) && path.as_deref() == Some(&relative[..]))
             .ok_or_else(|| {
                 format!("macro {number} does not map {param} of that device; macro.list lists its mappings")
             })?;
@@ -339,7 +393,7 @@ fn macro_value(session: &Session, params: &Value, group: &[usize], number: usize
 /// The value parameter `param` of `device` has now, as the project keeps it (its default when
 /// it was never set, for a built-in device or a group).
 fn current_value(device: &Device, param: &str) -> Option<f64> {
-    if let Some(stored) = device.params.iter().rev().find(|p| same_param(&p.id, param)) {
+    if let Some(stored) = device.params.iter().rev().find(|p| same_param(&p.id, param, is_plugin(&device.kind))) {
         return Some(stored.value);
     }
     match &device.kind {
@@ -469,7 +523,17 @@ mod tests {
         assert_eq!(macro_number("macro.0"), None);
         assert_eq!(macro_number("macro.9"), None);
         assert_eq!(macro_number("mix"), None);
-        assert!(same_param("7", "07"));
-        assert!(!same_param("drive", "tone"));
+        assert!(same_param("7", "07", true));
+        assert!(!same_param("7", "07", false), "a .sd device's ids compare as text");
+        assert!(!same_param("drive", "tone", true));
+    }
+
+    #[test]
+    fn a_stepped_plugin_parameter_takes_the_nearest_step() {
+        // test:clap-delay's parameter 0: 4096 steps over 0 … 4096.
+        assert_eq!(plugin_point(0.0, 4096.0, Some(1.0), 0.3), 1229.0);
+        assert_eq!(plugin_point(0.0, 1.0, Some(1.0), 0.4), 0.0);
+        assert_eq!(plugin_point(0.0, 1.0, Some(1.0), 0.6), 1.0);
+        assert_eq!(plugin_point(0.0, 4096.0, None, 0.3), 1228.8, "a continuous one is left alone");
     }
 }
