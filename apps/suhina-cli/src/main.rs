@@ -422,13 +422,10 @@ fn open_session(args: &Args, audio: bool) -> Result<suhina_session::Session, Str
             // A Suhina project (.suhina) or a Live Set to import, its audio read as the window
             // reads it (`person_projects`).
             let mut projects = person_projects(suhina_plugins::library::data_folder());
-            let (mut session, warnings) =
+            let (session, warnings) =
                 projects.open_path(path, suhina_session::OpenOptions { audio }).map_err(|e| e.message().to_owned())?;
             for warning in &warnings {
                 eprintln!("warning: {warning}");
-            }
-            if let Some(settings) = suhina_plugins::library::settings_folder() {
-                session.set_freeze_folder(&settings);
             }
             Ok(session)
         }
