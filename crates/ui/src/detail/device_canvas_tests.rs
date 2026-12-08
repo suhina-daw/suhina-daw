@@ -3539,3 +3539,80 @@ fn a_band_with_its_frequency_mapped_drags_its_gain_alone() {
     assert!(sent.iter().any(|p| p == "a1Gain"), "the gain follows the drag: {sent:?}");
     assert!(!sent.iter().any(|p| p == "a1Frequency"), "the mapped frequency is left out: {sent:?}");
 }
+
+/// A bordered rate field (the sampler's LFO rate) is drawn by a branch of its own: mapped to a
+/// macro (`macro_map`), its drag sends nothing and its right-click unmaps it.
+#[test]
+fn a_mapped_rate_field_sends_nothing_and_unmaps() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 40.0],
+        controls: vec![CustomControl {
+            widget: Some(Widget::Number {
+                decimals: 2,
+                format: suhina_device_sdk::ui::TextFormat::Frequency,
+                color: [255, 255, 255, 255],
+                center: true,
+                bordered: true,
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+            visible_when: None,
+            id: "rate".into(),
+            name: "Rate".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 20.0],
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("a")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![GraphParameter { name: "LFO rate".into(), ..parameter("a", false) }];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "a".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(80., 40.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    let centre = harness.get_by_label("Rate").rect().center();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(30.0, 0.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(30.0, 0.0));
+    harness.run();
+    assert!(harness.state().iter().all(|a| a.id != "device.setParam"), "{:?}", harness.state());
+    harness.get_by_label("Rate").click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "a");
+}
