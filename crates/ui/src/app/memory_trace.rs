@@ -98,7 +98,7 @@ pub(super) fn loaded_plugins(projects: &Projects) -> Vec<LoadedPlugin> {
 /// host process is known for. Each plug-in reads `name [format, how it was found] on "track"`,
 /// with its status when it is not running. Returns the lines, and the same without the memory:
 /// the list is written again when that changes (a plug-in started, stopped or moved to another
-/// process), not at every reading of the memory.
+/// process, a process reported its memory for the first time), not at every reading of the memory.
 pub(super) fn loaded_lines(plugins: &[LoadedPlugin], hosts: &[(u32, u64)]) -> (Vec<String>, String) {
     let entry = |plugin: &LoadedPlugin| {
         let name = if plugin.name.is_empty() { "an unknown plug-in" } else { plugin.name.as_str() };
@@ -134,7 +134,8 @@ pub(super) fn loaded_lines(plugins: &[LoadedPlugin], hosts: &[(u32, u64)]) -> (V
         let inside = if inside.is_empty() { "no plug-in listed".to_string() } else { inside.join("; ") };
         let memory = hosts.iter().find(|(host, _)| *host == id).map(|(_, bytes)| ram_text(*bytes));
         lines.push(format!("host {id}, {}: {inside}", memory.as_deref().unwrap_or("no memory report yet")));
-        shape.push(format!("host {id}: {inside}"));
+        // A process's first report is a change too, so the list soon carries every size.
+        shape.push(format!("host {id}{}: {inside}", if memory.is_some() { "" } else { ", no report" }));
     }
     let outside: Vec<String> = plugins.iter().filter(|plugin| plugin.process.is_none()).map(entry).collect();
     if !outside.is_empty() {

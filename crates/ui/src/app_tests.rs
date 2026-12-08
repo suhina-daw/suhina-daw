@@ -1060,7 +1060,10 @@ fn the_trace_lists_loaded_plug_ins_by_host_process() {
     let (_, later) = loaded_lines(&plugins, &[(5120, 900 * MIB), (4812, 2000 * MIB)]);
     assert_eq!(shape, later);
     // A process named by a plug-in before its first memory report is listed too.
-    let (early, _) = loaded_lines(&plugins[..1], &[]);
+    // A process's first report is a change: the list is written again with its size.
+    let (early, unreported) = loaded_lines(&plugins[..1], &[]);
+    let (_, reported) = loaded_lines(&plugins[..1], &[(4812, 300 * MIB)]);
+    assert_ne!(unreported, reported);
     assert_eq!(early[1], "host 4812, no memory report yet: Sampler 8 [vst3, same] on \"guitar\"");
     assert_eq!(early[0], "1 plug-in in 1 host process");
     let (none, _) = loaded_lines(&[], &[]);
