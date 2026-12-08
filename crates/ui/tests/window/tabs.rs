@@ -470,8 +470,9 @@ fn saving_a_dawproject_copy_packages_on_its_worker() {
     harness.get_by_label("DAWproject (.dawproject)").click();
     harness.run();
     harness.get_by_label("Save").click();
-    harness.run();
-    // The window is free while the worker deflates; joining it is the test's deterministic wait.
+    // One step starts the worker; the window is free while it deflates, and joining it is the
+    // test's deterministic wait (running on would stop at the repaints it asks for meanwhile).
+    harness.step();
     harness.state_mut().wait_for_workers();
     harness.run();
     assert!(dir.join("Projects").join("Copy.dawproject").is_file(), "{:?}", harness.state().status());
