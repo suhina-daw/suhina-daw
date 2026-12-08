@@ -1090,10 +1090,11 @@ fn data_override() -> Option<PathBuf> {
     DATA_DIR.get().cloned().or_else(|| std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// Suhina's folder of the user's app data, where the chosen folder is named: the one the CLI
-/// reads too, the same folder eframe keeps the window's storage in (`app_id`).
+/// Suhina's folder of the user's app data, where the chosen folder is named: the folder eframe
+/// keeps the window's storage in (`app_id`), which the CLI finds through
+/// `suhina_plugins::library::default_data_folder`.
 fn default_data_dir() -> Option<PathBuf> {
-    suhina_plugins::library::default_data_folder()
+    eframe::storage_dir(app_id())
 }
 
 /// The themes folder `SUHINA_THEMES` names, which wins over the setting.

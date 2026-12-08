@@ -202,7 +202,7 @@ mod tests {
     /// in on this system (#1531).
     #[test]
     fn the_default_data_folder_is_eframes_storage_folder() {
-        assert_eq!(crate::default_data_dir(), eframe::storage_dir(crate::app_id()));
+        assert_eq!(suhina_plugins::library::default_data_folder(), crate::default_data_dir());
     }
 
     #[test]
