@@ -160,7 +160,7 @@ pub(crate) fn menu(
     response.context_menu(|ui| menu_entries(ui, track, targets, params, actions));
 }
 
-/// The entries of [`menu`], in `ui`.
+/// The entries of [`menu()`], in `ui`.
 pub(crate) fn menu_entries(
     ui: &mut egui::Ui,
     track: TrackId,
