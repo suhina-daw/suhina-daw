@@ -17,6 +17,9 @@ pub const BLOCK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest latency a render runs through, in seconds, as for a project's render: a plug-in
 /// reporting more is refused, so a hostile report cannot size the render's buffers.
 pub const MAX_LATENCY_SECONDS: f64 = 2.0;
+/// The longest render, in seconds, latency and tail included, as for a project's render: a longer
+/// one is refused before its buffer is sized.
+pub const MAX_RENDER_SECONDS: f64 = 60.0 * 60.0;
 
 /// What an offline run gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,11 +99,17 @@ pub fn render_started(
     let wanted = input_frames.saturating_add(tail_frames);
     // Run long enough that the delayed output covers what is wanted.
     let total = wanted.saturating_add(latency as usize);
+    let most = (MAX_RENDER_SECONDS * plugin.launch.sample_rate) as usize;
+    if total > most {
+        return Err(PluginError::Host(format!(
+            "the render would be {total} frames; the limit is {most} frames ({MAX_RENDER_SECONDS} seconds)"
+        )));
+    }
     let block = BLOCK_FRAMES as usize;
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
-    let mut output = Vec::with_capacity(total * 2 + block * 2);
+    let mut output = Vec::with_capacity(total.saturating_add(block).saturating_mul(2));
     let mut chunk_in = vec![0.0f32; block * 2];
     let mut chunk_out = vec![0.0f32; block * 2];
     let mut link_in = vec![0.0f32; block * channels];
