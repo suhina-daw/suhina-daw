@@ -763,6 +763,13 @@ the first of two handed the second the first one's process and state); its proce
 (`Controller::send_plugin`), waits there for a graph that has its slot, and is handed from
 graph to graph; a restarted plug-in's processor replaces the crashed one, which goes back to
 be dropped off the audio thread.
+The queue that carries the processors to the audio thread holds 64, and the audio thread empties
+it block by block. When a big project opens, more plug-ins can finish starting between two
+blocks than that: `Controller::send_plugin` then hands the processor back, the session keeps it
+(`Rack::send_waiting`) and hands it over at a later sync, so every plug-in reaches the engine and
+none is marked as failed for it (#1831). The plug-in itself runs meanwhile; one that crashes, or
+whose track is frozen, while its processor waits has it dropped instead, and a change of sample
+rate starts the plug-in again at the new rate.
 
 ## Projects
 

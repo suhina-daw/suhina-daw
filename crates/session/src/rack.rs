@@ -416,6 +416,10 @@ struct Instance {
     force_floating: bool,
     /// How it keeps up with the engine, while its audio half runs there.
     counts: Option<Arc<BlockCounts>>,
+    /// Its audio half while the engine has no room for it: the engine's queue to the audio
+    /// thread was full when it started, so it waits here and is handed over at a later sync
+    /// ([`Rack::send_waiting`], #1831).
+    unsent: Option<Box<dyn suhina_engine::PluginProcessor>>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
@@ -592,6 +596,7 @@ impl Instance {
             reopen_editor: false,
             force_floating: false,
             counts: None,
+            unsent: None,
             ara_layout: None,
             ara_sources: Vec::new(),
             ara_changed: None,
@@ -1093,6 +1098,16 @@ impl Rack {
         // A start still in flight has no processor in the returned renderer and therefore
         // was not reconfigured. Retire its old-generation result and start it at the new rate.
         self.instances.retain(|_, instance| !matches!(instance.status, PluginStatus::Loading));
+        // Neither has one whose audio half still waits here for the engine's queue
+        // ([`Rack::send_waiting`]): it stops, and starts at the new rate once its state is back.
+        let waiting: Vec<u64> =
+            self.instances.iter().filter(|(_, i)| i.unsent.is_some()).map(|(key, _)| *key).collect();
+        for key in waiting {
+            if let Some(control) = self.instances.remove(&key).and_then(|i| i.control) {
+                self.rebinding.insert(key);
+                self.stop(key, control);
+            }
+        }
     }
 
     /// Reads `control`'s last state and lets it go, on a thread of its own; the state comes
@@ -1887,10 +1902,10 @@ impl Rack {
                         .with_parameter_identity(instance.parameter_identity_matches)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
-                    match player.send_plugin(started.key, Box::new(hosted)) {
-                        Ok(()) => instance.status = PluginStatus::Running,
-                        Err(e) => instance.status = PluginStatus::Failed(e.message),
-                    }
+                    // It runs from here on. The engine takes its audio half below, or at a later
+                    // sync when its queue is full: that passes, and is no failure to start.
+                    instance.unsent = Some(Box::new(hosted));
+                    instance.status = PluginStatus::Running;
                     // The host found it supports ARA where the catalog did not say so: the
                     // catalog learns it. The device stays as it was loaded: an insert is not
                     // bound to the clips for supporting ARA.
@@ -1909,9 +1924,7 @@ impl Rack {
                     // Loaded again with its track's new clips: its editor was open, so it opens
                     // again where it was.
                     let wanted = instance.editor_wanted.take() == Some(true);
-                    if (self.reopen_after_rebind.remove(&started.key) || wanted)
-                        && instance.status == PluginStatus::Running
-                    {
+                    if self.reopen_after_rebind.remove(&started.key) || wanted {
                         reopen.push(started.key);
                     }
                 }
@@ -1922,12 +1935,33 @@ impl Rack {
                 }
             }
         }
+        self.send_waiting(player);
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
             }
         }
         changed
+    }
+
+    /// Hands the engine the audio halves that wait for it ([`Instance::unsent`]): the ones that
+    /// started since the last sync, and the ones its queue had no room for then. The queue to the
+    /// audio thread holds a fixed number, and a big project's plug-ins finish starting faster
+    /// than the audio thread takes them, so what does not fit stays here for the next sync
+    /// rather than being lost with its plug-in marked as failed (#1831). One whose plug-in no
+    /// longer plays (it crashed meanwhile, or its track rests) is let go instead.
+    fn send_waiting(&mut self, player: &mut Player) {
+        for (key, instance) in &mut self.instances {
+            let Some(processor) = instance.unsent.take() else { continue };
+            if instance.leaving || instance.status != PluginStatus::Running {
+                continue;
+            }
+            if let Err(suhina_engine::PluginNotTaken(processor)) = player.send_plugin(*key, processor) {
+                instance.unsent = Some(processor);
+                suhina_plugins::trace!("rack: the engine's plug-in queue is full; key {key} waits for the next sync");
+                break;
+            }
+        }
     }
 
     /// Takes in the latencies running plug-ins reported since they started (a lookahead the user
@@ -2115,6 +2149,8 @@ impl Rack {
         self.next_generation += 1;
         instance.generation = self.next_generation;
         instance.status = PluginStatus::Loading;
+        // An audio half still waiting for the engine was the old process's.
+        instance.unsent = None;
         // The new process may list other parameters: its panel waits for its own list.
         instance.listed = None;
         instance.list_tried = None;

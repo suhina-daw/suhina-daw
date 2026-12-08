@@ -147,6 +147,82 @@ fn progress_counts_each_state() {
     assert_eq!(rack.progress().total, 3);
 }
 
+/// A stand-in for a started plug-in's audio half that says when it is let go.
+struct Half(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl suhina_engine::PluginProcessor for Half {
+    fn process(&mut self, _: &mut [f32], _: &[(usize, suhina_device_api::NoteEvent)], _: Duration) -> bool {
+        true
+    }
+}
+
+/// A rack whose plug-in device 1 runs with its audio half still waiting for the engine's queue
+/// (#1831), and whether that half was let go.
+fn waiting_half() -> (Rack, Arc<std::sync::atomic::AtomicBool>) {
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    let mut rack = Rack::default();
+    rack.instances.insert(1, instance);
+    (rack, let_go)
+}
+
+/// A player whose renderer renders nothing, kept beside it so the queues between them stay open.
+fn idle_player() -> (Player, suhina_engine::Renderer) {
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    (Player::new(renderer.controller(), None), renderer)
+}
+
+fn was_let_go(half: &std::sync::atomic::AtomicBool) -> bool {
+    half.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_waiting_audio_half_goes_to_the_engine_when_its_queue_has_room() {
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none(), "the engine's queue took it");
+    assert!(!was_let_go(&let_go));
+    assert_eq!(rack.instances[&1].status, PluginStatus::Running);
+}
+
+#[test]
+fn a_waiting_audio_half_is_let_go_when_its_plug_in_no_longer_plays() {
+    // Its track rests (a frozen track plays its file): the processor goes, so the plug-in can stop.
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.instances.get_mut(&1).unwrap().leaving = true;
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+
+    // It crashed while it waited: a restart brings a new one.
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("it stopped answering".into());
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+}
+
+/// A retained renderer's processors are set to a new sample rate; one still waiting here is
+/// not among them, so its plug-in starts again at the new rate rather than playing at the old.
+#[test]
+fn a_waiting_audio_half_does_not_outlive_a_change_of_sample_rate() {
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.insert(2, Instance::new(PluginStatus::Running, None, 0));
+    rack.retain_at_rate(rack.sample_rate);
+    assert!(rack.instances.contains_key(&1), "the same rate keeps it");
+    rack.retain_at_rate(rack.sample_rate + 4_000);
+    assert!(!rack.instances.contains_key(&1) && was_let_go(&let_go));
+    assert!(rack.instances.contains_key(&2), "one already in the engine stays");
+}
+
 #[test]
 fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
     let now = Instant::now();
