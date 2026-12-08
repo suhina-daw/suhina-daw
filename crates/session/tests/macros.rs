@@ -386,3 +386,82 @@ fn a_macro_s_name_is_at_most_two_hundred_characters() {
     let fits = "x".repeat(200);
     run(&mut s, "macro.rename", json!({ "track": 1, "device": 0, "macro": 1, "name": fits })).unwrap();
 }
+
+/// One track whose chain is a group holding `device`.
+fn session_with(device: Device) -> Session {
+    let branch = Branch { devices: vec![device], ..Branch::new("A") };
+    let project = Project {
+        tracks: vec![Track {
+            content: ContentKinds { notes: true, audio: true },
+            channel: Some(ChannelId(1)),
+            ..Track::new(TrackId(1), "T")
+        }],
+        channels: vec![Channel {
+            devices: vec![Device::group("G", DeviceGroup::with_branches(vec![branch]))],
+            ..Channel::new(ChannelId(1), "C1")
+        }],
+        ..Project::default()
+    };
+    Session::new(project)
+}
+
+fn map(session: &mut Session, number: usize, param: &str, min: f64, max: f64) {
+    run(
+        session,
+        "macro.map",
+        json!({ "track": 1, "device": 0, "macro": number, "target": "0/0", "param": param, "min": min, "max": max }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_edit_that_also_writes_a_mapped_parameter_is_refused() {
+    // A sampler's beats clear its source tempo: with the tempo on a macro, the beats are refused.
+    let mut s = session_with(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    map(&mut s, 1, "source_bpm", 0.5, 0.5);
+    let bpm = value(&s, &[0, 0, 0], "source_bpm");
+    let set = json!({ "track": 1, "device": "0/0/0", "param": "warp_beats", "value": 8.0 });
+    assert!(run(&mut s, "device.setParam", set).is_err());
+    assert_eq!(value(&s, &[0, 0, 0], "source_bpm"), bpm, "the mapped tempo keeps its value");
+    assert_eq!(value(&s, &[0, 0, 0], "warp_beats"), None);
+}
+
+#[test]
+fn a_linked_pair_keeps_each_macros_target() {
+    let graph = crate::devices::delay_panel_example::build().unwrap();
+    let mut delay = Device::new("Delay", DeviceKind::Sd);
+    delay.state = Some(graph.to_sd().unwrap().into_bytes().into());
+    delay.params = vec![DeviceParam::new("link", 1.0)];
+    let mut s = session_with(delay);
+    map(&mut s, 1, "time_right", 0.25, 0.25);
+    let right = value(&s, &[0, 0, 0], "time_right");
+    // The free left side would write the mapped right side too: refused.
+    let set = json!({ "track": 1, "device": "0/0/0", "param": "time_left", "value": 427.0 });
+    assert!(run(&mut s, "device.setParam", set).is_err());
+    assert_eq!(value(&s, &[0, 0, 0], "time_right"), right);
+    // The left side on another macro: that macro leaves the right side to its own.
+    map(&mut s, 2, "time_left", 0.0, 1.0);
+    set_macro(&mut s, json!(0), 2, 1.0);
+    assert_eq!(value(&s, &[0, 0, 0], "time_right"), right, "macro 2 leaves macro 1's target");
+    // Both sides on one macro: it sets both.
+    run(&mut s, "macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "time_right" }))
+        .unwrap();
+    map(&mut s, 2, "time_right", 0.0, 1.0);
+    set_macro(&mut s, json!(0), 2, 0.5);
+    assert_eq!(value(&s, &[0, 0, 0], "time_left"), value(&s, &[0, 0, 0], "time_right"));
+}
+
+#[test]
+fn the_eq_audition_is_not_mappable() {
+    let mut s = session_with(Device::new("EQ", DeviceKind::Builtin("eq".into())));
+    for param in ["audition", "auditionLevel", "auditionKind"] {
+        let mapped =
+            run(&mut s, "macro.map", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": param }));
+        assert!(mapped.is_err(), "{param}");
+    }
+    let group = devices(&s)[0].as_group().unwrap();
+    assert!(group.macros[0].mappings.is_empty());
+    let info = suhina_device_registry::info("eq").unwrap();
+    let ordinary = info.params.iter().find(|p| !p.id.starts_with("audition")).unwrap().id.to_string();
+    map(&mut s, 1, &ordinary, 0.0, 1.0);
+}

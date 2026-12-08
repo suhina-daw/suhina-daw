@@ -183,19 +183,28 @@ fn a_parameter_is_mapped_by_one_macro_only() {
 
 #[test]
 fn a_plugin_parameter_written_two_ways_is_one_parameter() {
-    // Plug-in parameter 7 as "7" and "07", from two macros: mapped twice.
-    let mut rack = group(vec![branch(vec![builtin("utility")])]);
-    if let Some(g) = rack.as_group_mut() {
-        for (m, param) in [(0, "7"), (1, "07")] {
-            g.macros[m].mappings.push(MacroMapping {
-                device: MappedDevice::Nth(0),
-                param: param.into(),
-                min: 0.0,
-                max: 1.0,
-            });
+    // Parameter "7" and "07", from two macros: one plug-in parameter mapped twice, but two
+    // parameters of a `.sd` device, which compares its ids as text.
+    let mapped = |device: Device| {
+        let mut rack = group(vec![branch(vec![device])]);
+        if let Some(g) = rack.as_group_mut() {
+            for (m, param) in [(0, "7"), (1, "07")] {
+                g.macros[m].mappings.push(MacroMapping {
+                    device: MappedDevice::Nth(0),
+                    param: param.into(),
+                    min: 0.0,
+                    max: 1.0,
+                });
+            }
         }
-    }
-    assert_eq!(errors(vec![rack]), vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }]);
+        errors(vec![rack])
+    };
+    let mut plugin = builtin("utility");
+    plugin.kind = DeviceKind::Clap { id: "test:clap-delay".into() };
+    assert_eq!(mapped(plugin), vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }]);
+    let mut sd = builtin("utility");
+    sd.kind = DeviceKind::Sd;
+    assert_eq!(mapped(sd), vec![]);
 }
 
 #[test]
