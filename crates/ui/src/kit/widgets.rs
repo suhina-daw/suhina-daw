@@ -1409,6 +1409,15 @@ fn value_keys_with(
     if !active {
         return (0, false, None);
     }
+    // A control that became disabled while it held the keys (a parameter a macro now maps) lets
+    // them go: it takes no keys, as it takes no clicks.
+    if !ui.is_enabled() {
+        ctx.data_mut(|d| {
+            d.remove::<(egui::Id, u64)>(key);
+            d.remove::<String>(typed_id);
+        });
+        return (0, false, None);
+    }
     // A press anywhere else lets it go.
     if ui.input(|i| i.pointer.any_pressed()) && !response.hovered() {
         suhina_plugins::trace!("value control lets the keys go: a press elsewhere");

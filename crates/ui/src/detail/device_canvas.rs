@@ -1527,7 +1527,7 @@ fn handle(
     parameters: &[GraphParameter],
     (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
     actions: &mut Vec<Action>,
-) {
+) -> Option<egui::Response> {
     let HandleStyle { color: line_color, span, offset, dot, relative, hollow } = style;
     /// How far from its line or dot a handle is grabbed, in points.
     const GRAB: f32 = 7.0;
@@ -1568,10 +1568,10 @@ fn handle(
             let grab = Rect::from_min_max(Pos2::new(from, y - GRAB), Pos2::new(to, y + GRAB));
             (Some([Pos2::new(from, y), Pos2::new(to, y)]), Pos2::new((from + to) / 2.0, y), grab)
         }
-        (None, None) => return,
+        (None, None) => return None,
     };
     if !grab.is_positive() {
-        return;
+        return None;
     }
     let id = ui.scope_id().with(("sd-handle", track.0, at.value().to_string(), &control.id));
     let cursor = match (x_axis.is_some(), y_axis.is_some()) {
@@ -1672,6 +1672,7 @@ fn handle(
         }
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &control.name));
+    Some(response)
 }
 
 /// The parts of a plot's line between `top` and `bottom`, each a line of its own: where the curve
@@ -2460,6 +2461,41 @@ fn hold_mapped(
     }
 }
 
+/// The parameters a control moves (its x and its y), by id and name.
+fn bound_params<'a>(control: &CustomControl, parameters: &'a [GraphParameter]) -> Vec<(&'a str, &'a str)> {
+    [control.x.as_ref(), control.y.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|b| parameters.iter().find(|p| p.id == b.parameter))
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect()
+}
+
+/// What every control does for a device group's macros (`macro_map`): leaves out its edits from
+/// `from` on of parameters a macro maps, which follow the macro, marks it while a macro maps one
+/// of the parameters it moves (`bound`), and gives `response`'s right-click Map to macro or Unmap
+/// for each of them (so an X/Y pad's Y can be unmapped with X free).
+#[allow(clippy::too_many_arguments)] // the control, where it is drawn and what dispatches for it
+fn follow_macros(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    bounds: Rect,
+    bound: &[(&str, &str)],
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
+    response: Option<&egui::Response>,
+    actions: &mut Vec<Action>,
+    from: usize,
+) {
+    let Some(targets) = crate::detail::macro_map::of(ui.ctx(), track, at) else { return };
+    crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
+    if bound.iter().any(|(id, _)| targets.mapping(id).is_some()) {
+        crate::detail::macro_map::mark(painter, bounds, colors().accent);
+    }
+    if let Some(response) = response {
+        crate::detail::macro_map::menu(response, track, &targets, bound, actions);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // the canvas, its draw state and what dispatches for it
 pub(crate) fn show(
     ui: &mut egui::Ui,
@@ -2556,7 +2592,20 @@ pub(crate) fn show(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
+            let from = actions.len();
             envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            let bound: Vec<(&str, &str)> = match &control.widget {
+                Some(Widget::Envelope { attack, decay, level, release }) => {
+                    [Some(attack), Some(decay), Some(level), release.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| parameters.iter().find(|p| &p.id == id))
+                        .map(|p| (p.id.as_str(), p.name.as_str()))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            follow_macros(ui, &painter, bounds, &bound, (track, at), None, actions, from);
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
@@ -2621,7 +2670,8 @@ pub(crate) fn show(
             continue;
         }
         if let Some(Widget::Handle { color: line_color, span, offset, dot, relative, hollow }) = &control.widget {
-            handle(
+            let from = actions.len();
+            let response = handle(
                 ui,
                 &painter,
                 (rect, bounds, stretch),
@@ -2638,9 +2688,12 @@ pub(crate) fn show(
                 (track, at),
                 actions,
             );
+            let bound = bound_params(control, parameters);
+            follow_macros(ui, &painter, bounds, &bound, (track, at), response.as_ref(), actions, from);
             continue;
         }
         if let UiGesture::Draw(wanted) = control.gesture {
+            let from = actions.len();
             let response = ui
                 .interact(
                     bounds,
@@ -2732,6 +2785,8 @@ pub(crate) fn show(
                 info.current_text_value = Some(format!("{}: {} {}", p.name, p.value, p.unit));
                 info
             });
+            let bound = bound_params(control, parameters);
+            follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), actions, from);
             continue;
         }
         if let Some(binding) = &control.x
@@ -2795,6 +2850,7 @@ pub(crate) fn show(
                 Some(&response),
                 canvas.accent_on,
             );
+            let from = actions.len();
             if response.clicked() {
                 if let Some(x) = &control.x {
                     actions.push(Action::new(
@@ -2807,6 +2863,7 @@ pub(crate) fn show(
                 }
                 crate::detail::detail_view::open_expanded(ui.ctx(), track, at.clone());
             }
+            follow_macros(ui, &painter, bounds, &[], (track, at), None, actions, from);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &control.name));
             continue;
         }
@@ -2930,6 +2987,7 @@ pub(crate) fn show(
                 .inner
                 .on_hover_text("Drag to adjust, click to type; Shift for precision");
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &control.name));
+            let from = actions.len();
             if value.is_finite() && (response.changed() || response.drag_stopped()) {
                 actions.push(Action::new(
                     "device.setParam",
@@ -2939,6 +2997,8 @@ pub(crate) fn show(
                     }),
                 ));
             }
+            let bound = [(p.id.as_str(), p.name.as_str())];
+            follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), actions, from);
             continue;
         }
         let response = ui
@@ -3271,20 +3331,8 @@ pub(crate) fn show(
         }
         // A parameter a macro maps follows the macro (`macro_map`): its control is marked, its
         // own moves send nothing and its right-click unmaps it; any other's offers Map to macro.
-        if let Some(targets) = crate::detail::macro_map::of(ui.ctx(), track, at) {
-            let bound: Vec<(&str, &str)> = [control.x.as_ref(), control.y.as_ref()]
-                .into_iter()
-                .flatten()
-                .filter_map(|b| parameters.iter().find(|p| p.id == b.parameter))
-                .map(|p| (p.id.as_str(), p.name.as_str()))
-                .collect();
-            crate::detail::macro_map::hold(ui.ctx(), track, at, &mut control_actions, 0);
-            if bound.iter().any(|(id, _)| targets.mapping(id).is_some()) {
-                crate::detail::macro_map::mark(&painter, bounds, colors().accent);
-            }
-            // Each parameter the control moves, so an X/Y pad's Y can be unmapped with X free.
-            crate::detail::macro_map::menu(&response, track, &targets, &bound, actions);
-        }
+        let bound = bound_params(control, parameters);
+        follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), &mut control_actions, 0);
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
         response.widget_info(|| {
