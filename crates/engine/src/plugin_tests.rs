@@ -2176,3 +2176,43 @@ fn a_full_plug_in_queue_hands_a_processor_back_and_takes_it_after_a_block() {
     let silent = heard.iter().filter(|songs| songs.lock().unwrap().is_empty()).count();
     assert_eq!(silent, 0, "{silent} of {COUNT} plug-ins were never run");
 }
+
+/// A group holding a plug-in instrument switched off and on again while playing plays again:
+/// with the group off the graph has no slot for the plug-in, and its processor went back with
+/// the old graph and was dropped, so the instrument stayed silent once switched on. The
+/// plug-in alone and inside the group, which keep their slot, are checked too.
+#[test]
+fn a_plug_in_in_a_group_switched_off_and_on_while_playing_plays_again() {
+    let notes: Vec<_> = (0..32).map(|i| note(f64::from(i) * 0.25, 0.2, 60)).collect();
+    let grouped = |d: Device| {
+        Device::group("G", DeviceGroup::with_branches(vec![Branch { devices: vec![d], ..Branch::new("B") }]))
+    };
+    for (name, devices, path) in [
+        ("the plug-in", vec![plug(vst3())], vec![0usize]),
+        ("its group", vec![grouped(plug(vst3()))], vec![0]),
+        ("the plug-in in its group", vec![grouped(plug(vst3()))], vec![0, 0, 0]),
+    ] {
+        let mut p = project(notes.clone(), 8., devices);
+        p.assign_ids().unwrap();
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(Stand::new(Behavior::Instrument), INSTRUMENT)])),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        assert!(peak(&blocks(&mut renderer, 25, 480)) > 0.4, "{name}: plays first");
+        for on in [false, true] {
+            device_at_mut(&mut p.channels[0].devices, &path).unwrap().enabled = on;
+            controller.update(&p).unwrap();
+            let heard = peak(&blocks(&mut renderer, 50, 480)[24_000..]);
+            if on {
+                assert!(heard > 0.4, "{name}: plays again once switched on: {heard}");
+            } else {
+                assert_eq!(heard, 0., "{name}: silent while off");
+            }
+        }
+    }
+}

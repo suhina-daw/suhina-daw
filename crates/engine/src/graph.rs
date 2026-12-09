@@ -10,6 +10,10 @@ use super::*;
 /// Everything a renderer derives from the project. An edit builds a new one off the audio thread
 /// and the renderer swaps it in (ADR 0005).
 pub(crate) struct Graph {
+    /// Every plug-in device of the project, by key, its slot built or not (a group switched off
+    /// builds none): a processor no graph has a slot for waits while its device is still here,
+    /// and goes back once the device is gone (`Renderer::receive_swap`).
+    pub(crate) plugin_keys: Vec<u64>,
     /// The tracks that hear the audio input, and whether each is heard this block.
     pub(crate) inputs: Vec<input::InputRoute>,
     pub(crate) inputs_heard: Vec<bool>,
@@ -364,6 +368,7 @@ impl Graph {
             .saturating_add(u64::from(latency));
         let click_cue_latency = click_cue_latency(&chains, latency);
         Ok(Box::new(Graph {
+            plugin_keys: crate::plugin::plugin_devices(project).iter().map(|d| d.key).collect(),
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),
             inputs_heard: vec![false; inputs.len()],
             inputs,

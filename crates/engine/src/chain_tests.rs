@@ -1031,3 +1031,48 @@ fn a_watched_device_inside_a_group_holds_its_output() {
     assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[0, 1, 0]), "another branch");
     assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[1, 0, 0]), "another group");
 }
+
+#[test]
+fn a_device_or_group_turned_off_and_on_while_playing_plays_again() {
+    // Notes every quarter beat for 16 beats, so the instrument has fresh notes after each edit.
+    let notes: Vec<Note> = (0..64).map(|i| note(f64::from(i) * 0.25, 0.2, 60)).collect();
+    let synth = device("fm-synth", &[]);
+    let group = |inner: Vec<Device>| {
+        Device::group("Group", DeviceGroup::with_branches(vec![Branch { devices: inner, ..Branch::new("B") }]))
+    };
+    type Edit = fn(&mut Project, bool);
+    let first: Edit = |p, on| p.channels[0].devices[0].enabled = on;
+    let inner: Edit = |p, on| {
+        if let DeviceKind::Group(g) = &mut p.channels[0].devices[0].kind {
+            g.branches[0].devices[0].enabled = on;
+        }
+    };
+    let second: Edit = |p, on| p.channels[0].devices[1].enabled = on;
+    for (name, devices, edit) in [
+        ("synth", vec![synth.clone()], first),
+        ("group of the synth", vec![group(vec![synth.clone()])], first),
+        ("synth in its group", vec![group(vec![synth.clone()])], inner),
+        ("effect", vec![synth.clone(), device("utility", &[])], second),
+        ("group of an effect", vec![synth.clone(), group(vec![device("utility", &[])])], second),
+    ] {
+        let p = project(notes.clone(), 16.0, devices);
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let before = peak(&left(&blocks(&mut renderer, 50, 480)));
+        assert!(before > 0.05, "{name}: plays first: {before}");
+        let mut off = p.clone();
+        edit(&mut off, false);
+        controller.update(&off).unwrap();
+        blocks(&mut renderer, 50, 480);
+        controller.update(&p).unwrap();
+        let after = left(&blocks(&mut renderer, 100, 480));
+        let after = peak(&after[24_000..]);
+        assert!(after > before * 0.5, "{name}: plays again after off and on: {before} then {after}");
+    }
+}

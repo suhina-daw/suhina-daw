@@ -340,6 +340,23 @@ impl Renderer {
         if self.path_fade_left > 0 && self.swap.held.is_some() {
             return;
         }
+        // Plug-ins the old graph still runs whose device is still in the project but has no
+        // slot in the graph that replaced it (inside a group switched off) wait for a graph that
+        // has their slot again, as one that arrives before its slot does. Gone back with the old
+        // graph, they were dropped, and the device stayed silent once switched on again. A
+        // removed device's plug-in goes back with the old graph.
+        if let Some(old) = self.swap.held.as_mut()
+            && let Some(retired) = self.swap.retired_plugins.as_mut()
+        {
+            let kept = &self.graph.plugin_keys;
+            for chain in &mut old.chains {
+                for slot in chain.plugin_slots().filter(|s| s.processor.is_some() && kept.contains(&s.key)) {
+                    if let Some(processor) = slot.processor.take() {
+                        park(&mut self.swap.parked, retired, slot.key, processor);
+                    }
+                }
+            }
+        }
         if let Some(old) = self.swap.held.take()
             && let Some(retired) = self.swap.retired.as_mut()
             && let Err(rtrb::PushError::Full(old)) = retired.push(old)
