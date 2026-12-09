@@ -61,6 +61,8 @@ pub(crate) struct ParamChange {
     device: usize,
     param: usize,
     value: f64,
+    /// The plug-in device's key, for a [`crate::MIXER_PLUGIN`] message; 0 for any other.
+    key: u64,
 }
 
 /// A clip's new gain envelope, sent as a message (`Controller::set_clip_envelope`): the clip by
@@ -800,6 +802,12 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
             }
         } else if change.device == crate::MIXER_SEND {
             chain.set_live_send(TrackId(u32::try_from(change.param).unwrap_or(u32::MAX)), change.value);
+        } else if change.device == crate::MIXER_PLUGIN {
+            if let (Ok(id), Some(slot)) =
+                (u32::try_from(change.param), chain.plugin_slots().find(|slot| slot.key == change.key))
+            {
+                slot.params.set(id, change.value);
+            }
         } else if change.device == crate::MIXER_NESTED {
             let (group, branch, device, param) = crate::nested_of_param(change.param);
             chain.set_nested_param(group, branch, device, param, change.value);
@@ -935,7 +943,30 @@ impl Controller {
         let seq = updater.param_seq + 1;
         updater
             .params
-            .push(ParamChange { seq, track, device, param, value })
+            .push(ParamChange { seq, track, device, param, value, key: 0 })
+            .map_err(|_| crate::ControlError::Full("parameter changes"))?;
+        updater.param_seq = seq;
+        Ok(())
+    }
+
+    /// Sets parameter `id` of the plug-in device `key` on `track`'s chain (at its top or inside
+    /// a device group) to `value`, in the plug-in's own range, from the start of the next audio
+    /// block, without building a new graph; the slot keeps it for a restart. Unlike
+    /// [`Controller::set_device_param`] inside a group, it holds any parameter id. The project
+    /// should hold the value already. Fails if the message queue is full.
+    pub fn set_plugin_param(
+        &mut self,
+        track: TrackId,
+        key: u64,
+        id: u32,
+        value: f64,
+    ) -> Result<(), crate::ControlError> {
+        let updater = &mut self.updater;
+        let seq = updater.param_seq + 1;
+        let param = usize::try_from(id).map_err(|_| crate::ControlError::NeedsGraph("the plug-in parameter"))?;
+        updater
+            .params
+            .push(ParamChange { seq, track, device: crate::MIXER_PLUGIN, param, value, key })
             .map_err(|_| crate::ControlError::Full("parameter changes"))?;
         updater.param_seq = seq;
         Ok(())

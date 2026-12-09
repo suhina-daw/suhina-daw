@@ -2339,6 +2339,8 @@ impl Session {
         self.keep_counter(&undone);
         self.history.redo.push(undone);
         self.history.changes = self.history.changes.wrapping_add(1);
+        // The step may map or unmap parameters: the moves sent back under the old mappings end.
+        self.macro_restored.clear();
         true
     }
 
@@ -2348,6 +2350,7 @@ impl Session {
         self.keep_counter(&undone);
         self.history.undo.push(undone);
         self.history.changes = self.history.changes.wrapping_add(1);
+        self.macro_restored.clear();
         true
     }
 

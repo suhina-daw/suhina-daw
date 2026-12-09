@@ -339,6 +339,8 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         macro_.mappings.push(MacroMapping { device, param: param.clone(), min, max });
         Ok(macro_.mappings.len())
     })?;
+    // A move sent back under the old mappings says nothing about the new ones.
+    session.macro_restored.clear();
     let value = macro_value(session, params, &group, number)?;
     session.sync.param_edits = apply(session, params, &group, number, value)?.unwrap_or_default();
     Ok(json!({
@@ -359,6 +361,7 @@ pub(crate) fn unmap(session: &mut Session, params: &Value) -> Result<Value, Comm
         (group, target, plugin)
     };
     let relative: Vec<u32> = target[group.len()..].iter().map(|&i| u32::try_from(i).unwrap_or(u32::MAX)).collect();
+    session.macro_restored.clear();
     edit_group(session, params, |holder| {
         let paths: Vec<Option<Vec<u32>>> = holder
             .macros

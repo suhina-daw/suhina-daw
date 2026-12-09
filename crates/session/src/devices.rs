@@ -2258,24 +2258,8 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
         }
     }
     // A move of a parameter a macro maps is not kept: the plug-in gets the macro's value back.
-    let restores = macro_restores(&session.project, &edits, &stepped, &session.macro_restored);
-    session.macro_restored = restores.iter().map(|r| (r.key, r.id, r.reported, r.stored)).collect();
-    // One no message reaches takes a new graph, which holds the macro's value.
-    let mut rebuild = false;
-    if let Some(player) = session.sync.player.as_mut() {
-        for restore in restores.iter().filter(|r| r.send) {
-            match restore.edit {
-                Some(edit) => {
-                    let _ = player.set_device_param(edit);
-                }
-                None => rebuild = true,
-            }
-        }
-    }
+    send_macro_restores(session, &edits, &stepped);
     let (changed, off) = take_in_param_edits(&mut session.project, &edits, at, &stepped);
-    if rebuild && !off {
-        let _ = session.update_player(None);
-    }
     if changed || off {
         session.history.changes = session.history.changes.wrapping_add(1);
     }
@@ -2437,6 +2421,8 @@ pub(crate) fn take_in_param_edits(
 /// (`macro_restores`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MacroRestore {
+    /// The track whose chain holds the plug-in.
+    pub track: suhina_model::TrackId,
     /// The plug-in.
     pub key: u64,
     /// The parameter.
@@ -2449,10 +2435,6 @@ pub(crate) struct MacroRestore {
     /// same value again while the macro's is the same, so a plug-in that keeps a value of its own
     /// is not set every frame.
     pub send: bool,
-    /// The message that sets the macro's value in the plug-in; `None` for one inside a group
-    /// whose numbers do not fit a nested message (a parameter id past 16 bits), which takes a new
-    /// graph instead.
-    pub edit: Option<ParamEdit>,
 }
 
 /// The edits of `edits` that moved a parameter a device group's macro maps away from the value
@@ -2490,12 +2472,53 @@ pub(crate) fn macro_restores(
             continue;
         }
         let send = !restored.iter().any(|&(k, i, v, s)| k == *key && i == *id && v == *value && s == stored);
-        let edit = usize::try_from(*id)
-            .ok()
-            .and_then(|param| LiveDevice::of(&channel.devices, &found.path)?.edit(track, param, stored));
-        restores.push(MacroRestore { key: *key, id: *id, reported: *value, stored, send, edit });
+        restores.push(MacroRestore { track, key: *key, id: *id, reported: *value, stored, send });
     }
     restores
+}
+
+/// The record of moves sent back after a poll ([`macro_restores`]): the records of parameters
+/// the poll did not report stay, while their plug-in still has the parameter mapped, so a poll
+/// that only holds another parameter's move does not end them; a reported parameter takes its
+/// record from `restores`, or loses it. A command that maps or unmaps a parameter, and an undo
+/// or a redo, clear the whole record (`Session::macro_restored`).
+pub(crate) fn kept_restores(
+    project: &Project,
+    restored: &[(u64, u32, f64, f64)],
+    edits: &[(u64, u32, f64)],
+    restores: &[MacroRestore],
+) -> Vec<(u64, u32, f64, f64)> {
+    let devices = suhina_engine::plugin_devices(project);
+    let still_mapped = |key: u64, id: u32| {
+        devices.iter().find(|d| d.key == key).is_some_and(|found| {
+            project.channels.iter().find(|c| c.id == found.channel).is_some_and(|channel| {
+                crate::macros::mapped_by(&channel.devices, &found.path, &id.to_string()).is_some()
+            })
+        })
+    };
+    restored
+        .iter()
+        .filter(|&&(k, i, ..)| !edits.iter().any(|&(key, id, _)| key == k && id == i) && still_mapped(k, i))
+        .copied()
+        .chain(restores.iter().map(|r| (r.key, r.id, r.reported, r.stored)))
+        .collect()
+}
+
+/// Sends the macro's value back to each plug-in of `edits` (as [`keep_plugin_params_in_step`]
+/// takes them) that moved a parameter a macro maps ([`macro_restores`]), by the plug-in's key, so
+/// a plug-in inside a group gets any parameter id, without a new graph; keeps the record of what
+/// was sent. A message the engine does not take leaves no record, so the next report tries again.
+pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64)], stepped: &[(u64, u32, Echo)]) {
+    let restores = macro_restores(&session.project, edits, stepped, &session.macro_restored);
+    let mut kept = kept_restores(&session.project, &session.macro_restored, edits, &restores);
+    if let Some(player) = session.sync.player.as_mut() {
+        for restore in restores.iter().filter(|r| r.send) {
+            if player.set_plugin_param(restore.track, restore.key, restore.id, restore.stored).is_err() {
+                kept.retain(|&(k, i, ..)| (k, i) != (restore.key, restore.id));
+            }
+        }
+    }
+    session.macro_restored = kept;
 }
 
 /// Most points one automation lane holds.
