@@ -42,7 +42,7 @@ menu suhina-sheet 8c699f5525b7bf67
 missing-files suhina-sheet 09688bd0f21133ad
 new-theme-dialog suhina-sheet 143f2d2da3f30ac0
 piano-roll suhina-sheet 131c0d110c66ee3b
-project-dialog suhina-sheet 722fae6e24efed60
+project-dialog suhina-sheet aa9ada59e5d99e9c
 quantize-menu suhina-sheet 7eb9ae0480742360
 quick-add suhina-sheet 2b13838072a19bfe
 sample-map suhina-sheet 9fdb1a479a434a68
@@ -59,7 +59,7 @@ settings-menu suhina-sheet c8725913b61bd95d
 settings-midi suhina-sheet d64ad3a64a245e48
 settings-plug-ins suhina-sheet 9f5c984f37f5c7f8
 settings-themes suhina-sheet 8e7ee9a9be646b15
-start-panel suhina-sheet 6bcfe16f85e4b95e
+start-panel suhina-sheet 5d04b674c376e2c8
 time-signature-menu suhina-sheet 4a1e64079abbd1c4
 tooltip suhina-sheet 45ae68a8d35196c0
 unsaved-dialog suhina-sheet cbdc235496fc42e6

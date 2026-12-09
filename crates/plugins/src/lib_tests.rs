@@ -9,6 +9,7 @@ fn repeated_misses_skip_recovery_wait_but_a_late_answer_can_recover() {
     let mut audio = PluginAudio {
         link,
         unanswered: Arc::new(AtomicU32::new(0)),
+        answered: Arc::new(AtomicU64::new(0)),
         group: std::sync::Weak::new(),
         sample_rate: Arc::new(AtomicU64::new(44100.0f64.to_bits())),
         instance: 1,
@@ -27,9 +28,13 @@ fn repeated_misses_skip_recovery_wait_but_a_late_answer_can_recover() {
     assert!(audio.ready(Instant::now()));
     assert!(audio.send(&input, &[], output.len(), Duration::ZERO));
     assert_eq!(audio.unanswered.load(Ordering::Relaxed), 0);
+    // The late answer is counted for the control half, which tells by it a host that answered
+    // between two looks at its health (#1834): the first block's going, and the late answer.
+    assert_eq!(audio.answered.load(Ordering::Relaxed), 2);
     assert!(host.serve(Duration::ZERO, |input, output| output.copy_from_slice(input)));
     assert_eq!(audio.finish(&mut output, Duration::ZERO), Outcome::Done);
     assert_eq!(output, input);
+    assert_eq!(audio.answered.load(Ordering::Relaxed), 3);
 }
 
 use super::*;
@@ -91,17 +96,23 @@ fn living_process() -> (HostProcess, Sender<Message>) {
     let remote = connect(&address).unwrap();
     let control = listener.accept().unwrap();
     drop(remote);
-    // A child that lives on and ends by itself. `timeout` waits for a key and errors when
-    // there is no console to take it from; a ping to no host waits without input.
-    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
+    let (feed, replies) = mpsc::channel();
+    let child = living_child();
+    (HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() }, feed)
+}
+
+/// A child that lives on and ends by itself. `timeout` waits for a key and errors when there
+/// is no console to take it from; eleven pings of this machine, one a second, wait ten seconds
+/// without input. The child is the program itself, with no shell around it, so killing it
+/// leaves nothing running (#1744).
+fn living_child() -> Child {
+    let mut child = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
     if cfg!(windows) {
-        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
+        child.args(["-n", "11", "127.0.0.1"]);
     } else {
         child.arg("10");
     }
-    let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let (feed, replies) = mpsc::channel();
-    (HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() }, feed)
+    child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
 }
 
 /// An instance let go of takes its edits out of the inbox, the others' stay (#1205).
@@ -228,13 +239,7 @@ fn a_process_is_told_its_window_look_once_per_change() {
     let remote = connect(&address).unwrap();
     let control = listener.accept().unwrap();
     let lines = read_lines(remote);
-    let mut child = Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
-    if cfg!(windows) {
-        child.args(["/c", "ping", "-n", "11", "127.0.0.1", ">nul"]);
-    } else {
-        child.arg("10");
-    }
-    let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let child = living_child();
     let (_feed, replies) = mpsc::channel();
     let process =
         HostProcess { child, control: std::sync::Arc::new(Mutex::new(control)), replies, edits: Arc::default() };

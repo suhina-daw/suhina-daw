@@ -295,8 +295,7 @@ pub(crate) fn project_device(
     project: &str,
     device: &str,
 ) -> Result<ProjectDevice, String> {
-    let mut projects = suhina_session::Projects::new();
-    projects.set_file_library(suhina_library::Library::new(suhina_plugins::library::settings_folder()));
+    let mut projects = crate::person_projects(suhina_plugins::library::data_folder());
     let options = suhina_session::OpenOptions { audio: false };
     let (mut session, warnings) =
         projects.open_path(Path::new(project), options).map_err(|e| e.message().to_owned())?;

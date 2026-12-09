@@ -22,8 +22,6 @@ use suhina_plugins::{Launch, Plugin};
 
 /// How long anything waits for the host process.
 const PATIENT: Duration = Duration::from_secs(20);
-/// More than a plug-in's start may take, so the wait ends with the start's own answer.
-const STARTED: Duration = Duration::from_secs(600);
 /// The gain the mock starts with, and the one its idle knob turns it to.
 const DEFAULT_GAIN: f32 = 0.5;
 /// The latency the mock reports, in the field the host assumes holds it.
@@ -278,7 +276,7 @@ fn a_project_s_vst2_plug_in_plays_with_its_saved_settings() {
     let device = json!({ "track": 1, "device": 0 });
     // The device is found and starts — the direct host, no VST3 or CLAP copy standing in.
     // The start itself is bounded by the launch's timeout, so this only waits for its answer.
-    session.wait_for_plugins(STARTED);
+    session.wait_for_plugins();
     let heard = session.execute("device.plugin", &device).unwrap();
     assert_eq!(heard["status"], "running", "the device got going: {heard}");
     assert_eq!(heard["plugin"]["found"], "itself", "the VST2 plug-in itself, not a stand-in: {heard}");

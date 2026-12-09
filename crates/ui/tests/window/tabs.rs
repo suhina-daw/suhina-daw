@@ -414,6 +414,70 @@ fn closing_or_quitting_with_unsaved_changes_asks_first() {
 }
 
 #[test]
+fn a_dawproject_copy_does_not_complete_save_before_quit() {
+    let dir = crate::temp_dir::TempDir::new("ui-quit-dawproject");
+    let mut app = demo_app();
+    app.set_default_folders(dir.join("Projects"), dir.join("Templates"));
+    app.open_project(Session::new(demo_project()), &[], OpenAs::NewTab);
+    let mut harness = window(app);
+    harness.get_by_label("Turn Bass off").click();
+    harness.run();
+    harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    harness.run();
+    harness.get_by_label("Save the changes").click();
+    harness.run();
+    harness.get_by_label("Name").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("Name").type_text("Copy");
+    harness.run();
+    // Save As with DAWproject writes only a copy; the project still has no Suhina file, so the
+    // window must not close and the prompt must ask for one again.
+    harness.get_by_label("Type Suhina project (.suhina)").click();
+    harness.run();
+    harness.get_by_label("DAWproject (.dawproject)").click();
+    harness.run();
+    harness.get_by_label("Save").click();
+    harness.step();
+    harness.step();
+    assert!(
+        !dir.join("Projects").join("Copy.dawproject").exists(),
+        "a copy that cannot satisfy the quit is not packaged"
+    );
+    assert!(!asked_to_close(&harness), "a DAWproject copy is not a Suhina save");
+    assert_eq!(harness.state().projects().len(), 2);
+    assert!(harness.query_by_label("Type Suhina project (.suhina)").is_some(), "the prompt asks again");
+    harness.get_by_label("Cancel saving").click();
+    harness.run();
+}
+
+#[test]
+fn saving_a_dawproject_copy_packages_on_its_worker() {
+    let dir = crate::temp_dir::TempDir::new("ui-save-worker");
+    let mut app = demo_app();
+    app.set_default_folders(dir.join("Projects"), dir.join("Templates"));
+    app.open_project(Session::new(demo_project()), &[], OpenAs::NewTab);
+    let mut harness = window(app);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    harness.get_by_label("Name").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("Name").type_text("Copy");
+    harness.run();
+    harness.get_by_label("Type Suhina project (.suhina)").click();
+    harness.run();
+    harness.get_by_label("DAWproject (.dawproject)").click();
+    harness.run();
+    harness.get_by_label("Save").click();
+    harness.run();
+    // The window is free while the worker deflates; joining it is the test's deterministic wait.
+    harness.state_mut().wait_for_workers();
+    harness.run();
+    assert!(dir.join("Projects").join("Copy.dawproject").is_file(), "{:?}", harness.state().status());
+}
+
+#[test]
 fn each_project_tab_keeps_its_own_launch_quantisation() {
     let mut harness = two_projects();
     // The browser has tests of its own; the views get the whole width.
