@@ -1086,9 +1086,7 @@ fn data_dir() -> Option<PathBuf> {
         return Some(moved);
     }
     static RESOLVED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    RESOLVED
-        .get_or_init(|| data_override().or_else(|| default_data_dir().map(|d| data_folder::pointed(&d).unwrap_or(d))))
-        .clone()
+    RESOLVED.get_or_init(|| suhina_plugins::library::resolve_data_folder(data_override(), default_data_dir())).clone()
 }
 
 /// The folder Suhina's data was moved to while it runs (Settings › Projects and backups › Settings folder).
@@ -1099,7 +1097,9 @@ fn data_override() -> Option<PathBuf> {
     DATA_DIR.get().cloned().or_else(|| std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// Suhina's folder of the user's app data, where the chosen folder is named.
+/// Suhina's folder of the user's app data, where the chosen folder is named: the folder eframe
+/// keeps the window's storage in (`app_id`), which the CLI finds through
+/// `suhina_plugins::library::default_data_folder`.
 fn default_data_dir() -> Option<PathBuf> {
     eframe::storage_dir(app_id())
 }

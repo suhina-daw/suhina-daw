@@ -1,9 +1,9 @@
 ---
-description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, and the scan results that are settled
-read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile
+description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, Audio Units from the system registry, and the scan results that are settled
+read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-09
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -32,10 +32,11 @@ current theme: switching the theme changes the manager with the rest of the app.
   **Enabled**, **Disabled**, **Owned** (the
   plug-ins marked as owned, below) and **Needs attention** (the files that failed and those built for another processor), each with how
   many rows it holds; under **Needs attention**, **Failed** and **Other processor** apart. Below,
-  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3, VST2
-  checkboxes; none ticked shows every format, a file's format comes from its extension and a
-  library file counts as VST2) and **Vendor** (a drop-down of every vendor found). A type or a
-  vendor leaves the files out, since they have neither. At the bottom **Scan locations**, which
+  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3 and VST2
+  checkboxes, and AU on macOS; none ticked shows every format, a file's format comes from its
+  extension and a library file counts as VST2) and **Vendor** (a drop-down of every vendor
+  found). A type or a vendor leaves the files out, since they have neither. At the bottom
+  **Scan locations**, which
   shows the folders scans look in in the table's place (below), and **Reset filters**, which
   shows every row again (the search too). The
   counts beside the shelves follow the type, format and vendor filters and the search, so a
@@ -55,7 +56,9 @@ current theme: switching the theme changes the manager with the rest of the app.
   format and type as tags, **Enabled** and **Owned** switches, its version, its architecture (a
   plug-in that loaded is built for the processor Suhina runs on; a file built for another names
   its processors in its reason) and status,
-  the file's location with **Show in folder**, and **Rescan plug-in** (**Scan again** for a file),
+  the file's location (the bundle that installs an Audio Unit, when the registry names one) with
+  **Show in folder** (an Audio Unit whose entry names no bundle leaves that out), and **Rescan
+  plug-in** (**Scan again** for a file),
   which reads that file again now (`plugin.scanFile`). A plug-in switched off is hidden from the
   browser, which the panel says. With several rows picked, the panel says how many ("14
   selected", so many plug-ins and so many files), has one **Enabled** switch for every picked
@@ -77,7 +80,7 @@ one table (a file that loads and holds no plug-ins is not in it):
 | (checkbox) | A plug-in's switch: on (the default) or switched off; greyed out while a scan runs, since the scan's result replaces the list. Files have none. The heading's checkbox picks every row shown, or none. |
 | **Name** | The plug-in's name; for a file's row, the file's name. |
 | **Vendor**, **Type**, **Version** | From the scan; the type is *Instrument* or *Effect*. |
-| **Format** | VST3, CLAP or VST2 (VST2 where the host's `vst2` feature is on); for a file, from its extension. |
+| **Format** | VST3, CLAP, VST2 (where the host's `vst2` feature is on) or, on macOS, AU; for a file, from its extension. |
 | **Status** | A mark and a word: *Ready*, *Disabled*, *Failed* or *Wrong architecture* (the two last with a warning mark, in the theme's recording and warning colors). |
 | **File** | The plug-in's file; for a file that gave none, why. It takes the width the other columns leave. |
 | (action) | **Scan again** for a file that failed or is built for another processor; the column is there only while such a row is shown. |
@@ -188,14 +191,15 @@ adding, removing or switching a folder is refused with a message to wait: the sc
 replaces the library, so a change made meanwhile would be lost.
 
 Each folder is for a format: a standard one for the format its name says (`…/VST3`, `…/CLAP`,
-`…/VST`), an added one for every format Suhina hosts (**All**, the default), **VST3**,
-**CLAP** or **VST2**, chosen beside the field that adds it (`plugin.addFolder { folder,
-format }`, `suhina-cli plugins add-folder <dir> --format vst2`). **Add** with nothing typed
-shows the system's folder picker instead, and what it brings back goes in with the format
-the row has chosen; a folder typed as `~` or starting `~/` is the one under the home folder.
-Adding a folder already there with another format changes its format. A folder for one
-format gives only that format's files, so a folder of mixed plug-ins can be split between
-formats.
+`…/VST`, the Audio Unit `…/Components`), an added one for every format Suhina hosts (**All**,
+the default), **VST3**, **CLAP**, **VST2** or, on macOS, **AU**, chosen beside the field that
+adds it (`plugin.addFolder { folder, format }`, `suhina-cli plugins add-folder <dir> --format vst2`).
+**Add** with nothing typed shows the system's folder picker instead, and what it brings back
+goes in with the format the row has chosen; a folder typed as `~` or starting `~/` is the one
+under the home folder. Adding a folder already there with another format changes its format. A
+folder for one format gives only that format's files, so a folder of mixed plug-ins can be split
+between formats. An **AU** folder is not walked: its switch asks the registry for Audio Units
+(below), and the standard Component folders are the ones installed AUs live in.
 
 **VST2** ([ADR 0022](../decisions/0022-vst2-interface-description.md)): a VST2 plug-in is a
 `.vst` bundle on macOS, and on Windows and Linux a plain library file, a `.dll` or a `.so`, that
@@ -206,3 +210,21 @@ lists a VST2 file it finds as failed.
 
 The folders file (`plugin-folders.json`) is `{ "added": [{ "path", "format" }], "off": [path] }`;
 the earlier form, a list of paths, is read as folders for both formats.
+
+Audio Units are not found by walking a folder: macOS registers AUv2 components and AUv3 app
+extensions with the system, so a scan asks the host for the registry and lists each effect or
+instrument under its `au:<type>/<subtype>/<manufacturer>` entry, or its
+`au3:<type>/<subtype>/<manufacturer>` one for an AUv3. **Scan again** on one reads that component
+again: an Audio Unit asks the registry again, so its architectures and bundle are current. Its
+bundle's own executable gives the processors it is built for, with
+`AudioComponentCopyConfigurationInfo` answering when the bundle cannot be found or read; one
+built only for another is *Wrong architecture* with them in its reason, and is never loaded. The
+bundle that installs it (a `.component` from the standard folders, or an AUv3's `.appex` from
+`pluginkit`) is shown with **Show in folder** when it can be found, a wrong-architecture unit
+included. Generators are instruments; a MIDI processor is not listed, since the plug-in link
+carries no MIDI back to a following instrument. The standard Component folders
+(`~/Library/Audio/Plug-Ins/Components`, `/Library/Audio/Plug-Ins/Components` and
+`/System/Library/Components`) are listed with the **AU** format, and so can an added folder be;
+none of them is walked. While one AU folder is switched on, a scan asks the registry, and when
+every one is switched off the next scan drops the Audio Units. An answer the host does not give
+leaves the previous units and, until the next scan, a failed `au:registry` row saying so.

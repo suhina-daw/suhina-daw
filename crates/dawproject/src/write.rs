@@ -359,6 +359,13 @@ impl<'a> Writer<'a> {
             DeviceKind::Vst2 { .. } => "Vst2Plugin",
             DeviceKind::Vst3 { .. } => "Vst3Plugin",
             DeviceKind::Clap { .. } => "ClapPlugin",
+            // The format has an `AuPlugin` element, but the reader keeps one as a placeholder
+            // (`docs/spec/dawproject-model-mapping.md` › Devices): written here, the device
+            // would come back from this crate's own file as that placeholder.
+            DeviceKind::Au { .. } | DeviceKind::Au3 { .. } => {
+                self.warn(format!("device {}: Audio Units are not written yet; left out", device.name));
+                return;
+            }
             DeviceKind::Foreign { .. } => {
                 self.warn(format!("device {}: a placeholder has no DAWproject element; left out", device.name));
                 return;

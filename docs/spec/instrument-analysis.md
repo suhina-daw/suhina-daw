@@ -28,7 +28,7 @@ range. It has no project, browser, file picker, network or window dependency. Th
 the immutable audio already loaded for the selected instrument, so analysis grants no new file
 access and never rereads a path behind the command's authorization checks.
 The dependency boundary and host responsibilities are proposed in
-[ADR 0041](../decisions/0041-instrument-sample-analysis.md).
+[ADR 0045](../decisions/0045-instrument-sample-analysis.md).
 
 Analysis version 3 accepts mono/stereo audio at 1,000..384,000 Hz. It examines at most the first
 eight seconds of the selected trim and at most 32 evenly distributed analysis windows per

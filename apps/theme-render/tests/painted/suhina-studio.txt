@@ -42,7 +42,7 @@ menu suhina-studio 90bfacade724474c
 missing-files suhina-studio 06408b613034fddd
 new-theme-dialog suhina-studio 7b3c242c390a17c4
 piano-roll suhina-studio 3c56bc9672a3c9d9
-project-dialog suhina-studio bb56d8e841601a76
+project-dialog suhina-studio 58f732a673bc74a6
 quantize-menu suhina-studio d3dfe066430b5cba
 quick-add suhina-studio 6dea986cb443fc2d
 sample-map suhina-studio 1081ff561b43691f
@@ -59,7 +59,7 @@ settings-menu suhina-studio 2bb9a08a21dcd1a2
 settings-midi suhina-studio ab44f50b3c9f4b6b
 settings-plug-ins suhina-studio 88ec35839c9cce00
 settings-themes suhina-studio d1b40d1f25ac53ac
-start-panel suhina-studio 80658c234435cb4d
+start-panel suhina-studio 6a09a0dd6a4d56c7
 time-signature-menu suhina-studio 7c5c292753be3bd9
 tooltip suhina-studio 16d1389eaa0de600
 unsaved-dialog suhina-studio 52342f29e0e5fb6f

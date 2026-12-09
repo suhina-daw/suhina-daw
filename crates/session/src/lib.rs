@@ -1420,10 +1420,11 @@ impl Session {
         self.plugins.fit_editors(&keyed);
     }
 
-    /// Waits up to `timeout` until none of the project's plug-ins is still starting.
-    pub fn wait_for_plugins(&mut self, timeout: std::time::Duration) -> Vec<String> {
+    /// Waits until none of the project's plug-ins is still starting: each start answers within
+    /// its launch's timeout, and this waits for those answers rather than a clock of its own.
+    pub fn wait_for_plugins(&mut self) -> Vec<String> {
         match self.sync.player.as_mut() {
-            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player, timeout),
+            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player),
             None => Vec::new(),
         }
     }
@@ -1460,6 +1461,8 @@ impl Session {
                 suhina_model::DeviceKind::Clap { .. }
                     | suhina_model::DeviceKind::Vst3 { .. }
                     | suhina_model::DeviceKind::Vst2 { .. }
+                    | suhina_model::DeviceKind::Au { .. }
+                    | suhina_model::DeviceKind::Au3 { .. }
             )
         });
         let Ok(param) = usize::try_from(id) else { return false };

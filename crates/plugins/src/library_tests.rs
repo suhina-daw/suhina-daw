@@ -36,6 +36,27 @@ fn the_old_settings_folder_is_copied_to_the_new_name_once() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The data folder the app and the CLI read: the one chosen for the run, else the one the default
+/// folder's pointer names while it is there, else the default (#1531).
+#[test]
+fn the_data_folder_follows_the_run_then_the_pointer_then_the_default() {
+    let base = std::path::absolute(scratch("data-folder")).unwrap();
+    let (default, chosen, run) = (base.join("default"), base.join("chosen"), base.join("run"));
+    std::fs::create_dir_all(&default).unwrap();
+    std::fs::create_dir_all(&chosen).unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default.clone()), "no pointer");
+    std::fs::write(default.join(DATA_POINTER), format!("{}\n", chosen.display())).unwrap();
+    assert_eq!(pointed_data_folder(&default), Some(chosen.clone()));
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(chosen.clone()), "the pointer");
+    assert_eq!(resolve_data_folder(Some(run.clone()), Some(default.clone())), Some(run), "the run's own");
+    std::fs::write(default.join(DATA_POINTER), base.join("gone").display().to_string()).unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default.clone()), "a folder that is gone");
+    std::fs::write(default.join(DATA_POINTER), "relative/folder").unwrap();
+    assert_eq!(resolve_data_folder(None, Some(default.clone())), Some(default), "a relative path");
+    assert_eq!(resolve_data_folder(None, None), None);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 fn info(path: &str, vendor: &str) -> PluginInfo {
     PluginInfo {
         path: PathBuf::from(path),
@@ -105,13 +126,15 @@ fn a_malformed_hosting_file_is_ignored() {
 #[test]
 fn folders_keep_their_format_and_whether_they_are_on() {
     let folder = scratch("folders");
-    let (vst2, mixed) = (folder.join("VstPlugins"), folder.join("Mixed"));
+    let (vst2, mixed, components) = (folder.join("VstPlugins"), folder.join("Mixed"), folder.join("Components"));
     std::fs::create_dir_all(&vst2).unwrap();
     std::fs::create_dir_all(&mixed).unwrap();
+    std::fs::create_dir_all(&components).unwrap();
     let mut library = Library::new(Some(folder.join("settings")), PathBuf::from("host")).without_standard_folders();
     assert!(library.add_folder(&mixed).unwrap());
     assert!(library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap());
     assert!(!library.add_folder_as(&vst2, FolderFormat::Vst2).unwrap(), "already there");
+    assert!(library.add_folder_as(&components, FolderFormat::Au).unwrap());
     assert!(library.set_folder_enabled(&mixed, false).unwrap());
     assert!(!library.set_folder_enabled(&mixed, false).unwrap(), "already off");
     assert!(library.set_folder_enabled(&folder.join("elsewhere"), false).is_err());
@@ -119,10 +142,10 @@ fn folders_keep_their_format_and_whether_they_are_on() {
     let mut again = Library::new(Some(folder.join("settings")), PathBuf::from("host")).without_standard_folders();
     let list = again.folder_list();
     let formats: Vec<(FolderFormat, bool)> = list.iter().map(|f| (f.format, f.enabled)).collect();
-    assert_eq!(formats, [(FolderFormat::Any, false), (FolderFormat::Vst2, true)]);
-    assert_eq!(again.folders().len(), 1, "a folder switched off is not scanned");
+    assert_eq!(formats, [(FolderFormat::Any, false), (FolderFormat::Vst2, true), (FolderFormat::Au, true)]);
+    assert_eq!(again.folders().len(), 2, "a folder switched off is not scanned");
     assert!(again.remove_folder(&mixed).unwrap());
-    assert_eq!(again.folder_list().len(), 1);
+    assert_eq!(again.folder_list().len(), 2);
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -179,9 +202,25 @@ fn the_earlier_folders_file_is_read() {
     assert_eq!(standard_format(Path::new("/home/me/.clap")), FolderFormat::Clap);
     // A VST2 plug-in is a plain library, which only its folder marks as one.
     assert_eq!(standard_format(Path::new("/Library/Audio/Plug-Ins/VST")), FolderFormat::Vst2);
+    assert_eq!(
+        standard_format(Path::new("/Library/Audio/Plug-Ins/Components")),
+        FolderFormat::Au,
+        "the AUv2 component folder"
+    );
     assert_eq!(standard_format(Path::new("/home/me/.vst")), FolderFormat::Vst2);
     assert_eq!(standard_format(Path::new("C:/Program Files/Common Files/VST2")), FolderFormat::Vst2);
     assert_eq!(standard_format(Path::new("C:/Program Files/VSTPlugins")), FolderFormat::Vst2);
+}
+
+/// The Audio Unit registry is asked while standard folders are on and an AU folder is on (or
+/// none is listed, so there is nothing to switch off).
+#[test]
+fn the_audio_unit_registry_follows_its_folders() {
+    assert!(audio_units_on(true, true, true), "a listed AU folder is on");
+    assert!(!audio_units_on(true, true, false), "every listed AU folder is off");
+    assert!(audio_units_on(true, false, false), "no AU folder is listed, so nothing is off");
+    assert!(!audio_units_on(false, false, false), "a library without standard folders asks nothing");
+    assert!(!audio_units_on(false, true, true), "a standard folder's switch needs standard folders");
 }
 
 /// A `CLAP_PATH` folder named as a VST2 folder is named so; its CLAP plug-ins are still found.

@@ -85,6 +85,19 @@ fn bad_folders_and_parameters_are_errors() {
 }
 
 #[test]
+fn audio_unit_folders_follow_the_platform() {
+    let (mut p, dir) = projects("au");
+    let folder = dir.join("plugins");
+    let added = run(&mut p, "plugin.addFolder", json!({ "folder": folder, "format": "au" }));
+    if cfg!(target_os = "macos") {
+        assert_eq!(added.unwrap()["added"], true);
+    } else {
+        let error = added.unwrap_err();
+        assert!(error.contains("macOS only"), "{error}");
+    }
+}
+
+#[test]
 fn nothing_scanned_lists_nothing_and_a_missing_host_is_an_error() {
     let (mut p, _) = projects("empty");
     assert_eq!(
@@ -400,4 +413,38 @@ fn a_search_finds_an_installed_plug_in_by_any_part_of_its_name_or_its_file() {
     // A word in both finds both; one in neither finds neither.
     assert_eq!(names(&mut p, "grand", Category::All), ["Grand Verb", "GK Piano"]);
     assert!(names(&mut p, "organ", Category::All).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_audio_unit_lists_its_bundle_and_spec() {
+    let dir = std::env::temp_dir().join(format!("suhina-plugin-commands-au-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings")).unwrap();
+    let catalog = r#"{"version":3,"entries":[
+        {"path":"au:aufx/lpas/appl","modified":0,"size":0,"tried":0,
+         "bundle":"/System/Library/Components/CoreAudio.component",
+         "plugins":[{"id":"aufx/lpas/appl","name":"AULowpass","vendor":"Apple","version":"1.0",
+                     "features":["audio-effect"],"replaces":[]}]},
+        {"path":"au:aumu/old1/Old1","modified":0,"size":0,"tried":0,
+         "bundle":"/Library/Audio/Plug-Ins/Components/Old.component",
+         "incompatible":"Old is built for x86_64; this Mac runs arm64"}]}"#;
+    std::fs::write(dir.join("settings").join("plugin-catalog.json"), catalog).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(dir.join("settings")), dir.join("no-such-host")));
+    let listed = run(&mut p, "plugin.list", json!({})).unwrap();
+    // Another test may have added its own entries to a shared list; find this one by its spec.
+    let unit = listed["plugins"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|p| p["spec"] == "au:aufx/lpas/appl"))
+        .expect("the Audio Unit is listed");
+    assert_eq!(unit["file"], "/System/Library/Components/CoreAudio.component");
+    let old = listed["incompatible"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|p| p["file"] == "au:aumu/old1/Old1"))
+        .expect("the incompatible Audio Unit is listed");
+    assert_eq!(old["bundle"], "/Library/Audio/Plug-Ins/Components/Old.component");
+    assert_eq!(
+        run(&mut p, "plugin.setEnabled", json!({ "plugin": unit["spec"], "enabled": false })).unwrap()["enabled"],
+        false
+    );
 }

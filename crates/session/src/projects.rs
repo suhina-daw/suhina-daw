@@ -1199,9 +1199,9 @@ impl Projects {
     }
 
     /// Lets the projects opened from now on read their audio wherever it is on a local disk, as
-    /// the desktop app does (`docs/spec/missing-files.md` › Project file boundaries); off, only
-    /// the trusted files and folders outside a project's folder are read (the CLI, the MCP
-    /// server).
+    /// the desktop app and the CLI do for a project the person names
+    /// (`docs/spec/missing-files.md` › Project file boundaries); off, only the trusted files and
+    /// folders outside a project's folder are read (the MCP server).
     pub fn read_local_audio(&mut self, on: bool) {
         self.devices.local_audio = on;
     }
@@ -1217,7 +1217,9 @@ impl Projects {
     /// and with `options.audio` decodes the audio its clips play ([`Projects::load_audio`]). The
     /// one way the window, the CLI and the MCP server open a project from disk (#764 › 3). The
     /// session is not added to the open projects: the caller adds it ([`Projects::add`]) or shows
-    /// it. Returns the session and what could not be read.
+    /// it. Its frozen tracks' files are looked for in the cache beside the file library, where
+    /// this Suhina renders them (`docs/spec/track-freeze.md` › The cache). Returns the session and
+    /// what could not be read.
     pub fn open_path(&mut self, path: &Path, options: OpenOptions) -> Result<(Session, Vec<String>), CommandError> {
         // The library's base is the session's before its first loads ([ADR 0036]): a device's
         // file state may be a library-relative path, which resolves against it, and a load
@@ -1232,6 +1234,11 @@ impl Projects {
         // audio is decoded in this frontend.
         trusted.files.extend(session.imported_media().iter().cloned());
         session.set_trusted(trusted);
+        // An export before the first frame, or by a frontend that renders no freezes (the CLI),
+        // plays the files the window and the MCP server wrote there.
+        if let Some(settings) = self.browser.files.settings() {
+            session.set_freeze_folder(settings);
+        }
         if options.audio {
             warnings.extend(self.load_audio(&mut session));
         }

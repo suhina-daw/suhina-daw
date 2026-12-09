@@ -396,6 +396,8 @@ refused or suspended, never by losing its edits.
   while it is open the compact panel lists the bands. Eight stock presets ship with it. Projects
   saved with the old two curves, or with the old fixed cuts, load with the same sound.
 
+- **DAWproject import and export:** open a `.dawproject` file and save a copy as one — tracks and channels, arrangement and launcher clips, notes, audio with warp markers, markers, tempo and time-signature changes, channel and device automation, scenes, and VST2, VST3 and CLAP state; audio and state travel inside the package, and what the format cannot hold is listed after the open or save.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -800,6 +802,15 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   are kept in the settings folder, within a limit (Settings › Projects and backups › Space for
   frozen tracks), and rendered again when one is missing. Exports play them too (`track.freeze`,
   `track.unfreeze`; `docs/spec/track-freeze.md`).
+
+- **Audio Units** on macOS load, play and render out of process: AUv2 through its AudioToolbox
+  properties and Cocoa view, AUv3 through `AUAudioUnit`'s asynchronous instantiation, render
+  block, parameter tree and view controller. Both keep their state, open their editors in
+  resizable windows, report parameter moves made in them, follow transport, tempo, beat, bar and
+  loop, hear notes and controllers as instruments or music effects, take a sidechain key on
+  their auxiliary input buses and restart when their latency changes; scans find them through
+  the system registry, list the processors each is built for, show where its bundle is
+  installed, and Settings › Plug-ins lists and switches the AU component folders.
 
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it

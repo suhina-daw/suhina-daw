@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scan::{Catalog, FolderFormat, PluginInfo, Report, standard_folders};
+use crate::scan::{AU_SCAN_TIMEOUT, Catalog, FolderFormat, PluginInfo, Report, standard_folders};
 
 /// How long loading one plug-in file may take before it counts as hung (shells get longer).
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,13 +53,14 @@ pub struct Folder {
 }
 
 /// The format a standard folder holds, from its name (`…/VST3`, `…/CLAP`, `~/.clap`, the VST2
-/// conventions `standard_folders` names).
+/// conventions `standard_folders` names, or the Audio Unit `Components` folders).
 fn standard_format(path: &Path) -> FolderFormat {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match name.trim_start_matches('.') {
         "vst3" => FolderFormat::Vst3,
         "clap" => FolderFormat::Clap,
         "vst" | "vst2" | "vstplugins" | "shared" => FolderFormat::Vst2,
+        "components" => FolderFormat::Au,
         _ => FolderFormat::Any,
     }
 }
@@ -68,6 +69,12 @@ fn standard_format(path: &Path) -> FolderFormat {
 /// of place, so its name says nothing: it is taken for every format, and its `.clap` files found.
 fn folder_format(path: &Path, clap_path: &[PathBuf]) -> FolderFormat {
     if clap_path.iter().any(|folder| folder == path) { FolderFormat::Any } else { standard_format(path) }
+}
+
+/// Whether a scan asks the registry for Audio Units: the standard folders are on, and an AU
+/// folder is on (or none is listed, so there is no switch to turn off).
+fn audio_units_on(standard: bool, listed_au: bool, enabled_au: bool) -> bool {
+    standard && (enabled_au || !listed_au)
 }
 
 /// Which host process a plug-in's instances run in (ADR 0006, decision 2).
@@ -150,6 +157,59 @@ fn settings_folder_named(name: &str) -> Option<PathBuf> {
         let config = env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|p| p.join(".config")));
         config.map(|p| p.join(name.to_lowercase()))
     }
+}
+
+/// The file in the default data folder that names the folder in use, when the person chose one
+/// (Settings › Projects and backups › Settings folder). The settings live in that folder, so the
+/// choice cannot be one of them.
+pub const DATA_POINTER: &str = "data-location.txt";
+
+/// Suhina's data folder, where the desktop app keeps its settings and the browser's
+/// `browser.json` and where the CLI reads the same: `SUHINA_DATA`, else the folder
+/// [`DATA_POINTER`] in the default one names, else the default ([`default_data_folder`]). The
+/// app's `--data-dir` and a move made while it runs come before this, in the app alone.
+pub fn data_folder() -> Option<PathBuf> {
+    let chosen = std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+    resolve_data_folder(chosen, default_data_folder())
+}
+
+/// The data folder in use: `chosen` for this run (`SUHINA_DATA`, the app's `--data-dir`), else the
+/// folder `default`'s [`DATA_POINTER`] names, else `default`.
+pub fn resolve_data_folder(chosen: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    chosen.or_else(|| default.map(|d| pointed_data_folder(&d).unwrap_or(d)))
+}
+
+/// Suhina's folder of the user's app data, where the chosen data folder is named, at the paths
+/// the window library (eframe) uses for an app's storage: `%APPDATA%\Suhina\data` on Windows,
+/// `~/Library/Application Support/Suhina` on macOS, `$XDG_DATA_HOME/suhina` (or
+/// `~/.local/share/suhina`) elsewhere. On Windows it reads the `APPDATA` variable, as
+/// [`settings_folder`] does, where eframe asks the system for the roaming app data folder: the
+/// two differ only when `APPDATA` is changed or unset. While only the folder from before the
+/// rename exists, that one, as the app picks its storage. `None` when the system says nothing
+/// about where.
+pub fn default_data_folder() -> Option<PathBuf> {
+    prefer_new(data_folder_named("Suhina"), data_folder_named("Loopwerk")) // rename_suhina: keep
+}
+
+fn data_folder_named(name: &str) -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env("APPDATA").map(|p| p.join(name).join("data"))
+    } else if cfg!(target_os = "macos") {
+        std::env::home_dir().map(|p| p.join("Library/Application Support").join(name))
+    } else {
+        let data = env("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share")));
+        data.map(|p| p.join(name.to_lowercase()))
+    }
+}
+
+/// The folder `default`'s [`DATA_POINTER`] names, when it names one that is there.
+pub fn pointed_data_folder(default: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(default.join(DATA_POINTER)).ok()?;
+    let folder = PathBuf::from(text.trim());
+    (!text.trim().is_empty() && folder.is_absolute() && folder.is_dir()).then_some(folder)
 }
 
 /// `new`, or `old` while only `old` exists.
@@ -543,10 +603,29 @@ impl Library {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
         if all {
-            self.catalog = Catalog::new();
+            // Read every file again, but keep the Audio Units until the registry answers: a
+            // failed registry scan must not make a project's units disappear.
+            self.catalog.forget_files_keeping_audio_units();
         }
         let folders = self.folders();
-        let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let listed = self.folder_list();
+        let mut report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        // Audio Units come from the system registry, not from a folder: the standard Component
+        // folders switch that scan on. A library without standard folders does not ask; with
+        // standard folders but none listed there is no switch to turn off, so it still asks;
+        // with every listed folder switched off, the units leave the catalog.
+        let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
+        let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
+        if audio_units_on(self.standard, listed_au, au_on) {
+            let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+            // The registry's own rows count in the report too: its units are what a Mac scan
+            // found, and a registry that did not answer is a failure, not a silent empty list.
+            report.read.extend(au.read);
+            report.incompatible.extend(au.incompatible);
+            report.failed.extend(au.failed);
+        } else {
+            self.catalog.forget_audio_units();
+        }
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }

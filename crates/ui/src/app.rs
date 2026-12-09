@@ -3015,13 +3015,21 @@ impl App {
     }
 
     /// For tests and renders: waits for the work the window has on other threads, the background
-    /// image being loaded ([`App::wait_for_background`]) and the sample map's layout, so the next
-    /// frame takes in their results. Returns at once when nothing is on the way.
+    /// image being loaded ([`App::wait_for_background`]), the sample map's layout and a
+    /// DAWproject copy being packaged, so the next frame takes in their results. Returns at once
+    /// when nothing is on the way.
     pub fn wait_for_workers(&mut self) {
         self.background.wait();
         self.sample_map.wait_for_workers();
-        if let Some(worker) = self.save_worker.take() {
-            let _ = worker.handle.join();
+        // The copy's answer is put back where the next frame's `try_recv` takes it in
+        // (`poll_save_worker`), so that frame sets the status as it does in the app; a worker
+        // gone without answering leaves its receiver disconnected, as it was.
+        if let Some(worker) = self.save_worker.as_mut() {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            if let Ok(result) = worker.result.recv() {
+                let _ = sender.send(result);
+            }
+            worker.result = receiver;
         }
     }
 
