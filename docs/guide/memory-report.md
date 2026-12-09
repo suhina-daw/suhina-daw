@@ -3,7 +3,7 @@ description: User guide to sending a memory report, for a tester who sees Suhina
 read_when: user guide, memory usage, RAM, too much memory, memory report, memory grows, memory leak, loaded plug-ins, which plug-ins are loaded, host processes, how many plug-in hosts, Task Manager, send a trace, tester, trace-summary --memory
 type: howto
 status: current
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 covers:
   - crates/ui/src/app/memory_trace.rs
   - scripts/trace-summary.py
