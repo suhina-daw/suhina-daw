@@ -526,13 +526,51 @@ local APC_RGB_HEX = ""
     .. "3f00ff 7a00ff b21a7d 402100 ff4a00 88e106 72ff15 00ff00 3bff26 59ff71 38ffcc 5b8aff 3151c6 877fe9 d31dff ff005d "
     .. "ff7f00 b9b000 90ff00 835d07 392b00 144c10 0d5038 15152a 16205a 693c1c a8000a de513d d86a1c ffe126 9ee12f 67b50f "
     .. "1e1e30 dcff6b 80ffbd 9a99ff 8e66ff 404040 757575 e0ffff a00000 350000 1ad000 074200 b9b000 3f3100 b35f00 4b1502 "
-local APC_RGB = {}
+
+-- A channel's 0 to 255 sRGB value as its linear-light weight. The palette's hex values are
+-- sRGB, and a raw sRGB distance underweights the darker channels: a vivid color's pale sibling
+-- comes out nearer than the vivid palette entry, so the pad looks washed out. In linear light
+-- the vivid entry wins, and the pad reads as strong as the window's color.
+local function linear(channel)
+    local value = channel / 255
+    if value <= 0.04045 then
+        return value / 12.92
+    end
+    return ((value + 0.055) / 1.055) ^ 2.4
+end
+
+-- A color's hue and saturation, each from 0 to 1. Dimming scales every channel together, so a
+-- disabled clip keeps the hue and saturation of its full color.
+local function hue_sat(r, g, b)
+    local high = math.max(r, g, b)
+    local low = math.min(r, g, b)
+    if high == low or high == 0 then
+        return 0, 0
+    end
+    local saturation = (high - low) / high
+    local hue
+    if high == r then
+        hue = (g - b) / (high - low)
+        if hue < 0 then
+            hue = hue + 6
+        end
+    elseif high == g then
+        hue = (b - r) / (high - low) + 2
+    else
+        hue = (r - g) / (high - low) + 4
+    end
+    return hue / 6, saturation
+end
+
+local APC_RGB, APC_HUE, APC_LUMA = {}, {}, {}
 for hex in APC_RGB_HEX:gmatch("%x+") do
-    APC_RGB[#APC_RGB + 1] = {
-        tonumber(hex:sub(1, 2), 16),
-        tonumber(hex:sub(3, 4), 16),
-        tonumber(hex:sub(5, 6), 16),
-    }
+    local r = tonumber(hex:sub(1, 2), 16)
+    local g = tonumber(hex:sub(3, 4), 16)
+    local b = tonumber(hex:sub(5, 6), 16)
+    local red, green, blue = linear(r), linear(g), linear(b)
+    APC_RGB[#APC_RGB + 1] = { red, green, blue }
+    APC_HUE[#APC_HUE + 1] = hue_sat(r, g, b)
+    APC_LUMA[#APC_LUMA + 1] = 0.2126 * red + 0.7152 * green + 0.0722 * blue
 end
 
 local color_cache = {}
@@ -551,21 +589,38 @@ local function hex_rgb(text)
     return r, g, b
 end
 
--- The palette velocity nearest a colour, by its squared distance.
-local function nearest_color(r, g, b)
-    local best, best_distance = WHITE, math.huge
+-- How strongly a hue difference counts beside the linear-light distance: enough that a dark
+-- purple keeps a purple entry instead of the blue beside it, without pulling a bright color
+-- away from its nearest lightness.
+local HUE_WEIGHT = 16
+
+-- The palette velocity nearest a color, by its squared distance in linear light and its hue.
+-- With `darker_than`, only entries dimmer than that relative luminance are considered; a
+-- disabled clip uses it so it always takes a darker entry than the same clip enabled.
+local function nearest_color(r, g, b, darker_than)
+    local best, best_distance = darker_than ~= nil and OFF or WHITE, math.huge
+    local hue, saturation = hue_sat(r, g, b)
+    r, g, b = linear(r), linear(g), linear(b)
     for velocity = 0, #APC_RGB - 1 do
-        local color = APC_RGB[velocity + 1]
-        local dr, dg, db = r - color[1], g - color[2], b - color[3]
-        local distance = dr * dr + dg * dg + db * db
-        if distance < best_distance then
-            best, best_distance = velocity, distance
+        if darker_than == nil or APC_LUMA[velocity + 1] < darker_than then
+            local color = APC_RGB[velocity + 1]
+            local dr, dg, db = r - color[1], g - color[2], b - color[3]
+            local distance = dr * dr + dg * dg + db * db
+            local hue_difference = math.abs(hue - APC_HUE[velocity + 1])
+            if hue_difference > 0.5 then
+                hue_difference = 1 - hue_difference
+            end
+            distance = distance + HUE_WEIGHT * (hue_difference * saturation) ^ 2
+            if distance < best_distance then
+                best, best_distance = velocity, distance
+            end
         end
     end
     return best
 end
 
--- A clip's colour as a pad velocity: the nearest palette colour, dimmed when the clip is off.
+-- A clip's color as a pad velocity: the nearest palette color in linear light and hue, and a
+-- disabled clip a darker entry than its enabled color, so the pad visibly dims.
 local function pad_color(text, dim)
     local key = text .. (dim and " dim" or "")
     local known = color_cache[key]
@@ -575,10 +630,10 @@ local function pad_color(text, dim)
     local r, g, b = hex_rgb(text)
     local velocity = WHITE
     if r ~= nil then
-        if dim then
-            r, g, b = r * 0.25, g * 0.25, b * 0.25
-        end
         velocity = nearest_color(r, g, b)
+        if dim then
+            velocity = nearest_color(r * 0.25, g * 0.25, b * 0.25, APC_LUMA[velocity + 1])
+        end
     end
     color_cache[key] = velocity
     return velocity
