@@ -1785,8 +1785,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
 ///
 /// `by` is the macro setting the parameter (its group's path and number), `None` for
 /// `device.setParam`. An edit that also writes other parameters (a `.sd` device's linked pair, a
-/// sampler's tempo cleared by its beats) is refused when one of those is mapped by another macro,
-/// so a mapped parameter keeps following its own macro.
+/// sampler's tempo cleared by its beats) is refused when one of those is mapped; set by a macro,
+/// it sets its own parameter and leaves the mapped ones out, so each mapped parameter keeps
+/// following its own mapping.
 pub(crate) fn set_param_free(
     session: &mut Session,
     params: &Value,
@@ -1904,23 +1905,27 @@ pub(crate) fn set_param_free(
     {
         edits.push((index, "warp_tempo".into(), 0.));
     }
-    // Every other parameter the edit writes must be free, or mapped by the macro setting this one.
-    for (_, id, _) in &edits {
-        if id == param {
-            continue;
-        }
-        if let Some(m) = crate::macros::find_mapped(&mapped, id, false)
-            && by != Some((&m.group[..], m.number))
-        {
-            return Err(format!(
+    // Every other parameter the edit writes must be free. Set by hand, an edit that would also
+    // write a mapped one is refused; set by a macro, it leaves each mapped one to its own mapping
+    // (the same macro's too, whose value for it comes from that mapping's range).
+    let mut refused = None;
+    edits.retain(|(_, id, _)| {
+        let Some(m) = (id != param).then(|| crate::macros::find_mapped(&mapped, id, false)).flatten() else {
+            return true;
+        };
+        if by.is_none() && refused.is_none() {
+            refused = Some(format!(
                 "setting {param} also sets {id}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
                 m.number,
                 m.name,
                 m.group_name,
                 path_value(&m.group)
-            )
-            .into());
+            ));
         }
+        false
+    });
+    if let Some(refused) = refused {
+        return Err(refused.into());
     }
     let mut messages = Vec::new();
     let mut off = false;
