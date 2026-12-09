@@ -151,19 +151,34 @@ fn editor_edits_are_taken_while_a_request_holds_the_group() {
     assert_eq!(*lock(&since), vec![(9, 0.5), (1, 0.5), (2, 1.0)]);
 }
 
+/// One test for the register's memory reads: it reads every registered host, so a second test
+/// with a host of its own would be counted here when the two run at once.
 #[test]
 fn a_host_that_reports_memory_is_counted_and_one_that_died_is_not() {
     let (process, feed) = living_process();
     let mut group = Group::new();
     group.process = Some(process);
-    let group = Arc::new(Mutex::new(group));
-    lock(&GROUPS).insert((PathBuf::from("the test host"), "memory-test".into()), Arc::downgrade(&group));
+    let group = register("memory-test", group);
 
     // What the host sent is taken in and counted.
     feed.send(Message::Memory { bytes: 300 }).unwrap();
     assert_eq!(host_memory(), vec![300]);
     // Reading does not consume the report; it stands until the next one.
     assert_eq!(host_memory(), vec![300]);
+
+    // A host busy with a request (a plug-in loading, a state read: the group's lock held) still
+    // counts with its last report, so the control bar's total does not drop by a whole host for
+    // the time of the request and jump back after it.
+    {
+        let mut busy = lock(&group);
+        assert_eq!(host_memory(), vec![300], "a busy host's memory dropped out of the total");
+        // The request takes in what the host sends while it waits for its answer.
+        busy.note(&Message::Memory { bytes: 400 });
+        assert_eq!(host_memory(), vec![400], "the report a request took in is the one counted");
+        // The process is named beside its memory, also while it is busy.
+        busy.report.id.store(4812, Ordering::Relaxed);
+        assert_eq!(host_processes(), vec![(4812, 400)]);
+    }
 
     // A process that has stopped is not counted, even with its last report in hand.
     {
@@ -183,7 +198,20 @@ fn a_host_that_reports_memory_is_counted_and_one_that_died_is_not() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(host_memory().is_empty(), "a dead host's report must not be counted");
-    assert_eq!(lock(&group).ram, None, "the dead host's report is let go of");
+    assert!(host_processes().is_empty());
+    let report = Arc::clone(&lock(&group).report);
+    assert_eq!(report.ram.load(Ordering::Relaxed), 0, "the dead host's report is let go of");
+    // Its id goes with it, so an instance that ran in it names no process ([`Plugin::host_process`]).
+    assert_eq!(report.id.load(Ordering::Relaxed), 0, "the dead host's process id is let go of");
+}
+
+/// `group` in the register under `name`, as [`group_for_launch`] keeps one.
+fn register(name: &str, group: Group) -> Arc<Mutex<Group>> {
+    let report = Arc::clone(&group.report);
+    let group = Arc::new(Mutex::new(group));
+    lock(&GROUPS)
+        .insert((PathBuf::from("the test host"), name.into()), Registered { group: Arc::downgrade(&group), report });
+    group
 }
 
 /// A plug-in that applies a state a moment after it is given it answers the load, and reads for
