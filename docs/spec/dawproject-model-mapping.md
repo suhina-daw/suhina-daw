@@ -142,7 +142,7 @@ about.
 | `Vst2Plugin.deviceID` (decimal) | `DeviceKind::Vst2 { id }` |
 | `Vst3Plugin.deviceID` (UUID) | `DeviceKind::Vst3 { id }` as 32 upper-case hex digits |
 | `ClapPlugin.deviceID` (text) | `DeviceKind::Clap { id }` |
-| `AuPlugin` | `DeviceKind::Foreign { format: "dawproject", id: "AuPlugin" }`, warned |
+| `AuPlugin` | `DeviceKind::Foreign { format: "dawproject", id: "AuPlugin" }`, warned; the writer writes no `AuPlugin` yet, so a `DeviceKind::Au` or `DeviceKind::Au3` device is left out and warned about |
 | `BuiltinDevice`, `Equalizer`, `Compressor`, `NoiseGate`, `Limiter` | `DeviceKind::Foreign` with the element's name, raw XML kept in `Extensions` until each gets a mapping |
 | `deviceRole="instrument"` | `Device::instrument = true` |
 | `deviceName` / `name` | `Device::name` (the `name` attribute wins, so a renamed device keeps its name) |
@@ -226,7 +226,7 @@ Left out. The writer reports what it sees while writing: the loop region, scene 
 signature, muted notes (the format cannot mute one), automation lanes the person turned off (a
 `Points` timeline has no enabled attribute; writing its points would turn the lane back on), note
 expressions, bent automation curves, missing or untrusted audio, a clip's gain, gain envelope
-and transpose, device groups and Suhina's built-in devices. The rest are omitted silently
-because the writer does not read them: swing, the crossfader, controller mappings, take lanes,
-lane layouts, collapsed devices, MIDI and audio inputs, crossfade assignments, follow actions
-and launch settings, ARA state, note velocity ranges and marker colors.
+and transpose, device groups, Suhina's built-in devices and Audio Units. The rest are omitted
+silently because the writer does not read them: swing, the crossfader, controller mappings, take
+lanes, lane layouts, collapsed devices, MIDI and audio inputs, crossfade assignments, follow
+actions and launch settings, ARA state, note velocity ranges and marker colors.
