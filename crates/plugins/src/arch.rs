@@ -204,7 +204,7 @@ mod tests {
         let here = if cfg!(target_arch = "aarch64") { "aarch64-linux" } else { "x86_64-linux" };
         assert_eq!(LINUX_BUNDLE_FOLDER, here);
         if cfg!(target_os = "linux") {
-            let dir = std::env::temp_dir().join(format!("suhina-arch-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("suhina-arch-bundle-{}", std::process::id()));
             let bundle = dir.join("Synth.vst3");
             let folder = bundle.join("Contents").join(LINUX_BUNDLE_FOLDER);
             std::fs::create_dir_all(&folder).unwrap();
@@ -282,7 +282,7 @@ mod tests {
         // Only the two processors Suhina is built for are checked here.
         let Some(here) = Arch::this_program().filter(|a| matches!(a, Arch::X86_64 | Arch::Arm64)) else { return };
         let other = if here == Arch::Arm64 { 0x0100_0007 } else { 0x0100_000C };
-        let dir = std::env::temp_dir().join(format!("suhina-arch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("suhina-arch-incompatible-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let foreign = dir.join("Foreign.clap");
         std::fs::write(&foreign, fat(&[other])).unwrap();
