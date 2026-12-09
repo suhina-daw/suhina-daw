@@ -145,6 +145,25 @@ pub enum PluginStatus {
     Failed(String),
 }
 
+/// A plug-in device as the trace lists it ([`Rack::loaded`], [`crate::Session::loaded_plugins`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedPlugin {
+    /// The installed plug-in's name; empty when none was found for the device.
+    pub name: String,
+    /// The installed plug-in it runs (format, file and id); empty when none was found.
+    pub spec: String,
+    /// How the installed plug-in was found for the device (`same`, `same-name`, `newer-version`
+    /// and the like, [`suhina_plugins::matching::How::name`]); empty when none was.
+    pub found: &'static str,
+    /// [`PluginStatus::name`].
+    pub status: &'static str,
+    /// The host process it runs in; `None` while it starts, is lent to a thread of its own, or
+    /// does not run.
+    pub process: Option<u32>,
+    /// The track or channel its device is on, by name.
+    pub place: String,
+}
+
 impl PluginStatus {
     pub fn name(&self) -> &'static str {
         match self {
@@ -387,6 +406,8 @@ struct Instance {
     /// before one is found.
     spec: String,
     parameter_identity_matches: bool,
+    /// The imported lanes' parameters to look for in a plug-in that stands in.
+    imported: Vec<(u32, String)>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -601,6 +622,7 @@ impl Instance {
             plugin,
             spec: String::new(),
             parameter_identity_matches: true,
+            imported: Vec::new(),
             info: PluginSlotInfo::default(),
             ranges: None,
             steps: None,
@@ -890,6 +912,37 @@ impl Rack {
             }
         }
         states
+    }
+
+    /// The plug-in running as the device `key`, for the trace's list of loaded plug-ins: its
+    /// name, the installed plug-in it runs, how that one was found for the device, its status and
+    /// the host process it is in. `None` when the rack has no instance for the device (a project
+    /// that does not play, a frozen track). Never waits for a host.
+    pub fn loaded(&self, key: u64) -> Option<LoadedPlugin> {
+        let instance = self.instances.get(&key)?;
+        let (name, found) = match &instance.plugin {
+            Some((name, _, found)) => (name.clone(), *found),
+            None => (String::new(), ""),
+        };
+        Some(LoadedPlugin {
+            name,
+            spec: instance.spec.clone(),
+            found,
+            status: instance.status.name(),
+            process: instance.control.as_ref().and_then(Plugin::host_process),
+            place: String::new(),
+        })
+    }
+
+    /// How many copies of plug-in states the rack holds and their bytes together, for the trace's
+    /// memory breakdown: the ones kept for stopped plug-ins, each instance's last read, and the
+    /// one its control half keeps for a restart. Each is a buffer of its own.
+    pub fn state_bytes(&self) -> (usize, u64) {
+        let bytes = |state: &SavedState| (state.data.len() + state.controller.as_ref().map_or(0, Vec::len)) as u64;
+        let held = self.kept.values().chain(self.instances.values().flat_map(|instance| {
+            instance.last_state.iter().chain(instance.control.as_ref().and_then(Plugin::last_state))
+        }));
+        held.fold((0, 0), |(count, total), state| (count + 1, total + bytes(state)))
     }
 
     /// Asks every running plug-in for its state, each on a thread of its own, and waits for the
@@ -1615,6 +1668,7 @@ impl Rack {
             let mut instance = Instance::new(PluginStatus::Loading, plugin, generation);
             instance.spec = spec;
             instance.parameter_identity_matches = parameter_identity_matches(device, matched.plugin);
+            instance.imported = imported_parameters(device, matched.plugin);
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
                     "{}: imported automation is not played because the replacement has a different parameter identity.",
@@ -1932,6 +1986,7 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
+            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -1947,9 +2002,11 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
+                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
+                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
                     // It runs from here on. The engine takes its audio half below, or at a later
