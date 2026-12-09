@@ -803,6 +803,15 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   frozen tracks), and rendered again when one is missing. Exports play them too (`track.freeze`,
   `track.unfreeze`; `docs/spec/track-freeze.md`).
 
+- **Audio Units** on macOS load, play and render out of process: AUv2 through its AudioToolbox
+  properties and Cocoa view, AUv3 through `AUAudioUnit`'s asynchronous instantiation, render
+  block, parameter tree and view controller. Both keep their state, open their editors in
+  resizable windows, report parameter moves made in them, follow transport, tempo, beat, bar and
+  loop, hear notes and controllers as instruments or music effects, take a sidechain key on
+  their auxiliary input buses and restart when their latency changes; scans find them through
+  the system registry, list the processors each is built for, show where its bundle is
+  installed, and Settings › Plug-ins lists and switches the AU component folders.
+
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it
   stopped on the output chosen in Settings › Audio and shows the **Launcher view**: tracks as

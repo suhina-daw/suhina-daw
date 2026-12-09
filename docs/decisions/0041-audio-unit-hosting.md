@@ -4,7 +4,7 @@ read_when: Audio Unit, AU, AUv2, AUv3, AudioToolbox, objc2-audio-toolbox, rack, 
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-12-04
+last_verified: 2026-12-09
 covers:
   - crates/plugin-host/src/lib.rs
   - crates/plugin-host/src/hosted.rs
