@@ -463,6 +463,12 @@ impl Fake {
         self.launcher_grid_slots(scenes, color, true);
     }
 
+    /// The same grid with the clips' colour and the clips disabled, as `project.launcher`
+    /// reports a switched-off clip.
+    fn launcher_grid_with_disabled_color(&self, scenes: &[(u64, &str)], color: Option<&str>) {
+        self.launcher_grid_where_enabled(scenes, color, 8, |track| track < 2, false);
+    }
+
     fn launcher_grid_slots(&self, scenes: &[(u64, &str)], color: Option<&str>, clips: bool) {
         self.launcher_grid_tracks(scenes, color, clips, 8);
     }
@@ -493,6 +499,17 @@ impl Fake {
         track_count: u32,
         has_clip: impl Fn(u32) -> bool,
     ) {
+        self.launcher_grid_where_enabled(scenes, color, track_count, has_clip, true);
+    }
+
+    fn launcher_grid_where_enabled(
+        &self,
+        scenes: &[(u64, &str)],
+        color: Option<&str>,
+        track_count: u32,
+        has_clip: impl Fn(u32) -> bool,
+        enabled: bool,
+    ) {
         let grid = self.lua.create_table().unwrap();
         let list = self.lua.create_table().unwrap();
         for (index, (id, name)) in scenes.iter().enumerate() {
@@ -511,6 +528,7 @@ impl Fake {
                 let slot = self.lua.create_table().unwrap();
                 if has_clip(track) {
                     slot.set("clip", "Clip").unwrap();
+                    slot.set("enabled", enabled).unwrap();
                     if let Some(color) = color {
                         slot.set("color", color).unwrap();
                     }
@@ -861,6 +879,71 @@ fn the_clip_pads_take_the_colours_the_window_shows() {
         fake.sends.borrow()[before..].iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 3].as_slice()),
         "no colour is white: {:?}",
         &fake.sends.borrow()[before..]
+    );
+}
+
+/// A vivid clip color takes the palette's vivid entry, not the pale sibling a raw sRGB distance
+/// picks: #ff9939 goes to velocity 96 (#ff7f00), not 8 (#ffbd6c).
+#[test]
+fn a_vivid_clip_color_takes_the_vivid_palette_entry() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let before = fake.sends.borrow().len();
+    fake.launcher_grid_with_color(&[(10, "Intro")], Some("#ff9939"));
+    let sent = fake.sends.borrow()[before..].to_vec();
+    assert!(
+        sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 96].as_slice()),
+        "the orange clip takes the vivid palette orange: {sent:?}"
+    );
+    assert!(
+        sent.iter().all(|(_, bytes)| bytes.as_slice() != [0x90, 32, 8].as_slice()),
+        "the orange clip does not take the pale palette orange: {sent:?}"
+    );
+}
+
+/// A dark purple clip stays purple instead of taking the blue entry beside it: #775dbd goes to
+/// velocity 69 (#2500cc), not 92 (#3151c6).
+#[test]
+fn a_dark_purple_clip_stays_purple() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let before = fake.sends.borrow().len();
+    fake.launcher_grid_with_color(&[(10, "Intro")], Some("#775dbd"));
+    let sent = fake.sends.borrow()[before..].to_vec();
+    assert!(
+        sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 69].as_slice()),
+        "the dark purple clip takes the dark purple entry: {sent:?}"
+    );
+    assert!(
+        sent.iter().all(|(_, bytes)| bytes.as_slice() != [0x90, 32, 92].as_slice()),
+        "the dark purple clip does not take the blue entry beside it: {sent:?}"
+    );
+}
+
+/// A disabled clip takes a darker entry than the same clip enabled, even when its color is
+/// already near the palette's dark end: #2a1a4a goes to velocity 51 when enabled and 47 when
+/// disabled (#0f0030 to #000019), so the pad still dims.
+#[test]
+fn a_disabled_clip_takes_a_darker_entry_than_its_enabled_color() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let before = fake.sends.borrow().len();
+    fake.launcher_grid_with_color(&[(10, "Intro")], Some("#2a1a4a"));
+    let sent = fake.sends.borrow()[before..].to_vec();
+    assert!(
+        sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 51].as_slice()),
+        "the enabled clip takes the dark purple entry: {sent:?}"
+    );
+    let before = fake.sends.borrow().len();
+    fake.launcher_grid_with_disabled_color(&[(10, "Intro")], Some("#2a1a4a"));
+    let sent = fake.sends.borrow()[before..].to_vec();
+    assert!(
+        sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 47].as_slice()),
+        "the disabled clip takes a darker entry: {sent:?}"
+    );
+    assert!(
+        sent.iter().all(|(_, bytes)| bytes.as_slice() != [0x90, 32, 51].as_slice()),
+        "the disabled clip does not keep the enabled entry: {sent:?}"
     );
 }
 

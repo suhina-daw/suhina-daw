@@ -37,8 +37,9 @@ script is for — no endorsement.
 ## What it wires, and what it does not yet
 
 Wired: the clip grid (`clip.launch`, a slot's stop button for an empty slot; each pad shows its
-clip's own or its track's colour, goes green while it plays, yellow while it is queued and dims
-when it is disabled), the scene
+clip's own or its track's colour, matched to the protocol's palette in linear light with a hue
+term that keeps a vivid colour on its vivid entry and a dark purple off the blue beside it, goes
+green while it plays, yellow while it is queued and dims when it is disabled), the scene
 buttons (`scene.launch`, and `scene.stop` on a lit one — a button lights green while every clip
 in its row plays and goes blank when stopped), the track stop, the activator (`track.setMute`), solo
 (`track.setSolo`), record arm (`track.setArm`), the track select buttons and master select
