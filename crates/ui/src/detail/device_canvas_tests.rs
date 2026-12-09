@@ -3616,3 +3616,87 @@ fn a_mapped_rate_field_sends_nothing_and_unmaps() {
     assert_eq!(unmap.len(), 1);
     assert_eq!(unmap[0].params["param"], "a");
 }
+
+/// An envelope on a device inside a nested group with its decay mapped to a macro (`macro_map`):
+/// a point's drag sends its free parameter to the device's whole path and leaves the mapped one
+/// to the macro, and a right-click on the point maps and unmaps each of its parameters.
+#[test]
+fn a_nested_envelope_follows_its_macros_and_maps_from_its_points() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [200.0, 60.0],
+        controls: vec![CustomControl {
+            widget: Some(Widget::Envelope {
+                attack: "a".into(),
+                decay: "d".into(),
+                level: "s".into(),
+                release: Some("r".into()),
+            }),
+            visible_when: None,
+            id: "env".into(),
+            name: "Envelope".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 200.0, 60.0],
+            gesture: UiGesture::Drag,
+            x: None,
+            y: None,
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let named = |id: &str, name: &str| GraphParameter { name: name.into(), value: 0.2, ..parameter(id, false) };
+    let parameters = vec![named("a", "Attack"), named("d", "Decay"), named("s", "Sustain"), named("r", "Release")];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 1, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!("0/0/1"), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "d".into(),
+            group: serde_json::json!("0/0/1"),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    let centre = harness.get_by_label("Decay + Sustain").rect().center();
+    harness.hover_at(centre);
+    harness.run();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(20.0, 10.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(20.0, 10.0));
+    harness.run();
+    let sent: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+    assert!(sent.iter().any(|a| a.params["param"] == "s"), "the free sustain moves: {sent:?}");
+    assert!(sent.iter().all(|a| a.params["param"] != "d"), "the mapped decay is left out: {sent:?}");
+    assert!(sent.iter().all(|a| a.params["device"] == at.value()), "the device's whole path: {sent:?}");
+    harness.hover_at(centre);
+    harness.run();
+    harness.get_by_label("Decay + Sustain").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map Sustain to macro").is_some());
+    harness.get_by_label("Unmap Decay from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "d");
+}

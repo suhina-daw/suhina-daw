@@ -1128,15 +1128,20 @@ impl EnvelopePlot {
     }
 }
 
+/// An envelope's points, each dragging the parameters it stands for, on the device at `at` on
+/// `track` (`device` is its index, for the points' ids), inside a device group too; a right-click
+/// on a point maps or unmaps them (`macro_map`).
+#[allow(clippy::too_many_arguments)] // the control, where it is drawn and what dispatches for it
 fn envelope(
     ui: &mut egui::Ui,
     bounds: Rect,
     control: &CustomControl,
     parameters: &[GraphParameter],
-    target: (TrackId, usize),
+    (track, device, at): (TrackId, usize, &crate::detail::detail_view::DeviceAt),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
 ) {
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
     let Some(Widget::Envelope { attack, decay, level, release }) = &control.widget else { return };
     let find = |id: &str| parameters.iter().find(|p| p.id == id);
     let (Some(a), Some(d), Some(l)) = (find(attack), find(decay), find(level)) else { return };
@@ -1164,7 +1169,7 @@ fn envelope(
             .min_by(|i, j| plot.points[*i].distance_sq(pos).total_cmp(&plot.points[*j].distance_sq(pos)))
     });
     for index in 1..count {
-        let id = ui.scope_id().with(("sd-envelope", target.0.0, target.1, &control.id, index));
+        let id = ui.scope_id().with(("sd-envelope", track.0, device, &control.id, index));
         let state_id = id.with("press");
         let state = ui.ctx().data(|data| data.get_temp::<([f64; 4], [f64; 4])>(state_id));
         let sense = if nearest == Some(index) || state.is_some() {
@@ -1188,6 +1193,11 @@ fn envelope(
         let response = response
             .on_hover_text(format!("{caption}: drag point; Shift for precision; double-click resets"))
             .on_hover_cursor(egui::CursorIcon::Grab);
+        if let Some(targets) = &targets {
+            let bound: Vec<(&str, &str)> =
+                [time_param, level_param].into_iter().flatten().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+            crate::detail::macro_map::menu(&response, track, targets, &bound, actions);
+        }
         if response.is_pointer_button_down_on() {
             response.request_focus();
             if state.is_none() {
@@ -1252,7 +1262,7 @@ fn envelope(
                 ));
             }
             for (p, value) in edits {
-                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.1,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("{}_{}",control.id,index)})));
+                actions.push(Action::new("device.setParam", json!({"track":track.0,"device":at.value(),"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("{}_{}",control.id,index)})));
             }
         }
         if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -2593,7 +2603,7 @@ pub(crate) fn show(
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
             let from = actions.len();
-            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            envelope(ui, bounds, control, parameters, (track, device, at), actions, style.as_ref());
             let bound: Vec<(&str, &str)> = match &control.widget {
                 Some(Widget::Envelope { attack, decay, level, release }) => {
                     [Some(attack), Some(decay), Some(level), release.as_ref()]
