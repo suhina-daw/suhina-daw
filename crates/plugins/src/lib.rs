@@ -25,7 +25,8 @@
 //! `host_memory` reads the running hosts' reports for the control bar). A host that exits is
 //! *crashed*; one that leaves 32 blocks in a row unanswered is *hung*; `restart` brings it back
 //! with its last saved state. `scan` and `scan_pool` find installed CLAP and VST3 plug-ins
-//! (standard folders, `CLAP_PATH`, folders the user adds), read VST3 bundles' `moduleinfo.json`
+//! (standard folders, `CLAP_PATH`, folders the user adds), the Audio Units macOS registers, read
+//! VST3 bundles' `moduleinfo.json`
 //! without loading them and load the rest in a few long-lived `--scan-worker` processes with
 //! per-file timeouts, into a catalog that can be saved. `PluginAudio::process_with_events` sends an
 //! instrument its notes. `offline::render` runs audio (and `render_with_events` notes) through a

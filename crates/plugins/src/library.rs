@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scan::{Catalog, FolderFormat, PluginInfo, Report, standard_folders};
+use crate::scan::{AU_SCAN_TIMEOUT, Catalog, FolderFormat, PluginInfo, Report, standard_folders};
 
 /// How long loading one plug-in file may take before it counts as hung (shells get longer).
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,13 +53,14 @@ pub struct Folder {
 }
 
 /// The format a standard folder holds, from its name (`…/VST3`, `…/CLAP`, `~/.clap`, the VST2
-/// conventions `standard_folders` names).
+/// conventions `standard_folders` names, or the Audio Unit `Components` folders).
 fn standard_format(path: &Path) -> FolderFormat {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match name.trim_start_matches('.') {
         "vst3" => FolderFormat::Vst3,
         "clap" => FolderFormat::Clap,
         "vst" | "vst2" | "vstplugins" | "shared" => FolderFormat::Vst2,
+        "components" => FolderFormat::Au,
         _ => FolderFormat::Any,
     }
 }
@@ -68,6 +69,12 @@ fn standard_format(path: &Path) -> FolderFormat {
 /// of place, so its name says nothing: it is taken for every format, and its `.clap` files found.
 fn folder_format(path: &Path, clap_path: &[PathBuf]) -> FolderFormat {
     if clap_path.iter().any(|folder| folder == path) { FolderFormat::Any } else { standard_format(path) }
+}
+
+/// Whether a scan asks the registry for Audio Units: the standard folders are on, and an AU
+/// folder is on (or none is listed, so there is no switch to turn off).
+fn audio_units_on(standard: bool, listed_au: bool, enabled_au: bool) -> bool {
+    standard && (enabled_au || !listed_au)
 }
 
 /// Which host process a plug-in's instances run in (ADR 0006, decision 2).
@@ -596,10 +603,29 @@ impl Library {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
         if all {
-            self.catalog = Catalog::new();
+            // Read every file again, but keep the Audio Units until the registry answers: a
+            // failed registry scan must not make a project's units disappear.
+            self.catalog.forget_files_keeping_audio_units();
         }
         let folders = self.folders();
-        let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let listed = self.folder_list();
+        let mut report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        // Audio Units come from the system registry, not from a folder: the standard Component
+        // folders switch that scan on. A library without standard folders does not ask; with
+        // standard folders but none listed there is no switch to turn off, so it still asks;
+        // with every listed folder switched off, the units leave the catalog.
+        let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
+        let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
+        if audio_units_on(self.standard, listed_au, au_on) {
+            let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+            // The registry's own rows count in the report too: its units are what a Mac scan
+            // found, and a registry that did not answer is a failure, not a silent empty list.
+            report.read.extend(au.read);
+            report.incompatible.extend(au.incompatible);
+            report.failed.extend(au.failed);
+        } else {
+            self.catalog.forget_audio_units();
+        }
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }

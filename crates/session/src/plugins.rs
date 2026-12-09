@@ -171,20 +171,21 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
             json!({
                 "format": p.format(),
                 "id": p.id,
+                "spec": p.spec(),
                 "name": p.name,
                 "vendor": p.vendor,
                 "type": if crate::is_instrument(p) { "instrument" } else { "effect" },
                 "version": p.version,
                 "features": p.features,
                 "ara": p.ara,
-                "file": p.path.display().to_string(),
+                "file": catalog.bundle_for(p).unwrap_or(&p.path).display().to_string(),
                 "hosting": hosting.get(&p.spec()).copied().unwrap_or_default().name(),
                 "enabled": !off.contains(&p.spec()),
                 "owned": marks.contains(&suhina_plugins::library::product_key(&p.vendor, &p.name)),
             })
         })
         .collect();
-    let failed = file_reasons(catalog.failed());
+    let failed = file_reasons(catalog.failed().map(|(file, why)| (file, why, None)));
     let incompatible = file_reasons(catalog.incompatible());
     let mut listed = json!({ "plugins": plugins, "failed": failed, "incompatible": incompatible });
     if ignored {
@@ -207,9 +208,17 @@ fn report(report: &Report, found: usize) -> Value {
     })
 }
 
-/// Files with why each gave no plug-ins, as `plugin.list` lists them.
-fn file_reasons<'a>(list: impl Iterator<Item = (&'a Path, &'a str)>) -> Vec<Value> {
-    list.map(|(file, why)| json!({ "file": file.display().to_string(), "reason": why })).collect()
+/// Files with why each gave no plug-ins, and the bundle that installs an Audio Unit, as
+/// `plugin.list` lists them.
+fn file_reasons<'a>(list: impl Iterator<Item = (&'a Path, &'a str, Option<&'a Path>)>) -> Vec<Value> {
+    list.map(|(file, why, bundle)| {
+        let mut value = json!({ "file": file.display().to_string(), "reason": why });
+        if let Some(bundle) = bundle {
+            value["bundle"] = json!(bundle.display().to_string());
+        }
+        value
+    })
+    .collect()
 }
 
 /// Files with why each gave no plug-ins, as the reports list them.
@@ -246,7 +255,11 @@ fn folders(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
 fn add_folder(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
     let format = match Args::new(params).value("format") {
         None => FolderFormat::Any,
-        Some(v) => v.as_str().and_then(FolderFormat::parse).ok_or("format must be any, vst3, clap or vst2")?,
+        Some(v) => match v.as_str().and_then(FolderFormat::parse) {
+            Some(format) if format.supported() => format,
+            Some(_) => return Err("Audio Unit folders are macOS only".into()),
+            None => return Err("format must be any, vst3, clap, vst2 or au".into()),
+        },
     };
     let added = projects.library_mut().add_folder_as(folder_param(params)?, format)?;
     Ok(json!({ "added": added, "folders": paths(&projects.library_mut().custom_folders()) }))
@@ -383,6 +396,8 @@ fn found<'a>(catalog: &'a Catalog, kind: &DeviceKind, name: &str) -> Option<Opti
         DeviceKind::Vst3 { id } => Some(catalog.match_vst3(id, name)),
         DeviceKind::Vst2 { id } => Some(catalog.match_vst2(*id, name)),
         DeviceKind::Clap { id } => Some(catalog.match_clap(id, name)),
+        DeviceKind::Au { id } => Some(catalog.match_au(id, name)),
+        DeviceKind::Au3 { id } => Some(catalog.match_au3(id, name)),
         DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Foreign { .. } | DeviceKind::Group(_) => None,
     }
 }
@@ -402,6 +417,8 @@ fn device_format(kind: &DeviceKind) -> (&'static str, String) {
         DeviceKind::Vst3 { id } => ("vst3", id.clone()),
         DeviceKind::Vst2 { id } => ("vst2", format!("{id:08X}")),
         DeviceKind::Clap { id } => ("clap", id.clone()),
+        DeviceKind::Au { id } => ("au", id.clone()),
+        DeviceKind::Au3 { id } => ("au3", id.clone()),
         DeviceKind::Builtin(id) => ("builtin", id.clone()),
         DeviceKind::Sd => ("sd", String::new()),
         DeviceKind::Foreign { id, .. } => ("foreign", id.clone()),

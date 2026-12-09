@@ -470,11 +470,25 @@ fn saving_a_dawproject_copy_packages_on_its_worker() {
     harness.get_by_label("DAWproject (.dawproject)").click();
     harness.run();
     harness.get_by_label("Save").click();
-    harness.run();
-    // The window is free while the worker deflates; joining it is the test's deterministic wait.
+    // The window repaints every frame while the worker packages, so a `run` here comes to rest
+    // only when the worker beats the run's step limit, and on a busy machine it does not. A
+    // step runs a frame for each of the click's events, and the last one, the release, starts
+    // the worker: no frame after it asks for the answer before the wait below has it.
+    harness.step();
+    assert!(
+        matches!(harness.state().status(), Status::Hint(text) if text.starts_with("Saving ")),
+        "the click's last frame starts the worker: {:?}",
+        harness.state().status()
+    );
+    // The wait is the barrier (AGENTS.md rule 7); the frame after it takes the answer in.
     harness.state_mut().wait_for_workers();
     harness.run();
     assert!(dir.join("Projects").join("Copy.dawproject").is_file(), "{:?}", harness.state().status());
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) | Status::Hint(text) if text.starts_with("Saved a copy ")),
+        "the status says what the worker wrote: {:?}",
+        harness.state().status()
+    );
 }
 
 #[test]

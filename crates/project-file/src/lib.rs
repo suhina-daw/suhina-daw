@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 21;
+pub const VERSION: u64 = 23;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -526,6 +526,8 @@ fn device_value(d: &Device) -> Value {
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
+        DeviceKind::Au { id } => json!({ "type": "au", "id": id }),
+        DeviceKind::Au3 { id } => json!({ "type": "au3", "id": id }),
         DeviceKind::Foreign { format, id } => json!({ "type": "foreign", "format": format, "id": id }),
         DeviceKind::Group(group) => group_value(group),
     };
@@ -1672,6 +1674,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
+        Some("au") => DeviceKind::Au { id: required_text(k, "id", &kind_at)? },
+        Some("au3") => DeviceKind::Au3 { id: required_text(k, "id", &kind_at)? },
         Some("foreign") => {
             DeviceKind::Foreign { format: required_text(k, "format", &kind_at)?, id: required_text(k, "id", &kind_at)? }
         }
@@ -1680,7 +1684,11 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         Some(other) => {
             return Err(format!("{kind_at}.type: this project uses a device a newer Suhina knows ({other})").into());
         }
-        None => return Err(format!("{kind_at}.type: expected builtin, sd, clap, vst3, vst2, foreign or group").into()),
+        None => {
+            return Err(
+                format!("{kind_at}.type: expected builtin, sd, clap, vst3, vst2, au, au3, foreign or group").into()
+            );
+        }
     };
     let mut params = Vec::new();
     for (i, v) in list(d, "params", at)?.iter().enumerate() {
@@ -1712,7 +1720,14 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     // An instrument whatever its plug-in is now, from version 15 (#1416); before it the
     // `suhina/instrument` and `suhina/missing-instrument` extensions said so.
     let mut extensions = extensions(d, at)?;
-    let hosted = matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. });
+    let hosted = matches!(
+        kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+    );
     let placeholder = matches!(kind, DeviceKind::Foreign { .. });
     let was_instrument = (hosted && take_extension(&mut extensions, "instrument", <[u8]>::is_empty))
         | (placeholder && take_extension(&mut extensions, "missing-instrument", <[u8]>::is_empty));

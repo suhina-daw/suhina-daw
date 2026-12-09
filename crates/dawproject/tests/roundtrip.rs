@@ -540,6 +540,33 @@ fn what_the_writer_does_not_keep_is_reported() {
 }
 
 #[test]
+fn audio_units_are_left_out_with_a_warning() {
+    let dir = folder("audio-units");
+    let mut project = sample_project(&dir.join("missing.wav"));
+    let channel = project.channels.iter_mut().find(|channel| channel.id == ChannelId(2)).unwrap();
+    // The ids the model keeps: a component's triple, and an app extension's with its prefix.
+    channel.devices.push(Device::new("Low pass", DeviceKind::Au { id: "aufx/lpas/appl".into() }));
+    channel.devices.push(Device::new("Extension", DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() }));
+    let file = dir.join("Units.dawproject");
+    let warnings = write_file(&file, &project, Some(&dir)).unwrap_or_else(|e| panic!("{e}"));
+    for name in ["Low pass", "Extension"] {
+        assert!(
+            warnings.iter().any(|w| w.contains(name) && w.contains("Audio Units are not written yet")),
+            "{name} is reported: {warnings:?}"
+        );
+    }
+    // Neither becomes an element, and the plug-in before them is written as it was.
+    let xml = read_entry(&file, "project.xml");
+    assert!(!xml.contains("AuPlugin"), "{xml}");
+    let import = read_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    let p = &import.project;
+    let channel = p.tracks[0].channel.and_then(|c| p.channel(c)).unwrap();
+    assert_eq!(channel.devices.len(), 1);
+    assert_eq!(channel.devices[0].kind, DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn embedded_names_that_differ_only_by_case_keep_their_own_file() {
     let dir = folder("case");
     let file = dir.join("Case.dawproject");

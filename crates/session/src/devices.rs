@@ -570,6 +570,8 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
         DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
+        DeviceKind::Au { id } => ("au", Some(id.clone())),
+        DeviceKind::Au3 { id } => ("au3", Some(id.clone())),
         DeviceKind::Group(_) => ("group", None),
         _ => ("other", None),
     };
@@ -939,7 +941,14 @@ pub(crate) fn set_key_enabled(session: &mut Session, params: &Value) -> Result<V
 }
 
 pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {
-    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
+    matches!(
+        kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+    )
 }
 
 /// The `device` index parameter, checked against the track's devices.
@@ -2212,6 +2221,20 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
 /// Most parameters moved in plug-ins' editors kept for the window between two frames.
 const MAX_TOUCHED: usize = 64;
 
+/// Whether a parameter change a plug-in reports is the user's when its lane's recent values
+/// include it: the AUv3 host reports only the unit's editor moves, having already dropped the
+/// engine's scheduled values and the unit's own sync, so a value inside the lane's last two
+/// beats is still a move by hand there. Other hosts report their own modulation too, and their
+/// values are matched against the lane.
+fn au3_editor_reports_by_hand(device: &Device) -> bool {
+    matches!(device.kind, DeviceKind::Au3 { .. })
+}
+
+/// The value the project keeps for parameter `id` of `device`.
+fn stored_param_value(device: &Device, id: u32) -> Option<f64> {
+    device.params.iter().rev().find(|p| param_id(&p.id) == Some(id)).map(|p| p.value)
+}
+
 /// The parameters of `edits` the user moved by hand (not a value a lane sent and the plug-in
 /// reported back), by track, the device's place on the track's own chain and the parameter id,
 /// for their lanes to show them (#1205). A plug-in inside a device group, or on no track, has
@@ -2227,9 +2250,12 @@ pub(crate) fn touched_by_hand(
     for (key, id, value) in edits {
         let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
         let (Some(track), [index]) = (found.track, found.path.as_slice()) else { continue };
-        let echo = plugin_device(project, &devices, *key)
-            .and_then(|device| playing_lane(device, *id))
-            .is_some_and(|lane| lane_sent(lane, *value, at, echo_of(stepped, *key, *id)));
+        let Some(device) = plugin_device(project, &devices, *key) else { continue };
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
+            continue;
+        }
+        let echo = !au3_editor_reports_by_hand(device)
+            && playing_lane(device, *id).is_some_and(|lane| lane_sent(lane, *value, at, echo_of(stepped, *key, *id)));
         if !echo && !touched.contains(&(track, *index, *id)) {
             touched.push((track, *index, *id));
         }
@@ -2303,9 +2329,12 @@ fn turns_lanes_off(
 ) -> bool {
     let devices = suhina_engine::plugin_devices(project);
     edits.iter().any(|(key, id, value)| {
-        plugin_device(project, &devices, *key)
-            .and_then(|device| playing_lane(device, *id))
-            .is_some_and(|lane| !lane_sent(lane, *value, at, echo_of(stepped, *key, *id)))
+        let Some(device) = plugin_device(project, &devices, *key) else { return false };
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
+            return false;
+        }
+        let Some(lane) = playing_lane(device, *id) else { return false };
+        au3_editor_reports_by_hand(device) || !lane_sent(lane, *value, at, echo_of(stepped, *key, *id))
     })
 }
 
@@ -2330,7 +2359,10 @@ pub(crate) fn take_in_param_edits(
         };
         let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &device.path) else { continue };
         let echo = echo_of(stepped, *key, *id);
-        let by_hand = playing_lane(device, *id).is_some_and(|lane| !lane_sent(lane, *value, at, echo));
+        let stored = stored_param_value(device, *id);
+        let by_hand = !(au3_editor_reports_by_hand(device) && stored == Some(*value))
+            && playing_lane(device, *id)
+                .is_some_and(|lane| au3_editor_reports_by_hand(device) || !lane_sent(lane, *value, at, echo));
         if by_hand {
             off |= crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(*id));
         }

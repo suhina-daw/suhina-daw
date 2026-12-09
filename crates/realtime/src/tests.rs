@@ -49,7 +49,7 @@ fn join_always_returns() {
         assert_eq!(priority, Priority::Off);
         return;
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     assert_eq!(priority.is_real_time(), refused.is_none(), "{priority:?} {refused:?}");
     assert_eq!(refused.is_some(), notice.is_some());
 }
