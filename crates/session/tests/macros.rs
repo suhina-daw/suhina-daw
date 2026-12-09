@@ -427,6 +427,26 @@ fn an_edit_that_also_writes_a_mapped_parameter_is_refused() {
 }
 
 #[test]
+fn a_macro_on_the_beats_leaves_the_mapped_tempo_to_its_own_mapping() {
+    let sampler = || Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    let tempo = at_travel("sampler", "source_bpm", 0.5);
+    // On the same macro: the beats do not clear the tempo the macro gave it.
+    let mut s = session_with(sampler());
+    map(&mut s, 1, "source_bpm", 0.5, 0.5);
+    map(&mut s, 1, "warp_beats", 0.0, 1.0);
+    set_macro(&mut s, json!(0), 1, 1.0);
+    assert_eq!(value(&s, &[0, 0, 0], "source_bpm"), Some(tempo));
+    assert_eq!(value(&s, &[0, 0, 0], "warp_beats"), Some(at_travel("sampler", "warp_beats", 1.0)));
+    // On another macro: the beats move, the tempo keeps macro 1's value.
+    let mut s = session_with(sampler());
+    map(&mut s, 1, "source_bpm", 0.5, 0.5);
+    map(&mut s, 2, "warp_beats", 0.0, 1.0);
+    set_macro(&mut s, json!(0), 2, 1.0);
+    assert_eq!(value(&s, &[0, 0, 0], "warp_beats"), Some(at_travel("sampler", "warp_beats", 1.0)));
+    assert_eq!(value(&s, &[0, 0, 0], "source_bpm"), Some(tempo));
+}
+
+#[test]
 fn a_linked_pair_keeps_each_macros_target() {
     let graph = crate::devices::delay_panel_example::build().unwrap();
     let mut delay = Device::new("Delay", DeviceKind::Sd);
@@ -439,9 +459,12 @@ fn a_linked_pair_keeps_each_macros_target() {
     let set = json!({ "track": 1, "device": "0/0/0", "param": "time_left", "value": 427.0 });
     assert!(run(&mut s, "device.setParam", set).is_err());
     assert_eq!(value(&s, &[0, 0, 0], "time_right"), right);
-    // The left side on another macro: that macro leaves the right side to its own.
+    // The left side on another macro: that macro moves its own target and leaves the right
+    // side to macro 1.
     map(&mut s, 2, "time_left", 0.0, 1.0);
     set_macro(&mut s, json!(0), 2, 1.0);
+    let left_max = graph.parameters.iter().find(|p| p.id == "time_left").unwrap().max;
+    assert_eq!(value(&s, &[0, 0, 0], "time_left"), Some(left_max), "macro 2 moves its own target");
     assert_eq!(value(&s, &[0, 0, 0], "time_right"), right, "macro 2 leaves macro 1's target");
     // Both sides on one macro: it sets both.
     run(&mut s, "macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "time_right" }))
