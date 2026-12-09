@@ -1192,6 +1192,102 @@
       "docs/spec/arrangement-editing.md"
     ]
   },
+  "Arrangement/Track header buttons/track_header_solo": {
+    "sourceFingerprint": "344ca45c2dc784f2c8462a838faf4ae3a38dccd7b944a428f05db09b2bbb7c32",
+    "summary": "Show or hide the Solo button in Arrangement track headers.",
+    "description": "Solo (the S button) lets you hear one track without the others. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Show the S button in every track header. This is the default."
+      },
+      {
+        "name": "Off",
+        "description": "Leave the S button out of the track headers."
+      }
+    ],
+    "whenToChange": "Turn it off if you solo tracks from the mixer strips and want more room for track names.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app.rs",
+      "crates/ui/src/arrangement/arrangement_view/header_layout.rs",
+      "crates/ui/src/arrangement/arrangement_view/header.rs",
+      "docs/design/components.md"
+    ]
+  },
+  "Arrangement/Track header buttons/track_header_cue": {
+    "sourceFingerprint": "4f5a8b2162ab1376c78289f89c8466e2872b6e96185d5799cf92c67a5e8f44d3",
+    "summary": "Show or hide the Cue button in Arrangement track headers.",
+    "description": "Cue (the headphones button) also sends a track to the cue output, a second output such as headphones that you choose in the Audio settings, so you can listen to it apart from the main mix. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. A track that is cued stays cued while the button is hidden.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Show the headphones button in every track header."
+      },
+      {
+        "name": "Off",
+        "description": "Leave the headphones button out of the track headers. This is the default."
+      }
+    ],
+    "whenToChange": "Turn it on if your audio interface has a second output for headphones and you listen to tracks apart from the main mix; leave it off otherwise.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app.rs",
+      "crates/ui/src/arrangement/arrangement_view/header_layout.rs",
+      "crates/ui/src/arrangement/arrangement_view/header.rs",
+      "docs/design/components.md"
+    ]
+  },
+  "Arrangement/Track header buttons/track_header_arm": {
+    "sourceFingerprint": "e428da3024c939361fa83f3909573762541897556deefe23abbbf338fe0d0f40",
+    "summary": "Show or hide the Arm button in Arrangement track headers.",
+    "description": "Arm (the round button) chooses the tracks that record and that the keyboard plays. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Return tracks have no Arm button; their headers keep its room empty so every track's buttons line up.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Show the round button in the header of every track that can record. This is the default."
+      },
+      {
+        "name": "Off",
+        "description": "Leave the round button out of the track headers."
+      }
+    ],
+    "whenToChange": "Turn it off if you only arrange existing clips, or arm tracks from the mixer strips, and want more room for track names.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app.rs",
+      "crates/ui/src/arrangement/arrangement_view/header_layout.rs",
+      "crates/ui/src/arrangement/arrangement_view/header.rs",
+      "docs/design/components.md"
+    ]
+  },
+  "Arrangement/Track header buttons/track_header_monitor": {
+    "sourceFingerprint": "9f0c29dd7510b7811c9bad9b69cc6980bf59c98322c4b3206029fb65edb2b49b",
+    "summary": "Show or hide the MIDI monitor button in Arrangement track headers.",
+    "description": "The monitor button (it reads Auto, In or Off) chooses when you hear the MIDI input of a track that plays notes. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Audio and return tracks have no monitor button; their headers keep its room empty so every track's name starts at the same place.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Show the monitor button in the header of every track that plays notes, where the header is wide enough. This is the default."
+      },
+      {
+        "name": "Off",
+        "description": "Leave the monitor button out of the track headers."
+      }
+    ],
+    "whenToChange": "Turn it off if you never change MIDI monitoring from the Arrangement view and want more room for track names.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app.rs",
+      "crates/ui/src/arrangement/arrangement_view/header_layout.rs",
+      "crates/ui/src/arrangement/arrangement_view/header.rs",
+      "docs/design/components.md"
+    ]
+  },
   "Arrangement/Track sizes/arrangement_track_size": {
     "sourceFingerprint": "f5c03a2f1e905bf9a71e0940f03483e10226addcea8dbb781d9c05fac1ab1714",
     "summary": "Choose the default Arrangement height for ordinary tracks.",

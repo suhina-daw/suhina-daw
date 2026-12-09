@@ -3,7 +3,7 @@ description: The Settings window's pages and their headed sections, which settin
 read_when: Settings window, settings page, where a setting goes, adding a setting, settings scroll, settings search, settings table, settings_rows, page order, General page, Appearance page
 type: spec
 status: current
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 covers:
   - crates/ui/src/settings/settings_view.rs
   - crates/ui/src/settings/settings_rows.rs
@@ -96,6 +96,7 @@ what is inside it).
 | Arrangement | Time and play | Select time with, Start marker follows selection, Play from, Playhead after Stop |
 | Arrangement | View | Grid inside clips, Waveform size, Waveform and note color (Theme, Auto, Light, Dark, Custom), Custom waveform color (shown with Custom), Audio clip color strength |
 | Arrangement | Tracks | New track color, New clip color, Track header color strength, Track header side (Theme, Left, Right), Return tracks, Returns in new projects (A and B, or None, #898), Alt+wheel resizes |
+| Arrangement | Track header buttons | Show Solo button, Show Cue button (Off by default), Show Arm button, Show Monitor button: which buttons the Arrangement's track headers have ([components](../design/components.md#track-header-levels)); the mixer strips keep theirs |
 | Arrangement | Groups | Empty group processing (Ask, the default, or Remove; desktop consent for removing a dissolving group's processing, never inherited by CLI/MCP) |
 | Arrangement | Tools | Toolbar (On or Off, Off by default, #991), Default grid |
 | Arrangement | Automation | Click anywhere adds (On or Off, Off by default: a click adds a point only on or near the line, a double-click anywhere), Group plug-in lanes (On or Off, On by default: a lane mounted from a plug-in goes into that plug-in's group, #1322), Top lane shows, Automation color (Track color, the default, or Fixed, #1518), Automation line color and Automation point color (shown with Fixed: the theme's `automation-line[kind="fixed"]` and `automation-point[kind="fixed"]` colors until one is picked, **Theme** beside the picker gives the theme's back) |
@@ -265,7 +266,7 @@ data. Either asks *Move the folder?* first; **Move** makes a backup of the curre
 (`<name>-backup-<date and time>`), moves its themes into the new one (keeping what that has) and
 reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
-General › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
+Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
 settings, keys, recent projects and themes. It is not written in the settings file, which lives
 in that folder: `data-location.txt` in the default folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the

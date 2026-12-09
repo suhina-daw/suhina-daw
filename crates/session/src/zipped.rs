@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// The project files a zip may carry, by extension.
-const PROJECTS: [&str; 3] = ["flp", "als", "suhina"];
+const PROJECTS: [&str; 4] = ["flp", "als", "suhina", "dawproject"];
 /// At most this many entries in the zip.
 const MAX_ENTRIES: usize = 10_000;
 /// At most this many bytes unpacked, all entries together.
@@ -120,7 +120,7 @@ fn inside(into: &Path, name: &Path) -> Option<PathBuf> {
 /// leave `into` are refused, and the files written are capped as a whole.
 pub fn extract_zipped_project(zip: &Path, into: &Path) -> Result<PathBuf, String> {
     let Some(found) = zipped_project(zip)? else {
-        return Err(format!("{}: the zip holds no project (.flp, .als or .suhina)", zip.display()));
+        return Err(format!("{}: the zip holds no project (.flp, .als, .suhina or .dawproject)", zip.display()));
     };
     if std::fs::symlink_metadata(into).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{}: the folder to unpack into is a link", into.display()));

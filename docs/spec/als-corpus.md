@@ -3,7 +3,7 @@ description: How to author the Live Sets used to learn the .als format and test 
 read_when: making test sets, locators, corpus, new series, what to save in Live, test files, device corpus, bounce, device parameters, test signal, automation, envelopes, velocity range
 type: howto
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-07
 covers:
   - crates/als/tests/corpus.rs
   - scripts/test-signal.py
@@ -385,11 +385,11 @@ points on the bar (the value before, then after), so the step falls exactly ther
 series 6 base, build `300-base.als` with series 6's setup steps and Collect All and Save once, so
 every file of the series points at the same copied sample.
 
-Bounce the arrangement files (`301`–`314`) as in series 6 (Master, `1.1.1`, `4.0.0`, WAV 48 kHz
+Bounce the arrangement files (`301`–`315`) as in series 6 (Master, `1.1.1`, `4.0.0`, WAV 48 kHz
 24-bit, no normalise, no dither) into `corpus/automation/bounces/` under the set's name. For
 `311` (tempo) render 6 bars instead of 4, so the whole signal fits at the faster tempo.
 
-### Arrangement automation (300–314)
+### Arrangement automation (300–315)
 
 | # | File name | Edit from the previous file |
 |---|---|---|
@@ -408,6 +408,7 @@ Bounce the arrangement files (`301`–`314`) as in series 6 (Master, `1.1.1`, `4
 | 312 | `312-overridden.als` | Remove the tempo envelope again (select it, Delete), then drag the audio track's volume fader by hand, so its automation is overridden (the Re-Enable Automation button lights up). |
 | 313 | `313-re-enabled.als` | Click Re-Enable Automation. |
 | 314 | `314-volume-cleared.als` | Right-click the volume lane › Clear Envelope (or select all its points and Delete). |
+| 315 | `315-eq-type.als` | From `300-base.als`, not from 314: add EQ Eight to the track, band 1 a Bell at 1 kHz and `-12` dB. Its 1 Filter Type: Bell at bar 1, Low Shelf from bar 2, Low Cut ×4 (48 dB/octave) from bar 3, Low Cut (12) from bar 4. |
 
 ### Clip envelopes (320–323)
 

@@ -3,7 +3,7 @@ description: Automation envelopes - lanes of points over the arrangement for a t
 read_when: automation, envelope, curve family, Bezier, volume fader, fader law, volume taper, volume smoothing, Taper, VolumeTaper, Curve, CurveDrag, curve split, curve drag, automation lane, automation lanes view, show automation, automation.movePoints, automation.deletePoints, select points, breakpoint, automation point, curve, automation.addPoint, automation.movePoint, automation.deletePoint, automation.clear, automation.setEnabled, automation.list, device.setAutomation, automation off, re-enable automation, volume automation, pan automation, mute automation, device parameter automation, AutomationLane, AutomationPoint, MixLanes, DeviceLanes, Envelope
 type: spec
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-09
 covers:
   - crates/model/src/automation.rs
   - crates/engine/src/automation.rs
@@ -187,7 +187,13 @@ the engine stops playing the lane at once (#1205). A value the plug-in reports t
 it does not count: stopped, the lane's value at the playhead; playing, any value the lane went
 through in the last two beats, as a report may come a little after the value it echoes. For a
 knob listed with steps (one that moves along the line, #1482) a report within one step of such a
-value counts too, as the plug-in may report the step it rounded the lane's value to.
+value counts too, as the plug-in may report the step it rounded the lane's value to. An Audio
+Unit v3's editor reports its moves as the unit's own parameter automation events. The host
+ignores those for a parameter a lane is feeding, and any value matching the engine's recent
+ones, so a lane keeps playing and a stale editor sync cannot turn it off or put its old value
+back. A move in the editor takes over once the engine has stopped feeding the parameter for a
+moment (its lane is off, or the transport stopped); a value equal to the one the project already
+keeps changes nothing.
 
 ## What the controls show
 

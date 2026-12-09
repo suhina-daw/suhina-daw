@@ -12,7 +12,7 @@ primary platform; Windows and macOS are supported.
 | M4 | **Clip launching:** launch quantisation, scenes, stop buttons, follow actions | in progress: launching, scenes, stops, quantisation, follow actions, the metronome, launch modes, legato, per-clip quantisation and launch keys work; launching from live MIDI notes to come |
 | M5 | **Audio playback:** imported audio clips with gain, transpose, warping and time-stretching | done (verified by ear on a heavily warped set) |
 | M6 | **Plug-ins:** CLAP and VST3 hosting, sandboxed out of process (AGENTS.md rule 5, ADR 0006), and projects with VST2 plug-ins opened through their VST3 versions | in progress: CLAP and VST3 plug-ins load, play in the app and in renders with latency compensation, keep their state and survive crashes in their own process; editors on Windows, Linux X11 and macOS (there in a window of their own); their parameters automated from lanes in the Arrangement view; still to do: Wayland editors ([#30](https://github.com/suhina-daw/suhina-daw/issues/30)) |
-| M7 | **More formats:** DAWproject import and export | not started |
+| M7 | **More formats:** DAWproject import and export | import and export work: tracks, channels, clips, notes, audio with warps, scenes, markers, automation and plug-in state; the format's generic devices come in as placeholders ([spec](docs/spec/dawproject-format.md)) |
 | M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, MSI) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes and a nightly build work; installers and signed builds to come ([#180](https://github.com/suhina-daw/suhina-daw/issues/180)) |
 
 What Suhina aims at, what it leaves out and the order the missing parts are built in:
@@ -395,6 +395,8 @@ refused or suspended, never by losing its edits.
   device row, with the selected band's controls floating under the curve once the strip is tall;
   while it is open the compact panel lists the bands. Eight stock presets ship with it. Projects
   saved with the old two curves, or with the old fixed cuts, load with the same sound.
+
+- **DAWproject import and export:** open a `.dawproject` file and save a copy as one — tracks and channels, arrangement and launcher clips, notes, audio with warp markers, markers, tempo and time-signature changes, channel and device automation, scenes, and VST2, VST3 and CLAP state; audio and state travel inside the package, and what the format cannot hold is listed after the open or save.
 
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
@@ -800,6 +802,15 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   are kept in the settings folder, within a limit (Settings › Projects and backups › Space for
   frozen tracks), and rendered again when one is missing. Exports play them too (`track.freeze`,
   `track.unfreeze`; `docs/spec/track-freeze.md`).
+
+- **Audio Units** on macOS load, play and render out of process: AUv2 through its AudioToolbox
+  properties and Cocoa view, AUv3 through `AUAudioUnit`'s asynchronous instantiation, render
+  block, parameter tree and view controller. Both keep their state, open their editors in
+  resizable windows, report parameter moves made in them, follow transport, tempo, beat, bar and
+  loop, hear notes and controllers as instruments or music effects, take a sidechain key on
+  their auxiliary input buses and restart when their latency changes; scans find them through
+  the system registry, list the processors each is built for, show where its bundle is
+  installed, and Settings › Plug-ins lists and switches the AU component folders.
 
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it

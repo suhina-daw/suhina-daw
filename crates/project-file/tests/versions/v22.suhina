@@ -579,6 +579,17 @@
             "enabled": true,
             "id": 20,
             "kind": {
+              "id": "aufx/lpas/appl",
+              "type": "au"
+            },
+            "name": "Lower",
+            "params": [],
+            "state": "AQID"
+          },
+          {
+            "enabled": true,
+            "id": 22,
+            "kind": {
               "id": "nam-amp-modeler",
               "type": "builtin"
             },
@@ -597,7 +608,7 @@
           },
           {
             "enabled": true,
-            "id": 21,
+            "id": 23,
             "kind": {
               "id": "nam-cab-loader",
               "type": "builtin"
@@ -644,7 +655,7 @@
               }
             ],
             "enabled": true,
-            "id": 22,
+            "id": 24,
             "kind": {
               "id": "com.example.clap",
               "type": "clap"
@@ -667,7 +678,7 @@
                 "key": "GlueCompressor"
               }
             ],
-            "id": 23,
+            "id": 25,
             "kind": {
               "format": "als",
               "id": "GlueCompressor",
@@ -750,38 +761,6 @@
               {
                 "channel": 0,
                 "duration": 1.0,
-                "expression": {
-                  "pitch": [
-                    [
-                      0.0,
-                      0.0
-                    ],
-                    [
-                      0.5,
-                      2.0
-                    ],
-                    [
-                      1.0,
-                      -1.5
-                    ]
-                  ],
-                  "pressure": [
-                    [
-                      0.0,
-                      0.2
-                    ],
-                    [
-                      1.0,
-                      0.9
-                    ]
-                  ],
-                  "timbre": [
-                    [
-                      0.25,
-                      0.5
-                    ]
-                  ]
-                },
                 "key": 60,
                 "release_velocity": 0.5,
                 "time": 0.0,
@@ -946,7 +925,7 @@
         }
       ]
     },
-    "next_id": 24,
+    "next_id": 26,
     "tracks": [
       {
         "audio": true,

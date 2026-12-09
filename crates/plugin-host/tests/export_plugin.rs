@@ -566,7 +566,7 @@ fn a_rack_limited_to_one_device_starts_only_it_and_reads_its_state_now() {
     session.attach_player(Player::new(renderer.controller(), None));
     session.rack_mut().set_env(env());
     session.rack_mut().only(Some(keys[1]));
-    session.wait_for_plugins(PATIENT);
+    session.wait_for_plugins();
 
     let status = |session: &mut Session, device: usize| {
         session.execute("device.plugin", &json!({ "track": 1, "device": device })).unwrap()["status"].clone()

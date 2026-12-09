@@ -49,6 +49,7 @@ fn every_arrangement_automation_file_imports() {
         "312-overridden",
         "313-re-enabled",
         "314-volume-cleared",
+        "315-eq-type",
     ] {
         open(name);
     }
@@ -75,6 +76,17 @@ fn utility_envelopes_become_the_devices_lanes() {
     assert_eq!(points(&utility.automation, "mono"), [(4.0, 0.0), (4.0, 1.0)]);
     // Live: 0 Left, 1 Stereo. Suhina: 0 Stereo, 1 Left.
     assert_eq!(points(&utility.automation, "channel"), [(0.0, 0.0), (8.0, 0.0), (8.0, 1.0)]);
+}
+
+/// File 315: Bell, Low Shelf, Low Cut 48 and Low Cut 12, a bar each, as the band's Type and Slope.
+#[test]
+fn an_eqs_filter_type_becomes_its_type_and_slope_lanes() {
+    let import = open("315-eq-type");
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    let eq = audio(&import).devices[0].clone();
+    let types = [(0.0, 2.0), (4.0, 2.0), (4.0, 1.0), (8.0, 1.0), (8.0, 0.0), (12.0, 0.0), (12.0, 0.0), (16.0, 0.0)];
+    assert_eq!(points(&eq.automation, "a1Type"), types);
+    assert_eq!(points(&eq.automation, "a1Slope"), [(8.0, 6.0), (12.0, 6.0), (12.0, 1.0), (16.0, 1.0)]);
 }
 
 #[test]

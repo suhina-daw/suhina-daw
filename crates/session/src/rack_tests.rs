@@ -4,6 +4,48 @@
 use super::*;
 
 #[test]
+fn a_hung_plug_in_is_given_up_on_only_after_the_grace() {
+    let start = Instant::now();
+    let mut since = None;
+    assert!(still_in_grace(&mut since, 7, start), "the first hung look starts the grace");
+    assert_eq!(since, Some((start, 7)));
+    assert!(still_in_grace(&mut since, 7, start + HUNG_GRACE - Duration::from_millis(1)));
+    assert!(!still_in_grace(&mut since, 7, start + HUNG_GRACE), "hung for the whole grace");
+    // Running again clears it (the health check sets None), and a new hang starts afresh.
+    since = None;
+    assert!(still_in_grace(&mut since, 7, start + HUNG_GRACE * 2));
+}
+
+/// A host that answers between two looks at its health and stalls again before the second is
+/// hung at both, but was not hung all the while: its count of answers tells, and the second hang
+/// gets a whole grace of its own.
+#[test]
+fn a_plug_in_that_answered_between_two_hung_looks_gets_a_new_grace() {
+    let start = Instant::now();
+    let mut since = None;
+    assert!(still_in_grace(&mut since, 7, start));
+    let look = start + HUNG_GRACE - Duration::from_millis(100);
+    assert!(still_in_grace(&mut since, 9, look), "it answered two blocks since the first look");
+    assert_eq!(since, Some((look, 9)), "the grace starts again from this look");
+    assert!(still_in_grace(&mut since, 9, start + HUNG_GRACE), "the first hang's grace no longer counts");
+    assert!(!still_in_grace(&mut since, 9, look + HUNG_GRACE), "the second hang lasted a whole grace");
+}
+
+/// A restart puts the plug-in in a fresh host process: a hang of the old one, and the grace it
+/// was being given, are not the new one's, nor is an audio half still waiting for the engine.
+#[test]
+fn a_restart_leaves_the_old_process_s_hang_behind() {
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.hung_since = Some((Instant::now(), 7));
+    instance.unsent = Some(Box::new(Half(Arc::new(std::sync::atomic::AtomicBool::new(false)))));
+    instance.restarted(2);
+    assert_eq!(instance.generation, 2);
+    assert_eq!(instance.status, PluginStatus::Loading);
+    assert!(instance.hung_since.is_none(), "the new process gets a grace of its own");
+    assert!(instance.unsent.is_none());
+}
+
+#[test]
 fn an_editor_s_title_is_its_track_and_the_plug_in_unless_the_track_says_it() {
     assert_eq!(editor_title("2 Serum 2", "Serum 2"), "2 Serum 2");
     assert_eq!(editor_title("2 Bass", "Serum 2"), "2 Bass – Serum 2");
@@ -145,6 +187,113 @@ fn progress_counts_each_state() {
     assert_eq!(rack.progress().missing, 0);
     assert!(rack.progress().failed.is_empty());
     assert_eq!(rack.progress().total, 3);
+}
+
+/// A stand-in for a started plug-in's audio half that says when it is let go.
+struct Half(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl suhina_engine::PluginProcessor for Half {
+    fn process(&mut self, _: &mut [f32], _: &[(usize, suhina_device_api::NoteEvent)], _: Duration) -> bool {
+        true
+    }
+}
+
+/// A rack whose plug-in device 1 runs with its audio half still waiting for the engine's queue
+/// (#1831), and whether that half was let go.
+fn waiting_half() -> (Rack, Arc<std::sync::atomic::AtomicBool>) {
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    let mut rack = Rack::default();
+    rack.instances.insert(1, instance);
+    (rack, let_go)
+}
+
+/// A player whose renderer renders nothing, kept beside it so the queues between them stay open.
+fn idle_player() -> (Player, suhina_engine::Renderer) {
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    (Player::new(renderer.controller(), None), renderer)
+}
+
+fn was_let_go(half: &std::sync::atomic::AtomicBool) -> bool {
+    half.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_waiting_audio_half_goes_to_the_engine_when_its_queue_has_room() {
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none(), "the engine's queue took it");
+    assert!(!was_let_go(&let_go));
+    assert_eq!(rack.instances[&1].status, PluginStatus::Running);
+}
+
+#[test]
+fn a_waiting_audio_half_is_let_go_when_its_plug_in_no_longer_plays() {
+    // Its track rests (a frozen track plays its file): the processor goes, so the plug-in can stop.
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.instances.get_mut(&1).unwrap().leaving = true;
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+
+    // It crashed while it waited: a restart brings a new one.
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("it stopped answering".into());
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+}
+
+/// A retained renderer's processors are set to a new sample rate; one still waiting here is
+/// not among them, so its plug-in starts again at the new rate rather than playing at the old.
+#[test]
+fn a_waiting_audio_half_does_not_outlive_a_change_of_sample_rate() {
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.insert(2, Instance::new(PluginStatus::Running, None, 0));
+    rack.retain_at_rate(rack.sample_rate);
+    assert!(rack.instances.contains_key(&1), "the same rate keeps it");
+    rack.retain_at_rate(rack.sample_rate + 4_000);
+    assert!(!rack.instances.contains_key(&1) && was_let_go(&let_go));
+    assert!(rack.instances.contains_key(&2), "one already in the engine stays");
+    // Its control half is lent out here (a state read, an editor): it is stopped when it comes
+    // back, and the start at the new rate waits for the state that stop reads.
+    assert!(rack.rebinding.contains(&1), "its next start waits for its last state");
+    let state = SavedState::from(vec![4, 2]);
+    rack.returned_sender
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Stopped(Some(state.clone())) })
+        .unwrap();
+    rack.take_returned(&mut Vec::new());
+    assert!(!rack.rebinding.contains(&1), "its state is back: it may start again");
+    assert_eq!(rack.kept.get(&1), Some(&state), "and starts with that state");
+}
+
+/// An instance taken out to start again with its last state (a change of sample rate, a
+/// clip host loaded again with new clips) waits for that state also while its control half is
+/// lent out, and its open editor opens again with it.
+#[test]
+fn a_plug_in_restarted_with_its_state_waits_for_a_lent_control_half() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.editor_open = true;
+    rack.instances.insert(1, instance);
+    rack.restart_with_state(1);
+    assert!(!rack.instances.contains_key(&1));
+    assert!(rack.rebinding.contains(&1), "no start before the lent control half's state is back");
+    assert!(rack.reopen_after_rebind.contains(&1), "its editor opens again");
+    rack.restart_with_state(1);
+    assert!(rack.rebinding.contains(&1), "taking out one already out changes nothing");
+    // One that failed to start has no control half anywhere: no state comes for it to wait for.
+    rack.instances.insert(2, Instance::new(PluginStatus::Failed("no host".into()), None, 0));
+    rack.restart_with_state(2);
+    assert!(!rack.instances.contains_key(&2) && !rack.rebinding.contains(&2));
 }
 
 #[test]

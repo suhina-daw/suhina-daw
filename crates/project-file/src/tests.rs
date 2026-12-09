@@ -87,6 +87,14 @@ fn everything() -> Project {
         },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
         Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
+        },
+        Device {
+            state: Some(vec![4, 5, 6].into()),
+            ..Device::new("Upper", DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() })
+        },
+        Device {
             state: Some(b"/home/me/Suhina/NAM models/edge.nam".to_vec().into()),
             params: vec![DeviceParam::new("inputGain", -3.5), DeviceParam::new("eqMidFreq", 800.0)],
             ..Device::new("Amp", DeviceKind::Builtin("nam-amp-modeler".into()))
@@ -1604,7 +1612,7 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
-    // Version 22: a note's expression curves (#928).
+    // Version 24: a note's expression curves (#928).
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
@@ -1716,14 +1724,26 @@ fn a_file_of_every_version_reads() {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
         }
+        if version < 23 {
+            // AUv3 came with version 23.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Upper");
+            }
+        }
+        if version < 22 {
+            // Audio Units came with version 22.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Lower");
+            }
+        }
         if version < 16 {
             // The stretch modes' settings came with version 16.
             for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
                 clip.audio.warp = WarpSettings::default();
             }
         }
-        if version < 22 {
-            // A note's expression curves came with version 22 (#928).
+        if version < 24 {
+            // A note's expression curves came with version 24 (#928).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
@@ -2264,17 +2284,17 @@ fn malformed_kept_lfos_are_refused() {
     assert!(error.contains("LFOs, more than"), "{error}");
 }
 
-/// A project without curves writes byte for byte what version 21 wrote, apart from the version,
+/// A project without curves writes byte for byte what version 23 wrote, apart from the version,
 /// and an empty curve list writes nothing.
 #[test]
-fn a_project_without_curves_writes_what_version_21_wrote() {
+fn a_project_without_curves_writes_what_version_23_wrote() {
     let mut project = every_feature();
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
-    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 21", 1);
-    let v21 = std::fs::read_to_string(version_file(21)).unwrap().replace("\r\n", "\n");
-    assert!(written == v21, "a project without curves writes something else than version 21 did");
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 23", 1);
+    let v23 = std::fs::read_to_string(version_file(23)).unwrap().replace("\r\n", "\n");
+    assert!(written == v23, "a project without curves writes something else than version 23 did");
     assert!(!written.contains("expression"));
 }
 

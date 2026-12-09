@@ -3,7 +3,7 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-12-06
+last_verified: 2026-12-08
 covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
@@ -67,8 +67,8 @@ From top to bottom:
      Count-in menu right of the launch quantisation; an armed track's empty slots show a record
      button ([recording](recording.md) › In the window)
     - draw mode, computer-keyboard MIDI, MIDI and audio activity, sample rate, CPU load
-      (**Suhina:** computer-keyboard MIDI is the **Keys** button right of the time signature,
-      lit while two rows of letters play the armed tracks, with the octave of A on it ("C3");
+      (**Suhina:** computer-keyboard MIDI is the button with a small piano right of the time signature,
+      lit while two rows of letters play the armed tracks, with the octave of A beside the piano ("C3");
       Ctrl+K does the same (`view.computerKeyboard`, #944). The CPU load is built, left of the view switch; `launcher.state`
       reports it as `cpu`; the rest is not). Left of the CPU load, the program's RAM
       (its resident memory, in MB or GB), shown always; **Suhina:** the number adds
@@ -376,7 +376,8 @@ when controllers are built; keys keep working as below.
 - MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
   the Arrangement header's I/O row.
 - Main: cue out and main out. A click on Main's header or strip selects it, and the detail area
-  shows its devices; a device or plug-in dropped on its column goes onto it (`device.add`,
+  shows its devices; a double-click also opens a hidden detail area on them, as on a track's
+  (#1800); a device or plug-in dropped on its column goes onto it (`device.add`,
   `device.addPlugin` with `track: "main"`), as on a track's. Its devices run over the whole mix
   and its volume comes after them (#687).
 

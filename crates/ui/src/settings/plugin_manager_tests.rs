@@ -53,7 +53,7 @@ fn view() -> PluginsView {
             plugin("Keys", "Alpha", "instrument", "clap", true),
         ],
         failed: vec![("/vst3/Broken.vst3".into(), "the plug-in has no factory".into())],
-        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into())],
+        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into(), None)],
         ..PluginsView::default()
     }
 }
@@ -174,13 +174,37 @@ fn files_of_the_same_name_in_two_folders_get_a_scan_again_each() {
 }
 
 #[test]
+fn an_incompatible_audio_units_bundle_can_be_revealed() {
+    assert_eq!(
+        reveal_path("au:aumu/old1/Old1", Some("/Library/Audio/Plug-Ins/Components/Old.component")),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into())
+    );
+    assert_eq!(reveal_path("au:aumu/old1/Old1", None), None, "a registered component with no bundle has no folder");
+    assert_eq!(
+        reveal_path("/Library/Audio/Plug-Ins/VST3/Old.vst3", None),
+        Some("/Library/Audio/Plug-Ins/VST3/Old.vst3".into())
+    );
+    let mut plugins = view();
+    plugins.incompatible = vec![(
+        "au:aumu/old1/Old1".into(),
+        "built for x86_64 only; Suhina runs on arm64".into(),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into()),
+    )];
+    let line = lines(&plugins, &ManagerState::default())
+        .into_iter()
+        .find(|line| line.file == "au:aumu/old1/Old1")
+        .unwrap_or_else(|| panic!("the incompatible Audio Unit is listed"));
+    assert_eq!(line.reveal.as_deref(), Some("/Library/Audio/Plug-Ins/Components/Old.component"));
+}
+
+#[test]
 fn each_of_two_same_named_files_is_scanned_again_by_its_own_button() {
     use egui_kittest::{Harness, kittest::Queryable};
     let one = "/one/d3dcompiler_47.dll".to_string();
     let two = "/two/d3dcompiler_47.dll".to_string();
     let plugins = PluginsView {
         failed: vec![(one.clone(), "could not load".into())],
-        incompatible: vec![(two.clone(), "built for x86 only".into())],
+        incompatible: vec![(two.clone(), "built for x86 only".into(), None)],
         ..PluginsView::default()
     };
     // Wide enough for the table to show every column up to Scan again without scrolling.
@@ -358,4 +382,21 @@ fn the_process_choice_ticks_what_every_picked_plug_in_has() {
     // A file row, no plug-in: no choice.
     assert!(hosting_choices(&["file:/vst3/Broken.vst3".into()], &plugins).0.is_empty());
     assert_eq!(hosting_label("instance"), "A process of its own for each");
+}
+
+#[test]
+fn the_audio_unit_format_filter_keeps_only_audio_units() {
+    let mut plugins = view();
+    plugins.found.push(plugin("Lowpass", "Apple", "effect", "au", true));
+    let mut state = ManagerState { sort: (1, false), ..ManagerState::default() };
+    state.formats = vec!["au".into()];
+    assert_eq!(names(&plugins, &state), ["Lowpass"]);
+    state.formats.push("clap".into());
+    assert_eq!(names(&plugins, &state), ["Keys", "Lowpass"]);
+}
+
+#[test]
+fn an_audio_units_registered_component_is_not_read_as_a_vst2_file() {
+    assert_eq!(file_format("au:aufx/lpas/appl"), "au");
+    assert_eq!(file_format("au3:aufx/tsu3/Suhn"), "au");
 }
