@@ -716,8 +716,9 @@ from outside a bundle (`cargo run`), and on the other platforms, the app gives i
 PNG, so the Dock and the About panel still show Suhina's icon. The ad hoc signature names no developer; it is
 there because Apple silicon runs only signed code and because macOS calls an unsigned downloaded
 bundle damaged rather than offering to open it. The Windows executable carries Suhina's icon,
-and the installers register the `.suhina` file type and, on Linux, the desktop entry
-([Installers](#installers)); a package unpacked from an archive registers nothing, which the app
+and the installers but the AppImage register the `.suhina` file type and, on Linux, the desktop
+entry ([Installers](#installers)); the AppImage carries them inside and installs nothing on the
+computer; a package unpacked from an archive registers nothing, which the app
 offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607). The smoke test runs the VST3 test plug-in built into the host through the
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
 `LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the ported code,
@@ -753,7 +754,8 @@ alone ([`scripts/test_installers.py`](../scripts/test_installers.py) checks it).
 - **Linux:** one app id, `io.github.suhina_daw.Suhina`, names the desktop entry, the AppStream
   metadata, the MIME package and the icon ([`packaging/linux/`](../packaging/linux/)), the
   Flatpak ([`packaging/flatpak/`](../packaging/flatpak/)) and the window. The deb and the Flatpak
-  carry a `package-manager` file, so the updater leaves them to the system's updates; the AppImage
+  carry a `package-manager` file, so the updater does not replace them and says to install the
+  newer package by hand; the AppImage
   updates itself ([updates spec](spec/updates.md) › Installing in place). The Flatpak bundle names
   Flathub as where its runtime comes from.
 

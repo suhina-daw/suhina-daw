@@ -101,8 +101,9 @@ to start `suhina` with the file.
    needs a manifest that builds from source, which is another step.
 
 6. **Each install is updated the way it was installed.** The deb and the Flatpak carry a
-   `package-manager` file beside the programs naming their kind; Suhina's updater leaves such an
-   install to the system's software updates and says so instead of downloading. An AppImage updates
+   `package-manager` file beside the programs naming their kind; Suhina's updater refuses to
+   replace such an install and says to download the newer package and install it the same way,
+   since no Suhina package repository exists for the system's updates to read. An AppImage updates
    itself: the updater downloads the nightly's AppImage, checks its digest and that it is an
    AppImage, and moves it over the one running in one rename; Restart now starts the AppImage.
    Test builds come as packages, so an AppImage does not take them. The updater picks the nightly's
@@ -120,9 +121,10 @@ to start `suhina` with the file.
 - Installing Suhina is the platform's usual way: a setup, a drag to Applications, `apt install`,
   `flatpak install` or a file to run, and every install but the AppImage can be removed the same
   way.
-- A `.suhina` project shows Suhina's icon and opens Suhina, on every platform an installer put it
-  on. An install from an archive still has neither; the app offering to register the type itself
-  is [#607](https://github.com/suhina-daw/suhina-daw/issues/607).
+- A `.suhina` project shows Suhina's icon and opens Suhina, wherever the setup, the disk image,
+  the deb or the Flatpak put it. The AppImage carries its desktop entry and type inside and
+  installs nothing on the computer, and an install from an archive has neither; the app offering
+  to register the type itself is [#607](https://github.com/suhina-daw/suhina-daw/issues/607).
 - The installers are not signed: SmartScreen and Gatekeeper warn as they do for the archives,
   until signing comes ([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS).
 - A release build takes longer: the Linux installers are a job of their own, and the Flatpak's

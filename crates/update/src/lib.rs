@@ -217,8 +217,8 @@ pub fn appimage() -> Option<PathBuf> {
 }
 
 /// The folder an update puts the new build in: the running program's, or the AppImage's. An
-/// error when the update is not Suhina's to make: a deb or a Flatpak, which the system's software
-/// updates keep up to date.
+/// error when the update is not Suhina's to make: a deb or a Flatpak, which was installed by hand
+/// and is updated the same way (no Suhina package repository exists yet).
 pub fn program_folder() -> Result<PathBuf, String> {
     if let Some(image) = appimage() {
         return image.parent().map(Path::to_path_buf).ok_or_else(|| "the AppImage has no folder".to_string());
@@ -228,7 +228,7 @@ pub fn program_folder() -> Result<PathBuf, String> {
     let dir = exe.parent().map(Path::to_path_buf).ok_or_else(|| "the running program has no folder".to_string())?;
     match install::package_manager(&dir) {
         Some(package) => Err(format!(
-            "Suhina was installed from its {package} package: your system's software updates bring the new build"
+            "Suhina was installed from its {package} package: download the newer {package} package from the release page and install it the same way"
         )),
         None => Ok(dir),
     }

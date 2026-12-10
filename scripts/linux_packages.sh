@@ -15,7 +15,8 @@
 # io.github.suhina_daw.Suhina, which is also the window's app id on Linux.
 #
 # The deb and the Flatpak carry a `package-manager` file beside the programs: Suhina's updater
-# leaves those installs to the system's software updates. The AppImage updates itself.
+# does not replace those installs, and a newer package is installed by hand. The AppImage updates
+# itself.
 #
 # Needs dpkg-deb, flatpak-builder with the runtime the manifest names installed, and two pinned
 # AppImage tools given by path: APPIMAGETOOL (appimagetool) and APPIMAGE_RUNTIME (the type 2

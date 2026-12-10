@@ -158,9 +158,11 @@ Each platform also has installers beside the packages: `suhina-…-windows-x86_6
 (installs for you alone, no administrator rights), `Suhina-…-macos-universal.dmg` (drag Suhina to
 Applications), and for Linux `suhina_…_amd64.deb` (`sudo apt install ./suhina_…_amd64.deb`),
 `Suhina-…-x86_64.AppImage` (make it executable and run it) and `Suhina-…-x86_64.flatpak`
-(`flatpak install ./Suhina-…-x86_64.flatpak`). An installed Suhina opens `.suhina` projects,
-which show its icon ([ADR 0042](docs/decisions/0042-installers.md)). The deb and the Flatpak are
-updated by your system's software updates, the others by Suhina itself.
+(`flatpak install ./Suhina-…-x86_64.flatpak`). Installed from the setup, the disk image, the deb
+or the Flatpak, Suhina opens `.suhina` projects, which show its icon
+([ADR 0042](docs/decisions/0042-installers.md)); the AppImage registers nothing on the computer.
+The setup, the disk image and the AppImage are updated by Suhina itself; a newer deb or Flatpak is
+downloaded and installed the same way as the first.
 You download a nightly from GitHub only once: after that Suhina checks at each start whether a
 newer nightly is out and says so, *New nightly available*, in a line on the start panel or a bar
 over the open project (not a pop-up). Nothing is installed until you press **Download update

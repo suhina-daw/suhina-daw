@@ -281,7 +281,7 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
           if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup's checksum is $hash, not $env:INNO_SHA256" }
           $dir = Join-Path $env:RUNNER_TEMP 'inno'
-          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=$dir"
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$dir`""
           if (-not (Test-Path (Join-Path $dir 'ISCC.exe'))) { throw "Inno Setup did not install" }
       - name: Windows installer
         if: runner.os == 'Windows'
@@ -297,9 +297,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # A folder name with a space, as most install folders have. Start-Process joins the
+          # arguments with spaces and quotes none, so the quotes Inno Setup needs are written in.
           $dir = Join-Path $env:RUNNER_TEMP 'Suhina installed'
           Start-Process -Wait -FilePath "dist\$env:PACKAGE-setup.exe" `
-            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", '/TASKS=fileassoc'
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS=fileassoc'
           foreach ($exe in 'suhina.exe', 'suhina-cli.exe', 'suhina-plugin-host.exe', 'suhina-plugin-host-32.exe', 'suhina-lua-runner.exe') {
             if (-not (Test-Path (Join-Path $dir $exe))) { throw "$exe was not installed" }
           }

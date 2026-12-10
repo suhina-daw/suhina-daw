@@ -742,14 +742,27 @@ impl Window {
     /// The projects Finder asked Suhina to open while it runs (macOS; ADR 0042 › 4): the window
     /// comes forward and each opens in a tab of its own, as a later start's project does.
     fn open_finder_files(&mut self, ctx: &eframe::egui::Context) {
-        let files = suhina_mac_open::take();
-        if files.is_empty() {
+        let taken = suhina_mac_open::take();
+        if taken.files.is_empty() && taken.left_out == 0 {
             return;
         }
         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-        for path in files {
+        self.open_taken(taken);
+    }
+
+    /// Opens what Finder asked for, each in a tab of its own, and says when it asked for more
+    /// than Suhina opens at once.
+    fn open_taken(&mut self, taken: suhina_mac_open::Taken) {
+        for path in taken.files {
             self.open(&path, OpenAs::NewTab);
+        }
+        if taken.left_out > 0 {
+            self.app.set_status(Status::Error(format!(
+                "{} more projects were not opened: Suhina opens up to {} at once",
+                taken.left_out,
+                suhina_mac_open::MOST
+            )));
         }
     }
 
@@ -798,7 +811,7 @@ impl Window {
         let finder = suhina_mac_open::take();
         match source {
             // What Settings › Projects and backups › Startup project says; the last project is the newest recent one.
-            Source::Nothing if finder.is_empty() => {
+            Source::Nothing if finder.files.is_empty() => {
                 self.app.open_at_start(self.recent.existing().into_iter().next());
             }
             Source::Nothing => {}
@@ -810,9 +823,7 @@ impl Window {
             }
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
-        for path in finder {
-            self.open(&path, OpenAs::NewTab);
-        }
+        self.open_taken(finder);
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its

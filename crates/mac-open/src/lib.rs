@@ -21,8 +21,12 @@ use std::sync::{Mutex, OnceLock};
 /// What the window is asked for a frame with when a file comes in.
 pub type Wake = Box<dyn Fn() + Send + Sync>;
 
-/// Files asked for and not yet taken.
-static QUEUE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// The most files waiting at once. An event names as many files as Finder was given, so the queue
+/// and the decoding of an event stop here; the files past it are counted, not kept.
+pub const MOST: usize = 64;
+
+/// Files asked for and not yet taken, and how many past [`MOST`] were left out.
+static QUEUE: Mutex<Taken> = Mutex::new(Taken { files: Vec::new(), left_out: 0 });
 /// Set once, by [`install`].
 static WAKE: OnceLock<Wake> = OnceLock::new();
 
@@ -39,25 +43,40 @@ pub fn install(wake: Wake) {
     let _ = first;
 }
 
-/// The files asked for since the last call, oldest first.
-pub fn take() -> Vec<PathBuf> {
+/// What [`take`] hands over.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// The files asked for since the last call, oldest first: at most [`MOST`].
+    pub files: Vec<PathBuf>,
+    /// How many more were asked for than the queue keeps; the window says so.
+    pub left_out: usize,
+}
+
+/// The files asked for since the last call, and how many were left out.
+pub fn take() -> Taken {
     match QUEUE.lock() {
         Ok(mut queue) => std::mem::take(&mut *queue),
         Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
     }
 }
 
-/// Queues the files one event asked for and wakes the window. Only macOS's handler and the tests
-/// call it.
+/// Queues the files one event asked for, up to [`MOST`] waiting, counts the rest and the `more`
+/// the event named past what was decoded, and wakes the window. Only macOS's handler and the
+/// tests call it.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-fn received(files: Vec<PathBuf>) {
-    if files.is_empty() {
+fn received(files: Vec<PathBuf>, more: usize) {
+    if files.is_empty() && more == 0 {
         return;
     }
-    match QUEUE.lock() {
-        Ok(mut queue) => queue.extend(files),
-        Err(poisoned) => poisoned.into_inner().extend(files),
-    }
+    let mut queue = match QUEUE.lock() {
+        Ok(queue) => queue,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let room = MOST.saturating_sub(queue.files.len());
+    let past = files.len().saturating_sub(room);
+    queue.files.extend(files.into_iter().take(room));
+    queue.left_out = queue.left_out.saturating_add(past).saturating_add(more);
+    drop(queue);
     if let Some(wake) = WAKE.get() {
         wake();
     }
@@ -96,7 +115,8 @@ mod mac {
             //    withReplyEvent:(NSAppleEventDescriptor *)reply`.
             #[unsafe(method(handleOpenDocuments:withReplyEvent:))]
             fn handle_open_documents(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-                super::received(files_of_event(event));
+                let (files, more) = files_of_event(event);
+                super::received(files, more);
             }
         }
 
@@ -147,8 +167,9 @@ mod mac {
         std::mem::forget(handler);
     }
 
-    /// The files an open-documents event names: its direct object, a list of file URLs.
-    fn files_of_event(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
+    /// The files an open-documents event names (its direct object, a list of file URLs), and how
+    /// many items past [`super::MOST`] were not read.
+    fn files_of_event(event: &NSAppleEventDescriptor) -> (Vec<PathBuf>, usize) {
         // SAFETY: `paramDescriptorForKeyword:` takes an `AEKeyword`, a four-character code
         // (`u32`), and returns a descriptor or nil.
         let list: Option<Retained<NSAppleEventDescriptor>> =
@@ -156,14 +177,19 @@ mod mac {
         list.map(|list| files_of_list(&list)).unwrap_or_default()
     }
 
-    /// The paths of the file URLs in `list`; a single file URL in place of a list counts as one.
-    pub(super) fn files_of_list(list: &NSAppleEventDescriptor) -> Vec<PathBuf> {
+    /// The paths of the file URLs among the first [`super::MOST`] items of `list`, and how many
+    /// items past those were not read; a single file URL in place of a list counts as one.
+    pub(super) fn files_of_list(list: &NSAppleEventDescriptor) -> (Vec<PathBuf>, usize) {
         let count = list.numberOfItems();
         if count < 1 {
-            return path_of(list).into_iter().collect();
+            return (path_of(list).into_iter().collect(), 0);
         }
+        let most = isize::try_from(super::MOST).unwrap_or(isize::MAX);
+        let read = count.min(most);
+        let more = usize::try_from(count.saturating_sub(read)).unwrap_or(usize::MAX);
         // Items count from 1.
-        (1..=count).filter_map(|i| list.descriptorAtIndex(i)).filter_map(|item| path_of(&item)).collect()
+        let files = (1..=read).filter_map(|i| list.descriptorAtIndex(i)).filter_map(|item| path_of(&item)).collect();
+        (files, more)
     }
 
     fn path_of(item: &NSAppleEventDescriptor) -> Option<PathBuf> {

@@ -14,7 +14,7 @@ finish-args:
   # The GPU, the ALSA sound cards and the MIDI ports.
   - --device=all
   - --socket=pulseaudio
-  # Plug-ins that check their licence online, and links Suhina opens.
+  # Plug-ins that check their license online, and links Suhina opens.
   - --share=network
   # Projects, samples and the plug-ins people install in their home folder (~/.clap, ~/.vst3).
   - --filesystem=home

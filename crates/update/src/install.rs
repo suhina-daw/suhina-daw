@@ -16,7 +16,7 @@ const OLD: &str = "old";
 pub const STAGING: &str = ".suhina-update";
 
 /// The file beside the programs that a system package (the deb, the Flatpak) installs, naming
-/// the kind of package: Suhina's own updater leaves such an install to the system's updates.
+/// the kind of package: Suhina's own updater does not replace such an install.
 pub const PACKAGE_MANAGER: &str = "package-manager";
 
 /// The kind of package the programs in `dir` were installed from, when a system package

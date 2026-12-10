@@ -85,7 +85,7 @@ Name: "fileassoc"; Description: "{cm:OpenSuhinaFiles}"; GroupDescription: "{cm:F
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; The whole package: the four programs, the 32-bit plug-in host and the licences.
+; The whole package: the four programs, the 32-bit plug-in host and the licenses.
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

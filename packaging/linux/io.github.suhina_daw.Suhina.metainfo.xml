@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AppStream description of Suhina for software centres; scripts/linux_packages.sh fills in the
+<!-- AppStream description of Suhina for software centers; scripts/linux_packages.sh fills in the
      release's version and date. -->
 <component type="desktop-application">
   <id>io.github.suhina_daw.Suhina</id>

@@ -113,8 +113,10 @@ was dragged.
 
 - **A deb or a Flatpak:** the package carries a `package-manager` file beside the programs, naming
   its kind. The updater does not download: **Download update now** opens Help › Check for
-  updates…, which says *Suhina was installed from its deb package: your system's software updates
-  bring the new build* (or *Flatpak package*). The check still tells when a newer nightly is out.
+  updates…, which says *Suhina was installed from its deb package: download the newer deb package
+  from the release page and install it the same way* (or *Flatpak package*). No Suhina package
+  repository exists yet, so the system's software updates do not bring it. The check still tells
+  when a newer nightly is out.
 - **An AppImage** (`APPIMAGE` names the file it runs from): the new AppImage is downloaded beside
   it, checked against GitHub's digest and for the AppImage mark at its start, made executable and
   moved over the running one in one rename; the running Suhina keeps the old one's files until it

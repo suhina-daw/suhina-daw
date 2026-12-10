@@ -4,7 +4,7 @@
 
 # Makes Suhina's macOS disk image from a package folder that `scripts/macos_app.sh` has turned into
 # one holding `Suhina.app` (docs/releasing.md › Installers). Opened, the image shows Suhina.app
-# beside a link to Applications, so installing is dragging the one onto the other; the licences
+# beside a link to Applications, so installing is dragging the one onto the other; the licenses
 # ride along. The image is compressed (UDZO) and checked with `hdiutil verify`.
 #
 # The app inside keeps its ad hoc signature: `ditto` copies the bundle with its signature, which
