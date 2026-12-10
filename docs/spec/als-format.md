@@ -755,12 +755,21 @@ these parameters of a plug-in, by the names the file has for the plug-in and the
 - one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane.
 
 A plug-in device with such lanes keeps their parameters' ids and names (extension `als`
-`ParameterIds`, a line of id, tab and name each), since the ids are that plug-in's. When another
-one stands in for it (a VST3 version of a VST2 plug-in, [ADR 0006](../decisions/0006-plug-in-hosting.md)
-decision 8), a lane is played on it only if it lists a parameter of the same id and name (letters
-and digits, in any case; a name of eight or more may be cut off). The others are kept, not sent,
-and named in a notice; lanes of other parameters play as ever
-(`unmatched_parameters` in `crates/session/src/rack/catalog.rs`). MUtility's VST3 version lists its
+`ParameterIds`, a line of id, tab, name, tab and a mark of the lane imported each: its
+`AutomationLane::fingerprint` in hex, from its points' beats, values and curves), since the ids
+are that plug-in's. When another one stands in for it (a VST3 version of a VST2 plug-in,
+[ADR 0006](../decisions/0006-plug-in-hosting.md) decision 8), an imported lane is played on it
+only if it lists a parameter of the same id and name (letters and digits, in any case; a name of
+eight characters or more, spaces and punctuation counted, may be cut off). The others are kept,
+not sent, and named in a notice (`unmatched_parameters` in `crates/session/src/rack/catalog.rs`).
+What is held back is the imported lane, not the parameter: the parameter's set value plays in
+its place, a value set by hand is sent, and a lane drawn or edited in Suhina no longer has the
+mark, so it plays. An undo that brings the imported lane back brings its mark back with it. The
+lists are compared again each time the plug-in lists its parameters (as it starts, and later for
+its generated panel), so a plug-in that lists them only later plays the lanes it matches from
+then on, and the notice follows the result; an offline render compares them with the list the
+plug-in gives once it has started. A line without a mark (a project saved before it was kept)
+holds back any lane of its parameter. MUtility's VST3 version lists its
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 
 Simpler's and Sampler's filter is read as a filter while its switch, type, frequency, resonance,

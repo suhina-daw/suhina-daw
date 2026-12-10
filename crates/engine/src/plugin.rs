@@ -651,6 +651,9 @@ pub struct Plugins {
     /// its plug-in listed them: their lanes hold each value until the next point, as they are
     /// drawn (#1205). A knob listed with steps moves along the line (#1482).
     pub(crate) steps: PluginSteps,
+    /// The imported lanes of each plug-in device that wait for their plug-in
+    /// ([`PluginHeld`]): the graphs leave them out, and the device's set values play.
+    pub(crate) held: PluginHeld,
     pub(crate) processors: HashMap<u64, Box<dyn PluginProcessor>>,
     /// Processors retained from a closed renderer can still hold its sounding notes.
     pub(crate) carried: bool,
@@ -693,6 +696,12 @@ impl Plugins {
         self.steps.insert(key, ids);
     }
 
+    /// The imported lanes of the plug-in device `key` that its plug-in is not to play
+    /// ([`PluginHeld`]).
+    pub fn set_held(&mut self, key: u64, lanes: std::sync::Arc<[HeldLane]>) {
+        self.held.insert(key, lanes);
+    }
+
     /// The plug-in device `key`, running in `processor`.
     pub fn insert(&mut self, key: u64, info: PluginSlotInfo, processor: Box<dyn PluginProcessor>) {
         self.info.insert(key, info);
@@ -707,6 +716,17 @@ impl Plugins {
 /// The parameters of each plug-in device whose lanes hold each value until the next point (a
 /// switch, a list of choices), by the device's key and the parameters' ids ([`Plugins::steps`]).
 pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
+
+/// An imported lane that waits for its plug-in: the parameter's id and the
+/// [`suhina_model::AutomationLane::fingerprint`] of the lane as it was imported, `None` for any
+/// lane of that parameter. A lane of that id with other points (drawn or edited since) plays.
+pub type HeldLane = (u32, Option<u64>);
+
+/// The imported lanes of each plug-in device that are not played, by the device's key: those of
+/// parameters that the plug-in standing in for the one the file named has not listed as the
+/// same (`docs/spec/als-format.md` › Plug-in parameters). Its set values and other lanes of the
+/// same parameter still play.
+pub type PluginHeld = HashMap<u64, std::sync::Arc<[HeldLane]>>;
 
 /// A plug-in device's place in a chain.
 pub(crate) struct PluginSlot {

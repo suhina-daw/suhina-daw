@@ -614,3 +614,50 @@ fn a_device_s_plug_in_is_described_for_the_trace() {
     let missing = rack.loaded(8).unwrap();
     assert_eq!((missing.name.as_str(), missing.found, missing.status), ("", "", "missing"));
 }
+
+/// The imported lanes a plug-in standing in has not listed are held back until a listing has
+/// them, compared again with each listing; a notice follows each change while it runs, and is
+/// not given again for the same (#1810).
+#[test]
+fn imported_lanes_wait_until_a_listing_has_their_parameters() {
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, Some(("Effect".into(), String::new(), "vst3")), 0);
+    instance.imported = vec![(0, "Gain".into(), Some(7)), (1, "Mix".into(), None)];
+    rack.instances.insert(1, instance);
+    // Listed nothing yet: every imported lane waits, and the notice names them once.
+    let mut notices = Vec::new();
+    let held = rack.held_map(&mut notices);
+    assert_eq!(&held[&1][..], [(0, Some(7)), (1, None)]);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Gain, Mix"), "{notices:?}");
+    let mut again = Vec::new();
+    assert_eq!(rack.held_map(&mut again), held);
+    assert!(again.is_empty(), "the same lanes are not named again: {again:?}");
+    // A later listing has Gain under its id, not Mix: Gain's lane plays.
+    let listed = vec![param(0, "Gain"), param(1, "Width")];
+    rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now());
+    let mut notices = Vec::new();
+    let held = rack.held_map(&mut notices);
+    assert_eq!(&held[&1][..], [(1, None)]);
+    assert!(notices.len() == 1 && notices[0].contains("Mix") && !notices[0].contains("Gain"), "{notices:?}");
+    // One that has both: nothing waits, and nothing is said.
+    rack.instances.get_mut(&1).unwrap().list_done(Some(vec![param(0, "Gain"), param(1, "Mix")]), Instant::now());
+    let mut notices = Vec::new();
+    assert!(rack.held_map(&mut notices).is_empty());
+    assert!(notices.is_empty(), "{notices:?}");
+}

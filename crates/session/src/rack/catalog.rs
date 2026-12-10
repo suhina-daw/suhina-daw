@@ -120,10 +120,16 @@ const MAX_IMPORTED: usize = 256;
 /// characters.
 const CUT_NAME: usize = 8;
 
+/// A parameter an import gave a lane for: its id and name in the plug-in the file named, and the
+/// [`suhina_model::AutomationLane::fingerprint`] of the lane imported, `None` when the project
+/// kept none (one saved before the mark was kept), which stands for any lane of the parameter.
+pub(super) type ImportedParam = (u32, String, Option<u64>);
+
 /// The parameters an import gave `device` lanes for, by the id and the name its own plug-in has
-/// for them (extension `als` `ParameterIds`, a line of id, tab and name for each), when
-/// `installed` is another plug-in standing in for it; empty when it is the same one.
-pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<(u32, String)> {
+/// for them (extension `als` `ParameterIds`, a line of id, tab, name and, after another tab, the
+/// imported lane's mark in hex for each), when `installed` is another plug-in standing in for it;
+/// empty when it is the same one.
+pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<ImportedParam> {
     if same_plugin(device, installed) {
         return Vec::new();
     }
@@ -133,8 +139,13 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
     String::from_utf8_lossy(&list.data)
         .lines()
         .filter_map(|line| {
-            let (id, name) = line.split_once('\t')?;
-            Some((id.parse().ok()?, name.to_string()))
+            let (id, rest) = line.split_once('\t')?;
+            // A mark that cannot be read is none: the lane waits whatever its points.
+            let (name, mark) = match rest.split_once('\t') {
+                Some((name, mark)) => (name, u64::from_str_radix(mark.trim(), 16).ok()),
+                None => (rest, None),
+            };
+            Some((id.parse().ok()?, name.to_string(), mark))
         })
         .take(MAX_IMPORTED)
         .collect()
@@ -142,24 +153,30 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
 
 /// Those of the `imported` parameters that are not the same in the plug-in standing in, which
 /// lists `listed`: a lane is played on it only when it has a parameter of that id and that name.
-/// All of them when it listed none.
+/// All of them when it listed none. A saved name of [`CUT_NAME`] characters or more, spaces and
+/// punctuation counted, may be the start of the installed one.
 pub(super) fn unmatched_parameters(
-    imported: Vec<(u32, String)>,
+    imported: Vec<ImportedParam>,
     listed: Option<&[suhina_plugins::ParamInfo]>,
-) -> Vec<(u32, String)> {
+) -> Vec<ImportedParam> {
     let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let same = |saved: &str, installed: &str| {
+        let cut = saved.chars().count() >= CUT_NAME;
         let (saved, installed): (String, String) = (plain(saved), plain(installed));
-        !saved.is_empty()
-            && (saved == installed || (saved.chars().count() >= CUT_NAME && installed.starts_with(&saved)))
+        !saved.is_empty() && (saved == installed || (cut && installed.starts_with(&saved)))
     };
     let known = |id: u32, name: &str| listed.is_some_and(|l| l.iter().any(|p| p.id == id && same(name, &p.name)));
-    imported.into_iter().filter(|(id, name)| !known(*id, name)).collect()
+    imported.into_iter().filter(|(id, name, _)| !known(*id, name)).collect()
+}
+
+/// The imported lanes the engine is not to play, from the `unmatched` parameters.
+pub(super) fn held_lanes(unmatched: &[ImportedParam]) -> std::sync::Arc<[suhina_engine::HeldLane]> {
+    unmatched.iter().map(|(id, _, mark)| (*id, *mark)).collect()
 }
 
 /// What is said about the `unmatched` parameters of `device`, whose lanes are not played.
-pub(super) fn unmatched_notice(device: &str, unmatched: &[(u32, String)]) -> Option<String> {
-    let names: Vec<&str> = unmatched.iter().map(|(_, name)| name.as_str()).collect();
+pub(super) fn unmatched_notice(device: &str, unmatched: &[ImportedParam]) -> Option<String> {
+    let names: Vec<&str> = unmatched.iter().map(|(_, name, _)| name.as_str()).collect();
     (!names.is_empty()).then(|| {
         format!(
             "{device}: the imported automation of {} is not played, because the installed version of the plug-in has no such parameter.",
@@ -246,7 +263,9 @@ mod identity_tests {
     #[test]
     fn an_imported_lane_plays_on_a_stand_in_only_for_the_same_parameter() {
         let mut d = Device::new("Effect", DeviceKind::Vst2 { id: 0x12345678 });
-        let data = "1\tGain (Basic)\n2\tPanorama l\n3\tMix\n4\tWidth\n5\t\nx\tbroken\nbroken".as_bytes().to_vec();
+        let data = "1\tGain (Basic)\t00000000000000ff\n2\tPanorama l\n3\tMix\tzz\n4\tWidth\n5\t\nx\tbroken\nbroken"
+            .as_bytes()
+            .to_vec();
         d.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
         let mut p = PluginInfo {
             path: PathBuf::from("test:vst2"),
@@ -262,6 +281,9 @@ mod identity_tests {
         p.path = PathBuf::from("/Effect.vst3");
         let imported = imported_parameters(&d, &p);
         assert_eq!(imported.iter().map(|i| i.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        // The mark of the lane imported, when there is one that can be read.
+        assert_eq!(imported.iter().map(|i| i.2).collect::<Vec<_>>(), [Some(0xff), None, None, None, None]);
+        assert_eq!(imported[0].1, "Gain (Basic)");
         let list = [
             listed(1, "Gain (basic)"),
             listed(2, "Panorama law (Basic)"),
@@ -271,6 +293,10 @@ mod identity_tests {
         ];
         let unmatched = unmatched_parameters(imported.clone(), Some(&list));
         assert_eq!(unmatched.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 5]);
+        assert_eq!(&held_lanes(&unmatched)[..], [(3, None), (4, None), (5, None)]);
+        // A name cut off at eight characters counts its space and punctuation (#1841).
+        let cut = vec![(6, "Pan. law".to_string(), None)];
+        assert!(unmatched_parameters(cut, Some(&[listed(6, "Pan. law (Basic)")])).is_empty());
         assert!(unmatched_notice("Effect", &unmatched).is_some_and(|n| n.contains("Mix, Width")));
         assert_eq!(unmatched_parameters(imported, None).len(), 5, "without a list nothing is known to match");
         assert!(unmatched_notice("Effect", &[]).is_none());

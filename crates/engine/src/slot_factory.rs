@@ -147,10 +147,11 @@ impl SlotFactory<'_> {
             longest_us: 0,
             sent_at: None,
             late_followers: Box::default(),
-            params: SlotParams::new(
+            params: SlotParams::holding(
                 stored,
                 self.frames_per_beat,
                 self.plugins.steps.get(&key).map_or(&[][..], |ids| &ids[..]),
+                self.plugins.held.get(&key).map_or(&[][..], |lanes| &lanes[..]),
             ),
         };
         let latency = if stored.enabled { info.latency } else { 0 };
