@@ -129,10 +129,6 @@ pub fn read(header: &[u8]) -> Option<Vec<Arch>> {
     }
 }
 
-/// The executable that holds a plug-in's code: the file itself, or in a bundle (a folder) the
-/// one the plug-in host loads: `Contents/MacOS/<name>` (or the folder's first file) on macOS,
-/// `Contents/x86_64-win/<name>.vst3` on Windows (or `Contents/x86-win/<name>.vst3` in a bundle
-/// with only 32-bit code), `Contents/<arch>-linux/<name>.so` on Linux ([`LINUX_BUNDLE_FOLDER`]).
 /// The folder of a VST3 bundle's `Contents` that holds the Linux code for this program's
 /// processor, as the VST3 bundle format names them: `aarch64-linux` on 64-bit Arm,
 /// `x86_64-linux` otherwise.
@@ -143,6 +139,10 @@ pub const fn linux_bundle_folder(arm64: bool) -> &'static str {
     if arm64 { "aarch64-linux" } else { "x86_64-linux" }
 }
 
+/// The executable that holds a plug-in's code: the file itself, or in a bundle (a folder) the
+/// one the plug-in host loads: `Contents/MacOS/<name>` (or the folder's first file) on macOS,
+/// `Contents/x86_64-win/<name>.vst3` on Windows (or `Contents/x86-win/<name>.vst3` in a bundle
+/// with only 32-bit code), `Contents/<arch>-linux/<name>.so` on Linux ([`LINUX_BUNDLE_FOLDER`]).
 pub fn executable(plugin: &Path) -> Option<PathBuf> {
     if plugin.is_file() {
         return Some(plugin.to_path_buf());
@@ -179,11 +179,26 @@ pub fn executable(plugin: &Path) -> Option<PathBuf> {
 /// its processors, or `None` when it can load here or this cannot tell (the loader then tries).
 pub fn incompatible(plugin: &Path) -> Option<Vec<Arch>> {
     let here = Arch::this_program()?;
-    let file = std::fs::File::open(executable(plugin)?).ok()?;
+    let file = std::fs::File::open(executable(plugin).or_else(|| other_linux_code(plugin))?).ok()?;
     let mut header = Vec::new();
     file.take(HEADER).read_to_end(&mut header).ok()?;
     let archs = read(&header)?;
     (!archs.contains(&here)).then_some(archs)
+}
+
+/// In a Linux bundle with no code for this program's processor, the code for the other one, so
+/// that [`incompatible`] can name what the bundle is built for. It is read, never loaded.
+fn other_linux_code(plugin: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    linux_code(plugin, linux_bundle_folder(!cfg!(target_arch = "aarch64")))
+}
+
+/// `Contents/<folder>/<name>.so` in the bundle `plugin`, when that file is there.
+fn linux_code(plugin: &Path, folder: &str) -> Option<PathBuf> {
+    let inner = plugin.join("Contents").join(folder).join(plugin.file_stem()?).with_extension("so");
+    inner.is_file().then_some(inner)
 }
 
 /// Why a plug-in built for `archs` does not load here, in words.
@@ -218,6 +233,32 @@ mod tests {
             assert_eq!(executable(&dir.join("Other.vst3")), None);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_linux_bundle_with_only_the_other_processors_code_is_incompatible() {
+        let dir = std::env::temp_dir().join(format!("suhina-arch-other-{}", std::process::id()));
+        let bundle = dir.join("Other.vst3");
+        let other_arm64 = !cfg!(target_arch = "aarch64");
+        let folder = bundle.join("Contents").join(linux_bundle_folder(other_arm64));
+        std::fs::create_dir_all(&folder).unwrap();
+        // A little-endian ELF header for the other processor: 183 is AArch64, 62 is x86-64.
+        let machine: u16 = if other_arm64 { 183 } else { 62 };
+        let mut elf = vec![0u8; 64];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[18..20].copy_from_slice(&machine.to_le_bytes());
+        std::fs::write(folder.join("Other.so"), &elf).unwrap();
+        let other = if other_arm64 { Arch::Arm64 } else { Arch::X86_64 };
+        assert_eq!(linux_code(&bundle, linux_bundle_folder(other_arm64)), Some(folder.join("Other.so")));
+        assert_eq!(read(&elf), Some(vec![other]));
+        // The host never loads it: its executable is still none.
+        assert_eq!(executable(&bundle), None);
+        if cfg!(target_os = "linux") {
+            assert_eq!(incompatible(&bundle), Some(vec![other]));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn fat(entries: &[u32]) -> Vec<u8> {
