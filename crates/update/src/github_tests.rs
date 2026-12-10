@@ -8,10 +8,20 @@ const RELEASE: &str = r#"{
     "tag_name": "nightly",
     "target_commitish": "c176a332f9c24c927717e1fd964fc2a147f15c7b",
     "assets": [
+        {"name": "Suhina-nightly-macos-universal.dmg", "size": 1,
+         "browser_download_url": "https://example.invalid/m.dmg"},
+        {"name": "Suhina-nightly-x86_64.AppImage", "size": 22000000,
+         "browser_download_url": "https://example.invalid/l.AppImage", "digest": "sha256:aa6d371fb9a69598531690942f8f0ef495e518fdab4d3cc6e4abcb84f00f056b"},
+        {"name": "Suhina-nightly-x86_64.flatpak", "size": 1,
+         "browser_download_url": "https://example.invalid/l.flatpak"},
+        {"name": "suhina-nightly-windows-x86_64-setup.exe", "size": 1,
+         "browser_download_url": "https://example.invalid/w-setup.exe"},
         {"name": "suhina-nightly-windows-x86_64.zip.sha256", "size": 100,
          "browser_download_url": "https://example.invalid/w.sha256", "digest": "sha256:7b36b58066fc5db9db028d7807797a0762f3c385f0bbcc943a26d089db72fe18"},
         {"name": "suhina-nightly-windows-x86_64.zip", "size": 17954272, "updated_at": "2026-10-18T07:32:16Z",
          "browser_download_url": "https://example.invalid/w.zip", "digest": "sha256:4D6D371FB9A69598531690942F8F0EF495E518FDAB4D3CC6E4ABCB84F00F056B"},
+        {"name": "suhina_nightly_amd64.deb", "size": 1,
+         "browser_download_url": "https://example.invalid/l.deb"},
         {"name": "suhina-nightly-linux-x86_64.tar.gz", "size": 23335868,
          "browser_download_url": "https://example.invalid/l.tar.gz"}
     ]
@@ -19,7 +29,7 @@ const RELEASE: &str = r#"{
 
 #[test]
 fn the_nightly_release_names_its_version_and_this_platforms_package() {
-    let build = nightly(RELEASE.as_bytes(), "windows-x86_64").unwrap_or_else(|e| panic!("{e}"));
+    let build = nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", false)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(build.version, "0.0.1-nightly.20261018+c176a33");
     assert_eq!(build.url, "https://example.invalid/w.zip");
     assert_eq!(build.size, 17_954_272);
@@ -27,10 +37,35 @@ fn the_nightly_release_names_its_version_and_this_platforms_package() {
     assert!(!build.needs_sign_in);
     // A package without a digest has no checksum to compare, and one for another platform
     // is an error.
-    let linux = nightly(RELEASE.as_bytes(), "linux-x86_64").unwrap_or_else(|e| panic!("{e}"));
+    let linux = nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", false)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(linux.url, "https://example.invalid/l.tar.gz");
     assert_eq!(linux.sha256, None);
-    assert!(nightly(RELEASE.as_bytes(), "macos-universal").is_err());
-    assert!(nightly(b"<html>", "linux-x86_64").is_err());
+    assert!(nightly(RELEASE.as_bytes(), &nightly_file("macos-universal", false)).is_err());
+    assert!(nightly(b"<html>", &nightly_file("linux-x86_64", false)).is_err());
+}
+
+#[test]
+fn a_suhina_running_from_an_appimage_updates_from_the_appimage() {
+    let build = nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", true)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(build.url, "https://example.invalid/l.AppImage");
+    assert_eq!(build.sha256.as_deref(), Some("aa6d371fb9a69598531690942f8f0ef495e518fdab4d3cc6e4abcb84f00f056b"));
+}
+
+/// The installers beside the packages never begin as a package's name does: a build from before
+/// they were published picks its package by `suhina-nightly-<platform>.` alone, and would take an
+/// installer for it.
+#[test]
+fn no_installer_begins_like_a_package() {
+    let release: Value = serde_json::from_str(RELEASE).unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<&str> =
+        release["assets"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    for platform in ["windows-x86_64", "macos-universal", "linux-x86_64"] {
+        let old_prefix = format!("suhina-nightly-{platform}.");
+        let matching: Vec<&&str> =
+            names.iter().filter(|n| n.starts_with(&old_prefix) && !n.ends_with(".sha256")).collect();
+        assert!(matching.len() <= 1, "{platform}: {matching:?}");
+        assert!(matching.iter().all(|n| n.ends_with(".zip") || n.ends_with(".tar.gz")), "{platform}: {matching:?}");
+    }
 }
 
 /// A run of a branch in this repository (`fork: false`) or of a fork's.

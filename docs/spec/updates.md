@@ -68,8 +68,9 @@ release page. The button:
 
 1. downloads the platform's package (`suhina-nightly-windows-x86_64.zip`,
    `suhina-nightly-macos-universal.tar.gz` or `suhina-nightly-linux-x86_64.tar.gz`, see
-   [releasing.md › Packages](../releasing.md#packages)) to a folder beside the running program,
-   with a progress bar;
+   [releasing.md › Packages](../releasing.md#packages)), or `Suhina-nightly-x86_64.AppImage` when
+   Suhina runs from an AppImage, to a folder beside the running program, with a progress bar. The
+   file is picked by its exact name;
 2. checks its SHA-256 against the `digest` GitHub lists for the asset, and stops on a mismatch;
 3. unpacks it and puts each file in place of the running one (below);
 4. says *Update installed* with **Restart now**, which quits as File › Quit does (asking about
@@ -105,7 +106,21 @@ A download or an install in progress has nothing to put off and shows no **Later
 
 ## Installing in place
 
-The new files go where the running `suhina` is: the folder the package was unpacked to.
+The new files go where the running `suhina` is: the folder the package was unpacked to, or the
+one an installer put it in ([ADR 0042](../decisions/0042-installers.md)): on Windows
+`%LOCALAPPDATA%\Programs\Suhina`, which the user may write to, and on macOS wherever `Suhina.app`
+was dragged.
+
+- **A deb or a Flatpak:** the package carries a `package-manager` file beside the programs, naming
+  its kind. The updater does not download: **Download update now** opens Help › Check for
+  updates…, which says *Suhina was installed from its deb package: your system's software updates
+  bring the new build* (or *Flatpak package*). The check still tells when a newer nightly is out.
+- **An AppImage** (`APPIMAGE` names the file it runs from): the new AppImage is downloaded beside
+  it, checked against GitHub's digest and for the AppImage mark at its start, made executable and
+  moved over the running one in one rename; the running Suhina keeps the old one's files until it
+  quits, and **Restart now** starts the AppImage. The start's clean-up deletes only an unfinished
+  download beside it, since the AppImage's folder holds the person's own files. Test builds come
+  as packages, so with the test builds channel an AppImage says so instead of listing them.
 
 - **Windows** does not let a running program's file be overwritten, but does let it be renamed. Each
   file the package replaces is renamed to `<name>.old` first, and the new one is moved in. The next

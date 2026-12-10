@@ -154,6 +154,13 @@ host is the process plug-ins run in: keep the three in one folder. On macOS the 
 on [Discord](https://discord.gg/rgwp4DDNsU) or in the
 [issues](https://github.com/suhina-daw/suhina-daw/issues). The binaries are not signed yet,
 so macOS and Windows warn before running them. On Linux they need the ALSA library (`libasound2`).
+Each platform also has installers beside the packages: `suhina-…-windows-x86_64-setup.exe`
+(installs for you alone, no administrator rights), `Suhina-…-macos-universal.dmg` (drag Suhina to
+Applications), and for Linux `suhina_…_amd64.deb` (`sudo apt install ./suhina_…_amd64.deb`),
+`Suhina-…-x86_64.AppImage` (make it executable and run it) and `Suhina-…-x86_64.flatpak`
+(`flatpak install ./Suhina-…-x86_64.flatpak`). An installed Suhina opens `.suhina` projects,
+which show its icon ([ADR 0042](docs/decisions/0042-installers.md)). The deb and the Flatpak are
+updated by your system's software updates, the others by Suhina itself.
 You download a nightly from GitHub only once: after that Suhina checks at each start whether a
 newer nightly is out and says so, *New nightly available*, in a line on the start panel or a bar
 over the open project (not a pop-up). Nothing is installed until you press **Download update

@@ -1,0 +1,31 @@
+# Suhina's Flatpak, built by scripts/linux_packages.sh from the release's Linux binaries (the
+# `files` folder it stages beside this file holds the same /usr tree the deb installs, minus
+# the deb's own files). docs/decisions/0042-installers.md › 5 says what the sandbox opens and why.
+id: io.github.suhina_daw.Suhina
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: suhina
+finish-args:
+  - --share=ipc
+  # Suhina opens its window through X11 first, Wayland where X11 is missing.
+  - --socket=x11
+  - --socket=wayland
+  # The GPU, the ALSA sound cards and the MIDI ports.
+  - --device=all
+  - --socket=pulseaudio
+  # Plug-ins that check their licence online, and links Suhina opens.
+  - --share=network
+  # Projects, samples and the plug-ins people install in their home folder (~/.clap, ~/.vst3).
+  - --filesystem=home
+  # The plug-ins installed for the whole system, read only, under /run/host/usr/lib/… (Settings ›
+  # Plug-ins › scan locations).
+  - --filesystem=host-os:ro
+modules:
+  - name: suhina
+    buildsystem: simple
+    build-commands:
+      - cp -a usr/. /app/
+    sources:
+      - type: dir
+        path: files

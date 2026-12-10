@@ -31,6 +31,20 @@ pub fn platform() -> Option<&'static str> {
     }
 }
 
+/// The nightly's file this build updates from: the platform's package, or the AppImage when
+/// Suhina runs from one (`docs/releasing.md` › Packages and › Installers). The installers have
+/// names of their own, which never begin like a package's: an older build picked its package by
+/// that beginning alone.
+pub fn nightly_file(platform: &str, appimage: bool) -> String {
+    if appimage {
+        "Suhina-nightly-x86_64.AppImage".to_string()
+    } else if platform.starts_with("windows") {
+        format!("suhina-nightly-{platform}.zip")
+    } else {
+        format!("suhina-nightly-{platform}.tar.gz")
+    }
+}
+
 /// One build that can be downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Build {
@@ -61,19 +75,18 @@ fn sha256_of(digest: Option<&str>) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// The nightly release's package for `platform`, from the release's JSON.
-pub fn nightly(json: &[u8], platform: &str) -> Result<Build, String> {
+/// The nightly release's file named `file` ([`nightly_file`]), from the release's JSON.
+pub fn nightly(json: &[u8], file: &str) -> Result<Build, String> {
     let release: Value = serde_json::from_slice(json).map_err(|e| format!("GitHub's answer is not JSON: {e}"))?;
     // The workflow titles it "Suhina nightly <version>".
     let name = release["name"].as_str().unwrap_or_default();
     let version = name.rsplit(' ').next().filter(|v| !v.is_empty()).ok_or("the nightly release has no version")?;
-    let wanted = format!("suhina-nightly-{platform}.");
     let asset = release["assets"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.starts_with(&wanted) && !n.ends_with(".sha256")))
-        .ok_or_else(|| format!("the nightly has no package for {platform}"))?;
+        .find(|a| a["name"].as_str() == Some(file))
+        .ok_or_else(|| format!("the nightly has no {file}"))?;
     Ok(Build {
         version: version.to_string(),
         url: asset["browser_download_url"].as_str().ok_or("the package has no download link")?.to_string(),

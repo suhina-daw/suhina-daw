@@ -15,6 +15,42 @@ const OLD: &str = "old";
 /// The folder beside the program a download is unpacked into before it is moved in place.
 pub const STAGING: &str = ".suhina-update";
 
+/// The file beside the programs that a system package (the deb, the Flatpak) installs, naming
+/// the kind of package: Suhina's own updater leaves such an install to the system's updates.
+pub const PACKAGE_MANAGER: &str = "package-manager";
+
+/// The kind of package the programs in `dir` were installed from, when a system package
+/// installed them (`PACKAGE_MANAGER`); `None` for a package folder or an installer's.
+pub fn package_manager(dir: &Path) -> Option<String> {
+    let mut file = File::open(dir.join(PACKAGE_MANAGER)).ok()?;
+    // A name, not a document: what is past its first line, or past 64 bytes, is not read.
+    let mut text = String::new();
+    let _read = file.by_ref().take(64).read_to_string(&mut text);
+    let name = text.lines().next().unwrap_or_default().trim();
+    if name.is_empty() { None } else { Some(name.to_string()) }
+}
+
+/// Puts the downloaded AppImage `new` in place of `image`, the one running: made executable and
+/// moved over it in one rename (both are in the same folder), so `image` is either the old one or
+/// the new one whole. The running Suhina keeps the old one's files until it quits.
+pub fn replace_appimage(new: &Path, image: &Path) -> Result<(), String> {
+    let mut head = [0; 11];
+    File::open(new)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|e| format!("could not read the download: {e}"))?;
+    // An ELF executable with the AppImage type 2 mark ("AI", 2) at byte 8.
+    if !head.starts_with(b"\x7fELF") || head.get(8..11) != Some(b"AI\x02".as_slice()) {
+        return Err("the download is not an AppImage".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("could not make the download executable: {e}"))?;
+    }
+    std::fs::rename(new, image).map_err(|e| format!("could not put {} in place: {e}", image.display()))
+}
+
 /// The SHA-256 of the file at `path`, in lower-case hex.
 pub fn sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("could not read the download: {e}"))?;

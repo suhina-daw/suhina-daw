@@ -167,6 +167,10 @@ impl Updater {
                 return Err(format!("the download's checksum is {got}, GitHub lists {expected}: not installed"));
             }
         }
+        // An AppImage is one file, put in place of the one Suhina runs from.
+        if let Some(image) = appimage() {
+            return install::replace_appimage(&archive, &image);
+        }
         std::fs::create_dir(&unpacked).map_err(|e| format!("could not unpack: {e}"))?;
         let program = install::unpack(&archive, &unpacked)?;
         install::put_in_place(&program, dir)
@@ -176,11 +180,16 @@ impl Updater {
 /// Reads the channel's builds and picks the one newer than `current`.
 fn check(channel: Channel, current: &str) -> Result<(Option<Build>, Vec<Build>), String> {
     let platform = github::platform().ok_or("there are no packages for this platform")?;
+    let appimage = appimage().is_some();
     match channel {
         Channel::Nightly => {
-            let nightly = github::nightly(&net::get(github::NIGHTLY_URL, None)?, platform)?;
+            let file = github::nightly_file(platform, appimage);
+            let nightly = github::nightly(&net::get(github::NIGHTLY_URL, None)?, &file)?;
             let newer = version::nightly_is_newer(current, &nightly.version).then(|| nightly.clone());
             Ok((newer, vec![nightly]))
+        }
+        Channel::TestBuilds if appimage => {
+            Err("test builds come as packages, not AppImages: unpack one to try test builds".to_string())
         }
         Channel::TestBuilds => {
             let builds =
@@ -198,24 +207,51 @@ fn newer_test_build(current: &str, builds: &[Build]) -> Option<Build> {
     builds.iter().find(|b| b.pr == Some(pr) && !b.commit.starts_with(&commit)).cloned()
 }
 
-/// The folder the running program is in, which an update replaces the files of.
-pub fn program_folder() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("could not find the running program: {e}"))?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    exe.parent().map(Path::to_path_buf).ok_or_else(|| "the running program has no folder".to_string())
+/// The AppImage Suhina runs from, when it runs from one: the AppImage's runtime names it in
+/// `APPIMAGE` (`docs/spec/updates.md` › Installing in place).
+pub fn appimage() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|image| image.is_absolute() && image.is_file())
 }
 
-/// Deletes what an earlier update left beside the program; called once at start.
+/// The folder an update puts the new build in: the running program's, or the AppImage's. An
+/// error when the update is not Suhina's to make: a deb or a Flatpak, which the system's software
+/// updates keep up to date.
+pub fn program_folder() -> Result<PathBuf, String> {
+    if let Some(image) = appimage() {
+        return image.parent().map(Path::to_path_buf).ok_or_else(|| "the AppImage has no folder".to_string());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("could not find the running program: {e}"))?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let dir = exe.parent().map(Path::to_path_buf).ok_or_else(|| "the running program has no folder".to_string())?;
+    match install::package_manager(&dir) {
+        Some(package) => Err(format!(
+            "Suhina was installed from its {package} package: your system's software updates bring the new build"
+        )),
+        None => Ok(dir),
+    }
+}
+
+/// Deletes what an earlier update left beside the program; called once at start. Beside an
+/// AppImage, only the unfinished download: the AppImage's folder holds the person's own files.
 pub fn clean_up() {
-    if let Ok(dir) = program_folder() {
+    let Ok(dir) = program_folder() else { return };
+    if appimage().is_some() {
+        let _removed = std::fs::remove_dir_all(install::staging_folder(&dir));
+    } else {
         install::clean_up(&dir);
     }
 }
 
 /// Starts the program again (the updated one), with the arguments this one had; called as the
-/// window closes after Restart now.
+/// window closes after Restart now. From an AppImage, the AppImage, which is the new one now.
 pub fn relaunch() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("could not find the running program: {e}"))?;
+    let exe = match appimage() {
+        Some(image) => image,
+        None => std::env::current_exe().map_err(|e| format!("could not find the running program: {e}"))?,
+    };
     std::process::Command::new(exe)
         .args(std::env::args_os().skip(1))
         .spawn()

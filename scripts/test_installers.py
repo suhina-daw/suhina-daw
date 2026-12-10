@@ -1,0 +1,121 @@
+# Copyright (C) 2026 The Suhina contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The installers (docs/releasing.md › Installers, docs/decisions/0042-installers.md) keep their
+names, their app id and their files in step across the workflow, the scripts and the updater."""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_ID = "io.github.suhina_daw.Suhina"
+PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-universal")
+
+
+def read(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def expected_files(name: str) -> list[str]:
+    """The files release_packages_check.sh expects for `name`, read from its `expected` list."""
+    script = read("scripts/release_packages_check.sh")
+    listed = re.search(r"(?ms)^expected=\((.*?)^\)", script).group(1)
+    files = re.findall(r'^\s*"([^"]+)"', listed, re.M)
+    return [f.replace("${name}", name).replace("$name", name) for f in files]
+
+
+class InstallerNames(unittest.TestCase):
+    def test_no_installer_begins_like_a_package(self):
+        # A build from before the installers picks its package by `suhina-nightly-<platform>.`.
+        files = [f for f in expected_files("nightly") if not f.endswith(".sha256")]
+        self.assertEqual(len(files), 8, files)
+        for platform in PLATFORMS:
+            matching = [f for f in files if f.startswith(f"suhina-nightly-{platform}.")]
+            self.assertEqual(len(matching), 1, (platform, matching))
+            self.assertRegex(matching[0], r"\.(zip|tar\.gz)$")
+
+    def test_the_updater_asks_for_the_files_the_release_publishes(self):
+        files = expected_files("nightly")
+        source = read("crates/update/src/github.rs")
+        self.assertIn('"Suhina-nightly-x86_64.AppImage".to_string()', source)
+        self.assertIn("Suhina-nightly-x86_64.AppImage", files)
+        self.assertIn('format!("suhina-nightly-{platform}.zip")', source)
+        self.assertIn('format!("suhina-nightly-{platform}.tar.gz")', source)
+
+    def test_the_workflow_and_scripts_make_the_files_the_check_expects(self):
+        workflow = read(".github/workflows/release.yml")
+        linux = read("scripts/linux_packages.sh")
+        self.assertIn('"/DOutputBaseName=$env:PACKAGE-setup"', workflow)
+        self.assertIn('image="dist/Suhina-$NAME-macos-universal.dmg"', workflow)
+        self.assertIn('"$out/suhina_${name}_amd64.deb"', linux)
+        self.assertIn('"$out/Suhina-$name-x86_64.AppImage"', linux)
+        self.assertIn('"$out/Suhina-$name-x86_64.flatpak"', linux)
+        # The publishing jobs wait for Linux's installers too.
+        self.assertIn("needs: [version, build, linux-installers]", workflow)
+        self.assertEqual(workflow.count("needs: [version, build, linux-installers]"), 2)
+
+
+class AppId(unittest.TestCase):
+    def test_one_app_id_names_the_desktop_entry_the_metadata_the_type_and_the_flatpak(self):
+        linux = ROOT / "packaging/linux"
+        for suffix in (".desktop", ".metainfo.xml", ".xml"):
+            self.assertTrue((linux / f"{APP_ID}{suffix}").is_file(), suffix)
+        self.assertIn(f"id: {APP_ID}\n", read(f"packaging/flatpak/{APP_ID}.yml"))
+        desktop = read(f"packaging/linux/{APP_ID}.desktop")
+        self.assertIn(f"Icon={APP_ID}\n", desktop)
+        self.assertIn(f"StartupWMClass={APP_ID}\n", desktop)
+        self.assertIn("MimeType=application/x-suhina-project;\n", desktop)
+        self.assertIn(f"<id>{APP_ID}</id>", read(f"packaging/linux/{APP_ID}.metainfo.xml"))
+        self.assertIn(f'<icon name="{APP_ID}"/>', read(f"packaging/linux/{APP_ID}.xml"))
+        self.assertIn(f'const LINUX_APP_ID: &str = "{APP_ID}";', read("apps/suhina/src/main.rs"))
+        self.assertIn(f"id={APP_ID}\n", read("scripts/linux_packages.sh"))
+
+
+class Icons(unittest.TestCase):
+    def test_every_size_the_linux_packages_install_is_made(self):
+        linux = read("scripts/linux_packages.sh")
+        sizes = re.search(r"for size in ([0-9 ]+); do", linux).group(1).split()
+        for size in sizes:
+            self.assertTrue((ROOT / f"assets/brand/icons/suhina-{size}.png").is_file(), size)
+
+    def test_windows_has_its_icon(self):
+        icon = (ROOT / "assets/brand/suhina.ico").read_bytes()
+        # An icon file: reserved 0, type 1, and the seven sizes make_icons.py writes.
+        self.assertEqual(icon[:4], b"\x00\x00\x01\x00")
+        self.assertEqual(int.from_bytes(icon[4:6], "little"), 7)
+        self.assertIn("assets/brand/suhina.ico", read("apps/suhina/build.rs").replace("../../", ""))
+
+
+class WindowsInstaller(unittest.TestCase):
+    def test_it_installs_for_the_user_where_the_updater_can_write(self):
+        script = read("packaging/windows/suhina.iss")
+        self.assertIn("PrivilegesRequired=lowest\n", script)
+        self.assertNotIn("PrivilegesRequiredOverridesAllowed", script)
+        self.assertIn("DefaultDirName={autopf}\\Suhina\n", script)
+        # No version in the uninstall entry: an update from inside Suhina would leave it stale.
+        self.assertNotRegex(script, r"(?m)^AppVersion=")
+
+    def test_it_removes_what_the_updater_leaves(self):
+        script = read("packaging/windows/suhina.iss")
+        staging = re.search(r'pub const STAGING: &str = "([^"]+)";', read("crates/update/src/install.rs")).group(1)
+        self.assertIn(f'Name: "{{app}}\\{staging}"', script)
+        self.assertIn('Name: "{app}\\*.old*"', script)
+
+    def test_the_file_type_opens_suhina_with_the_file(self):
+        script = read("packaging/windows/suhina.iss")
+        self.assertIn('ValueData: """{app}\\suhina.exe"" ""%1"""', script)
+        self.assertIn('ValueData: """{app}\\suhina.exe"",0"', script)
+
+
+class SystemPackages(unittest.TestCase):
+    def test_the_deb_and_the_flatpak_say_who_updates_them_and_the_appimage_does_not(self):
+        linux = read("scripts/linux_packages.sh")
+        marker = re.search(r'pub const PACKAGE_MANAGER: &str = "([^"]+)";', read("crates/update/src/install.rs")).group(1)
+        self.assertIn(f'echo deb > "$deb/usr/lib/suhina/{marker}"', linux)
+        self.assertIn(f'echo Flatpak > "$flat/files/usr/lib/suhina/{marker}"', linux)
+        self.assertEqual(linux.count(f"/{marker}\""), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
