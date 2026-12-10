@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use suhina_device_api::NoteEvent;
+use suhina_device_api::{NoteEvent, NoteInstanceEvent};
 use suhina_model::{ChannelId, DeviceId, DeviceKind, Project, TrackId, walk_devices};
 
 use crate::plugin_params::{ParamEvent, SlotParams};
@@ -742,27 +742,97 @@ pub(crate) struct PluginSlot {
     /// that follows the song (a tempo-synced shape, an arpeggio) lines up with what it hears.
     pub(crate) song_delay: u32,
     /// It was switched off, or kept in a switched-off group, and is on again: it heard none of
-    /// the note offs meanwhile, so the next block it runs starts with an all-notes-off, and a
-    /// note that ended while it was off does not sound on.
+    /// the note offs meanwhile, so the next block it runs starts by releasing what it may still
+    /// hold ([`Sounding`]), and a note that ended while it was off does not sound on.
     pub(crate) release: bool,
-    /// That block's events, the all-notes-off first; made with the slot, with room for
-    /// [`SLOT_EVENTS`] after it, so the audio thread only fills it.
+    /// The keys and pedals it may still hold, from the events it was handed.
+    pub(crate) sounding: Sounding,
+    /// That block's events, the releases first; made with the slot, with room for
+    /// [`RELEASE_EVENTS`] and [`SLOT_EVENTS`] after them, so the audio thread only fills it.
     pub(crate) released: Vec<(usize, NoteEvent)>,
 }
 
-/// `events`, after an all-notes-off at frame 0 when `release` (copied into `released`, which
-/// has the room). Never allocates.
-fn released<'a>(
+/// The most events the releases at the start of a slot's first block back take: a note-off and
+/// its channel for each of 255 keys, and the pedal of each channel.
+const RELEASE_EVENTS: usize = 512;
+
+/// The keys a plug-in was handed a note-on for and no note-off since, and the sustain pedals it
+/// was last handed down, per MIDI channel: what it may still hold. It errs on the side of a key
+/// held, since a note-off too many does no harm. Never allocates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Sounding {
+    /// Bit `k` of channel `c`: key `k` on channel `c`.
+    keys: [u128; 16],
+    /// Bit `c`: the pedal of channel `c` is down.
+    pedals: u16,
+}
+
+impl Sounding {
+    /// Follows the events of a block handed to the plug-in. When it may not have got them
+    /// (`delivered` false), only keys and pedals going down count, so nothing it may hold is
+    /// forgotten. A [`NoteEvent::Channel`] sets the channel of the one next event at its frame,
+    /// as the plug-in host reads it.
+    pub(crate) fn hear(&mut self, events: &[(usize, NoteEvent)], delivered: bool) {
+        let mut channel: Option<(usize, u8)> = None;
+        for &(frame, event) in events {
+            if let NoteEvent::Channel(c) = event {
+                channel = Some((frame, c.min(15)));
+                continue;
+            }
+            let c = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+            let Some(keys) = self.keys.get_mut(usize::from(c)) else { continue };
+            let bit = |key: u8| 1u128.checked_shl(u32::from(key)).unwrap_or(0);
+            match event {
+                NoteEvent::On { key, velocity } if velocity > 0.0 => *keys |= bit(key),
+                NoteEvent::Instance { event: NoteInstanceEvent::On { key, .. }, .. } => *keys |= bit(key),
+                NoteEvent::On { key, .. } | NoteEvent::Off { key, .. } if delivered => *keys &= !bit(key),
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, value } if value >= 0.5 => self.pedals |= 1 << c,
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, .. } if delivered => self.pedals &= !(1 << c),
+                NoteEvent::AllNotesOff if delivered => {
+                    *keys = 0;
+                    self.pedals &= !(1 << c);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The MIDI controller of the sustain pedal.
+const SUSTAIN_PEDAL: u8 = 64;
+
+/// `events`, after the release of what `sounding` says the plug-in may hold when `release`
+/// (copied into `released`, which has the room): the pedal up and a note-off for each key, on
+/// its own channel, at frame 0. No all-notes-off: many plug-ins ignore it, and many apply it to
+/// the whole block, which would silence the notes that start in this one. Never allocates.
+pub(crate) fn released<'a>(
     released: &'a mut Vec<(usize, NoteEvent)>,
     release: bool,
+    sounding: &Sounding,
     events: &'a [(usize, NoteEvent)],
 ) -> &'a [(usize, NoteEvent)] {
     if !release {
         return events;
     }
     released.clear();
-    released.push((0, NoteEvent::AllNotesOff));
-    let room = released.capacity().saturating_sub(1);
+    let mut push = |c: u8, event: NoteEvent| {
+        if released.len() + 2 > RELEASE_EVENTS {
+            return;
+        }
+        if c != 0 {
+            released.push((0, NoteEvent::Channel(c)));
+        }
+        released.push((0, event));
+    };
+    for (c, keys) in (0..16u8).zip(sounding.keys) {
+        if sounding.pedals & (1 << c) != 0 {
+            push(c, NoteEvent::Controller { number: SUSTAIN_PEDAL, value: 0.0 });
+        }
+        for key in (0..128u8).filter(|&key| keys & (1u128 << key) != 0) {
+            push(c, NoteEvent::Off { key, velocity: 0.5 });
+        }
+    }
+    let room = released.capacity().saturating_sub(released.len());
     released.extend_from_slice(events.get(..room).unwrap_or(events));
     released
 }
@@ -770,7 +840,7 @@ fn released<'a>(
 impl PluginSlot {
     /// An empty [`PluginSlot::released`], with its room. Allocates.
     pub(crate) fn released_events() -> Vec<(usize, NoteEvent)> {
-        Vec::with_capacity(SLOT_EVENTS + 1)
+        Vec::with_capacity(RELEASE_EVENTS + SLOT_EVENTS)
     }
 
     /// Takes the settings of `fresh`, the slot built for the same plug-in after an edit, and its
@@ -817,11 +887,12 @@ impl PluginSlot {
         }
         let timeout = deadline.map_or(OFFLINE_TIMEOUT, |d| d.saturating_duration_since(crate::clock::now()));
         let started = crate::clock::now();
-        let events = released(&mut self.released, self.release, events);
+        let events = released(&mut self.released, self.release, &self.sounding, events);
         let answered = match self.processor.as_mut() {
             Some(processor) => processor.process(span, events, timeout),
             None => false,
         };
+        self.sounding.hear(events, answered);
         if answered {
             self.release = false;
         }
@@ -851,8 +922,9 @@ impl PluginSlot {
         }
         let Some(processor) = self.processor.as_mut() else { return Sent::Unsupported };
         let patience = if deadline.is_some() { Duration::ZERO } else { OFFLINE_TIMEOUT };
-        let events = released(&mut self.released, self.release, events);
+        let events = released(&mut self.released, self.release, &self.sounding, events);
         let sent = processor.send(span, events, patience);
+        self.sounding.hear(events, sent == Sent::Out);
         if sent == Sent::Out {
             self.release = false;
         }

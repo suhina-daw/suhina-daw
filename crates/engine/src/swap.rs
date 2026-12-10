@@ -464,6 +464,7 @@ impl Renderer {
                     // Off there (switched off, or kept in a switched-off group) and on here, it
                     // missed the note offs meanwhile.
                     slot.release = running.release || !running.enabled;
+                    slot.sounding = running.sounding;
                 }
                 if slot.processor.is_none()
                     && let Some(index) = self.swap.parked.iter().position(|(key, _)| *key == slot.key)

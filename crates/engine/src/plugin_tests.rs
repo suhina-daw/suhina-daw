@@ -20,12 +20,19 @@ use crate::{
 };
 
 /// What a stand-in plug-in does with a block.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Behavior {
     /// Scales the sound.
     Gain(f32),
     /// Plays a constant 0.5 on both sides from each note on until its note off.
     Instrument,
+    /// As [`Behavior::Instrument`], but ignores an all-notes-off: a voice ends only on its own
+    /// note off, as in many plug-ins.
+    Deaf,
+    /// As [`Behavior::Instrument`], but applies an all-notes-off after the block's notes, as a
+    /// plug-in that applies controller changes to the whole block: notes that start in that
+    /// block are silenced too.
+    WholeBlock,
     /// Delays the sound by this many frames, as a plug-in with latency does.
     Delay(usize),
     /// Never answers.
@@ -37,7 +44,8 @@ enum Behavior {
 
 struct Stand {
     behavior: Behavior,
-    sounding: bool,
+    /// Bit `k`: key `k` sounds.
+    sounding: u128,
     history: Vec<f32>,
     /// Every event it got, with its frame in the renderer's output.
     seen: Arc<std::sync::Mutex<Vec<(usize, NoteEvent)>>>,
@@ -54,7 +62,7 @@ impl Stand {
     fn new(behavior: Behavior) -> Self {
         Self {
             behavior,
-            sounding: false,
+            sounding: 0,
             history: Vec::new(),
             seen: Arc::default(),
             frames: 0,
@@ -88,17 +96,23 @@ impl PluginProcessor for Stand {
         let frames = buffer.len() / 2;
         match self.behavior {
             Behavior::Gain(gain) => buffer.iter_mut().for_each(|s| *s *= gain),
-            Behavior::Instrument => {
+            Behavior::Instrument | Behavior::Deaf | Behavior::WholeBlock => {
+                let whole_off =
+                    self.behavior == Behavior::WholeBlock && events.iter().any(|(_, e)| *e == NoteEvent::AllNotesOff);
                 let mut next = events.iter().peekable();
                 for (frame, pair) in buffer.chunks_mut(2).enumerate() {
                     while let Some((_, event)) = next.next_if(|(at, _)| *at <= frame) {
-                        match event {
-                            NoteEvent::On { .. } => self.sounding = true,
-                            NoteEvent::Off { .. } | NoteEvent::AllNotesOff => self.sounding = false,
+                        match *event {
+                            NoteEvent::On { key, .. } if key < 128 => self.sounding |= 1 << key,
+                            NoteEvent::Off { key, .. } if key < 128 => self.sounding &= !(1 << key),
+                            NoteEvent::AllNotesOff if self.behavior == Behavior::Instrument => self.sounding = 0,
                             _ => {}
                         }
                     }
-                    let value = if self.sounding { 0.5 } else { 0.0 };
+                    if whole_off {
+                        self.sounding = 0;
+                    }
+                    let value = if self.sounding != 0 { 0.5 } else { 0.0 };
                     pair.iter_mut().for_each(|s| *s = value);
                 }
             }
@@ -1725,6 +1739,7 @@ fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::Plugin
         sent_at: None,
         late_followers: Box::default(),
         release: false,
+        sounding: crate::plugin::Sounding::default(),
         released: crate::plugin::PluginSlot::released_events(),
         params: crate::plugin_params::SlotParams::new(&plug(vst3()), BEAT as f64, &[]),
     }
@@ -2258,8 +2273,81 @@ fn a_note_that_ended_while_its_plug_in_was_off_does_not_sound_on() {
         }
         let heard = peak(&blocks(&mut renderer, beat, 480)[24_000..]);
         assert_eq!(heard, 0., "{name}: the ended note sounds on");
-        let offs = seen.lock().unwrap().iter().filter(|(_, e)| *e == NoteEvent::AllNotesOff).count();
-        assert!(offs >= 1, "{name}: no all-notes-off");
+        let offs = seen.lock().unwrap().iter().filter(|(_, e)| matches!(e, NoteEvent::Off { key: 60, .. })).count();
+        assert!(offs >= 1, "{name}: key 60 not released");
+    }
+}
+
+/// The release at the start of a slot's first block back names each key the plug-in was handed
+/// and not released, on its own channel, and the pedals left down; no all-notes-off.
+#[test]
+fn the_release_names_each_held_key_on_its_channel() {
+    use crate::plugin::{Sounding, released};
+    let mut sounding = Sounding::default();
+    sounding.hear(
+        &[
+            (0, NoteEvent::On { key: 60, velocity: 1.0 }),
+            (0, NoteEvent::On { key: 62, velocity: 1.0 }),
+            (5, NoteEvent::Channel(3)),
+            (5, NoteEvent::On { key: 64, velocity: 1.0 }),
+            (6, NoteEvent::Channel(3)),
+            (6, NoteEvent::Controller { number: 64, value: 1.0 }),
+            (9, NoteEvent::Off { key: 62, velocity: 0.5 }),
+        ],
+        true,
+    );
+    let mut room = crate::plugin::PluginSlot::released_events();
+    let new = [(10, NoteEvent::On { key: 67, velocity: 1.0 })];
+    let out = released(&mut room, true, &sounding, &new);
+    let off = |key| NoteEvent::Off { key, velocity: 0.5 };
+    assert_eq!(
+        out,
+        [
+            (0, off(60)),
+            (0, NoteEvent::Channel(3)),
+            (0, NoteEvent::Controller { number: 64, value: 0.0 }),
+            (0, NoteEvent::Channel(3)),
+            (0, off(64)),
+            (10, NoteEvent::On { key: 67, velocity: 1.0 }),
+        ]
+    );
+    // Not delivered, a note off does not count: the key may still sound.
+    sounding.hear(&[(0, off(60))], false);
+    assert!(released(&mut room, true, &sounding, &[]).contains(&(0, off(60))));
+    assert_eq!(released(&mut room, false, &sounding, &new), new);
+}
+
+/// A plug-in switched on again releases what it held also when it ignores an all-notes-off
+/// (`Deaf`), and a note that starts in its first block back sounds also when it applies an
+/// all-notes-off to the whole block (`WholeBlock`).
+#[test]
+fn a_plug_in_switched_on_again_releases_its_notes_and_plays_the_new_ones() {
+    for behavior in [Behavior::Deaf, Behavior::WholeBlock] {
+        // Key 60 ends while the plug-in is off; key 64 starts in its first block back (at frame
+        // 240 of it: 2.25 beats, the block starting at 112 blocks of 480).
+        let mut p = project(vec![note(0.0, 1.0, 60), note(2.25, 0.25, 64)], 8., vec![plug(vst3())]);
+        p.assign_ids().unwrap();
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(Stand::new(behavior), INSTRUMENT)])),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let beat = BEAT / 480;
+        assert!(peak(&blocks(&mut renderer, beat / 4, 480)) > 0.4, "{behavior:?}: plays first");
+        for on in [false, true] {
+            p.channels[0].devices[0].enabled = on;
+            controller.update(&p).unwrap();
+            if !on {
+                blocks(&mut renderer, 2 * beat, 480);
+            }
+        }
+        let out = blocks(&mut renderer, beat, 480);
+        assert!(peak(&out[480..960]) > 0.4, "{behavior:?}: the note in the first block back is lost");
+        assert_eq!(peak(&out[24_000..]), 0., "{behavior:?}: the ended note sounds on");
     }
 }
 
