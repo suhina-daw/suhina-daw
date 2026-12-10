@@ -124,7 +124,7 @@ to start `suhina` with the file.
   on. An install from an archive still has neither; the app offering to register the type itself
   is [#607](https://github.com/suhina-daw/suhina-daw/issues/607).
 - The installers are not signed: SmartScreen and Gatekeeper warn as they do for the archives,
-  until signing comes ([#180](https://github.com/suhina-daw/suhina-daw/issues/180)).
+  until signing comes ([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS).
 - A release build takes longer: the Linux installers are a job of their own, and the Flatpak's
   runtime is downloaded each time.
 

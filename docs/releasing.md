@@ -773,5 +773,5 @@ Secrets that expire, so a release checks them before they stop a bot in the midd
 
 The binaries and installers are not signed with a developer identity: macOS Gatekeeper and Windows
 SmartScreen warn about them. Code signing and notarisation
-([#180](https://github.com/suhina-daw/suhina-daw/issues/180)), an rpm, Suhina on Flathub (which
+([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS), an rpm, Suhina on Flathub (which
 builds from source), and Linux aarch64 and Windows arm64 builds come with M8 (ROADMAP).
