@@ -409,3 +409,52 @@ fn unmapping_or_undoing_ends_the_record_of_moves_sent_back() {
     assert!(session.macro_restored.is_empty());
     assert!(macro_restores(session.project(), &[(key, 0, 0.9)], &[], &session.macro_restored)[0].send);
 }
+
+/// A macro that moves a grouped sampler's beats while its source tempo is mapped, on the same
+/// macro and on another one: the running sampler clears its tempo itself when its beats change,
+/// so the messages a playing engine gets end with the mapped tempo's own value. A real sampler,
+/// built from the project before the edit (every value in order, as the engine builds it), takes
+/// the messages in order and ends with the project's values.
+#[test]
+fn a_macro_on_a_samplers_beats_keeps_the_running_samplers_mapped_tempo() {
+    let info = suhina_device_registry::info("sampler").unwrap();
+    let (beats, bpm) = (info.param_index("warp_beats").unwrap(), info.param_index("source_bpm").unwrap());
+    for (beats_macro, name) in [(1, "the same macro"), (2, "another macro")] {
+        let mut project = project();
+        project.channels[0].devices.clear();
+        let mut session = Session::new(project);
+        session.execute("device.add", &json!({ "track": "Synth", "id": "sampler" })).unwrap();
+        session.execute("device.group", &json!({ "track": "Synth", "device": 0 })).unwrap();
+        let map = |session: &mut Session, number: usize, param: &str, min: f64, max: f64| {
+            let call = json!({ "track": "Synth", "device": 0, "macro": number, "target": "0/0", "param": param, "min": min, "max": max });
+            session.execute("macro.map", &call).unwrap();
+        };
+        map(&mut session, 1, "source_bpm", 0.5, 0.5);
+        map(&mut session, beats_macro, "warp_beats", 0.0, 1.0);
+        // The sampler as a playing engine runs it now.
+        let stored = |session: &Session| {
+            suhina_model::device_at(&session.project.channels[0].devices, &[0, 0, 0]).unwrap().params.clone()
+        };
+        let mut running = suhina_device_registry::factory().create("sampler", 48_000.0, None).unwrap();
+        let set_all = |device: &mut Box<dyn suhina_device_api::Device>, params: &[DeviceParam]| {
+            for (index, spec) in info.params.iter().enumerate() {
+                let value = params.iter().rev().find(|p| p.id == spec.id).map_or(spec.default, |p| p.value);
+                device.set_param(index, value);
+            }
+        };
+        set_all(&mut running, &stored(&session));
+        session.sync.param_edits.clear();
+        let call = json!({ "track": "Synth", "device": 0, "param": format!("macro.{beats_macro}"), "value": 1.0 });
+        set_param(&mut session, &call).unwrap();
+        let sent = session.sync.param_edits.clone();
+        assert!(!sent.is_empty(), "{name}: the edit is live");
+        for edit in sent.iter().filter(|e| e.device == suhina_engine::MIXER_NESTED) {
+            running.set_param(edit.param & 0xFFFF, edit.value);
+        }
+        let mut expected = suhina_device_registry::factory().create("sampler", 48_000.0, None).unwrap();
+        set_all(&mut expected, &stored(&session));
+        assert_ne!(expected.param(bpm), Some(0.0), "{name}: the mapped tempo has a value");
+        assert_eq!(running.param(beats), expected.param(beats), "{name}: the beats moved");
+        assert_eq!(running.param(bpm), expected.param(bpm), "{name}: the running sampler keeps its mapped tempo");
+    }
+}

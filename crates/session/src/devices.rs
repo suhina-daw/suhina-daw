@@ -1909,10 +1909,12 @@ pub(crate) fn set_param_free(
     // write a mapped one is refused; set by a macro, it leaves each mapped one to its own mapping
     // (the same macro's too, whose value for it comes from that mapping's range).
     let mut refused = None;
-    edits.retain(|(_, id, _)| {
+    let mut left_out = Vec::new();
+    edits.retain(|(index, id, _)| {
         let Some(m) = (id != param).then(|| crate::macros::find_mapped(&mapped, id, false)).flatten() else {
             return true;
         };
+        left_out.push((*index, id.clone()));
         if by.is_none() && refused.is_none() {
             refused = Some(format!(
                 "setting {param} also sets {id}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
@@ -1939,6 +1941,25 @@ pub(crate) fn set_param_free(
         match live.and_then(|live| live.edit(track, param_index, value)) {
             Some(edit) => messages.push(edit),
             None => all_live = false,
+        }
+    }
+    // A mapped parameter left out of the edit is still written inside a running device: the
+    // sampler clears its source tempo itself when its beats change. Its stored value goes after
+    // the edit, so the device a playing engine runs keeps the value its mapping gave it, as the
+    // project does. A new graph sets every value in order and needs nothing more.
+    for (param_index, id) in left_out {
+        let stored = device.params.iter().rev().find(|p| p.id == id).map(|p| p.value);
+        let value = stored.or_else(|| match &device.kind {
+            DeviceKind::Builtin(kind) => {
+                suhina_device_registry::info(kind).and_then(|info| info.params.get(param_index)).map(|p| p.default)
+            }
+            _ => None,
+        });
+        if let Some(value) = value {
+            match live.and_then(|live| live.edit(track, param_index, value)) {
+                Some(edit) => messages.push(edit),
+                None => all_live = false,
+            }
         }
     }
     // A playing engine takes this as messages, without a new graph, a device inside a group too
