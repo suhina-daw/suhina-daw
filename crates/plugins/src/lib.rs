@@ -83,6 +83,17 @@ const UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Editor closings (and sizes, and latencies) remembered for instances that have not asked yet.
 const MAX_CLOSED_EDITORS: usize = 4096;
 
+/// The highest sample rate a plug-in is started or reconfigured at, in Hz.
+const MAX_SAMPLE_RATE: f64 = 768_000.0;
+
+/// Refuses a sample rate that is no number, not positive or over [`MAX_SAMPLE_RATE`].
+fn check_sample_rate(sample_rate: f64) -> Result<(), PluginError> {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > MAX_SAMPLE_RATE {
+        return Err(PluginError::Protocol("invalid sample rate".into()));
+    }
+    Ok(())
+}
+
 /// Most times [`Plugin::settle_latency`] asks a host whose plug-in keeps reporting new latencies.
 const SETTLE_ROUNDS: usize = 8;
 
@@ -212,9 +223,7 @@ impl PluginAudio {
     /// renderer has stopped and before the new one starts. The control half may stay on
     /// its session thread, including while an editor is open.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let shared = self.group.upgrade().ok_or_else(|| PluginError::Protocol("the plug-in was unloaded".into()))?;
         let deadline = Instant::now() + timeout;
         let mut group = lock_until(&shared, deadline).ok_or(PluginError::Timeout("reconfigure"))?;
@@ -1072,6 +1081,7 @@ impl Plugin {
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
     pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        check_sample_rate(launch.sample_rate)?;
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
@@ -1358,9 +1368,7 @@ impl Plugin {
     /// Changes the audio rate without replacing the instance or its editor. The caller
     /// must stop submitting audio first. A failed request requires explicit recovery.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let instance = self.instance;
         let reply = self.request_within(
             timeout,

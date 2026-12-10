@@ -20,6 +20,8 @@ pub const MAX_LATENCY_SECONDS: f64 = 2.0;
 /// The longest render, in seconds, latency and tail included, as for a project's render: a longer
 /// one is refused before its buffer is sized.
 pub const MAX_RENDER_SECONDS: f64 = 60.0 * 60.0;
+/// The most bytes a render's samples take, as for a project's export.
+pub const MAX_RENDER_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 /// What an offline run gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +111,14 @@ pub fn render_started(
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
-    let mut output = Vec::with_capacity(total.saturating_add(block).saturating_mul(2));
+    let capacity = total.saturating_add(block).saturating_mul(2);
+    if capacity.saturating_mul(size_of::<f32>()) > MAX_RENDER_BYTES {
+        return Err(PluginError::Host(format!(
+            "the render would take more than {} GiB of samples",
+            MAX_RENDER_BYTES >> 30
+        )));
+    }
+    let mut output = Vec::with_capacity(capacity);
     let mut chunk_in = vec![0.0f32; block * 2];
     let mut chunk_out = vec![0.0f32; block * 2];
     let mut link_in = vec![0.0f32; block * channels];
