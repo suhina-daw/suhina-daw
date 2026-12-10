@@ -461,6 +461,10 @@ impl Renderer {
                     // its own window meanwhile (#916).
                     std::mem::swap(&mut slot.params, &mut running.params);
                     slot.params.adopt(&mut running.params);
+                    // Off there (switched off, or kept in a switched-off group) and on here, it
+                    // missed the note offs meanwhile.
+                    slot.release = running.release || !running.enabled;
+                    slot.sounding = running.sounding;
                 }
                 if slot.processor.is_none()
                     && let Some(index) = self.swap.parked.iter().position(|(key, _)| *key == slot.key)

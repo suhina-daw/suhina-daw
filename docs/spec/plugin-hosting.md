@@ -813,7 +813,12 @@ leaves the sound as it was (an effect) or silent (an instrument) and counts the 
 next block goes on. A block that is not sent at all (the host still busy with the one
 before) keeps its releases (note-offs, the sustain pedal, all notes off) for the next block
 that is, so no note is left hanging; stopping releases each held key on its own before the
-all-notes-off, which many plug-ins ignore. Offline (`Renderer::set_offline`, every
+all-notes-off, which many plug-ins ignore. A plug-in switched off, or kept in a switched-off
+group, hears no notes meanwhile; its slot remembers the keys it was handed a note-on for and
+no note-off since, and the sustain pedals left down, per MIDI channel. Its first block back
+starts with the pedal up and a note-off for each of those keys on its own channel, and no
+all-notes-off, which many plug-ins ignore or apply to the whole block, silencing the notes that
+start in it. Offline (`Renderer::set_offline`, every
 `render_*` function, the CLI's and MCP's WAV renders) each block waits up to 10 s for a
 host still busy with the block before, and up to 10 s for its own answer, through the same
 round trips as playback, so no block of a render is lost to a slow plug-in.

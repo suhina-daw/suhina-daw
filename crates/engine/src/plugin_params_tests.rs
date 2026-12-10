@@ -222,3 +222,42 @@ fn a_device_added_beside_a_plug_in_does_not_send_its_set_values_again() {
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2, "only the first two set values, at the start: {seen:?}");
 }
+
+/// A plug-in inside a group switched off and on again keeps what it was sent: only a value the
+/// project changed while the group was off goes to it, not every set value again, which would
+/// undo what was turned in its own window meanwhile (#916).
+#[test]
+fn a_plug_in_in_a_group_switched_off_and_on_gets_only_the_values_changed_meanwhile() {
+    let mut project = automated(8.0, &[("0", 0.5), ("1", 0.5)], &[]);
+    let plug = project.channels[0].devices.remove(0);
+    project.channels[0]
+        .devices
+        .push(Device::group("G", DeviceGroup::with_branches(vec![Branch { devices: vec![plug], ..Branch::new("B") }])));
+    project.assign_ids().unwrap();
+    let (plugins, seen) = with_level(&project);
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let _ = blocks(&mut renderer, 10, 480);
+    project.channels[0].devices[0].enabled = false;
+    controller.update(&project).unwrap();
+    let _ = blocks(&mut renderer, 20, 480);
+    if let DeviceKind::Group(group) = &mut project.channels[0].devices[0].kind
+        && let Some(param) = group.branches[0].devices[0].params.iter_mut().find(|p| p.id == "1")
+    {
+        param.value = 0.9;
+    }
+    controller.update(&project).unwrap();
+    let _ = blocks(&mut renderer, 20, 480);
+    project.channels[0].devices[0].enabled = true;
+    controller.update(&project).unwrap();
+    let _ = blocks(&mut renderer, 40, 480);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "the two set values at the start, then the changed one: {seen:?}");
+    assert_eq!((seen[2].1, seen[2].2), (1, 0.9));
+}

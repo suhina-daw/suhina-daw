@@ -264,6 +264,7 @@ fn a_nested_group_reports_its_latency_to_the_outer_one() {
         keys: &[],
         channel: ChannelId(1),
         frames_per_beat: 24_000.0,
+        kept: Vec::new(),
     };
     let nested = group(vec![branch(vec![group(vec![branch(vec![overdrive_dry(), overdrive_dry()])], &[])])], &[]);
     let built = nested.as_group().and_then(|g| builder.group(&nested, g, 0, &[0]));
@@ -449,6 +450,7 @@ fn a_file_device_in_a_group_is_known_by_its_file() {
             keys: &[],
             channel: ChannelId(1),
             frames_per_beat: 24_000.0,
+            kept: Vec::new(),
         };
         let built = outer.as_group().and_then(|g| builder.group(&outer, g, 0, &[0])).map(|b| b.id);
         (
