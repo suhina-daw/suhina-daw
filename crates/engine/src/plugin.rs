@@ -708,6 +708,10 @@ impl Plugins {
 /// switch, a list of choices), by the device's key and the parameters' ids ([`Plugins::steps`]).
 pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
 
+/// The most events a block hands a plug-in: a chain's span holds as many, and so does a group
+/// branch's.
+const SLOT_EVENTS: usize = 512;
+
 /// A plug-in device's place in a chain.
 pub(crate) struct PluginSlot {
     pub(crate) key: u64,
@@ -737,13 +741,43 @@ pub(crate) struct PluginSlot {
     /// song position it is told is moved back by this and the chain's input delay, so a plug-in
     /// that follows the song (a tempo-synced shape, an arpeggio) lines up with what it hears.
     pub(crate) song_delay: u32,
+    /// It was switched off, or kept in a switched-off group, and is on again: it heard none of
+    /// the note offs meanwhile, so the next block it runs starts with an all-notes-off, and a
+    /// note that ended while it was off does not sound on.
+    pub(crate) release: bool,
+    /// That block's events, the all-notes-off first; made with the slot, with room for
+    /// [`SLOT_EVENTS`] after it, so the audio thread only fills it.
+    pub(crate) released: Vec<(usize, NoteEvent)>,
+}
+
+/// `events`, after an all-notes-off at frame 0 when `release` (copied into `released`, which
+/// has the room). Never allocates.
+fn released<'a>(
+    released: &'a mut Vec<(usize, NoteEvent)>,
+    release: bool,
+    events: &'a [(usize, NoteEvent)],
+) -> &'a [(usize, NoteEvent)] {
+    if !release {
+        return events;
+    }
+    released.clear();
+    released.push((0, NoteEvent::AllNotesOff));
+    let room = released.capacity().saturating_sub(1);
+    released.extend_from_slice(events.get(..room).unwrap_or(events));
+    released
 }
 
 impl PluginSlot {
+    /// An empty [`PluginSlot::released`], with its room. Allocates.
+    pub(crate) fn released_events() -> Vec<(usize, NoteEvent)> {
+        Vec::with_capacity(SLOT_EVENTS + 1)
+    }
+
     /// Takes the settings of `fresh`, the slot built for the same plug-in after an edit, and its
     /// processor when one reached it (a restart), which then gets the set values again. Never
     /// allocates.
     pub(crate) fn adopt(&mut self, fresh: &mut PluginSlot) {
+        self.release |= !self.enabled && fresh.enabled;
         self.enabled = fresh.enabled;
         self.instrument = fresh.instrument;
         self.latency = fresh.latency;
@@ -783,10 +817,14 @@ impl PluginSlot {
         }
         let timeout = deadline.map_or(OFFLINE_TIMEOUT, |d| d.saturating_duration_since(crate::clock::now()));
         let started = crate::clock::now();
+        let events = released(&mut self.released, self.release, events);
         let answered = match self.processor.as_mut() {
             Some(processor) => processor.process(span, events, timeout),
             None => false,
         };
+        if answered {
+            self.release = false;
+        }
         if deadline.is_some() && answered {
             self.longest_us = self.longest_us.max(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
         }
@@ -813,7 +851,11 @@ impl PluginSlot {
         }
         let Some(processor) = self.processor.as_mut() else { return Sent::Unsupported };
         let patience = if deadline.is_some() { Duration::ZERO } else { OFFLINE_TIMEOUT };
+        let events = released(&mut self.released, self.release, events);
         let sent = processor.send(span, events, patience);
+        if sent == Sent::Out {
+            self.release = false;
+        }
         if deadline.is_some() {
             self.sent_at = match sent {
                 Sent::Out => Some(crate::clock::now()),
@@ -893,7 +935,9 @@ impl PluginSlot {
 
     /// Where the plug-in runs, when it is enabled and can take part in a joint round trip now.
     pub(crate) fn joint(&self) -> Option<Joint> {
-        if !self.enabled || self.keyed {
+        // A block that starts with an all-notes-off is this plug-in's alone: a joint block
+        // carries the same events to every plug-in in it.
+        if !self.enabled || self.keyed || self.release {
             return None;
         }
         self.processor.as_ref()?.joint()

@@ -27,6 +27,9 @@ pub(crate) struct SlotFactory<'a> {
     pub(crate) keys: &'a [PluginDevice],
     pub(crate) channel: suhina_model::ChannelId,
     pub(crate) frames_per_beat: f64,
+    /// The slots of the plug-ins inside the switched-off groups built so far, which never run
+    /// ([`SlotFactory::keep_plugins`]); the chain keeps them.
+    pub(crate) kept: Vec<DeviceSlot>,
 }
 
 /// A slot built for a stored device: the slot, its identity for graph swaps, its parameter
@@ -44,6 +47,7 @@ impl SlotFactory<'_> {
     /// The slot of the device at `path` on the channel (`[position]` at the top of a chain), or
     /// `None` for one that does not run: switched off, unknown, not compiling, or a plug-in that
     /// is not installed. A switched-off plug-in keeps its slot and process; instruments stay silent.
+    /// The plug-ins inside a switched-off group keep a slot that never runs ([`Self::kept`]).
     /// `lanes` is the branch's, and `slot` the index the device takes there: the lanes of its
     /// automated parameters are added under it. Allocates.
     pub(crate) fn device(
@@ -53,6 +57,11 @@ impl SlotFactory<'_> {
         path: &[usize],
         (lanes, slot): (&mut DeviceLanes, usize),
     ) -> Option<Built> {
+        if !stored.enabled
+            && let DeviceKind::Group(group) = &stored.kind
+        {
+            self.keep_plugins(group, depth, path);
+        }
         if matches!(
             stored.kind,
             DeviceKind::Clap { .. }
@@ -130,6 +139,38 @@ impl SlotFactory<'_> {
         }
     }
 
+    /// Keeps a slot that never runs for each plug-in inside `group`, a switched-off group at
+    /// `path` (`depth` groups deep), in its nested groups too. A switched-off group has no slots
+    /// of its own: without these, its plug-ins' processors went back with the graph it replaced
+    /// and were dropped, and the group stayed silent once switched on again. Kept, a processor
+    /// moves to its running slot with what it was sent, as at any edit, and goes back with the
+    /// graph once its device is removed. Allocates.
+    fn keep_plugins(&mut self, group: &suhina_model::DeviceGroup, depth: usize, path: &[usize]) {
+        if depth >= suhina_model::MAX_DEVICE_GROUP_DEPTH {
+            return;
+        }
+        for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_BRANCHES) {
+            for (i, device) in branch.devices.iter().enumerate() {
+                let mut inner = path.to_vec();
+                inner.extend([b, i]);
+                match &device.kind {
+                    DeviceKind::Group(nested) => self.keep_plugins(nested, depth + 1, &inner),
+                    DeviceKind::Clap { .. }
+                    | DeviceKind::Vst3 { .. }
+                    | DeviceKind::Vst2 { .. }
+                    | DeviceKind::Au { .. }
+                    | DeviceKind::Au3 { .. } => {
+                        if let Some(Built { slot: DeviceSlot::Plugin(mut slot), .. }) = self.plugin(device, &inner) {
+                            slot.enabled = false;
+                            self.kept.push(DeviceSlot::Plugin(slot));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// A plug-in's slot, by its key: it takes its processor from the plug-ins, or waits for one.
     fn plugin(&mut self, stored: &suhina_model::Device, path: &[usize]) -> Option<Built> {
         let key = self.keys.iter().find(|d| d.channel == self.channel && d.path == path)?.key;
@@ -147,6 +188,8 @@ impl SlotFactory<'_> {
             longest_us: 0,
             sent_at: None,
             late_followers: Box::default(),
+            release: false,
+            released: PluginSlot::released_events(),
             params: SlotParams::new(
                 stored,
                 self.frames_per_beat,

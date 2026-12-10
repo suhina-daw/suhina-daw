@@ -1724,6 +1724,8 @@ fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::Plugin
         longest_us: 0,
         sent_at: None,
         late_followers: Box::default(),
+        release: false,
+        released: crate::plugin::PluginSlot::released_events(),
         params: crate::plugin_params::SlotParams::new(&plug(vst3()), BEAT as f64, &[]),
     }
 }
@@ -2215,4 +2217,116 @@ fn a_plug_in_in_a_group_switched_off_and_on_while_playing_plays_again() {
             }
         }
     }
+}
+
+/// A note that ends while its plug-in instrument is off (switched off itself, or its group, or
+/// it inside its group) does not sound on once it is on again: the plug-in heard none of the
+/// note offs meanwhile, so its first block back starts with an all-notes-off. No note follows,
+/// so nothing else would end it.
+#[test]
+fn a_note_that_ended_while_its_plug_in_was_off_does_not_sound_on() {
+    let grouped = |d: Device| {
+        Device::group("G", DeviceGroup::with_branches(vec![Branch { devices: vec![d], ..Branch::new("B") }]))
+    };
+    for (name, devices, path) in [
+        ("the plug-in", vec![plug(vst3())], vec![0usize]),
+        ("its group", vec![grouped(plug(vst3()))], vec![0]),
+        ("the plug-in in its group", vec![grouped(plug(vst3()))], vec![0, 0, 0]),
+    ] {
+        let mut p = project(vec![note(0.0, 1.0, 60)], 8., devices);
+        p.assign_ids().unwrap();
+        let stand = Stand::new(Behavior::Instrument);
+        let seen = Arc::clone(&stand.seen);
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(stand, INSTRUMENT)])),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let beat = BEAT / 480;
+        assert!(peak(&blocks(&mut renderer, beat / 4, 480)) > 0.4, "{name}: plays first");
+        // Off at a quarter beat, while the note sounds; on again at two beats, after its end.
+        for on in [false, true] {
+            device_at_mut(&mut p.channels[0].devices, &path).unwrap().enabled = on;
+            controller.update(&p).unwrap();
+            if !on {
+                blocks(&mut renderer, 2 * beat, 480);
+            }
+        }
+        let heard = peak(&blocks(&mut renderer, beat, 480)[24_000..]);
+        assert_eq!(heard, 0., "{name}: the ended note sounds on");
+        let offs = seen.lock().unwrap().iter().filter(|(_, e)| *e == NoteEvent::AllNotesOff).count();
+        assert!(offs >= 1, "{name}: no all-notes-off");
+    }
+}
+
+/// More plug-ins than the queues between the threads hold (64), in groups switched off in one
+/// edit and on again in the next, all play again, and a plug-in removed while its group is off
+/// goes back with the graph: the plug-ins of a switched-off group keep a slot in the graph, so
+/// how many there are does not matter.
+#[test]
+fn many_plug_ins_in_groups_switched_off_and_on_all_play_again() {
+    const EACH: usize = 30;
+    let group = || {
+        let devices = (0..EACH).map(|_| plug(vst3())).collect();
+        Device::group("G", DeviceGroup::with_branches(vec![Branch { devices, ..Branch::new("B") }]))
+    };
+    let notes: Vec<_> = (0..32).map(|i| note(f64::from(i) * 0.25, 0.2, 60)).collect();
+    // Three tracks, each with a group of 30 plug-ins.
+    let mut p = project(notes, 8., vec![group()]);
+    for n in 2..=3 {
+        p.tracks.push(Track { channel: Some(ChannelId(n)), ..p.tracks[0].clone() });
+        p.tracks.last_mut().unwrap().id = TrackId(n);
+        p.channels.push(Channel { devices: vec![group()], ..Channel::new(ChannelId(n), "C") });
+        let mut lane = p.arrangement.lanes[0].clone();
+        lane.track = Some(TrackId(n));
+        p.arrangement.lanes.push(lane);
+    }
+    p.assign_ids().unwrap();
+    let stands: Vec<Stand> = (0..3 * EACH).map(|_| Stand::new(Behavior::Instrument)).collect();
+    let seen: Vec<_> = stands.iter().map(|s| Arc::clone(&s.seen)).collect();
+    let dropped: Vec<_> = stands.iter().map(|s| Arc::clone(&s.dropped)).collect();
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+            .with_plugins(plugins(&p, stands.into_iter().map(|s| (s, INSTRUMENT)).collect())),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    blocks(&mut renderer, 25, 480);
+    for on in [false, true] {
+        for channel in &mut p.channels {
+            channel.devices[0].enabled = on;
+        }
+        controller.update(&p).unwrap();
+        blocks(&mut renderer, 25, 480);
+    }
+    controller.collect();
+    for s in &seen {
+        s.lock().unwrap().clear();
+    }
+    blocks(&mut renderer, 50, 480);
+    let silent = seen.iter().filter(|s| s.lock().unwrap().is_empty()).count();
+    assert_eq!(silent, 0, "{silent} of {} plug-ins got no notes once on again", 3 * EACH);
+    let gone = dropped.iter().filter(|d| d.load(Ordering::SeqCst) > 0).count();
+    assert_eq!(gone, 0, "{gone} plug-ins were dropped");
+    // The first group off, then its first plug-in removed: that one goes back, no other.
+    p.channels[0].devices[0].enabled = false;
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 25, 480);
+    if let DeviceKind::Group(g) = &mut p.channels[0].devices[0].kind {
+        g.branches[0].devices.remove(0);
+    }
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 25, 480);
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 25, 480);
+    controller.collect();
+    let gone: Vec<usize> = (0..dropped.len()).filter(|&i| dropped[i].load(Ordering::SeqCst) > 0).collect();
+    assert_eq!(gone, vec![0], "the removed plug-in goes back, and only it");
 }

@@ -714,14 +714,23 @@ enum Frame<'a> {
     Branches(std::slice::IterMut<'a, BranchRun>),
 }
 
-/// Lists walked at once at most: the chain's slots, then branches and slots for each group.
-const STACK: usize = 2 + 2 * suhina_model::MAX_DEVICE_GROUP_DEPTH;
+/// Lists walked at once at most: a chain's kept plug-in slots and its slots, then branches and
+/// slots for each group.
+const STACK: usize = 3 + 2 * suhina_model::MAX_DEVICE_GROUP_DEPTH;
 
 impl<'a> PluginSlots<'a> {
     pub(crate) fn new(slots: &'a mut [DeviceSlot]) -> Self {
         let mut stack: [Option<Frame<'a>>; STACK] = std::array::from_fn(|_| None);
         stack[0] = Some(Frame::Slots(slots.iter_mut()));
         Self { stack, len: 1 }
+    }
+
+    /// The plug-in slots of `slots` and then those in `kept`, a chain's slots that never run
+    /// ([`crate::chain::Chain::plugin_slots`]).
+    pub(crate) fn with_kept(slots: &'a mut [DeviceSlot], kept: &'a mut [DeviceSlot]) -> Self {
+        let mut walk = Self::new(kept);
+        walk.push(Frame::Slots(slots.iter_mut()));
+        walk
     }
 
     fn push(&mut self, frame: Frame<'a>) {

@@ -90,6 +90,12 @@ pub(crate) struct Chain {
     /// The launcher column of the track, or `NO_COLUMN`.
     pub(crate) column: u32,
     slots: Vec<DeviceSlot>,
+    /// The slots of the plug-ins inside a switched-off group ([`SlotFactory::device`]), which
+    /// never run: a processor keeps its slot, with what it was sent, while the group is off, and
+    /// moves to its running slot once the group is on again, as from any other slot.
+    ///
+    /// [`SlotFactory::device`]: crate::slot_factory::SlotFactory::device
+    kept: Vec<DeviceSlot>,
     /// Each device's index among the channel's devices in the project (disabled built-in,
     /// unknown and missing devices have no place in the chain).
     positions: Vec<usize>,
@@ -436,6 +442,7 @@ impl Chain {
             keys: &keys,
             channel: channel.id,
             frames_per_beat,
+            kept: Vec::new(),
         };
         for (position, stored) in channel.devices.iter().enumerate() {
             let Some(built) = factory.device(stored, 0, &[position], (&mut device_lanes, slots.len())) else {
@@ -502,11 +509,13 @@ impl Chain {
             && positions.first() == Some(&0)
             && matches!(slots.first(), Some(DeviceSlot::Plugin(_))))
         .then(AraHost::new);
-        (!slots.is_empty()).then(|| Self {
+        let kept = factory.kept;
+        (!slots.is_empty() || !kept.is_empty()).then(|| Self {
             ara,
             track,
             column,
             slots,
+            kept,
             sample_edits: positions
                 .iter()
                 .map(|&i| channel.devices.get(i).and_then(crate::assets::sample_edits))
@@ -584,6 +593,7 @@ impl Chain {
             track,
             column,
             slots: Vec::new(),
+            kept: Vec::new(),
             positions: Vec::new(),
             ids: Vec::new(),
             device_ids: Vec::new(),
@@ -869,7 +879,9 @@ impl Chain {
     pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
         let frames = frames.min(MAX_BLOCK);
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        // A switched-off plug-in (or one kept in a switched-off group) gets no block: its values
+        // wait, and go to it once it is on again, instead of being planned for blocks it never runs.
+        for slot in self.plugin_slots().filter(|slot| slot.enabled) {
             slot.params.plan_delayed(songs, input.saturating_add(slot.song_delay), frames);
         }
         self.device_lanes.plan_delayed(songs, input, frames);
@@ -1958,10 +1970,10 @@ impl Chain {
         }
     }
 
-    /// The plug-in slots, inside device groups too, for processors to find theirs. Never
-    /// allocates.
+    /// The plug-in slots, inside device groups and the kept ones too, for processors to find
+    /// theirs. Never allocates.
     pub(crate) fn plugin_slots(&mut self) -> crate::group::PluginSlots<'_> {
-        crate::group::PluginSlots::new(&mut self.slots)
+        crate::group::PluginSlots::with_kept(&mut self.slots, &mut self.kept)
     }
 
     /// Puts `processor` into the slot of plug-in `key`, if this chain has it, and returns the
