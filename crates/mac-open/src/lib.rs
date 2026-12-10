@@ -30,11 +30,13 @@ static WAKE: OnceLock<Wake> = OnceLock::new();
 /// in. Called once, on the main thread, before the event loop starts (the launch's own files
 /// arrive while it starts); a later call, or one from another thread, does nothing.
 pub fn install(wake: Wake) {
-    if WAKE.set(wake).is_err() {
-        return;
-    }
+    let first = WAKE.set(wake).is_ok();
     #[cfg(target_os = "macos")]
-    mac::install();
+    if first {
+        mac::install();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = first;
 }
 
 /// The files asked for since the last call, oldest first.
