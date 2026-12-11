@@ -1,12 +1,16 @@
 # cargo-nextest's configuration (https://nexte.st/docs/configuration/). CI runs the workspace's
 # tests with nextest, split into partitions over several runners (docs/releasing.md › How CI runs
-# the tests); `cargo test --workspace` stays the local check and runs the same tests.
+# the tests); `scripts/test_workspace.sh` is the local `cargo test` check and runs the same tests.
 #
 # nextest runs every test in a process of its own, and tests of different binaries at the same
 # time. A test that takes turns with others through a lock inside its binary (a `static Mutex`)
 # no longer waits for them, so such a binary goes in a test group of one thread below.
 
 [profile.default]
+# Two tests at a time by default: the workspace suite has audio renders, plug-in hosts and
+# simulators, and running every core's worth at once exhausts a developer machine's memory. Raise
+# it with `--test-threads` on a machine with room, or with NEXTEST_TEST_THREADS.
+test-threads = 2
 # Every test runs and every failing one is reported: a failure does not stop the tests that do not
 # depend on it.
 fail-fast = false
@@ -20,6 +24,8 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 final-status-level = "slow"
 
 [profile.ci]
+# CI runners are sized for their test partition, so use every core as before.
+test-threads = "num-cpus"
 # A failure's output is shown when it happens and again at the end of the run.
 failure-output = "immediate-final"
 

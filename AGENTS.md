@@ -150,12 +150,18 @@ request unless the person asks for that one.
 
 ## 4. Before you finish a task
 
+**The full workspace suite has crashed this machine.** Prefer the tests of the packages the change
+touches. When the whole suite is needed, use `scripts/test_workspace.sh`, which bounds build jobs
+and test threads; a bare `cargo test --workspace` uses every core and can exhaust memory.
+`scripts/test_workspace.sh --parallel` lifts the bound on a machine with room. CI runs the full
+suite with nextest.
+
 When the task changed code (a review changes nothing and runs nothing):
 
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --no-fail-fast   # every test binary runs, past a failing one
+scripts/test_workspace.sh    # bounded; every test binary runs, past a failing one
 cargo deny check             # when Cargo.lock changed
 python scripts/docs.py check
 ```

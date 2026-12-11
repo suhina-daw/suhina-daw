@@ -455,8 +455,8 @@ artifact. The recordings are written on the default branch after every merge by
 `docs-generated.yml` (job `looks`), and a pull request that edits them fails the docs job.
 
 nextest's settings are in [`.config/nextest.toml`](../.config/nextest.toml): every failing test
-is reported rather than the run stopping at the first (locally, `cargo test --workspace
---no-fail-fast` does the same), a test that runs a minute or more is named while it runs and
+is reported rather than the run stopping at the first (`scripts/test_workspace.sh` does the same
+with `cargo test`), a test that runs a minute or more is named while it runs and
 listed with its time after the run's summary, and one
 that runs ten minutes is stopped and fails: it has hung, and would otherwise hold its runner until
 the job's six-hour limit, as `crates/engine`'s `an_offline_pools_workers_never_join_real_time_priority`
@@ -470,8 +470,10 @@ there, since in processes of their own they no
 longer wait for each other; `crates/ipc/tests/leftovers.rs` is one. A test that fails only under
 nextest has a race of that kind, not a timing problem: there are no retries. The version is pinned
 with its archives' checksums in [`scripts/install_nextest.sh`](../scripts/install_nextest.sh);
-locally `cargo test --workspace` runs the same tests, and so does `cargo nextest run --workspace`
-once nextest is installed (`cargo install cargo-nextest --locked`).
+locally `scripts/test_workspace.sh` runs the same tests with two build jobs and two test
+threads (`--parallel` uses every core), and so does `cargo nextest run --workspace` once nextest
+is installed (`cargo install cargo-nextest --locked`), whose default profile runs two tests at a
+time; the `ci` profile uses every core for the partitioned runners.
 
 **The theme layouts.** Each layout-changing built-in theme and the see-through test theme has
 its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`, so nextest can
