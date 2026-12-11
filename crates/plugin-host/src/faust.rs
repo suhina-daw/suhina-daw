@@ -577,6 +577,9 @@ fn import_dirs() -> Vec<PathBuf> {
         dirs.push(folder.join("faust"));
         dirs.push(folder.join("share").join("faust"));
     }
+    // A development build reads the checked-in set; a release carries it beside the host.
+    #[cfg(debug_assertions)]
+    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/faust-libraries"));
     for folder in ["/opt/homebrew/share/faust", "/usr/local/share/faust", "/usr/share/faust"] {
         dirs.push(PathBuf::from(folder));
     }

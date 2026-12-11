@@ -49,6 +49,13 @@ Third-party material
 - third_party/nam-rs is nam-rs 0.4.0, Copyright (c) 2026 Leigh, MIT License
   (third_party/nam-rs/LICENSE, NOTICE), with the fast tanh and sigmoid described in VENDORED.md.
 
+- third_party/faust-libraries holds the Faust standard libraries, Copyright (C) 2016-2026
+  GRAME, Centre National de Creation Musicale, and the Faust contributors, under the GNU Lesser
+  General Public License version 2.1 or later with the Faust output exception
+  (third_party/faust-libraries/LICENSE, LICENSE-LGPL-2.1.txt, VENDORED.md). Files whose upstream
+  copy carries no explicit licence grant are not included; the two aggregators are changed to
+  leave them out.
+
 Other bundled material is listed per file (author, source, license) in ATTRIBUTION.md.
 
 - crates/flp/src/records.rs, import.rs, effects.rs, automation.rs, stretch.rs, patcher.rs and wrapper.rs adapt os-flp records,

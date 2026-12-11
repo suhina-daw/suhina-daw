@@ -6,6 +6,7 @@ status: current
 last_verified: 2026-12-10
 covers:
   - crates/plugin-host/src/faust.rs
+  - third_party/faust-libraries
   - crates/session/src/devices.rs
   - crates/plugin-host/tests/data/faust-gain.dsp
   - crates/plugin-host/tests/data/faust-synth.dsp
@@ -38,10 +39,12 @@ An instrument's frequency and gate parameters must exist in its UI tree, or the 
 the reason. They are hidden from the panel and not automatable: the notes own them. Everything
 else the UI tree declares is a global control, applied to every voice.
 
-`import(...)` searches `FAUST_LIB`, a `faust` folder beside the host, and the usual Faust install
-folders (`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
-`~/.local/share/faust`). A packaged library set that works without Faust installed is still a
-follow-up.
+`import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
+`third_party/faust-libraries` there), `FAUST_LIB`, and the usual Faust install folders
+(`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
+`~/.local/share/faust`). The shipped set holds only the files whose upstream copy carries an
+explicit licence grant: physical models, tubes, quantizers and a few others are left out, and a
+program that uses them needs an installed set or `FAUST_LIB` ([vendored set](../../third_party/faust-libraries/VENDORED.md)).
 
 ## Effects
 
@@ -101,12 +104,15 @@ The project file stores the device as `{"type": "faust", "path": …}` and `inst
 generic device field). A path inside the project folder is saved relative to it and resolved when
 the project opens; a path outside stays absolute. **Collect and save** copies the source into
 `Samples/Collected` beside the audio and points the device at the copy
-([missing files](missing-files.md) › Collect and save). Backups keep the source absolute, since a
+([missing files](missing-files.md) › Collect and save). The release puts the shipped Faust
+libraries in `faust/` beside `suhina-plugin-host`, where the host finds them. Backups keep the source absolute, since a
 backup lives in another folder; saving the project writes it relative again.
 
 ## Not in the first version
 
-- No packaged Faust libraries: `import(...)` needs a Faust installation (or `FAUST_LIB`).
+- Some Faust libraries (physical models, tubes, quantizers and the other files without an
+  upstream licence grant) are not in the shipped set; they need a Faust installation or
+  `FAUST_LIB`.
 - No pitch bend, pressure, MPE or per-note expression; velocity is the only note expression.
 - No editor: parameters are the generated values the host reports.
 - The source path of a device outside the project folder stays absolute until Collect and save.

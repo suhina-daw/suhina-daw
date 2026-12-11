@@ -34,6 +34,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for bin in suhina suhina-cli suhina-plugin-host suhina-lua-runner; do
   mv "$package/$bin" "$app/Contents/MacOS/$bin"
 done
+# The Faust libraries the plug-in host imports (docs/spec/faust-devices.md).
+cp -R "$(dirname "$0")/../third_party/faust-libraries" "$app/Contents/MacOS/faust"
 
 icon="$(dirname "$0")/../assets/brand/suhina-icon.png"
 iconset=$(mktemp -d)/Suhina.iconset

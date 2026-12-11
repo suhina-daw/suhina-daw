@@ -205,6 +205,10 @@ jobs:
                 cp "target/x86_64-unknown-linux-gnu/release/$bin" "dist/$PACKAGE/"
               done ;;
           esac
+          # The Faust libraries the host imports (docs/spec/faust-devices.md).
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            cp -R third_party/faust-libraries "dist/$PACKAGE/faust"
+          fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           # Licences of the code ported from other projects: the FM synth (Apache-2.0) and the
           # time stretcher (MIT).

@@ -126,6 +126,15 @@ fn a_faust_device_finds_a_library_beside_the_host() {
 }
 
 #[test]
+fn a_faust_device_uses_the_packaged_libraries() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-stdfaust.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|sample| sample.abs() > 1e-4), "the stdfaust oscillator is silent");
+}
+
+#[test]
 fn a_broken_faust_program_is_a_load_error() {
     let started = Plugin::start(launch("faust-broken.dsp"));
     assert!(started.is_err(), "a broken program loaded");
