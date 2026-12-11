@@ -1857,6 +1857,9 @@ fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
     assert_eq!(added["instrument"], true);
     assert_eq!(added["device"], 1, "an instrument follows the MIDI effects");
     assert!(session.project().channels[0].devices[1].instrument);
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi");
+    assert_eq!(created["device"]["instrument"], true);
 
     let audio = suhina_test_support::ProjectBuilder::new().audio_track(1, "Audio").build_without_ids();
     let mut audio = Session::new(suhina_test_support::with_ids(audio));
