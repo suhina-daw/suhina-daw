@@ -98,7 +98,7 @@ pub(crate) fn position_path(
 }
 
 /// The group at the path `params.device` names.
-fn group_path(devices: &[Device], params: &Value) -> Result<Vec<usize>, CommandError> {
+pub(crate) fn group_path(devices: &[Device], params: &Value) -> Result<Vec<usize>, CommandError> {
     let path = device_path(devices, params, "device")?;
     if device_at(devices, &path).and_then(Device::as_group).is_none() {
         return Err("the device is not a device group".into());
@@ -427,7 +427,7 @@ pub(crate) fn duplicate(session: &mut Session, params: &Value) -> Result<Value, 
 }
 
 /// Runs `edit` on the group `params.device` names and its branch list.
-fn edit_group<T>(
+pub(crate) fn edit_group<T>(
     session: &mut Session,
     params: &Value,
     edit: impl FnOnce(&mut DeviceGroup) -> Result<T, CommandError>,

@@ -67,6 +67,10 @@ pub struct DeviceBox {
     /// For a device on the track itself that reads a key (sidechain): its key and the tracks
     /// it can read one from (`docs/spec/sidechain.md` › Choosing a source).
     pub sidechain: Option<SidechainBox>,
+    /// The macros of the groups it sits in: which of its parameters they map, and the nearest
+    /// group's, which its parameters' menus offer (`docs/spec/device-groups.md` › The device
+    /// panel).
+    pub macros: crate::detail::macro_map::MacroTargets,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -97,6 +101,23 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// Its eight macros.
+    pub macros: Vec<MacroBox>,
+}
+
+/// One macro of a device group: its name, its value (0 … 1) and how many parameters it maps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MacroBox {
+    pub name: String,
+    pub value: f64,
+    pub mappings: usize,
+}
+
+impl GroupBox {
+    /// Whether its panel shows the row of macro knobs: once any macro maps a parameter.
+    pub fn shows_macros(&self) -> bool {
+        self.macros.iter().any(|m| m.mappings > 0)
+    }
 }
 
 /// One branch of a device group.
@@ -1040,6 +1061,7 @@ pub(super) fn device_box(
         },
         plugin: report.map(PluginBox::from_report),
         sidechain: None,
+        macros: crate::detail::macro_map::MacroTargets::default(),
     }
 }
 
@@ -1086,9 +1108,19 @@ pub(super) fn group_box(
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
 ) -> GroupBox {
     let values = suhina_engine::group_param_values(&device.params);
-    GroupBox {
+    let mut boxed = GroupBox {
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
+        macros: group
+            .macros
+            .iter()
+            .enumerate()
+            .map(|(m, macro_)| MacroBox {
+                name: macro_.name.clone(),
+                value: values.get(m + 2).copied().unwrap_or(0.0),
+                mappings: macro_.mappings.len(),
+            })
+            .collect(),
         branches: group
             .branches
             .iter()
@@ -1111,6 +1143,51 @@ pub(super) fn group_box(
                     .collect(),
             })
             .collect(),
+    };
+    give_macro_targets(&mut boxed, group, path);
+    boxed
+}
+
+/// Tells the devices inside a group about its macros: its own devices which group their
+/// parameters' menus map to, and every mapped device, at any depth, which of its parameters
+/// follow a macro.
+fn give_macro_targets(boxed: &mut GroupBox, group: &suhina_engine::model::DeviceGroup, path: &[usize]) {
+    use crate::detail::macro_map::Mapped;
+    fn find<'a>(devices: &'a mut [DeviceBox], at: &[usize]) -> Option<&'a mut DeviceBox> {
+        for device in devices {
+            if device.at.0 == at {
+                return Some(device);
+            }
+            if at.starts_with(&device.at.0)
+                && let Some(group) = &mut device.group
+                && let Some(found) = group.branches.iter_mut().find_map(|b| find(&mut b.devices, at))
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let here = DeviceAt(path.to_vec()).value();
+    let names: Vec<String> = group.macros.iter().map(|m| m.name.clone()).collect();
+    for (b, branch) in boxed.branches.iter_mut().enumerate() {
+        for (i, device) in branch.devices.iter_mut().enumerate() {
+            device.macros.group = Some((here.clone(), format!("{b}/{i}"), names.clone()));
+        }
+    }
+    for (m, macro_) in group.macros.iter().enumerate() {
+        for mapping in &macro_.mappings {
+            let Some(relative) = group.mapped_path(mapping.device) else { continue };
+            let mut at = path.to_vec();
+            at.extend(relative.iter().map(|&i| i as usize));
+            let Some(device) = boxed.branches.iter_mut().find_map(|b| find(&mut b.devices, &at)) else { continue };
+            device.macros.mapped.push(Mapped {
+                param: mapping.param.clone(),
+                group: here.clone(),
+                target: relative.iter().map(ToString::to_string).collect::<Vec<_>>().join("/"),
+                number: m + 1,
+                name: macro_.name.clone(),
+            });
+        }
     }
 }
 

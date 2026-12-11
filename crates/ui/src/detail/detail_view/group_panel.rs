@@ -43,7 +43,119 @@ pub(super) fn flattened<'a>(ui: &Ui, track: TrackId, devices: &'a [DeviceBox], o
 /// How tall a group's panel is: its header (with Mix and Gain), a row per branch and the row
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
 pub(super) fn group_height(group: &GroupBox, insets: [f32; 4]) -> f32 {
-    insets[0] + ROW + PAD + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
+    let macros = if group.shows_macros() { MACRO_ROW } else { 0.0 };
+    insets[0] + ROW + PAD + macros + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
+}
+
+/// Height of a group's row of macro knobs, a knob and its name under it.
+pub(super) const MACRO_ROW: f32 = 38.0;
+
+/// A group's eight macro knobs in a row (`docs/spec/device-groups.md` › The device panel), each
+/// with its name under it: dragged up and down (finer with Shift), back to 0 on a double-click.
+/// Every frame of a drag sends `device.setParam` on `macro.N` with one gesture, so a playing
+/// group is heard following it and the drag is one undo step. A macro that maps nothing is dim.
+fn macro_row(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    track: TrackId,
+    device: &DeviceBox,
+    group: &GroupBox,
+    actions: &mut Vec<Action>,
+) {
+    let at = device.at.value();
+    let cell = rect.width() / group.macros.len().max(1) as f32;
+    let look = crate::kit::element::DEVICE_CONTROL.attribute("kind", "knob").look();
+    let dim = super::hint_ink();
+    for (index, macro_) in group.macros.iter().enumerate() {
+        let number = index + 1;
+        let place = Rect::from_min_size(
+            Pos2::new(rect.left() + cell * index as f32, rect.top()),
+            Vec2::new(cell, rect.height()),
+        );
+        let size = (cell - 6.0).min(rect.height() - 14.0).max(8.0);
+        let knob = Rect::from_center_size(Pos2::new(place.center().x, rect.top() + size / 2.0), Vec2::splat(size));
+        let id = Id::unique(("group-macro", track.0, &device.at, index));
+        let draft_id = id.with("draft");
+        let shown = ui.data(|d| d.get_temp::<f64>(draft_id)).unwrap_or(macro_.value);
+        let percent = format!("{:.0}%", shown * 100.0);
+        let response = ui.interact(knob, id, Sense::click_and_drag()).on_hover_text(format!(
+            "{} {percent}, mapping {} parameter{}: drag up or down, Shift for finer; double-click resets",
+            macro_.name,
+            macro_.mappings,
+            if macro_.mappings == 1 { "" } else { "s" }
+        ));
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("{} {percent}", macro_.name)));
+        let param = format!("macro.{number}");
+        let follows = device.macros.mapping(&param).is_some();
+        held_by_macro(painter, &response, track, device, (&param, &macro_.name), actions);
+        let mut next = None;
+        if follows {
+            ui.data_mut(|d| d.remove::<f64>(draft_id));
+        } else if response.double_clicked() {
+            ui.data_mut(|d| d.remove::<f64>(draft_id));
+            next = Some(0.0);
+        } else if response.dragged() {
+            let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+            let moved = f64::from(response.drag_delta().y) / widgets::PARAMETER_DRAG_PIXELS * fine;
+            let value = (shown - moved).clamp(0.0, 1.0);
+            if value != shown {
+                ui.data_mut(|d| d.insert_temp(draft_id, value));
+                next = Some(value);
+            }
+        }
+        if response.drag_stopped() {
+            ui.data_mut(|d| d.remove::<f64>(draft_id));
+        }
+        if let Some(value) = next {
+            actions.push(Action::new(
+                "device.setParam",
+                json!({
+                    "track": track.0, "device": at, "param": format!("macro.{number}"), "value": value,
+                    "gesture": commands::gesture(format_args!("param:{}:{at}:macro.{number}", track.0)),
+                }),
+            ));
+        }
+        let used = macro_.mappings > 0;
+        let ring = if used { look.color() } else { dim };
+        let radius = size * 9.0 / 22.0;
+        painter.circle_filled(knob.center(), radius, look.background());
+        painter.circle_stroke(knob.center(), radius, egui::Stroke::new(1.0, ring));
+        let angle = (-135.0 + 270.0 * shown as f32).to_radians();
+        let tip = knob.center() + Vec2::new(angle.sin(), -angle.cos()) * (radius - 1.0);
+        let pointer = if used { look.accent() } else { dim };
+        painter.line_segment([knob.center(), tip], egui::Stroke::new(1.5, pointer));
+        let name = Rect::from_min_max(
+            Pos2::new(place.left() + 1.0, knob.bottom() + 1.0),
+            Pos2::new(place.right() - 1.0, place.bottom()),
+        );
+        widgets::text_in(
+            &painter.with_clip_rect(name.intersect(painter.clip_rect())),
+            name,
+            Align2::CENTER_TOP,
+            &macro_.name,
+            theme::ui_font(theme::TEXT_TINY),
+            if used { look.color() } else { dim },
+        );
+    }
+}
+
+/// For a control of a nested group's own parameter `(id, name)` (its Mix, Gain or a macro): its
+/// right-click menu maps it to a macro of the group around it, or unmaps it, and a mapped one is
+/// marked (`macro_map`).
+fn held_by_macro(
+    painter: &egui::Painter,
+    response: &egui::Response,
+    track: TrackId,
+    device: &DeviceBox,
+    (id, name): (&str, &str),
+    actions: &mut Vec<Action>,
+) {
+    if device.macros.mapping(id).is_some() {
+        crate::detail::macro_map::mark(painter, response.rect, crate::detail::device_canvas::colors().accent);
+    }
+    crate::detail::macro_map::menu(response, track, &device.macros, &[(id, name)], actions);
 }
 
 /// A group's panel to the theme: a `device[kind="group"]`, `[selected]` while selected and
@@ -63,6 +175,7 @@ pub(super) struct Dragged {
     pub(super) dragging: bool,
     pub(super) ended: bool,
     pub(super) reset: bool,
+    pub(super) response: egui::Response,
 }
 
 pub(super) fn value_row(
@@ -101,6 +214,7 @@ pub(super) fn value_row(
         dragging: response.dragged() && !response.drag_stopped(),
         ended: response.drag_stopped(),
         reset: response.double_clicked(),
+        response,
     }
 }
 
@@ -283,7 +397,13 @@ pub(super) fn group_panel(
         &format!("{:.0}%", group.mix * 100.0),
         0.005,
     );
-    let mix_value = if mix.reset {
+    // A nested group's Mix, Gain and macros a macro around it maps follow that macro: marked,
+    // their own drags send nothing, and their right-click unmaps them (`macro_map`).
+    let follows = |param: &str| device.macros.mapping(param).is_some();
+    held_by_macro(painter, &mix.response, track, device, ("mix", "Mix"), actions);
+    let mix_value = if follows("mix") {
+        None
+    } else if mix.reset {
         Some(1.0)
     } else {
         (mix.delta != 0.0 || mix.ended).then(|| (group.mix + mix.delta).clamp(0.0, 1.0))
@@ -304,7 +424,10 @@ pub(super) fn group_panel(
         &if silent { "-inf".into() } else { format!("{:.1}", group.gain_db) },
         0.1,
     );
-    let gain_value = if gain.reset {
+    held_by_macro(painter, &gain.response, track, device, ("gain", "Gain"), actions);
+    let gain_value = if follows("gain") {
+        None
+    } else if gain.reset {
         Some(0.0)
     } else {
         (gain.delta != 0.0 || gain.ended).then(|| (group.gain_db + gain.delta).clamp(suhina_engine::SILENT_DB, 12.0))
@@ -318,6 +441,11 @@ pub(super) fn group_panel(
     let left = rect.left() + PAD;
     let width = rect.width() - PAD * 2.0;
     let mut y = header.bottom() + PAD;
+    if group.shows_macros() {
+        let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, MACRO_ROW - 2.0));
+        macro_row(ui, painter, row, track, device, group, actions);
+        y += MACRO_ROW;
+    }
 
     let shown = shown_branch(ui, track, &device.at, group.branches.len());
     for (index, branch) in group.branches.iter().enumerate() {

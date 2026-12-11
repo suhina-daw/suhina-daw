@@ -342,6 +342,18 @@ fn step_sizes(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64)> {
         .collect()
 }
 
+/// The distance between two values of each stepped parameter of a list (`steps` of them across
+/// its range), by id, as [`Instance::grids`] keeps them.
+fn grids(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64)> {
+    list.iter()
+        .filter(|p| p.steps >= 1)
+        .filter_map(|p| {
+            let grid = (p.max - p.min).abs() / f64::from(p.steps);
+            (grid.is_finite() && grid > 0.0).then_some((p.id, grid))
+        })
+        .collect()
+}
+
 /// A parameter list's ids and ranges (lowest, highest), as [`Instance::ranges`] keeps them.
 fn ranges(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64, f64)> {
     list.iter().map(|p| (p.id, p.min.min(p.max), p.max.max(p.min))).collect()
@@ -476,6 +488,9 @@ struct Instance {
     /// steps that does not hold), by id, once listed: a report that far from what a lane sent is
     /// still the lane's own value, rounded onto a step by the plug-in (#1482).
     step_sizes: Option<Vec<(u32, f64)>>,
+    /// The distance between two values of each stepped parameter (a switch, a list, a knob listed
+    /// with steps), by id, once listed: what a value set on it rounds to.
+    grids: Option<Vec<(u32, f64)>>,
     /// Its parameters as last listed in the background for its generated panel, and when.
     listed: Option<(Arc<[suhina_plugins::ParamInfo]>, Instant)>,
     /// A listing for the panel is under way.
@@ -544,6 +559,7 @@ impl Instance {
             self.ranges = Some(ranges(&list));
             self.steps = Some(steps(&list));
             self.step_sizes = Some(step_sizes(&list));
+            self.grids = Some(grids(&list));
             self.listed = Some((list.into(), now));
         }
     }
@@ -627,6 +643,7 @@ impl Instance {
             ranges: None,
             steps: None,
             step_sizes: None,
+            grids: None,
             listed: None,
             listing: false,
             texts: Arc::default(),
@@ -2341,6 +2358,7 @@ impl Rack {
             instance.ranges = Some(ranges(&list));
             instance.steps = Some(steps(&list));
             instance.step_sizes = Some(step_sizes(&list));
+            instance.grids = Some(grids(&list));
         }
         Ok(list)
     }
@@ -2364,6 +2382,12 @@ impl Rack {
     /// when the plug-in is not running or does not answer.
     pub fn state_now(&mut self, key: u64) -> Result<SavedState, CommandError> {
         self.running(key)?.save_state().map_err(|e| CommandError::new(e.to_string()))
+    }
+
+    /// The distance between two values of stepped parameter `id` of the plug-in device `key`:
+    /// `None` for a continuous one, or before its parameters are listed.
+    pub fn param_grid(&self, key: u64, id: u32) -> Option<f64> {
+        self.instances.get(&key)?.grids.as_ref()?.iter().find(|(i, _)| *i == id).map(|&(_, grid)| grid)
     }
 
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters

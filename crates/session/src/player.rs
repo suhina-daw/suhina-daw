@@ -322,6 +322,18 @@ impl Player {
             .map_err(CommandError::from)
     }
 
+    /// Sets parameter `id` of the plug-in device `key` on `track`'s chain, inside a device group
+    /// too and whatever the id, from the next audio block, without building a new graph.
+    pub fn set_plugin_param(
+        &mut self,
+        track: suhina_model::TrackId,
+        key: u64,
+        id: u32,
+        value: f64,
+    ) -> Result<(), CommandError> {
+        self.controller.set_plugin_param(track, key, id, value).map_err(CommandError::from)
+    }
+
     /// Puts a clip's gain envelope, the clip at `index` on arrangement lane `lane`, in place on
     /// what plays, without building a new graph.
     pub fn set_clip_envelope(

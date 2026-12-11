@@ -211,6 +211,11 @@ pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
 /// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
 /// EQ's Audition, which no project holds, reaches a grouped EQ this way).
 pub const MIXER_NESTED: usize = usize::MAX - 5;
+/// The device index of a parameter message to a plug-in device by its key
+/// ([`Controller::set_plugin_param`]): the parameter is the plug-in's own parameter id, which
+/// may be past the 16 bits a [`MIXER_NESTED`] message holds; the value is in the plug-in's range.
+/// The playing graph takes it without a new graph, at the top of a chain or inside a group.
+pub const MIXER_PLUGIN: usize = usize::MAX - 6;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.

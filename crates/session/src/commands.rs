@@ -22,6 +22,7 @@ mod clip;
 mod device;
 mod history;
 mod launcher;
+mod macros;
 mod mapping;
 mod marker;
 mod mixer;
@@ -713,6 +714,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    macros::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
     note::COMMANDS,
