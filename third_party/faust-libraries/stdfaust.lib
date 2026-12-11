@@ -62,6 +62,7 @@ os = library("oscillators.lib");
 pf = library("phaflangers.lib");
 pl = library("platform.lib");
 pm = library("physmodels.lib");
+qu = library("quantizers.lib");
 rm = library("reducemaps.lib");
 re = library("reverbs.lib");
 ro = library("routes.lib");

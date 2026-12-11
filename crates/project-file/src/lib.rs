@@ -204,11 +204,13 @@ pub fn rebase_faust(project: &mut Project, to: &Path) {
         for path in faust_paths(channel) {
             let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
             let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
-            let file = Path::new(source);
+            let file = normalize(Path::new(source));
             if !file.is_absolute() {
                 continue;
             }
-            if let Some(relative) = relative_to(&normalize(file), &to) {
+            if file.starts_with(&to)
+                && let Some(relative) = relative_to(&file, &to)
+            {
                 *source = slashes(&relative);
             }
         }

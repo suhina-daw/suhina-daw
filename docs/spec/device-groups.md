@@ -102,7 +102,9 @@ A group is either an **effect group** or an **instrument group**; it is never bo
   first in the chain, one per track, and only on a track that plays notes, exactly the rules
   `device.add` applies to an instrument today. Every branch gets the track's notes as events at
   their frames, so the instruments are layered. There is no dry signal in an instrument group, so
-  `mix` is fixed at 1 and not shown.
+  `mix` is fixed at 1 and not shown. Identified notes and their per-note expression are not routed
+  into a group yet: a group's instruments receive the occurrence's ordinary note events, so a
+  Faust instrument inside a group plays without per-note pitch, pressure or timbre.
 
 `device.duplicateMany`, `device.paste` and the group commands check these rules on the whole chain
 after the edit, and a refused edit changes nothing. A MIDI effect, built-in or `.sd`, leads the

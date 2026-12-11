@@ -400,6 +400,13 @@ impl NoteIds {
             slot.released = true;
         }
     }
+
+    /// Lets every occurrence's slot be reused: an all-notes-off ended all of them.
+    fn release_all(&mut self) {
+        for slot in &mut self.slots {
+            slot.released = true;
+        }
+    }
 }
 
 /// The event kind number of an expression dimension in the plug-in protocol.
@@ -522,6 +529,7 @@ impl Hosted {
             // then the release goes with the next.
             if self.stop_notes_overflow && self.notes.len() + RELEASE_EVERYWHERE <= room {
                 all_notes_off_everywhere(&mut self.notes);
+                self.note_ids.release_all();
                 self.stop_notes_overflow = false;
             }
         }
@@ -928,6 +936,18 @@ mod overflow_tests {
             2,
         );
         assert_eq!(still.first().map(|event| event.note), Some(second_note));
+    }
+
+    #[test]
+    fn an_all_notes_off_releases_identified_slots() {
+        let audio = suhina_plugins::PluginAudio::unhosted(2, MAX_BLOCK_FRAMES as u32).unwrap();
+        let mut hosted = Hosted::new(audio);
+        let id = suhina_device_api::NoteInstanceId::from_parts(1, 1).unwrap();
+        assert!(hosted.note_ids.open(id).is_some());
+        hosted.stop_notes_overflow = true;
+        let buffer = [0.0; 64];
+        assert!(hosted.take(&buffer, &[]));
+        assert!(hosted.note_ids.slots.iter().all(|slot| slot.released), "all notes off frees every slot");
     }
 
     #[test]

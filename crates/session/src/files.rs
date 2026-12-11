@@ -193,6 +193,12 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let faust = Args::new(params).opt_text("faust")?;
     let stock = Args::new(params).opt_text("stock")?;
     let file = Args::new(params).opt_text("file")?;
+    if faust.is_some() {
+        let has = |name: &str| params.get(name).is_some_and(|value| !value.is_null());
+        if ["stock", "file", "sample", "voice"].iter().any(|name| has(name)) {
+            return Err("a Faust device takes no stock preset, file, sample or voice".into());
+        }
+    }
     // A preset's own values, for what it is for and, in a file that names it, what it is called.
     let preset_values = match (preset, stock) {
         (Some(_), Some(_)) => return Err("name a preset file or a stock preset, not both".into()),

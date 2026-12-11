@@ -2250,3 +2250,30 @@ fn faust_source_paths_are_relative_inside_the_project_folder() {
     assert_eq!(std::path::Path::new(path), source);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_faust_source_outside_the_project_folder_stays_absolute() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside-source", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _;\n").unwrap();
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, &source.display().to_string(), "an outside source stays absolute");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(outside);
+}

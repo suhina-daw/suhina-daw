@@ -55,13 +55,15 @@ Everything else the UI tree declares is a global control, applied to every voice
 `import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
 `third_party/faust-libraries` there, with its `dx7/` folder), `FAUST_LIB`, and the usual Faust
 install folders (`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
-`~/.local/share/faust`). The shipped set holds only the files whose upstream copy carries an
-explicit licence grant: `all.lib`, `stdfaust.lib` and `sf.lib` compile from it, and the imports of
-the libraries that are left out are removed from the files that named them. Physical models,
-tubes, quantizers and the other leaves without a grant need an installed set or `FAUST_LIB`; a
-function of a shipped library built on one of them needs the program to define that environment
-before the import, for example `aa = library("aanl.lib");` with an installed set
-([vendored set](../../third_party/faust-libraries/VENDORED.md)).
+`~/.local/share/faust`). The shipped set is the aggregators' closure and holds files whose
+upstream copy carries an explicit licence grant: `all.lib`, `stdfaust.lib` and `sf.lib` compile
+from it, and the imports of the files that are left out are removed from the files that named
+them. Physical models, tubes and the other leaves without a grant need an installed set or
+`FAUST_LIB`; a function of a shipped library built on one of them needs the program to define that
+environment before the import, for example `aa = library("aanl.lib");` with an installed set
+([vendored set](../../third_party/faust-libraries/VENDORED.md)). Some licensed files outside the
+aggregators' closure (`instruments.lib`, `tonestacks.lib`) are not shipped either; `VENDORED.md`
+names them and their licences.
 
 ## Effects
 
@@ -150,13 +152,17 @@ backup lives in another folder; saving the project writes it relative again.
 
 ## Not in the first version
 
-- Some Faust libraries (physical models, tubes, quantizers and the other files without an
-  upstream licence grant) are not in the shipped set; they need a Faust installation or
-  `FAUST_LIB`. The shipped aggregators load without them, but a function of a shipped library
-  that was built on one needs the program to define that environment first.
+- Some Faust libraries (physical models, tubes and the other files without an upstream licence
+  grant) are not in the shipped set; they need a Faust installation or `FAUST_LIB`. Licensed
+  files outside the aggregators' closure are not shipped either. The shipped aggregators load
+  without them, but a function of a shipped library that was built on one needs the program to
+  define that environment first.
 - **Collect and save** copies a device's own `.dsp`, not files it imports from its folder. A
   project that uses a local import keeps that file inside the project folder itself; collection
   does not follow it yet.
+- An instrument group hands its branches ordinary notes, not identified ones; a Faust instrument
+  inside a group plays without per-note expression ([device groups](device-groups.md) ›
+  Instruments in a group).
 - Channel-wide pitch bend and pressure are not mapped; identified per-note expression is.
 - Recording expression into editable note curves, and note expression for VST3, CLAP and AU
   devices, remain separate work.

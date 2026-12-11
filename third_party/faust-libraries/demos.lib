@@ -71,10 +71,11 @@ pf = library("phaflangers.lib");
 re = library("reverbs.lib");
 en = library("envelopes.lib");
 it = library("interpolators.lib");
-// `aanl.lib`, `motion.lib` and `pinktrombone.lib` are not shipped (their upstream files carry no
-// licence grant). A program that uses a demo built on one defines its environment before this
-// import, with an installed Faust library set or FAUST_LIB: `aa = library("aanl.lib");`,
-// `mo = library("motion.lib");` or `pt = library("pinktrombone.lib");`.
+// `aanl.lib` and `motion.lib` are not shipped (their upstream files carry no file-level licence
+// grant), and `pinktrombone.lib` is MIT but imports `aanl.lib`, so it is not shipped either. A
+// program that uses a demo built on one defines its environment before this import, with an
+// installed Faust library set or FAUST_LIB: `aa = library("aanl.lib");`,
+// `mo = library("motion.lib");` or `pt = library("pinktrombone.lib");` (with `aanl.lib`).
 sp = library("spats.lib");
 hy = library("hysteresis.lib");
 

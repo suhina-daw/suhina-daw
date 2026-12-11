@@ -185,6 +185,16 @@ fn faust_devices_become_recent_by_their_role() {
     let recent = run(&mut p, "library.recent", json!({})).unwrap();
     assert_eq!(recent["effects"], json!([effect.display().to_string()]));
     assert_eq!(recent["instruments"], json!([instrument.display().to_string()]));
+    // A track made with a Faust instrument records it too, and the extra parameters are refused.
+    let lead = sources.join("lead.dsp");
+    std::fs::write(&lead, "declare role \"instrument\";\ngate = button(\"gate\");\nprocess = gate * 0.5;\n").unwrap();
+    assert!(
+        run(&mut p, "track.add", json!({ "faust": lead.display().to_string(), "stock": "fm-synth/warm-fm-bass" }))
+            .is_err()
+    );
+    run(&mut p, "track.add", json!({ "faust": lead.display().to_string() })).unwrap();
+    let recent = run(&mut p, "library.recent", json!({})).unwrap();
+    assert_eq!(recent["instruments"], json!([lead.display().to_string(), instrument.display().to_string()]));
     // Editing a device's source adds no recent item: the path in `device` is not a plug-in name.
     let before = run(&mut p, "library.recent", json!({ "group": "plugins" })).unwrap();
     run(

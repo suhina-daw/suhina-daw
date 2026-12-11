@@ -54,9 +54,10 @@ Third-party material
   General Public License version 2.1 or later with the Faust output exception
   (third_party/faust-libraries/LICENSE, LICENSE-LGPL-2.1.txt, VENDORED.md). Its `dx7/` files
   `env.lib`, `lfo.lib`, `operator.lib` and `pitchenv.lib` are Apache License 2.0
-  (third_party/faust-libraries/licenses/apache-2.0.txt). Files whose upstream copy carries no
-  explicit licence grant are not included; the aggregators and the libraries that imported them
-  are changed to leave them out.
+  (third_party/faust-libraries/licenses/apache-2.0.txt), and `quantizers.lib` is the Unlicense
+  (third_party/faust-libraries/licenses/unlicense.txt). The set is the aggregators' closure:
+  files without a file-level grant, and licensed files outside that closure, are listed with
+  their licences in VENDORED.md.
 
 Other bundled material is listed per file (author, source, license) in ATTRIBUTION.md.
 

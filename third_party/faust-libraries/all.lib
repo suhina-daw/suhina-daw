@@ -64,6 +64,7 @@ import("noises.lib");
 import("oscillators.lib");
 import("phaflangers.lib");
 import("physmodels.lib");
+import("quantizers.lib");
 import("reducemaps.lib");
 import("reverbs.lib");
 import("routes.lib");

@@ -1412,8 +1412,14 @@ pub(crate) fn record_use(library: &mut Library, recent: crate::Recent, params: &
         crate::Recent::Device => {
             if let Some(key) = Args::new(params).raw_str("stock") {
                 record(Group::Presets, format!("stock:{key}"));
-            } else if let Some(path) = Args::new(params).raw_str("sd") {
-                record(Group::Effects, path.to_string());
+            } else if let Some(path) = Args::new(params).raw_str("sd").or_else(|| Args::new(params).raw_str("faust")) {
+                let absolute = crate::files::absolute(Path::new(path));
+                let group = if result["device"]["instrument"].as_bool() == Some(true) {
+                    Group::Instruments
+                } else {
+                    Group::Effects
+                };
+                record(group, absolute.display().to_string());
             } else if Args::new(params).has("preset") {
                 preset(&mut record, params);
             } else if let Some(id) =

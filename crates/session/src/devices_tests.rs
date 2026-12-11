@@ -298,3 +298,37 @@ fn a_grouped_devices_parameter_is_a_message_not_a_new_graph() {
         session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
     assert_eq!(sent, [(1, gain, -3.0)]);
 }
+
+#[test]
+fn a_commented_role_is_not_a_role() {
+    assert!(!faust_instrument_text("/*\ndeclare role \"instrument\";\n*/\nprocess = _;"));
+    assert!(!faust_instrument_text("/* declare role \"instrument\"; */\nprocess = _;"));
+    assert!(faust_instrument_text("declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("/* note */ declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("process = \"/* not a comment */\";"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_source_save_leaves_the_old_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-save-fail", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("gain.dsp");
+    let old = "process = _ * 0.5;\n";
+    let new = "process = _ * 0.25;\n";
+    std::fs::write(&source, old).unwrap();
+    let mut session = Session::new(project());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": source })).unwrap();
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o500);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    let result = session.execute("device.setFaustSource", &json!({ "track": 1, "device": 0, "source": new }));
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    assert!(result.is_err(), "the save should fail in a read-only folder");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
+    let _ = std::fs::remove_dir_all(&folder);
+}

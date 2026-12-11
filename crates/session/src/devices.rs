@@ -1221,9 +1221,10 @@ pub(crate) fn faust_text(path: &std::path::Path) -> Result<String, CommandError>
 
 /// Whether `text`, a Faust source, declares itself an instrument; comments are ignored.
 pub(crate) fn faust_instrument_text(text: &str) -> bool {
+    let code = faust_without_comments(text);
     let mut role = None;
-    for line in text.lines() {
-        let line = line.split("//").next().unwrap_or("").trim();
+    for line in code.lines() {
+        let line = line.trim();
         let Some(rest) = line.strip_prefix("declare ") else { continue };
         let mut parts = rest.splitn(2, char::is_whitespace);
         let key = parts.next().unwrap_or("");
@@ -1234,6 +1235,58 @@ pub(crate) fn faust_instrument_text(text: &str) -> bool {
         role = Some(value.eq_ignore_ascii_case("instrument"));
     }
     role.unwrap_or(false)
+}
+
+/// `text` with `//` and `/* ... */` comments replaced by spaces, keeping its lines. A string keeps
+/// its text, so a comment marker inside one is not a comment.
+fn faust_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                out.push_str("  ");
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                    out.push(' ');
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str("  ");
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    out.push(if next == '\n' { '\n' } else { ' ' });
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Adds a Faust device: the `.dsp` source is the device, and the plug-in host
@@ -1341,7 +1394,10 @@ pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<
     if std::fs::read_to_string(&path).is_ok_and(|current| current == source) {
         return Ok(json!({ "path": path, "saved": false, "restarted": false, "unchanged": true }));
     }
-    std::fs::write(&path, source).map_err(|e| format!("{path}: {e}"))?;
+    // Save beside the source and rename it into place: a full disk or an interrupted write
+    // leaves the old source as it was. A symlinked source keeps its link.
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
+    suhina_fs::write_atomic(&target, source).map_err(|e| format!("{path}: {e}"))?;
     device.state = None;
     // The source changed: the old state and the parameters set since it no longer belong to
     // the program, so a restart must not put them back.
