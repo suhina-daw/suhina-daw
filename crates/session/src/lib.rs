@@ -1768,7 +1768,8 @@ impl Session {
         let states = self.plugins.known_states();
         let mut project = self.with_states(&states);
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), folder, &|f, a| self.loaded_path(f, a));
-        suhina_project_file::rebase_faust(&mut project, folder);
+        // Faust sources stay absolute in a backup: it lives in another folder, so a relative
+        // source would resolve against the wrong one. Saving the project makes it relative.
         project
     }
 
