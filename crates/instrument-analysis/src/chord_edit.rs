@@ -56,6 +56,11 @@ const SLOPE_RIDGE: f64 = 1e-3;
 /// The first frame's window rises over this long and then stays up to the frame's centre, so the
 /// strike's first moments weigh as much as what follows.
 const RISE_SECONDS: f64 = 0.002;
+/// A note counts as sounding until it is this far under its level at the strike.
+pub const HEARD_DB: f64 = 40.0;
+/// An edit fades out over this long before the end of what was measured, so the sound after it
+/// goes on without a step.
+const FADE_SECONDS: f64 = 0.01;
 /// Sound after this long from the strike is left as it is.
 const MAX_SECONDS: f64 = 20.0;
 
@@ -67,12 +72,16 @@ pub struct Edit {
     pub gain: f64,
 }
 
-/// One note of the chord and how many carriers it owns, alone or with another note.
+/// One note of the chord: how many carriers it owns, alone or with another note, how loud it
+/// starts (the root of its carriers' summed powers on the first channel, in source units) and how
+/// long it takes to fall [`HEARD_DB`] below that, at most the measured length.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteSummary {
     pub note: SourceNote,
     pub carriers: usize,
     pub shared: usize,
+    pub level: f64,
+    pub seconds: f64,
 }
 
 /// One partial as measured: per channel and frame, the cosine and sine amplitudes at the frame's
@@ -289,8 +298,21 @@ fn frame_size(seconds: f64, rate: f64) -> usize {
     1_usize << exponent as u32
 }
 
-/// Measures the chord `report` was fitted on, from its strike (`report.range.start`), with its
-/// partials shared out among `notes` (`report.source_notes`, or [`notes_from_keys`]).
+/// The frame in `range` the chord is struck at: two milliseconds before the first frame louder
+/// than a twentieth of the range's loudest, on any channel. The start of the range when it holds
+/// no sound or lies outside the samples.
+pub fn strike(samples: &[f32], sample_rate: u32, channels: u16, range: std::ops::Range<usize>) -> usize {
+    let channels = usize::from(channels.max(1));
+    let frames = || samples.chunks_exact(channels).enumerate().skip(range.start).take(range.len());
+    let loudest = |frame: &[f32]| frame.iter().fold(0.0_f32, |a, x| a.max(x.abs()));
+    let peak = frames().map(|(_, frame)| loudest(frame)).fold(0.0_f32, f32::max);
+    let first = frames().find(|(_, frame)| loudest(frame) > peak * 0.05).map_or(range.start, |(index, _)| index);
+    first.saturating_sub(sample_rate as usize / 500).max(range.start)
+}
+
+/// Measures the chord `report` was fitted on, from its strike (`report.range.start`) to the end
+/// of the fitted range, with its partials shared out among `notes` (`report.source_notes`, or
+/// [`notes_from_keys`]).
 pub fn analyze(
     samples: &[f32],
     sample_rate: u32,
@@ -311,7 +333,7 @@ pub fn analyze(
     if start > total {
         return Err(Error::InvalidRange);
     }
-    let length = (total - start).min((MAX_SECONDS * rate) as usize);
+    let length = (report.range.end.min(total).max(start) - start).min((MAX_SECONDS * rate) as usize);
     let fitted = usize::from(report.channel).min(channels - 1);
     let signals: Vec<Vec<f64>> = (0..channels)
         .map(|channel| {
@@ -681,9 +703,52 @@ impl Analysis {
                     carriers += 1;
                     shared += usize::from(carrier.owners.len() > 1);
                 }
-                NoteSummary { note: *note, carriers, shared }
+                let (level, seconds) = self.envelope(index);
+                NoteSummary { note: *note, carriers, shared, level, seconds }
             })
             .collect()
+    }
+
+    /// A note's level at the strike and the seconds it stays within [`HEARD_DB`] of it, from its
+    /// carriers on the first channel, on a grid of 20 ms. The time is read from the carriers the
+    /// note owns alone when it has some: a shared one sounds on with the other note.
+    fn envelope(&self, note: usize) -> (f64, f64) {
+        const STEP_SECONDS: f64 = 0.02;
+        let rate = f64::from(self.sample_rate);
+        let total = self.length as f64 / rate;
+        let steps = (total / STEP_SECONDS).ceil() as usize;
+        let mut power = vec![0.0_f64; steps.max(1)];
+        let mut alone = vec![0.0_f64; steps.max(1)];
+        let mut unshared = 0;
+        for band in &self.bands {
+            let (half, hop) = (band.size as f64 / 2.0, band.hop.max(1) as f64);
+            for carrier in &band.carriers {
+                let share: f64 = carrier.owners.iter().filter(|(n, _)| *n == note).map(|(_, s)| *s).sum();
+                let Some(frames) = carrier.frames.first().filter(|frames| share > 0.0 && !frames.is_empty()) else {
+                    continue;
+                };
+                let own = carrier.owners.len() == 1;
+                unshared += usize::from(own);
+                for (step, (slot, alone)) in power.iter_mut().zip(alone.iter_mut()).enumerate() {
+                    // The frame whose centre is nearest, read at this moment through its slope.
+                    let at = step as f64 * STEP_SECONDS * rate;
+                    let frame = (((at - half) / hop).round().max(0.0) as usize).min(frames.len() - 1);
+                    let Some([p, q, ps, qs]) = frames.get(frame) else { continue };
+                    let slope = ((at - (frame as f64 * hop + half)) / half).clamp(-1.0, 1.0);
+                    let value = share * share * ((p + slope * ps).powi(2) + (q + slope * qs).powi(2));
+                    *slot += value;
+                    if own {
+                        *alone += value;
+                    }
+                }
+            }
+        }
+        // The loudest of the first tenth of a second stands for the strike.
+        let strike = |power: &[f64]| power.iter().take((0.1 / STEP_SECONDS) as usize + 1).copied().fold(0.0, f64::max);
+        let timed = if unshared >= 3 { &alone } else { &power };
+        let floor = strike(timed) * 10.0_f64.powf(-HEARD_DB / 10.0);
+        let last = timed.iter().rposition(|value| *value > floor && floor > 0.0);
+        (strike(&power).sqrt(), last.map_or(0.0, |step| ((step + 1) as f64 * STEP_SECONDS).min(total)))
     }
 
     /// Every carrier, lowest first in each band: its frequency and its owners as (key, share).
@@ -788,9 +853,11 @@ impl Analysis {
                     let share: f64 = owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum();
                     (-share, share * edit.gain)
                 });
+                let fade = ((FADE_SECONDS * f64::from(self.sample_rate)) as usize).clamp(1, (self.length / 2).max(1));
                 let slots = output.iter_mut().skip(self.start * self.channels + channel).step_by(self.channels);
-                for (slot, value) in slots.zip(&change) {
-                    *slot = (f64::from(*slot) + value) as f32;
+                for (n, (slot, value)) in slots.zip(&change).enumerate() {
+                    let left = (self.length - n.min(self.length)) as f64 / fade as f64;
+                    *slot = (f64::from(*slot) + value * left.min(1.0)) as f32;
                 }
             }
         }

@@ -115,6 +115,27 @@ fn a_muted_note_leaves_the_others_and_stands_alone() {
 }
 
 #[test]
+fn a_notes_summary_says_how_loud_it_starts_and_how_long_it_sounds() {
+    // The same string at two levels and a third that is cut off after half a second.
+    let keys = [57, 60, 64];
+    let rate = f64::from(RATE);
+    let mut mix = vec![0.0; (SECONDS * rate) as usize];
+    for (key, gain, seconds) in [(57, 1.0, SECONDS), (60, 0.25, SECONDS), (64, 1.0, 0.5)] {
+        for (n, (slot, x)) in mix.iter_mut().zip(string(key, 1.0)).enumerate() {
+            let t = n as f64 / rate;
+            // A fade of 50 ms, so the cut is no strike of its own.
+            *slot += gain * x * ((seconds - t) / 0.05).clamp(0.0, 1.0);
+        }
+    }
+    let notes = analysis(&mix, &keys).notes();
+    let of = |key: u8| notes.iter().find(|n| n.note.key == key).copied().unwrap();
+    let ratio = of(60).level / of(57).level;
+    assert!((0.15..0.4).contains(&ratio), "a quarter as loud: {ratio:.2}");
+    assert!((0.3..0.9).contains(&of(64).seconds), "cut at half a second: {:.2} s", of(64).seconds);
+    assert!(of(57).seconds > 1.5, "sounds on: {:.2} s", of(57).seconds);
+}
+
+#[test]
 fn notes_given_by_key_carry_their_strings_pitch_and_stiffness() {
     let keys = [60, 64, 67];
     let pcm = to_f32(&chord(&keys));
@@ -127,6 +148,36 @@ fn notes_given_by_key_carry_their_strings_pitch_and_stiffness() {
         let ratio = note.inharmonicity / stiffness(note.key);
         assert!((0.7..1.4).contains(&ratio), "key {}: {:e}", note.key, note.inharmonicity);
     }
+}
+
+#[test]
+fn an_edit_stays_inside_the_fitted_range_and_ends_without_a_step() {
+    // Half a second of silence, the chord, and from 1.5 s the same chord struck again.
+    let keys = [60, 64, 67];
+    let one = chord(&keys);
+    let (lead, second) = (RATE as usize / 2, RATE as usize * 3 / 2);
+    let mut pcm = vec![0.0_f32; lead + one.len()];
+    for (n, x) in one.iter().enumerate() {
+        pcm[lead + n] += *x as f32;
+        if let Some(slot) = pcm.get_mut(second + n) {
+            *slot += *x as f32;
+        }
+    }
+    let start = strike(&pcm, RATE, 1, 0..second);
+    assert!((lead - RATE as usize / 400..=lead).contains(&start), "the strike is found: {start} for {lead}");
+    assert_eq!(strike(&pcm, RATE, 1, 100..200), 100, "silence has no strike");
+    let report = fit(&pcm, RATE, 1, start..second, 60, |_, _| true).unwrap();
+    let analysis = analyze(&pcm, RATE, 1, &report, &notes_from_keys(&report, &keys)).unwrap();
+    let output = analysis.apply(&pcm, &[Edit { key: 64, semitones: -1.0, gain: 1.0 }]).unwrap();
+    assert_eq!(output[..start], pcm[..start], "nothing before the strike");
+    assert_eq!(output[second..], pcm[second..], "nothing after the range");
+    let changed = |from: usize, to: usize| {
+        output[from..to].iter().zip(&pcm[from..to]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max)
+    };
+    assert!(changed(start, second) > 0.01, "the range is edited");
+    // The last sample's change is a small part of what it is a hundredth of a second earlier.
+    let (late, last) = (changed(second - 400, second - 200), changed(second - 2, second));
+    assert!(last < late * 0.05, "the edit fades to its end: {last} after {late}");
 }
 
 #[test]
