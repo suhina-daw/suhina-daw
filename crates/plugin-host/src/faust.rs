@@ -36,6 +36,10 @@ use crate::hosted::HostedPlugin;
 
 /// The version of the state envelope this module writes.
 const STATE_VERSION: u8 = 1;
+/// A `.dsp` source is at most this large: the session commands share the limit.
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+/// The MIDI all-notes-off controller: it releases every voice on its channel.
+const ALL_NOTES_OFF: u8 = 123;
 /// Voices an instrument gets when it declares none.
 const DEFAULT_VOICES: usize = 16;
 /// The most voices one instrument gets.
@@ -149,6 +153,10 @@ impl FaustPlugin {
     /// Loads and compiles the program `spec` names (`faust:<path>`), then starts its audio thread.
     pub(crate) fn load(spec: &str, instance: u32, served: Served, sample_rate: f64) -> Result<Self, String> {
         let path = spec.strip_prefix("faust:").ok_or_else(|| format!("not a Faust device: {spec:?}"))?;
+        let size = std::fs::metadata(path).map_err(|error| format!("{path}: {error}"))?.len();
+        if size > MAX_SOURCE_BYTES {
+            return Err(format!("{path}: a .dsp source is at most 1 MiB"));
+        }
         let source = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
         let source_hash = fnv1a64(&source);
         let factory = compile_factory(path, import_dirs()).map_err(|error| error.to_string())?;
@@ -165,28 +173,28 @@ impl FaustPlugin {
         let voice = if instrument {
             let freq_name = metadata.get("voice_freq").map_or("freq", String::as_str);
             let gate_name = metadata.get("voice_gate").map_or("gate", String::as_str);
-            let freq = first.param(freq_name).map(|param| VoiceParam {
+            let freq = first.param(freq_name).filter(|param| param.kind.is_writable()).map(|param| VoiceParam {
                 path: param.path.clone(),
                 min: param.min,
                 max: param.max,
             });
-            let gate = first.param(gate_name).ok_or_else(|| {
-                format!("{path}: an instrument needs a {gate_name:?} parameter; declare voice_gate to name another")
+            let gate = first.param(gate_name).filter(|param| param.kind.is_writable()).ok_or_else(|| {
+                format!(
+                    "{path}: an instrument needs a writable {gate_name:?} parameter; declare voice_gate to name another"
+                )
             })?;
             let velocity_name = metadata.get("voice_velocity").map_or("velocity", String::as_str);
-            let velocity = first.param(velocity_name).map(|param| VoiceParam {
-                path: param.path.clone(),
-                min: param.min,
-                max: param.max,
-            });
+            let velocity = first
+                .param(velocity_name)
+                .filter(|param| param.kind.is_writable())
+                .map(|param| VoiceParam { path: param.path.clone(), min: param.min, max: param.max });
             let pressure_name = metadata.get("voice_pressure").map_or("pressure", String::as_str);
-            let pressure = first.param(pressure_name).map(|param| VoiceParam {
-                path: param.path.clone(),
-                min: param.min,
-                max: param.max,
-            });
+            let pressure = first
+                .param(pressure_name)
+                .filter(|param| param.kind.is_writable())
+                .map(|param| VoiceParam { path: param.path.clone(), min: param.min, max: param.max });
             let timbre_name = metadata.get("voice_timbre").map_or("timbre", String::as_str);
-            let timbre = first.param(timbre_name).map(|param| VoiceParam {
+            let timbre = first.param(timbre_name).filter(|param| param.kind.is_writable()).map(|param| VoiceParam {
                 path: param.path.clone(),
                 min: param.min,
                 max: param.max,
@@ -571,6 +579,20 @@ impl FaustBlock {
         }
     }
 
+    /// Releases every voice on `channel` for an all-notes-off (CC 123): the engine sends it as
+    /// the backstop for a release that could not be sent, so a voice must not stay gated.
+    fn all_notes_off(&mut self, channel: u8) {
+        let Some(params) = &self.shared.voice else { return };
+        for voice in &mut self.voices {
+            if voice.gate && voice.channel == channel {
+                voice.gate = false;
+                voice.released = Some(0);
+                voice.silent = 0;
+                let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
+            }
+        }
+    }
+
     /// Applies one per-note expression dimension to the identified voice.
     fn expression(&mut self, id: i32, kind: u8, value: f32) {
         if id < 0 || !value.is_finite() {
@@ -781,6 +803,9 @@ impl audio::Block for FaustBlock {
                     }
                     suhina_ipc::EventKind::Expression { kind, value } => {
                         self.expression(event.note, kind, value);
+                    }
+                    suhina_ipc::EventKind::Controller { channel, number, .. } if number == ALL_NOTES_OFF => {
+                        self.all_notes_off(channel);
                     }
                     suhina_ipc::EventKind::Param { id, value } => self.set_global(id, value),
                     _ => {}

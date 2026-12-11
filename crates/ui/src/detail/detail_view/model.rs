@@ -953,7 +953,13 @@ pub(super) fn device_box(
         },
         kind: match &d.kind {
             DeviceKind::Builtin(_) => "Suhina".into(),
-            DeviceKind::Faust { .. } => "Faust".into(),
+            DeviceKind::Faust { .. } => {
+                if d.instrument {
+                    "Faust instrument".into()
+                } else {
+                    "Faust effect".into()
+                }
+            }
             DeviceKind::Sd => d
                 .state
                 .as_deref()

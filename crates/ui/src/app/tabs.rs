@@ -58,6 +58,10 @@ impl App {
     /// Follows a change of the active project (a tab switched or closed): swaps the view state
     /// and asks the app for an audio output when the newly active project has none.
     pub(super) fn follow_active(&mut self, ctx: &egui::Context) {
+        // A source editor belongs to the project it was opened from: it goes with that project.
+        if self.source_editor.as_ref().is_some_and(|editor| self.projects.get(editor.project).is_none()) {
+            self.source_editor = None;
+        }
         let active = self.projects.active();
         if active == self.shown_project {
             return;

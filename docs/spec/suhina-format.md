@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 23 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 24 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -19,7 +19,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ```json
 {
   "format": "suhina",
-  "version": 23,
+  "version": 24,
   "project": {
     "transport": { "tempo_bpm": 120.0, "time_signature": [4, 4] },
     "tracks": [ … ], "channels": [ … ], "contents": [ … ],

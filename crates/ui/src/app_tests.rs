@@ -2692,5 +2692,16 @@ fn the_faust_source_editor_opens_a_devices_source() {
     assert_eq!(editor.text, "process = _ * 0.5;\n");
     assert_eq!(editor.original, editor.text);
     assert_eq!(editor.name, "gain");
+    assert_eq!(Some(editor.project), app.projects.active());
+    assert_eq!(
+        editor.id,
+        app.session().unwrap().project().channels[0].devices[0].id.0,
+        "the editor holds the device it read"
+    );
+    assert!(app.dialog_holds_actions(), "the source editor holds the keymap's actions");
+    let project = editor.project;
+    app.projects.close(project).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.source_editor.is_none(), "the editor goes with its project");
     let _ = std::fs::remove_dir_all(folder);
 }

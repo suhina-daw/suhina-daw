@@ -1881,20 +1881,71 @@ fn a_faust_source_reads_and_writes_and_its_role_stays() {
     let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
     assert_eq!(read["path"], path.display().to_string());
     assert_eq!(read["source"], "process = _ * 0.5;\n");
+    assert_eq!(read["metadata"]["role"], "effect");
+    let id = read["id"].as_u64().unwrap_or_else(|| panic!("the source names its device id"));
     let written = "process = _ * 0.25;\n";
-    run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": written })).unwrap();
+    run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written);
     let same =
-        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": written })).unwrap();
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+            .unwrap();
     assert_eq!(
         (same["saved"].as_bool(), same["restarted"].as_bool(), same["unchanged"].as_bool()),
         (Some(false), Some(false), Some(true))
     );
+    assert!(
+        run(
+            &mut session,
+            "device.setFaustSource",
+            json!({ "track": 1, "device": 0, "id": id + 1, "source": written }),
+        )
+        .is_err(),
+        "a stale editor cannot write a device that took the old device's place"
+    );
     let role = "declare role \"instrument\";\nprocess = _ * 0.25;\n";
     assert!(
-        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": role })).is_err(),
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": role }),)
+            .is_err(),
         "a role change is refused"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written, "the refused text is not written");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_declares_its_name_author_version_license_and_description() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-metadata", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("ember.dsp");
+    std::fs::write(
+        &path,
+        "declare  name \"Ember Poly\";\n\
+         declare\tauthor \"A person\";\n\
+         declare version \"1.0.0\";\n\
+         declare license \"MIT\";\n\
+         declare description \"A two-oscillator polysynth.\";\n\
+         declare  role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "Ember Poly", "the declared name names the device");
+    assert_eq!(added["instrument"], true);
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["author"], "A person");
+    assert_eq!(read["metadata"]["version"], "1.0.0");
+    assert_eq!(read["metadata"]["license"], "MIT");
+    assert_eq!(read["metadata"]["description"], "A two-oscillator polysynth.");
+    assert_eq!(read["metadata"]["role"], "instrument");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi", "a declared instrument makes a MIDI track");
+    assert_eq!(created["device"]["instrument"], true);
+    assert_eq!(created["device"]["name"], "Ember Poly");
     let _ = std::fs::remove_dir_all(folder);
 }

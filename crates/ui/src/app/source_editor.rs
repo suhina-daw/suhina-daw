@@ -29,11 +29,18 @@ impl CloseChoice for SourceChoice {
 
 /// The editor while it is open.
 pub(crate) struct SourceEditor {
+    /// The project the device belongs to: saving and reloading stay on it even if another tab
+    /// becomes active.
+    pub project: suhina_session::ProjectId,
     pub track: suhina_engine::model::TrackId,
     /// The device path, as the device commands take it.
     pub device: serde_json::Value,
+    /// The device's id when it was read, so a chain changed meanwhile cannot write another device.
+    pub id: u32,
     pub name: String,
     pub path: String,
+    /// The source's declared metadata, shown above the text.
+    pub metadata: serde_json::Value,
     /// The text in the field.
     pub text: String,
     /// What the file held when it was opened, for Revert.
@@ -79,13 +86,48 @@ fn draw(
     let content = project_dialog::panel(ui, style, area, Vec2::new(720.0, 560.0), &title, &mut closed);
     let small = theme::ui_font(theme::TEXT_SMALL);
     let path = Rect::from_min_size(content.min, Vec2::new(content.width(), 16.0));
-    widgets::text_in(&ui.painter_at(content), path, Align2::LEFT_TOP, &state.path, small, hint_ink());
+    widgets::text_in(&ui.painter_at(content), path, Align2::LEFT_TOP, &state.path, small.clone(), hint_ink());
+    let metadata_line = metadata_line(&state.metadata);
+    let description = state
+        .metadata
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("");
+    let metadata_height = if metadata_line.is_empty() { 0.0 } else { 16.0 };
+    let description_height = if description.is_empty() { 0.0 } else { 30.0 };
+    let metadata_top = path.bottom() + 2.0;
+    if !metadata_line.is_empty() {
+        let line =
+            Rect::from_min_size(Pos2::new(content.left(), metadata_top), Vec2::new(content.width(), metadata_height));
+        widgets::text_in(
+            &ui.painter_at(content),
+            line,
+            Align2::LEFT_TOP,
+            &metadata_line,
+            small.clone(),
+            crate::kit::element::caption_ink(),
+        );
+    }
+    if !description.is_empty() {
+        let text = Rect::from_min_size(
+            Pos2::new(content.left(), metadata_top + metadata_height),
+            Vec2::new(content.width(), description_height),
+        );
+        paint_paragraph(&ui.painter_at(content).with_clip_rect(text), text, description, small.clone(), hint_ink());
+    }
 
     let status_height = 18.0;
     let buttons_height = 22.0;
+    let body_top = if metadata_height + description_height > 0.0 {
+        metadata_top + metadata_height + description_height + PAD / 2.0
+    } else {
+        path.bottom() + PAD / 2.0
+    };
     let body = Rect::from_min_max(
-        Pos2::new(content.left(), path.bottom() + PAD / 2.0),
-        Pos2::new(content.right(), (content.bottom() - buttons_height - status_height - PAD).max(path.bottom() + 60.0)),
+        Pos2::new(content.left(), body_top),
+        Pos2::new(content.right(), (content.bottom() - buttons_height - status_height - PAD).max(body_top + 60.0)),
     );
     let mut choice = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
@@ -148,6 +190,31 @@ fn draw(
         });
     });
     closed.or(choice)
+}
+
+/// The declared metadata as one line: whether it is an instrument or an effect, then its name,
+/// author, version and license, each when the source has it.
+fn metadata_line(metadata: &serde_json::Value) -> String {
+    let role = metadata
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .map(|role| if role.eq_ignore_ascii_case("instrument") { "Instrument" } else { "Audio effect" });
+    let fields = ["name", "author", "version", "license"]
+        .iter()
+        .filter_map(|key| metadata.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>();
+    role.into_iter().chain(fields).collect::<Vec<_>>().join(" · ")
+}
+
+/// Draws `text` wrapped to `rect`'s width, clipped to its height.
+fn paint_paragraph(painter: &egui::Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = rect.width();
+    job.append(text, 0.0, TextFormat { font_id: font, color, ..Default::default() });
+    let galley = painter.layout_job(job);
+    painter.galley(rect.min, galley, color);
 }
 
 /// The colors the highlighter gives the language: the plain text and its comments, strings,
@@ -309,13 +376,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_metadata_line_names_the_role_and_standard_fields() {
+        let metadata = serde_json::json!({
+            "name": "Ember Poly",
+            "author": "A person",
+            "version": "1.0.0",
+            "license": "MIT",
+            "description": "A synth.",
+            "role": "instrument",
+        });
+        assert_eq!(metadata_line(&metadata), "Instrument · Ember Poly · A person · 1.0.0 · MIT");
+        let effect = serde_json::json!({ "role": "effect" });
+        assert_eq!(metadata_line(&effect), "Audio effect");
+        assert_eq!(metadata_line(&serde_json::json!({})), "");
+    }
+
+    #[test]
     fn the_editor_shows_its_source_and_buttons() {
         use egui_kittest::kittest::Queryable;
         let state = SourceEditor {
+            project: suhina_session::ProjectId(1),
             track: suhina_engine::model::TrackId(1),
             device: serde_json::json!(0),
+            id: 7,
             name: "gain".into(),
             path: "/tmp/gain.dsp".into(),
+            metadata: serde_json::json!({
+                "name": "Gain",
+                "author": "A person",
+                "version": "1.0",
+                "license": "MIT",
+                "description": "A gain.",
+            }),
             text: "process = _ * 0.5;\n".into(),
             original: "process = _ * 0.5;\n".into(),
             notice: None,

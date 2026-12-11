@@ -2346,9 +2346,13 @@ impl App {
                     return;
                 };
                 match self.projects.execute("device.addFaust", &json!({ "track": track.0, "path": text })) {
-                    Ok(_) => {
+                    Ok(result) => {
                         self.show_devices_of(track);
-                        let name = path.file_name().map_or_else(|| text.clone(), |n| n.to_string_lossy().into_owned());
+                        let name = result["name"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                            .unwrap_or_else(|| text.clone());
                         self.status = Status::Done(format!("Added the Faust device {name}"));
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
@@ -2634,7 +2638,7 @@ impl App {
         if let Some(mut editor) = self.source_editor.take() {
             if let Some((track, device)) = editor.reload.clone() {
                 let report = source_editor::device_path(&device).and_then(|path| {
-                    self.projects.session_mut(None).ok().and_then(|s| s.plugin_report_at(track, &path))
+                    self.projects.session_mut(Some(editor.project)).ok().and_then(|s| s.plugin_report_at(track, &path))
                 });
                 match report.map(|report| report.status) {
                     Some(PluginStatus::Running) => {
@@ -2658,9 +2662,10 @@ impl App {
                     let params = json!({
                         "track": editor.track.0,
                         "device": editor.device,
+                        "id": editor.id,
                         "source": editor.text,
                     });
-                    match self.projects.execute("device.setFaustSource", &params) {
+                    match self.projects.execute_in(Some(editor.project), "device.setFaustSource", &params) {
                         Ok(result) => {
                             let unchanged = result["unchanged"].as_bool() == Some(true);
                             let restarted = result["restarted"].as_bool() == Some(true);
@@ -2671,6 +2676,7 @@ impl App {
                             } else {
                                 "Saved; the device reloads when the project opens.".to_owned()
                             });
+                            editor.metadata = result["metadata"].clone();
                             editor.reload = restarted.then(|| (editor.track, editor.device.clone()));
                             editor.original.clone_from(&editor.text);
                             editor.error = None;
@@ -3357,15 +3363,23 @@ impl App {
                         self.status = Status::Error("the source editor has no track".into());
                         return;
                     };
+                    let Some(project) = self.projects.active() else {
+                        self.status = Status::Error("the source editor needs an open project".into());
+                        return;
+                    };
                     let device = action.params.get("device").cloned().unwrap_or(serde_json::Value::Null);
                     let name = read["name"].as_str().unwrap_or("Faust").to_owned();
                     let path = read["path"].as_str().unwrap_or_default().to_owned();
                     let source = read["source"].as_str().unwrap_or_default().to_owned();
+                    let id = read["id"].as_u64().and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
                     self.source_editor = Some(source_editor::SourceEditor {
+                        project,
                         track: TrackId(track as u32),
                         device,
+                        id,
                         name,
                         path,
+                        metadata: read["metadata"].clone(),
                         text: source.clone(),
                         original: source,
                         notice: None,

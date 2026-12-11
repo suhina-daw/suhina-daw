@@ -123,6 +123,7 @@ fn devices_go_on_the_track_or_make_one() {
     let new =
         plan(&[dsp], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name).unwrap();
     assert_eq!(new.commands, vec![("track.add", json!({ "faust": "C:/effects/gain.dsp" }))]);
+    assert_eq!(new.label, "New track with gain.dsp", "a .dsp's role decides the track kind");
     let new = plan(&[synth], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name)
         .unwrap();
     assert_eq!(new.commands, vec![("track.add", json!({ "device": "fm-synth" }))]);

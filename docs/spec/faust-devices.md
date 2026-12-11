@@ -36,7 +36,7 @@ source path and the parameter values.
 
 ## What the source declares
 
-The metadata comments in the program name what the host does with it:
+The metadata declarations in the program name what the host does with it:
 
 | Declaration | Meaning |
 |---|---|
@@ -48,10 +48,16 @@ The metadata comments in the program name what the host does with it:
 | `declare voice_timbre "timbre";` | The parameter a note's timbre (0 to 1) is written to. Optional; default `timbre`. |
 | `declare voices "16";` | Voices the instrument gets, 1 to 32. Default 16. |
 
-An instrument's gate parameter must exist in its UI tree, or the load fails with the reason. The
-frequency parameter is optional: an instrument without one is unpitched and a note only opens
-and closes its gate. Both are hidden from the panel and not automatable: the notes own them.
-Everything else the UI tree declares is a global control, applied to every voice.
+An instrument's gate parameter must exist in its UI tree and be writable, or the load fails with
+the reason. The frequency parameter is optional: an instrument without one is unpitched and a
+note only opens and closes its gate. Both are hidden from the panel and not automatable: the
+notes own them. Everything else the UI tree declares is a global control, applied to every voice.
+
+The standard metadata — `declare name "Ember Poly";`, `author`, `version`, `license` and
+`description` — is read from the source too, when present. A declared `name` names the device
+when it is added, and the source editor shows the five declarations with whether the source is
+an instrument or an effect. A metadata declaration may use any whitespace between its words and
+may follow another statement on the same line; a string is never a declaration.
 
 `import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
 `third_party/faust-libraries` there, with its `dx7/` folder), `FAUST_LIB`, and the usual Faust
@@ -104,8 +110,9 @@ An instrument compiles one `Dsp` per voice and plays the track's notes:
   non-finite sample becomes zero.
 
 The session sets `Device.instrument` from the source's `role` declaration when the device is
-added, so the engine routes the track's notes to it. A Faust instrument goes on a MIDI track,
-after its MIDI effects, and replaces the instrument already there. The track's built-in voices do
+added (a source without one is an effect), so the engine routes the track's notes to it. A Faust
+instrument goes on a MIDI track, after its MIDI effects, and replaces the instrument already
+there; a Faust effect goes on an audio track after the instruments. The track's built-in voices do
 not play while it is the instrument.
 
 ## Parameters, state and the host
@@ -131,11 +138,14 @@ load error, not a crash.
 
 A Faust device's menu has **Edit Faust source…**, and its panel button says **Edit source**
 (the **Open editor** button is for a plug-in with a native editor): its `.dsp` text in a dialog,
-with a small highlighter (comments, strings, numbers, keywords, the key after `declare`, and
-operators), **Save and reload** and **Revert**. `device.faustSource` reads the file and
-`device.setFaustSource` writes it, so the CLI edits the same text as the app; an MCP agent cannot
-run either command, because the `.dsp` path comes from the project, not from a path the agent
-named, so its roots cannot check it. Saving clears the saved
+with the declared name, author, version, license and description above it, and a small highlighter
+(comments, strings, numbers, keywords, the key after `declare`, and operators), **Save and
+reload** and **Revert**. `device.faustSource` reads the file with the device's id and declared
+metadata and `device.setFaustSource` writes it, so the CLI edits the same text as the app; an MCP
+agent cannot run either command, because the `.dsp` path comes from the project, not from a path
+the agent named, so its roots cannot check it. The editor keeps the project it was opened from
+and sends the id it read: saving stays on that project, and a chain changed meanwhile cannot
+write a different device. Saving clears the saved
 state and restarts the device when it runs; the state the host kept for a restart and the
 parameter edits since it are forgotten first, since they belong to the old source. Saving text
 the file already holds changes nothing: no state is cleared and no restart is asked for. The role

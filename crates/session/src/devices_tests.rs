@@ -306,6 +306,41 @@ fn a_commented_role_is_not_a_role() {
     assert!(faust_instrument_text("declare role \"instrument\";\nprocess = _;"));
     assert!(faust_instrument_text("/* note */ declare role \"instrument\";\nprocess = _;"));
     assert!(!faust_instrument_text("process = \"/* not a comment */\";"));
+    assert!(!faust_instrument_text("process = \"declare role \\\"instrument\\\";\";"));
+}
+
+#[test]
+fn a_role_declaration_takes_any_whitespace_and_any_place() {
+    assert!(faust_instrument_text("declare  role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("declare\trole \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("\u{feff}declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("import(\"stdfaust.lib\"); declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("declare\trole \"effect\";\nprocess = _;"));
+}
+
+#[test]
+fn faust_metadata_reads_the_standard_declarations() {
+    let source = "\
+        // A comment says declare name \"Not this\";\n\
+        declare  name \"Ember Poly\";\n\
+        declare\tauthor \"A person\";\n\
+        declare version \"1.0.0\";\n\
+        declare license \"MIT\";\n\
+        declare description \"A two-oscillator synth.\";\n\
+        declare role \"instrument\";\n\
+        process = _;\n";
+    let metadata = faust_metadata(source);
+    assert_eq!(metadata.name, "Ember Poly");
+    assert_eq!(metadata.author, "A person");
+    assert_eq!(metadata.version, "1.0.0");
+    assert_eq!(metadata.license, "MIT");
+    assert_eq!(metadata.description, "A two-oscillator synth.");
+    assert_eq!(metadata.role, Some(true));
+    assert_eq!(metadata.json()["role"], serde_json::json!("instrument"), "the editor can show the role");
+    assert_eq!(metadata.json()["name"], serde_json::json!("Ember Poly"));
+    let effect = faust_metadata("declare  role \"effect\";\nprocess = _;");
+    assert_eq!(effect.role, Some(false));
+    assert_eq!(effect.json()["role"], serde_json::json!("effect"));
 }
 
 #[cfg(unix)]

@@ -128,6 +128,22 @@ fn a_faust_instrument_plays_notes_and_releases_them() {
 }
 
 #[test]
+fn an_all_notes_off_controller_releases_a_faust_instrument() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-5, "the note plays: {}", output[0]);
+    let off = [suhina_ipc::Event {
+        frame: 0,
+        note: -1,
+        kind: suhina_ipc::EventKind::Controller { channel: 0, number: 123, value: 0.0 },
+    }];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
+    assert!(output[0].abs() < 1e-5, "all notes off releases the voice: {}", output[0]);
+}
+
+#[test]
 fn an_unpitched_faust_instrument_plays_without_a_frequency_parameter() {
     let (mut plugin, mut audio) = Plugin::start(launch("faust-gate.dsp")).unwrap();
     let params = plugin.params().unwrap();
@@ -352,4 +368,21 @@ fn a_broken_faust_program_is_a_load_error() {
 fn a_faust_program_with_too_many_channels_is_a_load_error() {
     let error = Plugin::start(launch("faust-channels.dsp")).err().expect("a 65-channel program loaded");
     assert!(error.to_string().contains("more than 64"), "{error}");
+}
+
+#[test]
+fn a_faust_instrument_needs_a_writable_gate() {
+    let error = Plugin::start(launch("faust-gate-read-only.dsp")).err().expect("a read-only gate loaded");
+    assert!(error.to_string().contains("writable"), "{error}");
+}
+
+#[test]
+fn a_faust_source_over_one_mib_is_a_load_error() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-big", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("big.dsp");
+    std::fs::write(&path, format!("{}process = _;\n", " ".repeat(1024 * 1024))).unwrap();
+    let error = Plugin::start(launch_file(&path)).err().expect("a source over 1 MiB loaded");
+    assert!(error.to_string().contains("1 MiB"), "{error}");
+    let _ = std::fs::remove_dir_all(folder);
 }

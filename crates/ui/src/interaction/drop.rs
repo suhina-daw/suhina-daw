@@ -507,9 +507,15 @@ pub fn plan(
                     add["device"] = id.clone();
                 }
                 commands.push(("track.add", add));
-                let kind =
-                    if matches!(device.kind, ItemKind::Effect | ItemKind::AudioEffect) { "audio" } else { "MIDI" };
-                label.push(format!("New {kind} track with {}", device.name));
+                // A `.dsp`'s role decides whether `track.add` makes an audio or a MIDI track,
+                // so its preview names no kind.
+                if id == "device.addFaust" {
+                    label.push(format!("New track with {}", device.name));
+                } else {
+                    let kind =
+                        if matches!(device.kind, ItemKind::Effect | ItemKind::AudioEffect) { "audio" } else { "MIDI" };
+                    label.push(format!("New {kind} track with {}", device.name));
+                }
             }
         }
     }

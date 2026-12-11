@@ -93,7 +93,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.faustSource",
-        label: "Read a Faust device's .dsp source",
+        label: "Read a Faust device's .dsp source, declared name, author, version, license and description",
         params: &[DEVICE_TRACK, DEVICE],
         kind: CommandKind::READ,
         run: devices::faust_source,
@@ -104,8 +104,17 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.setFaustSource",
-        label: "Write a Faust device's .dsp source and restart it; its role cannot change",
-        params: &[DEVICE_TRACK, DEVICE, param("source", ParamType::Text, "the .dsp text, at most 1 MiB")],
+        label: "Write a Faust device's .dsp source and restart it; its role cannot change, and the id read with the source is checked",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("source", ParamType::Text, "the .dsp text, at most 1 MiB"),
+            optional(
+                "id",
+                ParamType::Integer,
+                "the device id read with the source, so a changed chain cannot write another device",
+            ),
+        ],
         kind: CommandKind::EDIT,
         run: devices::set_faust_source,
         policy: Policy {
