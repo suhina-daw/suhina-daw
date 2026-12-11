@@ -16,9 +16,13 @@ const FRAMES: usize = 64;
 const PATIENT: Duration = Duration::from_secs(5);
 
 fn launch(name: &str) -> Launch {
+    launch_file(&fixture(name))
+}
+
+fn launch_file(path: &std::path::Path) -> Launch {
     Launch {
         host: PathBuf::from(env!("CARGO_BIN_EXE_suhina-plugin-host")),
-        plugin: format!("faust:{}", fixture(name).display()),
+        plugin: format!("faust:{}", path.display()),
         channels: 2,
         max_frames: FRAMES as u32,
         sample_rate: 48_000.0,
@@ -89,6 +93,36 @@ fn a_faust_instrument_plays_notes_and_releases_them() {
     let off = [suhina_ipc::Event::note_off(0, 0, 60, 0.0), suhina_ipc::Event::note_off(0, 0, 64, 0.0)];
     assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
     assert!(output[0].abs() < 1e-6, "released: {}", output[0]);
+}
+
+#[test]
+fn a_faust_note_sets_its_velocity() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 0.5)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.25).abs() < 1e-5, "half velocity: {}", output[0]);
+}
+
+#[test]
+fn a_faust_device_finds_a_library_beside_the_host() {
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_suhina-plugin-host"));
+    let folder = host.parent().unwrap().join("faust");
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = format!("suhina-test-{}-lib", std::process::id());
+    let library = folder.join(format!("{name}.lib"));
+    std::fs::write(&library, "suhina_test_value = 0.375;\n").unwrap();
+    let dsp = std::env::temp_dir().join(format!("suhina-test-{}-import.dsp", std::process::id()));
+    std::fs::write(&dsp, format!("import(\"{name}.lib\"); process = suhina_test_value;\n")).unwrap();
+
+    let (_plugin, mut audio) = Plugin::start(launch_file(&dsp)).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    assert_eq!(audio.process(&[0.0; FRAMES * 2], &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.375).abs() < 1e-5, "imported library: {}", output[0]);
+
+    let _ = std::fs::remove_file(library);
+    let _ = std::fs::remove_file(dsp);
+    let _ = std::fs::remove_dir(folder);
 }
 
 #[test]

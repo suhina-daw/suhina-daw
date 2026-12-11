@@ -10,7 +10,9 @@
 //! `Dsp` per voice: the host allocates a voice for each note, sets its frequency and gate, mixes
 //! the voices, and releases them when their sound is gone. The program names those parameters
 //! with `declare voice_freq "freq";` and `declare voice_gate "gate";` (the defaults), and its
-//! other parameters stay global controls, applied to every voice.
+//! other parameters stay global controls, applied to every voice. A note's velocity goes to a
+//! `velocity` parameter when the program has one. `import(...)` searches `FAUST_LIB`, the
+//! folders beside the host, and the usual Faust installs.
 //!
 //! The compiler runs on the control thread at load. Parameter changes arrive from the control
 //! thread as atomics and are written to the DSP at the start of a block; audio processing takes
@@ -18,6 +20,7 @@
 //! that sample replaced with zero, like a plug-in's bad output.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
@@ -78,6 +81,13 @@ impl Slot {
     }
 }
 
+/// A velocity parameter, when the program has one.
+struct VelocityParam {
+    path: String,
+    min: f64,
+    max: f64,
+}
+
 /// The parameters a note writes: their paths and ranges.
 struct VoiceParams {
     freq: String,
@@ -86,6 +96,8 @@ struct VoiceParams {
     freq_max: f64,
     gate_min: f64,
     gate_max: f64,
+    /// Set from the note's velocity, when the program declares one.
+    velocity: Option<VelocityParam>,
 }
 
 /// What the control and audio sides share: the parameters and the request to re-apply them.
@@ -115,8 +127,9 @@ impl FaustPlugin {
         let path = spec.strip_prefix("faust:").ok_or_else(|| format!("not a Faust device: {spec:?}"))?;
         let source = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
         let source_hash = fnv1a64(&source);
-        let factory = Factory::from_file(path, &CompileOptions::for_backend(Backend::Interp))
-            .map_err(|error| error.to_string())?;
+        let mut compile = CompileOptions::for_backend(Backend::Interp);
+        compile.import_dirs = import_dirs();
+        let factory = Factory::from_file(path, &compile).map_err(|error| error.to_string())?;
         let rate = sample_rate.round() as i32;
         let first = factory.create_dsp_instance(rate).map_err(|error| error.to_string())?;
         if first.get_num_outputs() == 0 {
@@ -133,6 +146,12 @@ impl FaustPlugin {
             let gate = first.param(gate_name).ok_or_else(|| {
                 format!("{path}: an instrument needs a {gate_name:?} parameter; declare voice_gate to name another")
             })?;
+            let velocity_name = metadata.get("voice_velocity").map_or("velocity", String::as_str);
+            let velocity = first.param(velocity_name).map(|param| VelocityParam {
+                path: param.path.clone(),
+                min: param.min,
+                max: param.max,
+            });
             Some(VoiceParams {
                 freq: freq.path.clone(),
                 gate: gate.path.clone(),
@@ -140,6 +159,7 @@ impl FaustPlugin {
                 freq_max: freq.max,
                 gate_min: gate.min,
                 gate_max: gate.max,
+                velocity,
             })
         } else {
             None
@@ -338,7 +358,7 @@ impl FaustBlock {
         }
     }
 
-    fn note_on(&mut self, key: u8) {
+    fn note_on(&mut self, key: u8, velocity: f32) {
         let Some(params) = &self.shared.voice else { return };
         // A retrigger releases the voice already on this key and takes another.
         for voice in &mut self.voices {
@@ -369,6 +389,9 @@ impl FaustBlock {
         let voice = &mut self.voices[index];
         voice.dsp.instance_clear();
         let _ = voice.dsp.set_param_value(&params.freq, hz);
+        if let Some(param) = &params.velocity {
+            let _ = voice.dsp.set_param_value(&param.path, f64::from(velocity).clamp(param.min, param.max));
+        }
         for slot in slots {
             if !slot.read_only && !slot.voice {
                 let value = f64::from_bits(slot.value.load(Ordering::Relaxed));
@@ -489,7 +512,7 @@ impl audio::Block for FaustBlock {
                     at = frame;
                 }
                 match event.kind {
-                    suhina_ipc::EventKind::NoteOn { key, .. } => self.note_on(key),
+                    suhina_ipc::EventKind::NoteOn { key, velocity, .. } => self.note_on(key, velocity),
                     suhina_ipc::EventKind::NoteOff { key, .. } => self.note_off(key),
                     _ => {}
                 }
@@ -518,7 +541,11 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
             let (group, name) = param.path.rsplit_once('/').unwrap_or(("", param.path.as_str()));
             let read_only = !param.kind.is_writable();
             let steps = if matches!(param.kind, ParamKind::Button | ParamKind::CheckButton) { 1 } else { 0 };
-            let own = voice.is_some_and(|voice| param.path == voice.freq || param.path == voice.gate);
+            let own = voice.is_some_and(|voice| {
+                param.path == voice.freq
+                    || param.path == voice.gate
+                    || voice.velocity.as_ref().is_some_and(|velocity| param.path == velocity.path)
+            });
             Slot {
                 id,
                 path: param.path.clone(),
@@ -534,6 +561,32 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
             }
         })
         .collect()
+}
+
+/// The folders `import(...)` searches: `FAUST_LIB`, the folders beside the host, and the usual
+/// install folders. A program may import the Faust libraries on a machine that has them; a
+/// packaged set is still a follow-up.
+fn import_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("FAUST_LIB") {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(folder) = exe.parent()
+    {
+        dirs.push(folder.join("faust"));
+        dirs.push(folder.join("share").join("faust"));
+    }
+    for folder in ["/opt/homebrew/share/faust", "/usr/local/share/faust", "/usr/share/faust"] {
+        dirs.push(PathBuf::from(folder));
+    }
+    for variable in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(variable) {
+            dirs.push(PathBuf::from(home).join(".local").join("share").join("faust"));
+        }
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs
 }
 
 /// FNV-1a, 64 bit: the source identity in the state.

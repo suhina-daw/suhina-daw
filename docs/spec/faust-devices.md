@@ -31,14 +31,17 @@ The metadata comments in the program name what the host does with it:
 | `declare role "instrument";` | The program plays notes. Without it the device is an effect. |
 | `declare voice_freq "freq";` | The parameter a note's frequency is written to, by path, shortname or label. Default `freq`. |
 | `declare voice_gate "gate";` | The parameter a note's gate is written to. Default `gate`. |
+| `declare voice_velocity "velocity";` | The parameter a note's velocity (0 to 1) is written to, when the program has one. Optional; default `velocity`. |
 | `declare voices "16";` | Voices the instrument gets, 1 to 32. Default 16. |
 
 An instrument's frequency and gate parameters must exist in its UI tree, or the load fails with
 the reason. They are hidden from the panel and not automatable: the notes own them. Everything
 else the UI tree declares is a global control, applied to every voice.
 
-The source is self-contained: the first version does not search the Faust libraries, so
-`import("stdfaust.lib")` fails at load. A later library set is its own decision.
+`import(...)` searches `FAUST_LIB`, a `faust` folder beside the host, and the usual Faust install
+folders (`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
+`~/.local/share/faust`). A packaged library set that works without Faust installed is still a
+follow-up.
 
 ## Effects
 
@@ -55,6 +58,8 @@ An instrument compiles one `Dsp` per voice and plays the track's notes:
   one, else the one started longest ago. The voice's state is cleared, its **frequency** is set to
   `440 × 2^((key − 69) / 12)` clamped to the parameter's range, and its **gate** to the gate
   parameter's maximum.
+- The note's **velocity**, 0 to 1, is written to the velocity parameter when the program declares
+  one; otherwise it is ignored.
 - A **note-off** sets that voice's gate to the parameter's minimum and marks it released. A
   released voice is let go after its output has been silent for four rendered segments (a short
   release), or after ten seconds.
@@ -90,7 +95,7 @@ backup lives in another folder; saving the project writes it relative again.
 
 ## Not in the first version
 
-- No Faust libraries or `import` (the program is one self-contained file).
-- No velocity, pitch bend, pressure, MPE or per-note expression.
+- No packaged Faust libraries: `import(...)` needs a Faust installation (or `FAUST_LIB`).
+- No pitch bend, pressure, MPE or per-note expression; velocity is the only note expression.
 - No editor: parameters are the generated values the host reports.
 - The source path of a device outside the project folder stays absolute until Collect and save.
