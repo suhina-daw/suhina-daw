@@ -2658,3 +2658,21 @@ fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
     assert!(!is_frozen(harness.state(), "Bass"));
     assert!(harness.query_by_label("Bass is frozen").is_none());
 }
+
+#[test]
+fn picking_a_dsp_adds_a_faust_device_to_the_selected_track() {
+    let dir = std::env::temp_dir().join(format!("suhina-test-{}-faust-pick", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.set_picked(PickField::FaustFile, path.clone());
+    assert!(matches!(
+        app.session().unwrap().project().channels[0].devices[0].kind,
+        suhina_engine::model::DeviceKind::Faust { .. }
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}

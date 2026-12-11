@@ -200,11 +200,42 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
         files.push(key);
         to.push(copy.display().to_string());
     }
-    if files.is_empty() {
-        return Ok(json!({ "collected": [], "folder": into.display().to_string() }));
+    // Faust devices name a `.dsp` source of their own: collect those beside the audio, then
+    // point the devices at the copies.
+    let mut devices = Vec::new();
+    let mut copied = Vec::new();
+    let mut wanted = Vec::new();
+    for (channel_index, channel) in session.project.channels.iter().enumerate() {
+        for (path, device) in suhina_model::walk_devices(&channel.devices) {
+            let suhina_model::DeviceKind::Faust { path: source } = &device.kind else { continue };
+            let Ok(real) = Path::new(source).canonicalize() else { continue };
+            if real.starts_with(&own) || !real.is_file() {
+                continue;
+            }
+            std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
+            let copy = copy_name(&into, &real)?;
+            if !copy.exists() {
+                std::fs::copy(&real, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+            }
+            wanted.push((channel_index, path.clone(), copy.display().to_string()));
+            devices.push(source.clone());
+            copied.push(copy.display().to_string());
+        }
     }
-    let relinked = relink_files(session, &json!({ "files": files, "to": to }))?;
-    Ok(json!({ "collected": relinked["relinked"], "folder": into.display().to_string() }))
+    for (channel_index, path, copy) in wanted {
+        if let Some(device) = suhina_model::device_at_mut(&mut session.project.channels[channel_index].devices, &path) {
+            device.kind = suhina_model::DeviceKind::Faust { path: copy };
+        }
+    }
+    if files.is_empty() && devices.is_empty() {
+        return Ok(json!({ "collected": [], "devices": [], "folder": into.display().to_string() }));
+    }
+    let collected = if files.is_empty() {
+        Value::Array(Vec::new())
+    } else {
+        relink_files(session, &json!({ "files": files, "to": to }))?["relinked"].clone()
+    };
+    Ok(json!({ "collected": collected, "devices": copied, "folder": into.display().to_string() }))
 }
 
 /// Copies only the files a package's importer extracted into `folder/Samples/Collected`, for a

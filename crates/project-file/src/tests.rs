@@ -2229,3 +2229,24 @@ fn a_frozen_that_is_not_a_bool_is_refused() {
     let error = from_json(&text).unwrap_err().to_string();
     assert!(error.contains("project.tracks[0].frozen"), "{error}");
 }
+
+#[test]
+fn faust_source_paths_are_relative_inside_the_project_folder() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-path", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("Devices").join("gain.dsp");
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "Devices/gain.dsp");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+}

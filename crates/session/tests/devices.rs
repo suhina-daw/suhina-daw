@@ -1811,3 +1811,29 @@ fn faust_effects_load_into_tracks_with_their_source() {
     assert_eq!(created["device"]["kind"], "faust");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn collect_and_save_copies_a_faust_source_into_the_project() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(&project_folder).unwrap_or_else(|e| panic!("{e}"));
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": source })).unwrap();
+    let collected = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap();
+    let copy = project_folder.join("Samples").join("Collected").join("gain.dsp");
+    assert_eq!(collected["devices"], json!([copy.display().to_string()]));
+    assert!(copy.is_file(), "the source is in the project folder");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: copy.display().to_string() });
+    let saved = session.save(&project_folder.join("song.suhina"), false).unwrap();
+    let reread = suhina_project_file::read_file(&saved).unwrap();
+    assert_eq!(
+        reread.channels[0].devices[0].kind,
+        DeviceKind::Faust { path: "Samples/Collected/gain.dsp".into() },
+        "the saved project names the source inside its folder"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

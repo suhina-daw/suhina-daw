@@ -2243,6 +2243,7 @@ impl App {
                 folder => PathBuf::from(folder),
             }),
             PickField::IrFolder => Some(self.ir_folder()),
+            PickField::FaustFile => Some(self.projects_folder()),
             PickField::TemplatesFolder | PickField::StartTemplate => Some(self.templates_folder()),
             PickField::SaveFolder => self.save_prompt.as_ref().and_then(|p| folder_of(&p.folder)),
             // The export dialog's file, opening in the folder its text names.
@@ -2319,6 +2320,21 @@ impl App {
             PickField::ExportFile => {
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.accept_pick(&path);
+                }
+                return;
+            }
+            PickField::FaustFile => {
+                let Some(track) = self.selected_track() else {
+                    self.status = Status::Hint("Select a track before adding a Faust effect".into());
+                    return;
+                };
+                match self.projects.execute("device.addFaust", &json!({ "track": track.0, "path": text })) {
+                    Ok(_) => {
+                        self.show_devices_of(track);
+                        let name = path.file_name().map_or_else(|| text.clone(), |n| n.to_string_lossy().into_owned());
+                        self.status = Status::Done(format!("Added the Faust effect {name}"));
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 return;
             }

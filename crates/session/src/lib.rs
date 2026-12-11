@@ -1620,7 +1620,8 @@ impl Session {
     ) -> Result<(Self, Vec<String>), CommandError> {
         let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
-            let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            suhina_project_file::resolve_faust(&mut project, path.parent().unwrap_or(Path::new(".")));
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
             let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
@@ -1749,6 +1750,7 @@ impl Session {
         }
         let (mut project, states) = self.heard();
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
+        suhina_project_file::rebase_faust(&mut project, &to);
         suhina_project_file::write_file(&path, &project).map_err(|e| CommandError::new(e.0))?;
         if !copy {
             self.source = Some(path.clone());
@@ -1766,6 +1768,7 @@ impl Session {
         let states = self.plugins.known_states();
         let mut project = self.with_states(&states);
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), folder, &|f, a| self.loaded_path(f, a));
+        suhina_project_file::rebase_faust(&mut project, folder);
         project
     }
 

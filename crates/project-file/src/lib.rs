@@ -185,6 +185,53 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
     }
 }
 
+/// The paths of the Faust devices in `channel`, depth-first, for [`rebase_faust`] and
+/// [`resolve_faust`].
+fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
+    suhina_model::walk_devices(&channel.devices)
+        .into_iter()
+        .filter(|(_, device)| matches!(device.kind, DeviceKind::Faust { .. }))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Writes a Faust device's source path as the project is saved into `to`: an absolute path under
+/// that folder becomes relative to it, so a moved or shared folder still finds it; a source
+/// outside the folder stays absolute. The reverse is [`resolve_faust`].
+pub fn rebase_faust(project: &mut Project, to: &Path) {
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if !file.is_absolute() {
+                continue;
+            }
+            if let Some(relative) = relative_to(&normalize(file), &to) {
+                *source = slashes(&relative);
+            }
+        }
+    }
+}
+
+/// Resolves a Faust device's relative source path against `folder` as a project opens; an
+/// absolute path stays as the file has it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
+    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if file.is_absolute() {
+                continue;
+            }
+            *source = normalize(&folder.join(file)).display().to_string();
+        }
+    }
+}
+
 /// `path` with `.` and `..` resolved without touching the disk.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
