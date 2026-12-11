@@ -150,6 +150,10 @@ request unless the person asks for that one.
 
 ## 4. Before you finish a task
 
+**On Clay's machine, never run the full workspace test suite (`cargo test --workspace`, with or
+without `--no-fail-fast`): it crashes the computer.** Run the tests of the packages the change
+touches instead; CI runs the full suite.
+
 When the task changed code (a review changes nothing and runs nothing):
 
 ```sh
