@@ -570,6 +570,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             midi_output_choices(ui, menu.track, to, actions);
         });
     }
+    if menu::entry(ui, "Add Faust device…", None, true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track })));
+        ui.close();
+    }
     // The devices on other tracks that can read this track as their key (sidechain): a pick
     // sets it, a picked one clears it again; the device's own Sidechain choice is the same.
     let readers: Vec<&KeyReader> =

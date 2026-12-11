@@ -24,8 +24,9 @@ The engine never loads the compiler or the DSP: it sends the usual `faust:<path>
 blocks and note events, and the host answers like any other hosted device.
 
 The file is the device. It is added with `device.addFaust`, dropped from the Finder onto a track,
-or chosen with **File › Add Faust device…**; `track.add { faust }` makes a track with one. The
-project stores the source path and the parameter values.
+chosen with **File › Add Faust device…** (Ctrl+Shift+F, for the selected track), or chosen from a
+track's right-click menu; `track.add { faust }` makes a track with one. The project stores the
+source path and the parameter values.
 
 ## What the source declares
 

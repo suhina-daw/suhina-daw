@@ -108,6 +108,7 @@ impl App {
                 self.browser.select_search = true;
             }
             _ if !has_project => {}
+            "track.addFaust" => self.ask_faust_device(None),
             "file.save" => self.save_active(false),
             "file.saveAs" => self.save_active(true),
             "file.saveTemplate" => self.save_template(),

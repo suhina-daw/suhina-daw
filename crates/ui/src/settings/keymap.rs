@@ -130,7 +130,7 @@ pub struct Action {
 }
 
 /// Actions the window does itself or on the selection, with their labels.
-const WINDOW_ACTIONS: [(&str, &str, &str); 107] = [
+const WINDOW_ACTIONS: [(&str, &str, &str); 108] = [
     ("selection.color", "Open the selected tracks' color window", "Tracks"),
     ("file.new", "New project or open one", "File"),
     ("file.open", "Open a project", "File"),
@@ -176,6 +176,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 107] = [
     ("selection.ungroup", "Take the picked device group of one branch apart", "Edit"),
     ("track.addAudio", "Add an audio track", "Tracks"),
     ("track.addMidi", "Add a MIDI track", "Tracks"),
+    ("track.addFaust", "Add a Faust device to the selected track", "Tracks"),
     ("clip.insertMidi", "Insert an empty MIDI clip over the time selection", "Edit"),
     ("view.automation", "Show or hide every track's automation lanes", "View"),
     ("view.gainEnvelope", "Edit the selected audio clip's gain envelope, or stop", "View"),
@@ -569,11 +570,12 @@ const PRESET_KEY: &str = "preset";
 /// The duplicate key of Draw-first, and the browser's key otherwise.
 const CTRL_B: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B);
 
-const DEFAULTS: [(&str, &[&str]); 107] = [
+const DEFAULTS: [(&str, &[&str]); 108] = [
     ("selection.color", &["F2"]),
     ("file.new", &["Ctrl+N"]),
     ("track.addAudio", &["Ctrl+T"]),
     ("track.addMidi", &["Ctrl+Shift+T"]),
+    ("track.addFaust", &["Ctrl+Shift+F"]),
     ("clip.insertMidi", &["Ctrl+Shift+M"]),
     ("view.automation", &["A"]),
     ("view.gainEnvelope", &["Alt+E"]),

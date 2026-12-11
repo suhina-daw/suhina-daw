@@ -709,6 +709,8 @@ pub struct App {
     export_dialog: Option<ExportDialog>,
     /// A Faust device's source editor while it shows.
     source_editor: Option<source_editor::SourceEditor>,
+    /// The track a Faust device is being added to while the file picker is open.
+    faust_pick_track: Option<TrackId>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
     /// lands here, and the dialog stays up showing Exporting… until it does.
     export: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
@@ -982,6 +984,7 @@ impl App {
             save_prompt: None,
             export_dialog: None,
             source_editor: None,
+            faust_pick_track: None,
             export: None,
             export_project: None,
             export_gather: None,
@@ -2277,6 +2280,16 @@ impl App {
 
     /// Puts a path chosen in the system's dialog where it was asked for: a setting, the save
     /// prompt's folder, a project to open, a folder for the browser, or a plug-in folder.
+    /// Asks for the `.dsp` of a Faust device for `track`, or the selected track.
+    pub(super) fn ask_faust_device(&mut self, track: Option<TrackId>) {
+        let Some(track) = track.or_else(|| self.selected_track()) else {
+            self.status = Status::Hint("Select a track before adding a Faust device".into());
+            return;
+        };
+        self.faust_pick_track = Some(track);
+        self.ask_pick(PickField::FaustFile);
+    }
+
     pub fn set_picked(&mut self, field: PickField, path: PathBuf) {
         let text = path.display().to_string();
         match field {
@@ -2328,7 +2341,7 @@ impl App {
                 return;
             }
             PickField::FaustFile => {
-                let Some(track) = self.selected_track() else {
+                let Some(track) = self.faust_pick_track.take().or_else(|| self.selected_track()) else {
                     self.status = Status::Hint("Select a track before adding a Faust device".into());
                     return;
                 };
@@ -3327,6 +3340,12 @@ impl App {
         if matches!(action.id, "edit.undo" | "edit.redo") {
             self.carry = None;
             self.color_history_changed();
+        }
+        if action.id == "ui.addFaust" {
+            let track =
+                action.params.get("track").and_then(serde_json::Value::as_u64).map(|track| TrackId(track as u32));
+            self.ask_faust_device(track);
+            return;
         }
         if action.id == "ui.editFaustSource" {
             match self.projects.execute("device.faustSource", &action.params) {
