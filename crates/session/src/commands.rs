@@ -522,7 +522,7 @@ pub enum Recent {
     /// The built-in device, plug-in, `.sd` file or preset the command added (`id`, `device`,
     /// `sd`, `preset`).
     Device,
-    /// The `.sd` file at `path`.
+    /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.
     Plugin,

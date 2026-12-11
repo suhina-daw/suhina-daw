@@ -3,6 +3,6 @@
   interface's parameters, and one that declares `role "instrument"` plays the track's notes with
   polyphonic voices, their velocity, and per-note pitch, pressure and timbre from an MPE
   controller. The release ships the licensed subset of the Faust
-  libraries, so `import("stdfaust.lib")` works without a Faust install; its menu opens the `.dsp`
-  in a highlighted source editor that reloads it, and **Collect and save** copies the source into
-  the project's folder.
+  libraries, so `import("stdfaust.lib")`, `all.lib` and `sf.lib` work without a Faust install; its
+  menu opens the `.dsp` in a highlighted source editor that reloads it, and **Collect and save**
+  copies the source (not files it imports locally) into the project's folder.

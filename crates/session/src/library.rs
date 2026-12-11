@@ -1428,7 +1428,10 @@ pub(crate) fn record_use(library: &mut Library, recent: crate::Recent, params: &
         }
         crate::Recent::SdFile => {
             if let Some(path) = Args::new(params).raw_str("path") {
-                record(Group::Effects, path.to_string());
+                let absolute = crate::files::absolute(Path::new(path));
+                let group =
+                    if result["instrument"].as_bool() == Some(true) { Group::Instruments } else { Group::Effects };
+                record(group, absolute.display().to_string());
             }
         }
         crate::Recent::Plugin => {

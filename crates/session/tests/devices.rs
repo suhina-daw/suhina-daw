@@ -1884,6 +1884,12 @@ fn a_faust_source_reads_and_writes_and_its_role_stays() {
     let written = "process = _ * 0.25;\n";
     run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": written })).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written);
+    let same =
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": written })).unwrap();
+    assert_eq!(
+        (same["saved"].as_bool(), same["restarted"].as_bool(), same["unchanged"].as_bool()),
+        (Some(false), Some(false), Some(true))
+    );
     let role = "declare role \"instrument\";\nprocess = _ * 0.25;\n";
     assert!(
         run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": role })).is_err(),

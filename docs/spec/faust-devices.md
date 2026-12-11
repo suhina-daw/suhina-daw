@@ -14,6 +14,10 @@ covers:
   - crates/plugin-host/tests/data/faust-synth.dsp
   - crates/plugin-host/tests/data/faust-pitch.dsp
   - crates/plugin-host/tests/data/faust-gate.dsp
+  - crates/plugin-host/tests/data/faust-all.dsp
+  - crates/plugin-host/tests/data/faust-dattorro.dsp
+  - crates/plugin-host/tests/data/faust-hidden.dsp
+  - crates/plugin-host/tests/data/faust-rate.dsp
 ---
 
 # Faust devices
@@ -49,11 +53,15 @@ and closes its gate. Both are hidden from the panel and not automatable: the not
 Everything else the UI tree declares is a global control, applied to every voice.
 
 `import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
-`third_party/faust-libraries` there), `FAUST_LIB`, and the usual Faust install folders
-(`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
+`third_party/faust-libraries` there, with its `dx7/` folder), `FAUST_LIB`, and the usual Faust
+install folders (`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
 `~/.local/share/faust`). The shipped set holds only the files whose upstream copy carries an
-explicit licence grant: physical models, tubes, quantizers and a few others are left out, and a
-program that uses them needs an installed set or `FAUST_LIB` ([vendored set](../../third_party/faust-libraries/VENDORED.md)).
+explicit licence grant: `all.lib`, `stdfaust.lib` and `sf.lib` compile from it, and the imports of
+the libraries that are left out are removed from the files that named them. Physical models,
+tubes, quantizers and the other leaves without a grant need an installed set or `FAUST_LIB`; a
+function of a shipped library built on one of them needs the program to define that environment
+before the import, for example `aa = library("aanl.lib");` with an installed set
+([vendored set](../../third_party/faust-libraries/VENDORED.md)).
 
 ## Effects
 
@@ -67,8 +75,9 @@ no editor window of its own.
 An instrument compiles one `Dsp` per voice and plays the track's notes:
 
 - A **note-on** takes a free voice, else a released one, else the one started longest ago. An
-  ordinary note first releases the voice already on its key; an identified note does not, since
-  it is its own occurrence. The voice's state is cleared, its **gate** is set to the gate
+  ordinary note first releases the ordinary voice already on its channel and key; an identified
+  note is its own occurrence, even at the same key, and another channel's note at the key is
+  another note. The voice's state is cleared, its **gate** is set to the gate
   parameter's maximum, and, when the program declares a frequency parameter, its **frequency**
   is set to `440 × 2^((key − 69) / 12)` clamped to the parameter's range.
 - The note's **velocity**, 0 to 1, is written to the velocity parameter when the program declares
@@ -78,10 +87,12 @@ An instrument compiles one `Dsp` per voice and plays the track's notes:
   semitones recomputes the frequency from the note's key, and its **pressure** and **timbre**
   (0 to 1, neutral 0.5) are written to their parameters when declared. The initial state comes
   with the note-on as expression events at the same frame.
-- A **note-off** sets that voice's gate to the parameter's minimum and marks it released. A
-  released voice is let go after its output has been silent for four rendered segments (a short
-  release), or after ten seconds. A voice a new note needs while it still rings fades out over
-  256 frames on its old Dsp while the new note starts on a spare, so the steal does not click.
+- A **note-off** names its voice by id for an identified note, or the ordinary voice on its
+  channel and key; otherwise it sets that voice's gate to the parameter's minimum and marks it
+  released. A released voice is let go after its output has been silent for four rendered
+  segments (a short release), or after ten seconds. A voice a new note needs while it still rings
+  fades out over 256 frames on its old Dsp while the new note starts on a spare, so the steal
+  does not click.
 - The block is rendered in segments at the events' frames, so a note starts on its frame, not
   the block's.
 - Channel-wide pitch bend and pressure are ignored; a note's velocity and identified per-note
@@ -95,15 +106,19 @@ not play while it is the instrument.
 
 ## Parameters, state and the host
 
-Each parameter is listed by its own label, not by its full Faust path. The UI tree's values
+Each parameter is listed by its own label, not by its full Faust path. A control the program marks
+`[hidden:1]` (a design control such as a flute's bend or sustain) is reported hidden too, like the
+voice parameters, so the generated panel leaves it out. The UI tree's values
 cross as atomics: the control thread writes a value and the audio thread
 applies every global parameter at the start of a block; automation and a parameter event apply at
 their frame in the block. The voice frequency and gate are written when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
 change re-initialises every `Dsp` on the audio thread at a block boundary and clears the voices.
 
 The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
-parameter count and each value as an `f64`. A state from another source is refused. The compiler
-runs on the control thread when the device loads; a compile error is a load error, not a crash.
+parameter count and each value as an `f64`. A state from another source is refused, and a value
+that is not a finite number or is outside its parameter's range is brought to the default or the
+range when the state loads. The compiler runs on the control thread when the device loads; a
+compile error is a load error, not a crash.
 
 ## Editing the source
 
@@ -111,10 +126,13 @@ A Faust device's menu has **Edit Faust source…**, and its panel button says **
 (the **Open editor** button is for a plug-in with a native editor): its `.dsp` text in a dialog,
 with a small highlighter (comments, strings, numbers, keywords, the key after `declare`, and
 operators), **Save and reload** and **Revert**. `device.faustSource` reads the file and
-`device.setFaustSource` writes it, so the CLI and MCP edit the same text. Saving clears the saved
+`device.setFaustSource` writes it, so the CLI edits the same text as the app; an MCP agent cannot
+run either command, because the `.dsp` path comes from the project, not from a path the agent
+named, so its roots cannot check it. Saving clears the saved
 state and restarts the device when it runs; the state the host kept for a restart and the
-parameter edits since it are forgotten first, since they belong to the old source. The role is
-fixed for the device's life, since an effect turning into an instrument would change where its
+parameter edits since it are forgotten first, since they belong to the old source. Saving text
+the file already holds changes nothing: no state is cleared and no restart is asked for. The role
+is fixed for the device's life, since an effect turning into an instrument would change where its
 notes go, so a role change is refused and the device is added again. Undo cannot bring back the
 old file text: the `.dsp` is the person's file, not part of the project.
 
@@ -124,7 +142,9 @@ The project file stores the device as `{"type": "faust", "path": …}` and `inst
 generic device field). A path inside the project folder is saved relative to it and resolved when
 the project opens; a path outside stays absolute. **Collect and save** copies the source into
 `Samples/Collected` beside the audio and points the device at the copy
-([missing files](missing-files.md) › Collect and save). The release puts the shipped Faust
+([missing files](missing-files.md) › Collect and save). It copies the device's own `.dsp`, not
+files that source imports in its folder; keep those inside the project folder yourself until
+collection follows them. The release puts the shipped Faust
 libraries in `faust/` beside `suhina-plugin-host`, where the host finds them. Backups keep the source absolute, since a
 backup lives in another folder; saving the project writes it relative again.
 
@@ -132,7 +152,11 @@ backup lives in another folder; saving the project writes it relative again.
 
 - Some Faust libraries (physical models, tubes, quantizers and the other files without an
   upstream licence grant) are not in the shipped set; they need a Faust installation or
-  `FAUST_LIB`.
+  `FAUST_LIB`. The shipped aggregators load without them, but a function of a shipped library
+  that was built on one needs the program to define that environment first.
+- **Collect and save** copies a device's own `.dsp`, not files it imports from its folder. A
+  project that uses a local import keeps that file inside the project folder itself; collection
+  does not follow it yet.
 - Channel-wide pitch bend and pressure are not mapped; identified per-note expression is.
 - Recording expression into editable note curves, and note expression for VST3, CLAP and AU
   devices, remain separate work.

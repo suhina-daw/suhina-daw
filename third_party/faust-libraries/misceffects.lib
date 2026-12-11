@@ -63,7 +63,9 @@ no = library("noises.lib");
 an = library("analyzers.lib");
 fi = library("filters.lib");
 ro = library("routes.lib");
-aa = library("aanl.lib");
+// `aanl.lib` is not shipped (its upstream file carries no licence grant). A program that uses a
+// function built on `aa.clip` defines it before this import, with an installed Faust library set
+// or FAUST_LIB: `aa = library("aanl.lib");`.
 ef = library("misceffects.lib"); // only for programs that import this file; its own code uses bare names
 
 declare name "Misc Effects Library";

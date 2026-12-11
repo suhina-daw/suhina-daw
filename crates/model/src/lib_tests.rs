@@ -437,3 +437,14 @@ fn a_start_marker_past_the_loop_plays_from_inside_the_loop() {
     assert_eq!(played_from(9.0, None), 9.0);
     assert_eq!(played_from(9.0, Some((3.0, 3.0))), 9.0);
 }
+
+#[test]
+fn a_faust_instrument_is_external_and_marks_its_role() {
+    let instrument =
+        Device { instrument: true, ..Device::new("Synth", DeviceKind::Faust { path: "/tmp/synth.dsp".into() }) };
+    assert!(instrument.is_external_instrument());
+    assert!(!Device::new("Gain", DeviceKind::Faust { path: "/tmp/gain.dsp".into() }).is_external_instrument());
+    let mut marked = Device::new("Synth", DeviceKind::Faust { path: "/tmp/synth.dsp".into() });
+    marked.mark_external_instrument();
+    assert!(marked.instrument && marked.is_external_instrument());
+}

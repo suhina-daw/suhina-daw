@@ -1336,6 +1336,11 @@ pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<
     if faust_instrument_text(source) != device.instrument {
         return Err("the role changed: remove the device and add the .dsp again".into());
     }
+    // Saving the text the file already holds changes nothing: the running program keeps its
+    // state and no restart is asked for.
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == source) {
+        return Ok(json!({ "path": path, "saved": false, "restarted": false, "unchanged": true }));
+    }
     std::fs::write(&path, source).map_err(|e| format!("{path}: {e}"))?;
     device.state = None;
     // The source changed: the old state and the parameters set since it no longer belong to

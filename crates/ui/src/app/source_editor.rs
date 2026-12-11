@@ -3,7 +3,7 @@
 
 //! The Faust source editor: a device's `.dsp` text in a dialog, with a small highlighter, Save
 //! and reload, and Revert. The file is read and written through `device.faustSource` and
-//! `device.setFaustSource`, so the app, the CLI and MCP see the same text.
+//! `device.setFaustSource`, so the app and the CLI see the same text.
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Ui, Vec2};

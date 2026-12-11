@@ -89,7 +89,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::add_faust,
-        policy: Policy { after: After::Recent(Recent::Device), ..Policy::DEFAULT },
+        policy: Policy { after: After::Recent(Recent::SdFile), ..Policy::DEFAULT },
     },
     CommandSpec {
         id: "device.faustSource",
@@ -97,7 +97,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[DEVICE_TRACK, DEVICE],
         kind: CommandKind::READ,
         run: devices::faust_source,
-        policy: Policy::DEFAULT,
+        policy: Policy {
+            agents: Agents::Denied("the .dsp path comes from the project, so an agent's roots cannot check it"),
+            ..Policy::DEFAULT
+        },
     },
     CommandSpec {
         id: "device.setFaustSource",
@@ -105,7 +108,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[DEVICE_TRACK, DEVICE, param("source", ParamType::Text, "the .dsp text, at most 1 MiB")],
         kind: CommandKind::EDIT,
         run: devices::set_faust_source,
-        policy: Policy { after: After::Recent(Recent::Device), ..Policy::DEFAULT },
+        policy: Policy {
+            agents: Agents::Denied("the .dsp path comes from the project, so an agent's roots cannot check it"),
+            ..Policy::DEFAULT
+        },
     },
     CommandSpec {
         id: "device.updateSd",

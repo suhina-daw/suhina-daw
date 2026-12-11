@@ -13,8 +13,8 @@
 //! other parameters stay global controls, applied to every voice. A note's velocity goes to a
 //! `velocity` parameter when the program has one, and an identified note's pitch (semitones),
 //! pressure and timbre go to `pressure` and `timbre` (declared with `voice_pressure` and
-//! `voice_timbre` when named otherwise). `import(...)` searches `FAUST_LIB`, the folders
-//! beside the host, and the usual Faust installs.
+//! `voice_timbre` when named otherwise). `import(...)` searches `FAUST_LIB`, the folders beside
+//! the host (the packaged set and its `dx7/` folder), and the usual Faust installs.
 //!
 //! The compiler runs on the control thread at load. Parameter changes arrive from the control
 //! thread as atomics and are written to the DSP at the start of a block; audio processing takes
@@ -60,6 +60,8 @@ struct Slot {
     read_only: bool,
     /// Set from the program's notes, not by the person (an instrument's frequency and gate).
     voice: bool,
+    /// The program marks the control `[hidden:1]`: its design keeps it out of the panel.
+    hidden: bool,
     value: AtomicU64,
 }
 
@@ -78,7 +80,21 @@ impl Slot {
             list: false,
             automatable: !self.read_only && !self.voice,
             read_only: self.read_only,
-            hidden: self.voice,
+            hidden: self.voice || self.hidden,
+        }
+    }
+
+    /// `value` brought into the parameter's range, or its default when it is not a number: a
+    /// state file or a hostile caller can carry anything, and the DSP must not see a NaN.
+    fn clean(&self, value: f64) -> f64 {
+        let default = if self.default.is_finite() { self.default } else { 0.0 };
+        if !value.is_finite() {
+            return default;
+        }
+        if self.min.is_finite() && self.max.is_finite() && self.min <= self.max {
+            value.clamp(self.min, self.max)
+        } else {
+            default
         }
     }
 }
@@ -252,7 +268,7 @@ impl HostedPlugin for FaustPlugin {
         if !value.is_finite() {
             return Err(format!("parameter {id}: the value is not finite"));
         }
-        let value = value.clamp(slot.min, slot.max);
+        let value = slot.clean(value);
         slot.value.store(value.to_bits(), Ordering::Relaxed);
         self.shared.dirty.store(true, Ordering::Relaxed);
         Ok(slot.info())
@@ -281,7 +297,8 @@ impl HostedPlugin for FaustPlugin {
         if hash != self.shared.source_hash {
             return Err("the state belongs to a different Faust source".into());
         }
-        if count != self.shared.slots.len() || data.len() != 13 + count * 8 {
+        let expected = count.checked_mul(8).and_then(|bytes| bytes.checked_add(13));
+        if count != self.shared.slots.len() || expected != Some(data.len()) {
             return Err("the state has the wrong number of parameters".into());
         }
         for (index, slot) in self.shared.slots.iter().enumerate() {
@@ -289,7 +306,7 @@ impl HostedPlugin for FaustPlugin {
             let Ok(bytes) = data[start..start + 8].try_into() else {
                 return Err("not a Faust device state".into());
             };
-            slot.value.store(f64::from_le_bytes(bytes).to_bits(), Ordering::Relaxed);
+            slot.value.store(slot.clean(f64::from_le_bytes(bytes)).to_bits(), Ordering::Relaxed);
         }
         self.shared.dirty.store(true, Ordering::Relaxed);
         Ok(())
@@ -438,13 +455,35 @@ impl FaustBlock {
         }
     }
 
+    /// Moves every `Dsp` to `rate`: the effect, each voice's current and spare `Dsp`, and one
+    /// fading out. `reset_voices` returns a tail to the spare pool, so it is initialized too.
+    fn reinit(&mut self, rate: i32) {
+        if let Some(dsp) = &mut self.effect {
+            dsp.init(rate);
+        }
+        for voice in &mut self.voices {
+            voice.dsp.init(rate);
+            if let Some(spare) = &mut voice.spare {
+                spare.init(rate);
+            }
+            if let Some(tail) = &mut voice.tail {
+                tail.dsp.init(rate);
+            }
+        }
+        self.rate = rate;
+        self.reset_voices();
+        self.apply();
+        self.shared.dirty.store(false, Ordering::Relaxed);
+    }
+
     fn note_on(&mut self, id: i32, channel: u8, key: u8, velocity: f32) {
         let Some(params) = &self.shared.voice else { return };
-        // An ordinary retrigger releases the voice already on this key and takes another; an
-        // identified note is its own occurrence, even at the same key.
+        // An ordinary retrigger releases the ordinary voice already on this key and takes another;
+        // an identified note is its own occurrence, even at the same key, and another channel's
+        // note at the same key is another note.
         if id < 0 {
             for voice in &mut self.voices {
-                if voice.gate && voice.key == key {
+                if voice.gate && voice.id < 0 && voice.channel == channel && voice.key == key {
                     voice.gate = false;
                     voice.released = Some(0);
                     voice.silent = 0;
@@ -516,7 +555,9 @@ impl FaustBlock {
     fn note_off(&mut self, id: i32, channel: u8, key: u8) {
         let Some(params) = &self.shared.voice else { return };
         for voice in &mut self.voices {
-            if voice.gate && if id >= 0 { voice.id == id } else { voice.channel == channel && voice.key == key } {
+            let ordinary = id < 0 && voice.id < 0 && voice.channel == channel && voice.key == key;
+            let identified = id >= 0 && voice.id == id;
+            if voice.gate && (ordinary || identified) {
                 voice.gate = false;
                 voice.released = Some(0);
                 voice.silent = 0;
@@ -619,7 +660,7 @@ impl FaustBlock {
         if slot.read_only || slot.voice {
             return;
         }
-        let value = f64::from(value).clamp(slot.min, slot.max);
+        let value = slot.clean(f64::from(value));
         slot.value.store(value.to_bits(), Ordering::Relaxed);
         let path = slot.path.as_str();
         if let Some(dsp) = &mut self.effect {
@@ -659,16 +700,7 @@ impl audio::Block for FaustBlock {
         }
         let rate = self.shared.sample_rate.load(Ordering::Relaxed);
         if rate != self.rate {
-            if let Some(dsp) = &mut self.effect {
-                dsp.init(rate);
-            }
-            for voice in &mut self.voices {
-                voice.dsp.init(rate);
-            }
-            self.rate = rate;
-            self.reset_voices();
-            self.apply();
-            self.shared.dirty.store(false, Ordering::Relaxed);
+            self.reinit(rate);
         } else if self.shared.dirty.swap(false, Ordering::Relaxed) {
             self.apply();
         }
@@ -755,6 +787,8 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
             let (_, name) = param.path.rsplit_once('/').unwrap_or(("", param.path.as_str()));
             let read_only = !param.kind.is_writable();
             let steps = if matches!(param.kind, ParamKind::Button | ParamKind::CheckButton) { 1 } else { 0 };
+            let hidden =
+                param.metadata.iter().any(|(key, value)| key.eq_ignore_ascii_case("hidden") && value.trim() == "1");
             let own = voice.is_some_and(|voice| {
                 voice.freq.as_ref().is_some_and(|freq| param.path == freq.path)
                     || param.path == voice.gate
@@ -774,6 +808,7 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 steps,
                 read_only,
                 voice: own,
+                hidden,
                 value: AtomicU64::new(param.init.to_bits()),
             }
         })
@@ -781,28 +816,40 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
 }
 
 /// The folders `import(...)` searches: `FAUST_LIB`, the folders beside the host, and the usual
-/// install folders. A program may import the Faust libraries on a machine that has them; a
-/// packaged set is still a follow-up.
+/// install folders. The packaged set is `faust/` beside the host; its `dx7/` folder holds the
+/// libraries that `all.lib` and `stdfaust.lib` import by their installed names.
 fn import_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("FAUST_LIB") {
-        dirs.push(PathBuf::from(dir));
+        let dir = PathBuf::from(dir);
+        dirs.push(dir.join("dx7"));
+        dirs.push(dir);
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(folder) = exe.parent()
     {
-        dirs.push(folder.join("faust"));
-        dirs.push(folder.join("share").join("faust"));
+        for root in [folder.join("faust"), folder.join("share").join("faust")] {
+            dirs.push(root.join("dx7"));
+            dirs.push(root);
+        }
     }
     // A development build reads the checked-in set; a release carries it beside the host.
     #[cfg(debug_assertions)]
-    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/faust-libraries"));
+    {
+        let packaged = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/faust-libraries");
+        dirs.push(packaged.join("dx7"));
+        dirs.push(packaged);
+    }
     for folder in ["/opt/homebrew/share/faust", "/usr/local/share/faust", "/usr/share/faust"] {
-        dirs.push(PathBuf::from(folder));
+        let folder = PathBuf::from(folder);
+        dirs.push(folder.join("dx7"));
+        dirs.push(folder);
     }
     for variable in ["HOME", "USERPROFILE"] {
         if let Some(home) = std::env::var_os(variable) {
-            dirs.push(PathBuf::from(home).join(".local").join("share").join("faust"));
+            let folder = PathBuf::from(home).join(".local").join("share").join("faust");
+            dirs.push(folder.join("dx7"));
+            dirs.push(folder);
         }
     }
     dirs.retain(|dir| dir.is_dir());
@@ -827,4 +874,24 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The packaged folder alone, with its `dx7/` folder, compiles every shipped aggregator: a
+    /// machine's installed Faust set must not fill a gap in the vendored files.
+    #[test]
+    fn the_packaged_libraries_are_self_contained() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/faust-libraries");
+        let mut compile = CompileOptions::for_backend(Backend::Interp);
+        compile.import_dirs = vec![root.join("dx7"), root];
+        for name in ["faust-all.dsp", "faust-dattorro.dsp"] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+            if let Err(error) = Factory::from_file(&path, &compile) {
+                panic!("{name}: {error}");
+            }
+        }
+    }
 }

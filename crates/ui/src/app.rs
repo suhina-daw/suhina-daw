@@ -2662,8 +2662,11 @@ impl App {
                     });
                     match self.projects.execute("device.setFaustSource", &params) {
                         Ok(result) => {
+                            let unchanged = result["unchanged"].as_bool() == Some(true);
                             let restarted = result["restarted"].as_bool() == Some(true);
-                            editor.notice = Some(if restarted {
+                            editor.notice = Some(if unchanged {
+                                "No change to save.".to_owned()
+                            } else if restarted {
                                 "Saved; the device is reloading…".to_owned()
                             } else {
                                 "Saved; the device reloads when the project opens.".to_owned()

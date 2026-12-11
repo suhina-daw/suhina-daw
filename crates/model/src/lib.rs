@@ -584,6 +584,7 @@ impl Device {
                 | DeviceKind::Vst3 { .. }
                 | DeviceKind::Au { .. }
                 | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
         ) && self.instrument
     }
 
@@ -596,6 +597,7 @@ impl Device {
                 | DeviceKind::Vst3 { .. }
                 | DeviceKind::Au { .. }
                 | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
         ) {
             self.instrument = true;
         }

@@ -71,11 +71,12 @@ pf = library("phaflangers.lib");
 re = library("reverbs.lib");
 en = library("envelopes.lib");
 it = library("interpolators.lib");
-aa = library("aanl.lib");
+// `aanl.lib`, `motion.lib` and `pinktrombone.lib` are not shipped (their upstream files carry no
+// licence grant). A program that uses a demo built on one defines its environment before this
+// import, with an installed Faust library set or FAUST_LIB: `aa = library("aanl.lib");`,
+// `mo = library("motion.lib");` or `pt = library("pinktrombone.lib");`.
 sp = library("spats.lib");
-mo = library("motion.lib");
 hy = library("hysteresis.lib");
-pt = library("pinktrombone.lib");
 
 declare name "Faust Demos Library";
 declare version "1.8.2";

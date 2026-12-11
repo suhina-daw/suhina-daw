@@ -196,7 +196,9 @@ Over MCP, `folder` and every `to` path must be inside the server's read root ([`
 
 File › Collect and save copies the audio the project plays and the Faust `.dsp` sources its
 devices run from outside its folder into `Samples/Collected` in that folder, points every clip,
-sampler and Faust device at the copies (`project.collect`, one undo step) and saves. A copy of
+sampler and Faust device at the copies (`project.collect`, one undo step) and saves. It copies a
+device's own `.dsp`, not files that source imports from its folder, so those need to be inside
+the project folder already. A copy of
 the same name and size already there is used; another file of the same name gets a number, as
 `kick (2).wav`. A project not saved yet asks for its name first and collects into the folder
 chosen. Afterwards the folder holds everything the project plays, so it can be moved or shared

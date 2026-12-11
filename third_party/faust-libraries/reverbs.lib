@@ -30,7 +30,9 @@ os = library("oscillators.lib");
 it = library("interpolators.lib");
 ef = library("misceffects.lib");
 sp = library("spats.lib");
-aa = library("aanl.lib");
+// `aanl.lib` is not shipped (its upstream file carries no licence grant). A program that uses a
+// function built on `aa.clip` or `aa.hardclip` defines it before this import, with an installed
+// Faust library set or FAUST_LIB: `aa = library("aanl.lib");`.
 
 declare name "Faust Reverb Library";
 declare version "1.6.3";

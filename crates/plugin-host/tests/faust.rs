@@ -238,6 +238,111 @@ fn a_faust_device_uses_the_packaged_libraries() {
 }
 
 #[test]
+fn an_ordinary_note_on_keeps_an_identified_voice_on_its_key() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let identified = [suhina_ipc::Event {
+        frame: 0,
+        note: 7,
+        kind: suhina_ipc::EventKind::NoteOn { channel: 0, key: 60, velocity: 1.0 },
+    }];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &identified, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-5, "identified: {}", output[0]);
+    // Another channel's ordinary note at the key is another note: both voices sound.
+    let ordinary = [suhina_ipc::Event::note_on(0, 1, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &ordinary, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 1.0).abs() < 1e-5, "both: {}", output[0]);
+    let off = [suhina_ipc::Event::note_off(0, 1, 60, 0.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-5, "the identified note still sounds: {}", output[0]);
+}
+
+#[test]
+fn an_ordinary_note_off_keeps_an_identified_voice_on_its_key() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let identified = [suhina_ipc::Event {
+        frame: 0,
+        note: 7,
+        kind: suhina_ipc::EventKind::NoteOn { channel: 0, key: 60, velocity: 1.0 },
+    }];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &identified, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-5, "identified: {}", output[0]);
+    // An ordinary note-off at the same channel and key names the ordinary note, not this one.
+    let off = [suhina_ipc::Event::note_off(0, 0, 60, 0.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-5, "the identified note still sounds: {}", output[0]);
+}
+
+#[test]
+fn ordinary_notes_at_one_key_on_two_channels_stay_independent() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let first = [suhina_ipc::Event::note_on(0, 2, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &first, &mut output, PATIENT), Outcome::Done);
+    let second = [suhina_ipc::Event::note_on(0, 3, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &second, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 1.0).abs() < 1e-5, "both channels: {}", output[0]);
+    // A retrigger on channel 2 replaces only that channel's voice.
+    let again = [suhina_ipc::Event::note_on(0, 2, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &again, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 1.0).abs() < 1e-5, "the other channel stays: {}", output[0]);
+}
+
+#[test]
+fn a_sample_rate_change_reinitialises_the_spare_voice() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-rate.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    audio.reconfigure(96_000.0, PATIENT).unwrap();
+    let first = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &first, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 2.0).abs() < 1e-5, "the active voice at 96 kHz: {}", output[0]);
+    // The one voice is stolen: the old one fades over 256 frames while the note starts on the
+    // spare. A spare left at 48 kHz would read 1.0 instead of 2.0 here.
+    let second = [suhina_ipc::Event::note_on(0, 0, 64, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &second, &mut output, PATIENT), Outcome::Done);
+    assert!(output[0] > 3.5, "the spare runs at 96 kHz: {}", output[0]);
+}
+
+#[test]
+fn a_faust_control_marked_hidden_stays_out_of_the_panel() {
+    let (mut plugin, _audio) = Plugin::start(launch("faust-hidden.dsp")).unwrap();
+    let params = plugin.params().unwrap();
+    assert!(params.iter().any(|param| param.name == "gain" && !param.hidden), "{params:?}");
+    assert!(params.iter().any(|param| param.name == "bend" && param.hidden), "{params:?}");
+}
+
+#[test]
+fn a_faust_state_is_brought_into_its_parameters_range() {
+    let (mut plugin, _audio) = Plugin::start(launch("faust-gain.dsp")).unwrap();
+    let mut state = plugin.save_state().unwrap();
+    state.data[13..21].copy_from_slice(&f64::NAN.to_le_bytes());
+    plugin.load_state(state).unwrap();
+    let value = plugin.params().unwrap()[0].value;
+    assert!(value.is_finite() && (0.0..=1.0).contains(&value), "{value}");
+    let mut state = plugin.save_state().unwrap();
+    state.data[13..21].copy_from_slice(&2.0f64.to_le_bytes());
+    plugin.load_state(state).unwrap();
+    assert_eq!(plugin.params().unwrap()[0].value, 1.0);
+}
+
+#[test]
+fn a_dattorro_demo_plays_from_the_packaged_set() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-dattorro.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let mut input = [0.0f32; FRAMES * 2];
+    input[0] = 1.0;
+    input[1] = 1.0;
+    let mut heard = false;
+    for _ in 0..8 {
+        assert_eq!(audio.process(&input, &mut output, PATIENT), Outcome::Done);
+        heard |= output.iter().any(|sample| sample.abs() > 1e-6);
+        input.fill(0.0);
+    }
+    assert!(heard, "the dattorro demo is silent");
+}
+
+#[test]
 fn a_broken_faust_program_is_a_load_error() {
     let started = Plugin::start(launch("faust-broken.dsp"));
     assert!(started.is_err(), "a broken program loaded");
