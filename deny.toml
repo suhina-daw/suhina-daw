@@ -17,6 +17,8 @@ all-features = true
 allow = [
     "MIT",
     "Apache-2.0",
+    # The Cranelift crates faust-rs pulls in, for a JIT backend the host does not use.
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
