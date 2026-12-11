@@ -183,9 +183,8 @@ fn faust_devices_become_recent_by_their_role() {
     run(&mut p, "device.addFaust", json!({ "track": 1, "path": effect.display().to_string() })).unwrap();
     run(&mut p, "device.addFaust", json!({ "track": 1, "path": instrument.display().to_string() })).unwrap();
     let recent = run(&mut p, "library.recent", json!({})).unwrap();
-    let shown = |path: &Path| std::path::absolute(path).unwrap().display().to_string();
-    assert_eq!(recent["effects"], json!([shown(&effect)]));
-    assert_eq!(recent["instruments"], json!([shown(&instrument)]));
+    assert_eq!(recent["effects"], json!([effect.display().to_string()]));
+    assert_eq!(recent["instruments"], json!([instrument.display().to_string()]));
     // Editing a device's source adds no recent item: the path in `device` is not a plug-in name.
     let before = run(&mut p, "library.recent", json!({ "group": "plugins" })).unwrap();
     run(
