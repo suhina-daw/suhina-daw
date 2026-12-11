@@ -548,10 +548,15 @@ impl LateFollowers {
 }
 
 /// What the engine needs to know about a plug-in device to place it in a chain: whether it
-/// plays notes and the delay it adds, in frames (0 until it has loaded and said so).
+/// plays notes, whether it takes identified notes (ADR 0039) and the delay it adds, in frames
+/// (0 until it has loaded and said so).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PluginSlotInfo {
     pub instrument: bool,
+    /// It takes `NoteEvent::Instance` as it comes, with the occurrence id and its expression,
+    /// instead of ordinary-note compatibility. A format adapter that has not been taught to
+    /// preserve occurrences leaves this false (#927).
+    pub note_instances: bool,
     pub latency: u32,
 }
 
@@ -714,6 +719,8 @@ pub(crate) struct PluginSlot {
     pub(crate) key: u64,
     pub(crate) processor: Option<Box<dyn PluginProcessor>>,
     pub(crate) instrument: bool,
+    /// It takes identified notes and their expression (ADR 0039).
+    pub(crate) note_instances: bool,
     pub(crate) latency: u32,
     pub(crate) enabled: bool,
     /// Round trips it did not answer in time or refused; tests read it.
@@ -747,6 +754,7 @@ impl PluginSlot {
     pub(crate) fn adopt(&mut self, fresh: &mut PluginSlot) {
         self.enabled = fresh.enabled;
         self.instrument = fresh.instrument;
+        self.note_instances = fresh.note_instances;
         self.latency = fresh.latency;
         // The devices before it may report another latency now (a plug-in tells its own once it
         // has loaded): it hears the song as late as the new graph says.

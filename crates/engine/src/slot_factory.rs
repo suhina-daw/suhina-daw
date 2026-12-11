@@ -142,6 +142,7 @@ impl SlotFactory<'_> {
             key,
             processor: self.plugins.processors.remove(&key),
             instrument: info.instrument,
+            note_instances: info.note_instances,
             latency: info.latency,
             enabled: stored.enabled,
             missed: 0,

@@ -1699,7 +1699,11 @@ impl Rack {
                 ));
             }
             instance.track = found.track.filter(|_| edits_clips);
-            instance.info = PluginSlotInfo { instrument, latency: 0 };
+            instance.info = PluginSlotInfo {
+                instrument,
+                note_instances: instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                latency: 0,
+            };
             instance.ara_layout = layout;
             instance.ara_sources = ara_sources;
             self.instances.insert(found.key, instance);

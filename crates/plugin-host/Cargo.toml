@@ -56,7 +56,8 @@ libc = "0.2"  # MIT OR Apache-2.0
 winresource.workspace = true
 
 [dev-dependencies]
-# Plug-ins in the engine's track chains, run through a session (tests/engine.rs).
+# Notes and expression for the engine's track chains, run through a session (tests/engine.rs).
+suhina-device-api.workspace = true
 suhina-engine.workspace = true
 suhina-media.workspace = true
 suhina-model.workspace = true

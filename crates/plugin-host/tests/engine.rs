@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use suhina_engine::{RenderInputs, RenderOptions, render_offline_from};
 
 use serde_json::json;
-use suhina_engine::{AudioPool, Renderer, plugin_devices, render_offline};
+use suhina_device_api::{NoteExpressionKind, NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+use suhina_engine::{AudioPool, LiveEvent, LiveSource, Renderer, plugin_devices, render_offline};
 use suhina_model::*;
 use suhina_plugins::scan::{Catalog, PluginInfo};
 use suhina_plugins::{Health, Launch, Plugin};
@@ -173,6 +174,8 @@ fn an_offline_render_runs_a_projects_plug_in_effect() {
     let p = project(2.0, false, vec![plugin_device("gain")]);
     let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
     assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(!started.plugins.info()[&key].note_instances, "a Faust effect takes ordinary notes");
     let wet = render_offline_from(
         &p,
         RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
@@ -201,6 +204,8 @@ fn an_offline_render_runs_a_faust_effect() {
     let p = project(2.0, false, vec![device]);
     let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
     assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(!started.plugins.info()[&key].note_instances, "a Faust effect takes ordinary notes");
     let wet = render_offline_from(
         &p,
         RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
@@ -225,6 +230,8 @@ fn an_offline_render_plays_notes_on_a_faust_instrument() {
     let p = project(2.0, false, vec![device]);
     let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
     assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(started.plugins.info()[&key].instrument && started.plugins.info()[&key].note_instances);
     let out = render_offline_from(
         &p,
         RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
@@ -236,6 +243,46 @@ fn an_offline_render_plays_notes_on_a_faust_instrument() {
     let left: Vec<f32> = out.chunks(2).map(|frame| frame[0]).collect();
     // The gate is open from the note's first frame: 0.5, not the built-in sine's silent start.
     assert!((left[0] - 0.5).abs() < 1e-5, "the Faust instrument plays the note: {}", left[0]);
+}
+
+#[test]
+fn a_faust_instrument_that_the_session_starts_takes_identified_notes() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/faust-pitch.dsp");
+    let device = Device {
+        instrument: true,
+        ..Device::new("Faust Pitch", DeviceKind::Faust { path: path.display().to_string() })
+    };
+    let mut p = project(4.0, false, vec![device]);
+    p.assign_ids().unwrap();
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    renderer.set_offline(true);
+    let mut controller = renderer.controller();
+    let mut live = controller.take_live_input().unwrap();
+    let mut session = Session::new(p);
+    session.attach_player(Player::new(controller, None));
+    session.rack_mut().set_env(env());
+    session.execute("track.setArm", &json!({ "track": 1, "armed": true })).unwrap();
+    until(&mut session, &mut renderer, "starting", |status| status["status"] == "running");
+
+    let id = NoteInstanceId::from_parts(99, 1).unwrap();
+    let at = |event| LiveEvent::Instance { id, event };
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at(NoteInstanceEvent::On { key: 69, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (base, _) = play(&mut renderer, 4);
+    assert!((base[0] - 0.445).abs() < 1e-4, "the note plays at its key: {}", base[0]);
+
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at(NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pitch, value: 12.0 })
+    ));
+    let (up, _) = play(&mut renderer, 4);
+    assert!((up[0] - 0.885).abs() < 1e-4, "the note bends an octave up: {}", up[0]);
+
+    assert!(live.send_from(LiveSource { port: 1, channel: 1 }, at(NoteInstanceEvent::Off { key: 69, velocity: 0.5 })));
+    let (off, _) = play(&mut renderer, 4);
+    assert!(off[0].abs() < 1e-5, "the note releases: {}", off[0]);
 }
 
 #[test]

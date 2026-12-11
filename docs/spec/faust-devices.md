@@ -1,15 +1,18 @@
 ---
-description: How a Faust .dsp device works - effects and instruments, the declare lines that name a role and a voice's frequency and gate, voice allocation and note mapping, parameters, state, the sandboxed host, and Collect and save
-read_when: Faust device, .dsp, faust-rs, instrument voices, declare role, voice_freq, voice_gate, voices, Faust instruments, Collect and save
+description: How a Faust .dsp device works - effects and instruments, the declare lines that name a role, a voice's frequency, gate and expression parameters, voice allocation and note mapping, parameters, state, the sandboxed host, and Collect and save
+read_when: Faust device, .dsp, faust-rs, instrument voices, declare role, voice_freq, voice_gate, voices, voice_pressure, voice_timbre, MPE, per-note expression, Faust instruments, Collect and save
 type: spec
 status: current
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 covers:
   - crates/plugin-host/src/faust.rs
+  - crates/ipc/src/events.rs
+  - crates/session/src/rack/hosted.rs
   - third_party/faust-libraries
   - crates/session/src/devices.rs
   - crates/plugin-host/tests/data/faust-gain.dsp
   - crates/plugin-host/tests/data/faust-synth.dsp
+  - crates/plugin-host/tests/data/faust-pitch.dsp
 ---
 
 # Faust devices
@@ -33,6 +36,8 @@ The metadata comments in the program name what the host does with it:
 | `declare voice_freq "freq";` | The parameter a note's frequency is written to, by path, shortname or label. Default `freq`. |
 | `declare voice_gate "gate";` | The parameter a note's gate is written to. Default `gate`. |
 | `declare voice_velocity "velocity";` | The parameter a note's velocity (0 to 1) is written to, when the program has one. Optional; default `velocity`. |
+| `declare voice_pressure "pressure";` | The parameter a note's pressure (0 to 1) is written to. Optional; default `pressure`. |
+| `declare voice_timbre "timbre";` | The parameter a note's timbre (0 to 1) is written to. Optional; default `timbre`. |
 | `declare voices "16";` | Voices the instrument gets, 1 to 32. Default 16. |
 
 An instrument's frequency and gate parameters must exist in its UI tree, or the load fails with
@@ -50,26 +55,33 @@ program that uses them needs an installed set or `FAUST_LIB` ([vendored set](../
 
 An effect compiles one `Dsp`. Its audio inputs and outputs meet the link by the plug-in channel
 rule (a mono source reaches both sides of a stereo link, and the other way round). Its UI tree
-becomes the device's parameters, with ids from their Faust paths. MIDI notes are ignored; the
-first version has no editor.
+becomes the device's parameters, with ids from their Faust paths. MIDI notes are ignored; it has
+no editor window of its own.
 
 ## Instruments
 
 An instrument compiles one `Dsp` per voice and plays the track's notes:
 
-- A **note-on** releases a voice already on its key, then takes a free voice, else a released
-  one, else the one started longest ago. The voice's state is cleared, its **frequency** is set to
+- A **note-on** takes a free voice, else a released one, else the one started longest ago. An
+  ordinary note first releases the voice already on its key; an identified note does not, since
+  it is its own occurrence. The voice's state is cleared, its **frequency** is set to
   `440 × 2^((key − 69) / 12)` clamped to the parameter's range, and its **gate** to the gate
   parameter's maximum.
 - The note's **velocity**, 0 to 1, is written to the velocity parameter when the program declares
   one; otherwise it is ignored.
+- An **identified note** (the engine's MPE and per-note path) keeps its occurrence id over the
+  plug-in protocol, so one note among several at its key has its own voice. Its **pitch** in
+  semitones recomputes the frequency from the note's key, and its **pressure** and **timbre**
+  (0 to 1, neutral 0.5) are written to their parameters when declared. The initial state comes
+  with the note-on as expression events at the same frame.
 - A **note-off** sets that voice's gate to the parameter's minimum and marks it released. A
   released voice is let go after its output has been silent for four rendered segments (a short
   release), or after ten seconds.
 - The block is rendered in segments at the events' frames, so a note starts on its frame, not
   the block's.
-- Velocity, pitch bend, pressure and per-note expression are ignored. Voices are mixed in the
-  host; the DSP's own output is not clipped, but a non-finite sample becomes zero.
+- Channel-wide pitch bend and pressure are ignored; a note's velocity and identified per-note
+  expression are applied. Voices are mixed in the host; the DSP's own output is not clipped, but a
+  non-finite sample becomes zero.
 
 The session sets `Device.instrument` from the source's `role` declaration when the device is
 added, so the engine routes the track's notes to it. A Faust instrument goes on a MIDI track,
@@ -113,6 +125,8 @@ backup lives in another folder; saving the project writes it relative again.
 - Some Faust libraries (physical models, tubes, quantizers and the other files without an
   upstream licence grant) are not in the shipped set; they need a Faust installation or
   `FAUST_LIB`.
-- No pitch bend, pressure, MPE or per-note expression; velocity is the only note expression.
-- No editor: parameters are the generated values the host reports.
+- Channel-wide pitch bend and pressure are not mapped; identified per-note expression is.
+- Recording expression into editable note curves, and note expression for VST3, CLAP and AU
+  devices, remain separate work.
+- No graphical sound editor: parameters are the generated values the host reports.
 - The source path of a device outside the project folder stays absolute until Collect and save.

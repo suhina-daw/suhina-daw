@@ -126,6 +126,39 @@ fn a_faust_device_finds_a_library_beside_the_host() {
 }
 
 #[test]
+fn an_identified_faust_note_follows_its_expressions() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-pitch.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event {
+        frame: 0,
+        note: 7,
+        kind: suhina_ipc::EventKind::NoteOn { channel: 0, key: 69, velocity: 1.0 },
+    }];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.445).abs() < 1e-4, "base pitch: {}", output[0]);
+
+    let up = [suhina_ipc::Event::expression(0, 7, 0, 12.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &up, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.885).abs() < 1e-4, "an octave up: {}", output[0]);
+
+    let pressure = [suhina_ipc::Event::expression(0, 7, 1, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &pressure, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.985).abs() < 1e-4, "full pressure: {}", output[0]);
+
+    let timbre = [suhina_ipc::Event::expression(0, 7, 2, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &timbre, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.99).abs() < 1e-4, "full timbre: {}", output[0]);
+
+    let off = [suhina_ipc::Event {
+        frame: 0,
+        note: 7,
+        kind: suhina_ipc::EventKind::NoteOff { channel: 0, key: 69, velocity: 0.0 },
+    }];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
+    assert!(output[0].abs() < 1e-5, "released: {}", output[0]);
+}
+
+#[test]
 fn a_faust_device_uses_the_packaged_libraries() {
     let (_plugin, mut audio) = Plugin::start(launch("faust-stdfaust.dsp")).unwrap();
     let mut output = [0.0f32; FRAMES * 2];

@@ -11,8 +11,10 @@
 //! the voices, and releases them when their sound is gone. The program names those parameters
 //! with `declare voice_freq "freq";` and `declare voice_gate "gate";` (the defaults), and its
 //! other parameters stay global controls, applied to every voice. A note's velocity goes to a
-//! `velocity` parameter when the program has one. `import(...)` searches `FAUST_LIB`, the
-//! folders beside the host, and the usual Faust installs.
+//! `velocity` parameter when the program has one, and an identified note's pitch (semitones),
+//! pressure and timbre go to `pressure` and `timbre` (declared with `voice_pressure` and
+//! `voice_timbre` when named otherwise). `import(...)` searches `FAUST_LIB`, the folders
+//! beside the host, and the usual Faust installs.
 //!
 //! The compiler runs on the control thread at load. Parameter changes arrive from the control
 //! thread as atomics and are written to the DSP at the start of a block; audio processing takes
@@ -82,7 +84,7 @@ impl Slot {
 }
 
 /// A velocity parameter, when the program has one.
-struct VelocityParam {
+struct VoiceParam {
     path: String,
     min: f64,
     max: f64,
@@ -97,7 +99,11 @@ struct VoiceParams {
     gate_min: f64,
     gate_max: f64,
     /// Set from the note's velocity, when the program declares one.
-    velocity: Option<VelocityParam>,
+    velocity: Option<VoiceParam>,
+    /// Set from the note's pressure, when the program declares one.
+    pressure: Option<VoiceParam>,
+    /// Set from the note's timbre, when the program declares one.
+    timbre: Option<VoiceParam>,
 }
 
 /// What the control and audio sides share: the parameters and the request to re-apply them.
@@ -147,7 +153,19 @@ impl FaustPlugin {
                 format!("{path}: an instrument needs a {gate_name:?} parameter; declare voice_gate to name another")
             })?;
             let velocity_name = metadata.get("voice_velocity").map_or("velocity", String::as_str);
-            let velocity = first.param(velocity_name).map(|param| VelocityParam {
+            let velocity = first.param(velocity_name).map(|param| VoiceParam {
+                path: param.path.clone(),
+                min: param.min,
+                max: param.max,
+            });
+            let pressure_name = metadata.get("voice_pressure").map_or("pressure", String::as_str);
+            let pressure = first.param(pressure_name).map(|param| VoiceParam {
+                path: param.path.clone(),
+                min: param.min,
+                max: param.max,
+            });
+            let timbre_name = metadata.get("voice_timbre").map_or("timbre", String::as_str);
+            let timbre = first.param(timbre_name).map(|param| VoiceParam {
                 path: param.path.clone(),
                 min: param.min,
                 max: param.max,
@@ -160,6 +178,8 @@ impl FaustPlugin {
                 gate_min: gate.min,
                 gate_max: gate.max,
                 velocity,
+                pressure,
+                timbre,
             })
         } else {
             None
@@ -284,6 +304,10 @@ impl HostedPlugin for FaustPlugin {
 /// One voice of an instrument: its own DSP, the note it holds and where its release is.
 struct Voice {
     dsp: Dsp,
+    /// The host note id for an identified note, -1 for an ordinary one.
+    id: i32,
+    /// The MIDI channel of an ordinary note; identified notes match by id.
+    channel: u8,
     key: u8,
     gate: bool,
     /// Frames since the note started, for stealing the oldest voice.
@@ -292,11 +316,25 @@ struct Voice {
     released: Option<u32>,
     /// Rendered segments the released voice has been silent.
     silent: u32,
+    /// The note's key frequency, and its pitch expression offset in semitones.
+    base_hz: f64,
+    pitch: f64,
 }
 
 impl Voice {
     fn new(dsp: Dsp) -> Self {
-        Self { dsp, key: 0, gate: false, age: 0, released: None, silent: 0 }
+        Self {
+            dsp,
+            id: -1,
+            channel: 0,
+            key: 0,
+            gate: false,
+            age: 0,
+            released: None,
+            silent: 0,
+            base_hz: 440.0,
+            pitch: 0.0,
+        }
     }
 }
 
@@ -351,22 +389,27 @@ impl FaustBlock {
     fn reset_voices(&mut self) {
         for voice in &mut self.voices {
             voice.gate = false;
+            voice.id = -1;
             voice.key = 0;
             voice.released = None;
             voice.silent = 0;
             voice.age = 0;
+            voice.pitch = 0.0;
         }
     }
 
-    fn note_on(&mut self, key: u8, velocity: f32) {
+    fn note_on(&mut self, id: i32, channel: u8, key: u8, velocity: f32) {
         let Some(params) = &self.shared.voice else { return };
-        // A retrigger releases the voice already on this key and takes another.
-        for voice in &mut self.voices {
-            if voice.gate && voice.key == key {
-                voice.gate = false;
-                voice.released = Some(0);
-                voice.silent = 0;
-                let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
+        // An ordinary retrigger releases the voice already on this key and takes another; an
+        // identified note is its own occurrence, even at the same key.
+        if id < 0 {
+            for voice in &mut self.voices {
+                if voice.gate && voice.key == key {
+                    voice.gate = false;
+                    voice.released = Some(0);
+                    voice.silent = 0;
+                    let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
+                }
             }
         }
         // A free voice; else a released one; else the oldest.
@@ -383,14 +426,20 @@ impl FaustBlock {
         else {
             return;
         };
-        let hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
-        let hz = hz.clamp(params.freq_min, params.freq_max);
+        let base_hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let hz = base_hz.clamp(params.freq_min, params.freq_max);
         let slots = &self.shared.slots;
         let voice = &mut self.voices[index];
         voice.dsp.instance_clear();
         let _ = voice.dsp.set_param_value(&params.freq, hz);
         if let Some(param) = &params.velocity {
             let _ = voice.dsp.set_param_value(&param.path, f64::from(velocity).clamp(param.min, param.max));
+        }
+        if let Some(param) = &params.pressure {
+            let _ = voice.dsp.set_param_value(&param.path, 0.0f64.clamp(param.min, param.max));
+        }
+        if let Some(param) = &params.timbre {
+            let _ = voice.dsp.set_param_value(&param.path, 0.5f64.clamp(param.min, param.max));
         }
         for slot in slots {
             if !slot.read_only && !slot.voice {
@@ -399,22 +448,53 @@ impl FaustBlock {
             }
         }
         let _ = voice.dsp.set_param_value(&params.gate, params.gate_max);
+        voice.id = id;
+        voice.channel = channel;
         voice.key = key;
+        voice.base_hz = base_hz;
+        voice.pitch = 0.0;
         voice.gate = true;
         voice.released = None;
         voice.silent = 0;
         voice.age = 0;
     }
 
-    fn note_off(&mut self, key: u8) {
+    fn note_off(&mut self, id: i32, channel: u8, key: u8) {
         let Some(params) = &self.shared.voice else { return };
         for voice in &mut self.voices {
-            if voice.gate && voice.key == key {
+            if voice.gate && if id >= 0 { voice.id == id } else { voice.channel == channel && voice.key == key } {
                 voice.gate = false;
                 voice.released = Some(0);
                 voice.silent = 0;
                 let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
             }
+        }
+    }
+
+    /// Applies one per-note expression dimension to the identified voice.
+    fn expression(&mut self, id: i32, kind: u8, value: f32) {
+        if id < 0 || !value.is_finite() {
+            return;
+        }
+        let Some(params) = &self.shared.voice else { return };
+        let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) else { return };
+        match kind {
+            0 => {
+                voice.pitch = f64::from(value.clamp(-256.0, 256.0));
+                let hz = (voice.base_hz * 2f64.powf(voice.pitch / 12.0)).clamp(params.freq_min, params.freq_max);
+                let _ = voice.dsp.set_param_value(&params.freq, hz);
+            }
+            1 => {
+                if let Some(param) = &params.pressure {
+                    let _ = voice.dsp.set_param_value(&param.path, f64::from(value).clamp(param.min, param.max));
+                }
+            }
+            2 => {
+                if let Some(param) = &params.timbre {
+                    let _ = voice.dsp.set_param_value(&param.path, f64::from(value).clamp(param.min, param.max));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -512,8 +592,15 @@ impl audio::Block for FaustBlock {
                     at = frame;
                 }
                 match event.kind {
-                    suhina_ipc::EventKind::NoteOn { key, velocity, .. } => self.note_on(key, velocity),
-                    suhina_ipc::EventKind::NoteOff { key, .. } => self.note_off(key),
+                    suhina_ipc::EventKind::NoteOn { channel, key, velocity } => {
+                        self.note_on(event.note, channel, key, velocity);
+                    }
+                    suhina_ipc::EventKind::NoteOff { channel, key, .. } => {
+                        self.note_off(event.note, channel, key);
+                    }
+                    suhina_ipc::EventKind::Expression { kind, value } => {
+                        self.expression(event.note, kind, value);
+                    }
                     _ => {}
                 }
             }
@@ -545,6 +632,8 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 param.path == voice.freq
                     || param.path == voice.gate
                     || voice.velocity.as_ref().is_some_and(|velocity| param.path == velocity.path)
+                    || voice.pressure.as_ref().is_some_and(|pressure| param.path == pressure.path)
+                    || voice.timbre.as_ref().is_some_and(|timbre| param.path == timbre.path)
             });
             Slot {
                 id,

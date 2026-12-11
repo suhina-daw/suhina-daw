@@ -3,7 +3,7 @@ description: Planned per-note expression behavior for live controllers, native i
 read_when: MPE, per-note expression, MIDI pressure, note curves, member channel, manager channel
 type: spec
 status: planned
-last_verified: 2026-11-27
+last_verified: 2026-12-11
 covers:
   - crates/device-api/src/lib.rs
   - crates/device-api/src/note_expression.rs
@@ -14,6 +14,9 @@ covers:
   - crates/midi/src/mpe/
   - crates/session/src/mpe_config.rs
   - crates/session/src/midi.rs
+  - crates/session/src/rack/hosted.rs
+  - crates/ipc/src/events.rs
+  - crates/plugin-host/src/faust.rs
   - crates/engine/src/live_mpe_tests.rs
 ---
 
@@ -28,8 +31,10 @@ The shared API provides runtime identity allocation, validated musical expressio
 atomic initial note state, explicit event-admission results, and an opt-in instrument capability
 with bounded retirement feedback. The live implementation carries identified notes through the
 engine to FM Synth and Sampler; a direct SDK voice-group instrument also exposes per-voice
-pitch (semitones), pressure and timbre signals. The native MIDI settings select off, automatic
-or manual expression mode per input. Recording expression, editable curves and plug-in-host
+pitch (semitones), pressure and timbre signals. The Faust device host carries identified notes
+and per-note pitch, pressure and timbre over the plug-in event stream, keeping each note's host
+id through its release. The native MIDI settings select off, automatic or manual expression
+mode per input. Recording expression, editable curves, and VST3, CLAP and AU note-expression
 adapters remain separate work; ordinary note recording does not capture these gestures yet.
 
 `Device::note_instances` returns `None` for an ordinary device. The validated

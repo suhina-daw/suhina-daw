@@ -132,7 +132,7 @@ fn parking_returns_while_a_plugin_is_still_resetting() {
     let mut plugins = Plugins::new();
     plugins.insert(
         suhina_engine::plugin_devices(&project)[0].key,
-        suhina_engine::PluginSlotInfo { instrument: false, latency: 0 },
+        suhina_engine::PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
         Box::new(Held(wait)),
     );
     let mut player = Player::prepare_with_plugins(

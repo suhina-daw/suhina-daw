@@ -89,7 +89,11 @@ pub(crate) fn start_offline_without(
                 if !started.parameter_identity_matches && !device.automation.is_empty() {
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
-                let info = PluginSlotInfo { instrument: started.instrument, latency: started.control.latency() };
+                let info = PluginSlotInfo {
+                    instrument: started.instrument,
+                    note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                    latency: started.control.latency(),
+                };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
                 let list = started.control.params().ok();
                 if let Some(list) = &list {

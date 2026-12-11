@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-11
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -92,8 +92,13 @@ The output is the same, sample for sample, as one round trip each.
 ## Events in a block
 
 each block carries up to 1024 events (note on and off, MIDI controller, pitch
-bend, channel pressure, parameter value) as fixed 16-byte records with their frame
-(`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above); the host reads them into a list made beforehand, so neither side allocates.
+bend, channel pressure, identified-note expression, parameter value) as fixed 16-byte records
+with their frame (`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above);
+the host reads them into a list made beforehand, so neither side allocates.
+An `Expression` event carries one dimension of an identified note (pitch in semitones,
+pressure or timbre 0 to 1), and the record's note field is the host note id its note-on was
+given, so a voice can be addressed among several on a key. The Faust host applies it to that
+voice; the VST3, CLAP, AU and VST2 hosts ignore it until their note-expression adapters (#927).
 Two more kinds carry the song: `Transport` (playing, position in samples) and `Tempo`, sent
 with every block to a plug-in that follows the song (one loaded with an ARA document,
 [ADR 0033](../decisions/0033-ara-hosting.md)), which a VST3 host puts in the block's process context.
