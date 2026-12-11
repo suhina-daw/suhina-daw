@@ -6,14 +6,13 @@
 //! the oracle: a clip whose note was moved plays as the chord struck with that note moved.
 #![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions
 
-use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use suhina_engine::{AudioData, RenderInputs, render_offline_from};
 use suhina_model::{AudioPool, LaneData};
 use suhina_session::{SearchPhase, Session, blank_project};
-use suhina_test_support::{WavFormat, write_wav};
+use suhina_test_support::{WavFormat, struck_strings, write_wav};
 
 use crate::support::run;
 use crate::temp_dir::TempDir;
@@ -22,44 +21,12 @@ const SR: u32 = 48_000;
 /// The files' own rate: low, so a search is quick.
 const RATE: u32 = 22_050;
 const SECONDS: f64 = 2.0;
-/// The made-up strings' stiffness at middle C; it doubles every two octaves.
-const STIFFNESS: f64 = 2.5e-4;
 /// How much closer than this, in dB, a moved note's render is to the chord struck that way.
 const MOVED_DB: f64 = 20.0;
 
-/// One struck string: stiff-string partials that decay faster the higher they are, after a 3 ms
-/// rise. Tuned by `semitones`, every partial's frequency moves and nothing else does.
-fn string(key: u8, semitones: f64) -> Vec<f64> {
-    let rate = f64::from(RATE);
-    let ratio = 2.0_f64.powf(semitones / 12.0);
-    let f0 = 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0);
-    let b = STIFFNESS * 2.0_f64.powf((f64::from(key) - 60.0) / 24.0);
-    let mut out = vec![0.0; (SECONDS * rate) as usize];
-    for k in 1..=40_usize {
-        let kf = k as f64;
-        let hz = kf * f0 * ((1.0 + b * kf * kf) / (1.0 + b)).sqrt();
-        if hz * ratio > 9_000.0 {
-            break;
-        }
-        let amplitude = 0.2 * (PI * kf / 7.3).sin().abs().max(0.05) / kf.powf(1.1);
-        let t60 = 0.3 + 5.0 / (1.0 + (hz / 3000.0).powi(2));
-        let phase = 1.7 * kf + f64::from(key);
-        for (n, slot) in out.iter_mut().enumerate() {
-            let t = n as f64 / rate;
-            let rise = if t < 0.003 { 0.5 - 0.5 * (PI * t / 0.003).cos() } else { 1.0 };
-            *slot += rise * amplitude * (-1000.0_f64.ln() * t / t60).exp() * (TAU * hz * ratio * t + phase).sin();
-        }
-    }
-    out
-}
-
 /// Strings struck together: each a key, how far it is tuned from it in semitones, and its gain.
 fn chord(strings: &[(u8, f64, f64)]) -> Vec<f32> {
-    let mut mix = vec![0.0; (SECONDS * f64::from(RATE)) as usize];
-    for (key, semitones, gain) in strings {
-        mix.iter_mut().zip(string(*key, *semitones)).for_each(|(slot, x)| *slot += gain * x);
-    }
-    mix.iter().map(|x| *x as f32).collect()
+    struck_strings(RATE, SECONDS, strings)
 }
 
 /// A mono file of the strings on `keys` struck together as they are.

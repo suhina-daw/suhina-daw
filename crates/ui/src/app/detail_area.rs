@@ -882,6 +882,7 @@ impl App {
         // visible on the button.
         let keymap = self.keymap.clone();
         let copied = self.session().and_then(Session::copied_notes);
+        let note_search = self.projects.session_mut(None).ok().and_then(Session::note_search_view);
         // While the transport runs, the piano roll shows where playback is: for a slot's clip,
         // the beats since its launch (its placement starts at the launch and never ends); for
         // an arrangement clip, the transport's beat through the clip's placement.
@@ -957,6 +958,7 @@ impl App {
                     playhead,
                     start_marker,
                     keymap: &keymap,
+                    note_search: note_search.as_ref(),
                 };
                 crate::detail::audio_editor::show(ui, rest, audio, audio_editor, env, actions);
                 reset_shown = audio_editor.reset_open();
