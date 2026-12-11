@@ -97,6 +97,9 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# faust-rs is not published on crates.io. Faust devices (ADR 0042) pin revision
+# 10e58b71237de279d195ed77ab36e51dece8c669; the dependency lives in crates/plugin-host only.
+allow-git = ["https://github.com/grame-cncm/faust-rs"]
 
 [advisories]
 # RustSec advisory database: vulnerabilities, unsound and yanked crates, unmaintained crates.
