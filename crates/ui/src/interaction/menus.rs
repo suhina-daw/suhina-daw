@@ -762,6 +762,7 @@ pub struct ClipLinks {
 /// `links` what it offers of linking ([`ClipLinks`]).
 pub fn clip_menu(
     ui: &mut Ui,
+    track: TrackId,
     clips: &[(TrackId, ClipId)],
     stack: bool,
     enabled: bool,
@@ -841,6 +842,11 @@ pub fn clip_menu(
     let mute = if enabled { "Mute" } else { "Unmute" };
     if menu::entry(ui, mute, Some("0"), true).clicked() {
         actions.push(Action::new("clip.setEnabled", json!({ "clips": list.clone(), "enabled": !enabled })));
+        ui.close();
+    }
+    menu::separator(ui);
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track.0 })));
         ui.close();
     }
     if menu::entry(ui, "Delete", Some("Del"), true).clicked() {

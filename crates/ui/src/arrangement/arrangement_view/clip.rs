@@ -348,7 +348,7 @@ pub(super) fn clip_box<'a>(
             && shown.iter().all(|c| c.material != 0 && c.material == shown[0].material)
             && shown.iter().any(|c| c.stack_key.0 != shown[0].stack_key.0);
         let links = menus::ClipLinks { linked: clip.linked, linkable };
-        menus::clip_menu(ui, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
+        menus::clip_menu(ui, lane.track, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
         let ara = state
             .ara_tracks
             .iter()

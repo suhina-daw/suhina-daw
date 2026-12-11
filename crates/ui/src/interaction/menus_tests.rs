@@ -86,6 +86,39 @@ fn a_track_menu_adds_a_faust_device_to_its_track() {
     assert_eq!((action.id, action.params.clone()), ("ui.addFaust", json!({ "track": 3 })));
 }
 
+/// A clip's menu adds a Faust device to the track the clip is on.
+#[test]
+fn a_clip_menu_adds_a_faust_device_to_its_track() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(500.0, 700.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::kit::theme::install(ui.ctx());
+            ui.button("Clip").context_menu(|ui| {
+                clip_menu(
+                    ui,
+                    TrackId(4),
+                    &[(TrackId(4), ClipId(9))],
+                    false,
+                    true,
+                    ClipLinks { linked: false, linkable: false },
+                    "Clip",
+                    actions,
+                );
+            });
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Clip").click_secondary();
+    harness.run();
+    harness.run();
+    harness.get_by_label("Add Faust device…").click();
+    harness.run();
+    let action = &harness.state()[0];
+    assert_eq!((action.id, action.params.clone()), ("ui.addFaust", json!({ "track": 4 })));
+}
+
 /// The strip's dropdown and the track's menu both offer the same list, pairs included: with
 /// no device open, the first eight channels, mono and one pair each, are there to set a
 /// project with before the interface arrives.
