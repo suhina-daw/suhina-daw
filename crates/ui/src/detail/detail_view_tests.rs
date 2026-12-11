@@ -2496,7 +2496,7 @@ fn a_devices_menu_renames_it() {
     let at = crate::detail::detail_view::DeviceAt(vec![2]);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 300.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
-            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, "Utility", None, actions);
+            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, false, "Utility", None, actions);
         },
         Vec::new(),
     );

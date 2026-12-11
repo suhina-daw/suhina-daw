@@ -1869,3 +1869,26 @@ fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
     );
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_faust_source_reads_and_writes_and_its_role_stays() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-source", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["path"], path.display().to_string());
+    assert_eq!(read["source"], "process = _ * 0.5;\n");
+    let written = "process = _ * 0.25;\n";
+    run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": written })).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written);
+    let role = "declare role \"instrument\";\nprocess = _ * 0.25;\n";
+    assert!(
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "source": role })).is_err(),
+        "a role change is refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written, "the refused text is not written");
+    let _ = std::fs::remove_dir_all(folder);
+}

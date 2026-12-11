@@ -41,6 +41,8 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
+    pub faust: bool,
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
@@ -935,6 +937,7 @@ pub(super) fn device_box(
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
+        faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),
         theme_id: match &d.kind {

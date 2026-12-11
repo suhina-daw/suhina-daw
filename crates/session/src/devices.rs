@@ -1207,11 +1207,20 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
 /// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
 /// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
 pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
+    Ok(faust_instrument_text(&faust_text(path)?))
+}
+
+/// The text of a Faust source, with the size limit the commands and the host share.
+pub(crate) fn faust_text(path: &std::path::Path) -> Result<String, CommandError> {
     let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
     if size > 1024 * 1024 {
         return Err("a .dsp source is at most 1 MiB".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// Whether `text`, a Faust source, declares itself an instrument; comments are ignored.
+pub(crate) fn faust_instrument_text(text: &str) -> bool {
     let mut role = None;
     for line in text.lines() {
         let line = line.split("//").next().unwrap_or("").trim();
@@ -1224,7 +1233,7 @@ pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandEr
         let value = parts.next().unwrap_or("").trim().trim_end_matches(';').trim().trim_matches('"');
         role = Some(value.eq_ignore_ascii_case("instrument"));
     }
-    Ok(role.unwrap_or(false))
+    role.unwrap_or(false)
 }
 
 /// Adds a Faust effect or instrument: the `.dsp` source is the device, and the plug-in host
@@ -1295,6 +1304,42 @@ pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, 
     check_effect_position(first_effect, channel.devices.len(), position)?;
     channel.devices.insert(position, device);
     Ok(json!({ "device": position, "name": name, "kind": "faust", "instrument": false }))
+}
+
+/// The source of a Faust device, for the editor.
+pub(crate) fn faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let channel = device_channel_read(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.faustSource reads Faust devices only".into());
+    };
+    let source = faust_text(std::path::Path::new(path))?;
+    Ok(json!({ "path": path, "source": source, "name": device.name }))
+}
+
+/// Writes a Faust device's source, then restarts the running device when the plug-in host is
+/// open. The role is fixed for a device's life: changing effect to instrument would change where
+/// notes go, so the editor asks for the device to be added again instead.
+pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let source = Args::new(params).raw_str("source").ok_or("source must be the .dsp text")?;
+    if source.len() > 1024 * 1024 {
+        return Err("a .dsp source is at most 1 MiB".into());
+    }
+    let channel = device_channel(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.setFaustSource writes Faust devices only".into());
+    };
+    let path = path.clone();
+    if faust_instrument_text(source) != device.instrument {
+        return Err("the role changed: remove the device and add the .dsp again".into());
+    }
+    std::fs::write(&path, source).map_err(|e| format!("{path}: {e}"))?;
+    device.state = None;
+    let restarted = if session.plugins.env().is_some() { restart(session, params).is_ok() } else { false };
+    Ok(json!({ "path": path, "saved": true, "restarted": restarted }))
 }
 
 pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

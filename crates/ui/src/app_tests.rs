@@ -2676,3 +2676,21 @@ fn picking_a_dsp_adds_a_faust_device_to_the_selected_track() {
     ));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_faust_source_editor_opens_a_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-editor", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.run(&Action::new("ui.editFaustSource", json!({ "track": 1, "device": 0 })));
+    let editor = app.source_editor.as_ref().expect("the editor opened");
+    assert_eq!(editor.text, "process = _ * 0.5;\n");
+    assert_eq!(editor.original, editor.text);
+    assert_eq!(editor.name, "gain");
+    let _ = std::fs::remove_dir_all(folder);
+}

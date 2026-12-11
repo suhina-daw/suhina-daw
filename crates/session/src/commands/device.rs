@@ -92,6 +92,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy { after: After::Recent(Recent::Device), ..Policy::DEFAULT },
     },
     CommandSpec {
+        id: "device.faustSource",
+        label: "Read a Faust device's .dsp source",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::READ,
+        run: devices::faust_source,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setFaustSource",
+        label: "Write a Faust device's .dsp source and restart it; its role cannot change",
+        params: &[DEVICE_TRACK, DEVICE, param("source", ParamType::Text, "the .dsp text, at most 1 MiB")],
+        kind: CommandKind::EDIT,
+        run: devices::set_faust_source,
+        policy: Policy { after: After::Recent(Recent::Device), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "device.updateSd",
         label: "Update an embedded .sd device to a newer revision and migrate its saved parameter values",
         params: &[

@@ -33,6 +33,7 @@ mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
 mod running_copies;
+mod source_editor;
 pub mod splash;
 pub mod start_panel;
 mod tabs;
@@ -706,6 +707,8 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
+    /// A Faust device's source editor while it shows.
+    source_editor: Option<source_editor::SourceEditor>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
     /// lands here, and the dialog stays up showing Exporting… until it does.
     export: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
@@ -978,6 +981,7 @@ impl App {
             pick_request: None,
             save_prompt: None,
             export_dialog: None,
+            source_editor: None,
             export: None,
             export_project: None,
             export_gather: None,
@@ -2614,6 +2618,32 @@ impl App {
                 None => self.save_prompt = Some(prompt),
             }
         }
+        if let Some(mut editor) = self.source_editor.take() {
+            match source_editor::show(ui, window, &mut editor) {
+                Some(source_editor::SourceChoice::Save) => {
+                    let params = json!({
+                        "track": editor.track.0,
+                        "device": editor.device,
+                        "source": editor.text,
+                    });
+                    match self.projects.execute("device.setFaustSource", &params) {
+                        Ok(result) => {
+                            editor.notice = Some(if result["restarted"].as_bool() == Some(true) {
+                                "Saved; the device reloads.".to_owned()
+                            } else {
+                                "Saved; the device reloads when the project opens.".to_owned()
+                            });
+                            editor.original.clone_from(&editor.text);
+                            editor.error = None;
+                        }
+                        Err(e) => editor.error = Some(e.message().to_owned()),
+                    }
+                    self.source_editor = Some(editor);
+                }
+                Some(source_editor::SourceChoice::Close) => {}
+                None => self.source_editor = Some(editor),
+            }
+        }
         if let Some(mut state) = self.export_dialog.take() {
             match export_dialog::show_export(ui, window, &mut state) {
                 // The dialog stays up while the export runs on its worker (Exporting…), and a
@@ -2637,6 +2667,7 @@ impl App {
         let other_dialog = self.unsaved_prompt.is_some()
             || self.save_prompt.is_some()
             || self.project_dialog.is_some()
+            || self.source_editor.is_some()
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()
             || self.group_removal.is_some()
@@ -3273,6 +3304,32 @@ impl App {
         if matches!(action.id, "edit.undo" | "edit.redo") {
             self.carry = None;
             self.color_history_changed();
+        }
+        if action.id == "ui.editFaustSource" {
+            match self.projects.execute("device.faustSource", &action.params) {
+                Ok(read) => {
+                    let Some(track) = action.params.get("track").and_then(serde_json::Value::as_u64) else {
+                        self.status = Status::Error("the source editor has no track".into());
+                        return;
+                    };
+                    let device = action.params.get("device").cloned().unwrap_or(serde_json::Value::Null);
+                    let name = read["name"].as_str().unwrap_or("Faust").to_owned();
+                    let path = read["path"].as_str().unwrap_or_default().to_owned();
+                    let source = read["source"].as_str().unwrap_or_default().to_owned();
+                    self.source_editor = Some(source_editor::SourceEditor {
+                        track: TrackId(track as u32),
+                        device,
+                        name,
+                        path,
+                        text: source.clone(),
+                        original: source,
+                        notice: None,
+                        error: None,
+                    });
+                }
+                Err(e) => self.status = Status::Error(e.message().to_owned()),
+            }
+            return;
         }
         if action.id == "ui.renameClip" {
             let mut target = action.params.clone();

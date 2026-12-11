@@ -1106,6 +1106,7 @@ pub fn device_menu(
     at: &crate::detail::detail_view::DeviceAt,
     branches: Option<usize>,
     is_builtin: bool,
+    faust: bool,
     name: &str,
     sidechain: Option<&crate::detail::detail_view::SidechainBox>,
     actions: &mut Vec<Action>,
@@ -1156,6 +1157,10 @@ pub fn device_menu(
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
+    }
+    if faust && menu::entry(ui, "Edit Faust source…", None, true).clicked() {
+        actions.push(Action::new("ui.editFaustSource", json!({ "track": track.0, "device": device })));
+        ui.close();
     }
     if menu::entry(ui, "Group", Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("device.group", json!({ "track": track.0, "device": device })));
