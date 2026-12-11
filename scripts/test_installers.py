@@ -4,6 +4,7 @@
 """The installers (docs/releasing.md › Installers, docs/decisions/0042-installers.md) keep their
 names, their app id and their files in step across the workflow, the scripts and the updater."""
 
+import fnmatch
 import re
 import unittest
 from pathlib import Path
@@ -100,7 +101,21 @@ class WindowsInstaller(unittest.TestCase):
         script = read("packaging/windows/suhina.iss")
         staging = re.search(r'pub const STAGING: &str = "([^"]+)";', read("crates/update/src/install.rs")).group(1)
         self.assertIn(f'Name: "{{app}}\\{staging}"', script)
-        self.assertIn('Name: "{app}\\*.old*"', script)
+        patterns = re.findall(r'(?m)^Type: files; Name: "\{app\}\\([^"]+)"', script)
+
+        def removed(name):
+            return any(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in patterns)
+
+        # Every file a Windows package holds, and the copies the updater moves aside.
+        for name in ("suhina.exe", "suhina-cli.exe", "suhina-plugin-host-32.exe", "suhina-lua-runner.exe",
+                     "README.md", "ATTRIBUTION.md", "LICENSE", "NOTICE", "LICENSE-APACHE",
+                     "LICENSE-signalsmith.txt"):
+            self.assertTrue(removed(name), name)
+            self.assertTrue(removed(name + ".old"), name + ".old")
+            self.assertTrue(removed(name + ".old2"), name + ".old2")
+        # A file of the person's own in the install folder stays.
+        for name in ("notes.txt", "my plug-in.exe", "Todo.md", "backup.old"):
+            self.assertFalse(removed(name), name)
 
     def test_the_file_type_opens_suhina_with_the_file(self):
         script = read("packaging/windows/suhina.iss")

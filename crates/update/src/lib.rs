@@ -208,12 +208,24 @@ fn newer_test_build(current: &str, builds: &[Build]) -> Option<Build> {
 }
 
 /// The AppImage Suhina runs from, when it runs from one: the AppImage's runtime names it in
-/// `APPIMAGE` (`docs/spec/updates.md` › Installing in place).
+/// `APPIMAGE` and the folder it mounted it at in `APPDIR` (`docs/spec/updates.md` › Installing in
+/// place). Every program a running AppImage starts inherits both, so they count only when this
+/// program runs from inside that folder.
 pub fn appimage() -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|image| image.is_absolute() && image.is_file())
+    let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let mount = PathBuf::from(std::env::var_os("APPDIR")?);
+    let mount = mount.canonicalize().unwrap_or(mount);
+    let exe = std::env::current_exe().ok()?;
+    own_appimage(&image, &mount, &exe).filter(|image| image.is_file())
+}
+
+/// `image`, when the program at `exe` runs from inside `mount`, the folder the AppImage runtime
+/// mounted it at; not when the variables came from another AppImage that started this program.
+fn own_appimage(image: &Path, mount: &Path, exe: &Path) -> Option<PathBuf> {
+    (image.is_absolute() && mount.is_absolute() && exe.starts_with(mount)).then(|| image.to_path_buf())
 }
 
 /// The folder an update puts the new build in: the running program's, or the AppImage's. An
@@ -274,6 +286,21 @@ mod tests {
         assert_eq!(newer_test_build("0.0.1-pr.663+10d7891", &builds), None);
         assert_eq!(newer_test_build("0.0.1-pr.700+10d7891", &builds), None);
         assert_eq!(newer_test_build("0.0.1-nightly.20261018+c176a33", &builds), None);
+    }
+
+    #[test]
+    fn an_appimage_counts_only_for_the_program_inside_it() {
+        let root = std::env::temp_dir();
+        let image = root.join("Apps/Suhina-nightly-x86_64.AppImage");
+        let mount = root.join(".mount_SuhinaA1b2C3");
+        let inside = mount.join("usr/lib/suhina/suhina");
+        assert_eq!(own_appimage(&image, &mount, &inside), Some(image.clone()), "Suhina's own AppImage");
+        // A deb's Suhina started from a terminal that itself runs as an AppImage inherits both.
+        let other = root.join(".mount_TerminalX9y8Z7");
+        let deb = root.join("usr/lib/suhina/suhina");
+        assert_eq!(own_appimage(&image, &other, &deb), None, "an inherited APPIMAGE");
+        assert_eq!(own_appimage(&image, &other, &inside), None, "another AppImage's folder");
+        assert_eq!(own_appimage(Path::new("Suhina.AppImage"), &mount, &inside), None, "a relative image");
     }
 
     #[test]

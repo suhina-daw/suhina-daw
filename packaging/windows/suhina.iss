@@ -110,13 +110,13 @@ Filename: "{app}\suhina.exe"; Description: "{cm:LaunchProgram,Suhina}"; Flags: n
 
 [UninstallDelete]
 ; What the in-app updater leaves or adds after the install: the files it moved aside
-; (suhina.exe.old, .old2 …), an unfinished download, and files a newer build brought that this
-; installer did not install. Only Suhina's own kinds of file: the folder goes only when it is empty.
-Type: files; Name: "{app}\*.old*"
-Type: filesandordirs; Name: "{app}\.suhina-update"
-Type: files; Name: "{app}\*.exe"
-Type: files; Name: "{app}\*.md"
-Type: files; Name: "{app}\*.txt"
+; (suhina.exe.old, .old2 …), an unfinished download, and programs a newer build brought that this
+; installer did not install. Only the names a Suhina package holds, each with its moved-aside
+; copies, so a file of the person's own in the folder stays, and the folder with it.
+Type: files; Name: "{app}\suhina*.exe*"
+Type: files; Name: "{app}\README.md*"
+Type: files; Name: "{app}\ATTRIBUTION.md*"
 Type: files; Name: "{app}\LICENSE*"
-Type: files; Name: "{app}\NOTICE"
+Type: files; Name: "{app}\NOTICE*"
+Type: filesandordirs; Name: "{app}\.suhina-update"
 Type: dirifempty; Name: "{app}"

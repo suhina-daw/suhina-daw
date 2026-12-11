@@ -65,8 +65,9 @@ to start `suhina` with the file.
    `HKCU\Software\Classes` (a checked box): the type `Suhina.Project`, *Suhina Project*, with
    Suhina's icon from `suhina.exe`, opened with `suhina.exe "%1"`. The uninstall entry carries no
    version, since an update from inside Suhina would leave it naming the old one. The uninstaller
-   also removes what the updater leaves (files moved aside, an unfinished download, files a newer
-   build added). `suhina.exe` carries Suhina's icon (`assets/brand/suhina.ico`, made by
+   also removes what the updater leaves (files moved aside, an unfinished download, programs a
+   newer build added), by the names a Suhina package holds only, so a file of the person's own in
+   the folder stays. `suhina.exe` carries Suhina's icon (`assets/brand/suhina.ico`, made by
    `scripts/make_icons.py` from `suhina-icon.png`). Inno Setup's licence is permissive and
    GPL-compatible; its commercial licences are a request, not a condition. The setup is
    in English and Finnish.

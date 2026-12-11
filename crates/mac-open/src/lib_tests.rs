@@ -61,9 +61,17 @@ mod mac_events {
         // Index 0 appends.
         list.insertDescriptor_atIndex(&file("/Users/me/Music/First song.suhina"), 0);
         list.insertDescriptor_atIndex(&file("/Users/me/Music/Ääni.suhina"), 0);
+        // NSURL keeps a file path in decomposed form: "Ä" comes back as "A" and a combining
+        // diaeresis, and Suhina opens the file by that path.
         assert_eq!(
             super::super::mac::files_of_list(&list),
-            (vec![PathBuf::from("/Users/me/Music/First song.suhina"), PathBuf::from("/Users/me/Music/Ääni.suhina")], 0)
+            (
+                vec![
+                    PathBuf::from("/Users/me/Music/First song.suhina"),
+                    PathBuf::from("/Users/me/Music/A\u{308}a\u{308}ni.suhina")
+                ],
+                0
+            )
         );
     }
 

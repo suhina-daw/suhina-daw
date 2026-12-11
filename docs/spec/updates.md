@@ -117,10 +117,13 @@ was dragged.
   from the release page and install it the same way* (or *Flatpak package*). No Suhina package
   repository exists yet, so the system's software updates do not bring it. The check still tells
   when a newer nightly is out.
-- **An AppImage** (`APPIMAGE` names the file it runs from): the new AppImage is downloaded beside
-  it, checked against GitHub's digest and for the AppImage mark at its start, made executable and
+- **An AppImage** (`APPIMAGE` names the file it runs from, and the program runs from inside
+  `APPDIR`, where the runtime mounted it; a program another AppImage started inherits both
+  variables and runs from elsewhere, so it is not taken for one): the new AppImage is downloaded
+  beside it, checked against GitHub's digest and for the AppImage mark at its start, made executable and
   moved over the running one in one rename; the running Suhina keeps the old one's files until it
-  quits, and **Restart now** starts the AppImage. The start's clean-up deletes only an unfinished
+  quits, and **Restart now** starts the AppImage. The file keeps its name, so a launcher or link
+  that points to it still works, even when the name holds the old version. The start's clean-up deletes only an unfinished
   download beside it, since the AppImage's folder holds the person's own files. Test builds come
   as packages, so with the test builds channel an AppImage says so instead of listing them.
 
