@@ -484,6 +484,18 @@ its state, and stops its audio thread while the watch the block uses is replaced
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
 
+Faust devices are a development tier of their own (ADR 0042, proposed): the host loads a `.dsp`
+named `faust:<path>` with the pinned `faust` crate, compiles it with the interpreter when the
+instance loads (on the main thread, never in the engine), and runs its `Dsp` on the audio thread
+through the same main-channel rule as a plug-in. The program's UI tree becomes the instance's
+parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
+bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
+values into atomics, and the audio thread applies them at the start of a block. The state is a
+versioned envelope of the source hash and the parameter values, so a state from another source is
+refused. A program that fails to compile is a load error; a non-finite output sample is replaced
+with zero. The first version is an effect: no editor and no note handling. faust-rs is pinned to
+the revision in `Cargo.toml`, and only `crates/plugin-host` depends on it.
+
 ## VST2 projects
 
 A project that names a VST2 plug-in is opened with the installed VST3 that declares it
