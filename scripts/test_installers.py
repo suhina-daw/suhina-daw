@@ -89,10 +89,8 @@ class Icons(unittest.TestCase):
 
 
 class WindowsInstaller(unittest.TestCase):
-    def test_it_installs_for_the_user_where_the_updater_can_write(self):
+    def test_it_installs_where_the_mode_puts_programs_and_names_no_version(self):
         script = read("packaging/windows/suhina.iss")
-        self.assertIn("PrivilegesRequired=lowest\n", script)
-        self.assertNotIn("PrivilegesRequiredOverridesAllowed", script)
         self.assertIn("DefaultDirName={autopf}\\Suhina\n", script)
         # No version in the uninstall entry: an update from inside Suhina would leave it stale.
         self.assertNotRegex(script, r"(?m)^AppVersion=")
@@ -117,6 +115,29 @@ class WindowsInstaller(unittest.TestCase):
         # A file of the person's own in the install folder stays.
         for name in ("notes.txt", "my plug-in.exe", "Todo.md", "backup.old"):
             self.assertFalse(removed(name), name)
+
+    def test_it_asks_who_to_install_for_and_defaults_to_the_current_user(self):
+        script = read("packaging/windows/suhina.iss")
+        self.assertIn("PrivilegesRequired=lowest\n", script)
+        self.assertIn("PrivilegesRequiredOverridesAllowed=dialog\n", script)
+        # The file type and the uninstall entry follow the mode: never a fixed root.
+        self.assertNotRegex(script, r"(?m)^Root: HK(CU|LM);")
+
+    def test_the_updater_runs_the_setup_with_switches_the_setup_knows(self):
+        script = read("packaging/windows/suhina.iss")
+        source = read("crates/update/src/setup.rs")
+        switches = re.search(r"pub const SWITCHES: \[&str; \d+\] = \[([^\]]+)\];", source).group(1)
+        switches = re.findall(r'"([^"]+)"', switches)
+        self.assertEqual(switches, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS", "/RELAUNCH=1"])
+        # The setup starts Suhina again for the parameter the updater passes, as the person.
+        self.assertIn("ExpandConstant('{param:RELAUNCH|0}') = '1'", script)
+        self.assertRegex(script, r'(?m)^Filename: "\{app\}\\suhina\.exe"; Flags: nowait runasoriginaluser; Check: RelaunchAsked$')
+        # The uninstaller's name is how the updater knows an installed Suhina.
+        self.assertIn('pub const UNINSTALLER: &str = "unins000.exe";', source)
+        self.assertIn("unins000.exe", read(".github/workflows/release.yml"))
+        # The nightly's setup has the name the updater asks for.
+        self.assertIn('format!("suhina-nightly-{platform}-setup.exe")', read("crates/update/src/github.rs"))
+        self.assertIn('/DOutputBaseName=$env:PACKAGE-setup"', read(".github/workflows/release.yml"))
 
     def test_the_file_type_opens_suhina_with_the_file(self):
         script = read("packaging/windows/suhina.iss")

@@ -35,14 +35,24 @@ pub fn platform() -> Option<&'static str> {
 /// Suhina runs from one (`docs/releasing.md` › Packages and › Installers). The installers have
 /// names of their own, which never begin like a package's: an older build picked its package by
 /// that beginning alone.
-pub fn nightly_file(platform: &str, appimage: bool) -> String {
-    if appimage {
-        "Suhina-nightly-x86_64.AppImage".to_string()
-    } else if platform.starts_with("windows") {
-        format!("suhina-nightly-{platform}.zip")
-    } else {
-        format!("suhina-nightly-{platform}.tar.gz")
+pub fn nightly_file(platform: &str, source: Source) -> String {
+    match source {
+        Source::AppImage => "Suhina-nightly-x86_64.AppImage".to_string(),
+        Source::Setup => format!("suhina-nightly-{platform}-setup.exe"),
+        Source::Package if platform.starts_with("windows") => format!("suhina-nightly-{platform}.zip"),
+        Source::Package => format!("suhina-nightly-{platform}.tar.gz"),
     }
+}
+
+/// Which of the nightly's files updates this Suhina.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The platform's package, unpacked over the running programs.
+    Package,
+    /// The AppImage, moved over the one Suhina runs from.
+    AppImage,
+    /// The Windows setup, for an install in a folder the user may not write to (`setup`).
+    Setup,
 }
 
 /// One build that can be downloaded.

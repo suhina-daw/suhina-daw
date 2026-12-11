@@ -1,6 +1,6 @@
 ---
-description: Installers for every platform - a per-user Inno Setup installer on Windows, a disk image on macOS, a deb, an AppImage and a Flatpak on Linux - the .suhina file type with Suhina's icon, a small crate allowed unsafe for macOS's open-documents event, and how the updater treats each install
-read_when: installer, setup.exe, Inno Setup, MSI, disk image, dmg, deb, AppImage, Flatpak, Flathub, app id, desktop entry, metainfo, file association, .suhina file type, file icon, open with Suhina, Finder open documents, Apple event, mac-open, package-manager file, uninstall, per-user install
+description: Installers for every platform - an Inno Setup installer on Windows for the user or for all users, a disk image on macOS, a deb, an AppImage and a Flatpak on Linux - the .suhina file type with Suhina's icon, a small crate allowed unsafe for macOS's open-documents event, and how the updater treats each install
+read_when: installer, setup.exe, Inno Setup, MSI, disk image, dmg, deb, AppImage, Flatpak, Flathub, app id, desktop entry, metainfo, file association, .suhina file type, file icon, open with Suhina, Finder open documents, Apple event, mac-open, package-manager file, uninstall, per-user install, all users, Program Files, install folder, administrator, UAC, update through the setup
 type: decision
 status: proposed
 built: partly
@@ -58,12 +58,21 @@ to start `suhina` with the file.
    installer is built from the package folder, installed and checked in the release workflow
    before it is published, with its SHA-256 beside it. The archives stay.
 
-2. **Windows: Inno Setup, for the current user.** The installer installs into
-   `%LOCALAPPDATA%\Programs\Suhina` with no administrator rights and offers no other mode, so the
-   updater can always write there. It adds a start menu entry (a desktop shortcut on request),
-   the uninstall entry, `suhina` to the Run dialog, and the `.suhina` file type under
-   `HKCU\Software\Classes` (a checked box): the type `Suhina.Project`, *Suhina Project*, with
-   Suhina's icon from `suhina.exe`, opened with `suhina.exe "%1"`. The uninstall entry carries no
+2. **Windows: Inno Setup, for the current user or for all users, in a folder of the person's
+   choice.** The installer asks who to install for. *For me only*, the default, installs into
+   `%LOCALAPPDATA%\Programs\Suhina` with no administrator rights, where the updater puts a new
+   build in place. *For all users* installs into `Program Files\Suhina` after Windows asks for an
+   administrator. Either way the folder can be changed. The updater goes by the folder, not by
+   the mode: where Suhina can write, it replaces the programs itself; where an installed Suhina
+   cannot, it downloads the nightly's setup, checks it against GitHub's digest, holds the file
+   open so nothing can change it, and starts it as Suhina closes. Windows asks for an
+   administrator, the setup replaces the programs in the same folder and starts Suhina again as
+   the person who ran it. A setup with no digest is not run, and test builds, which come as
+   packages, are not offered to such an install. The installer adds a start menu entry (a
+   desktop shortcut on request), the uninstall entry, `suhina` to the Run dialog, and the
+   `.suhina` file type (a checked box) under the user's or the machine's `Software\Classes`: the
+   type `Suhina.Project`, *Suhina Project*, with Suhina's icon from `suhina.exe`, opened with
+   `suhina.exe "%1"`. The uninstall entry carries no
    version, since an update from inside Suhina would leave it naming the old one. The uninstaller
    also removes what the updater leaves (files moved aside, an unfinished download, programs a
    newer build added), by the names a Suhina package holds only, so a file of the person's own in
@@ -136,8 +145,12 @@ to start `suhina` with the file.
 - **MSI (WiX).** The format managed installs expect, but Windows Installer repairs a product
   whose files changed back to the ones it installed, undoing an in-app update; per-user MSIs are
   awkward, and WiX's custom actions are under a licence that is not GPL-compatible.
-- **Installing on Windows for all users, in Program Files.** The updater could not write there
-  without an elevation prompt of its own.
+- **Installing on Windows only for the current user.** The first form of this decision: one
+  mode, so the updater could always write. People expect to choose Program Files or a folder of
+  their own, and an update through the setup serves those folders.
+- **Letting Suhina write to an install in Program Files** (looser permissions on the folder, or
+  a service that updates it). Any program of the user's could then replace Suhina's programs;
+  an elevation prompt for each update is the price of the protected folder.
 - **NSIS.** Comparable to Inno Setup; Inno Setup's per-user mode, file types and uninstall entry
   take less script.
 - **An installer written in Rust.** Shortcuts, file types and an uninstall entry need Windows APIs

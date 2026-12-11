@@ -301,7 +301,7 @@ jobs:
           # arguments with spaces and quotes none, so the quotes Inno Setup needs are written in.
           $dir = Join-Path $env:RUNNER_TEMP 'Suhina installed'
           Start-Process -Wait -FilePath "dist\$env:PACKAGE-setup.exe" `
-            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS=fileassoc'
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", '/TASKS=fileassoc'
           foreach ($exe in 'suhina.exe', 'suhina-cli.exe', 'suhina-plugin-host.exe', 'suhina-plugin-host-32.exe', 'suhina-lua-runner.exe') {
             if (-not (Test-Path (Join-Path $dir $exe))) { throw "$exe was not installed" }
           }
@@ -318,6 +318,26 @@ jobs:
           Start-Process -Wait -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if (Test-Path $dir) { Get-ChildItem -Force -Recurse $dir; throw "the uninstall left $dir" }
           if (Test-Path 'HKCU:\Software\Classes\Suhina.Project') { throw "the uninstall left the file type" }
+          # For all users (the runner is an administrator): Program Files and the machine's file
+          # type. Then the setup again over it, as Suhina's updater runs it (crates/update/src/setup.rs)
+          # but without /RELAUNCH=1, which would leave a Suhina window open here.
+          $all = Join-Path $env:ProgramFiles 'Suhina installer check'
+          foreach ($round in 'install', 'update') {
+            $setup = Start-Process -Wait -PassThru -FilePath "dist\$env:PACKAGE-setup.exe" `
+              -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/DIR=`"$all`"", '/TASKS=fileassoc'
+            if ($setup.ExitCode) { throw "the $round for all users ended with $($setup.ExitCode)" }
+            $version = & (Join-Path $all 'suhina-cli.exe') --version
+            if ($version -ne "suhina-cli $env:VERSION") { throw "after the $round the CLI says '$version'" }
+          }
+          $open = (Get-Item 'HKLM:\Software\Classes\Suhina.Project\shell\open\command').GetValue('')
+          if ($open -ne "`"$all\suhina.exe`" `"%1`"") { throw "for all users Suhina.Project opens with '$open'" }
+          if (Test-Path 'HKCU:\Software\Classes\Suhina.Project') { throw "an install for all users wrote the user's file type" }
+          $entries = @(Get-ChildItem 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'Suhina' })
+          if ($entries.Count -ne 1) { throw "there are $($entries.Count) uninstall entries after the update, not 1" }
+          Start-Process -Wait -FilePath (Join-Path $all 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if (Test-Path $all) { Get-ChildItem -Force -Recurse $all; throw "the uninstall left $all" }
+          if (Test-Path 'HKLM:\Software\Classes\Suhina.Project') { throw "the uninstall left the machine's file type" }
       - name: macOS disk image
         if: runner.os == 'macOS'
         run: |

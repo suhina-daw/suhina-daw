@@ -732,7 +732,7 @@ publishes it with its SHA-256:
 
 | Installer | Made by | Checked by |
 |---|---|---|
-| `suhina-<version>-windows-x86_64-setup.exe` | Inno Setup 7 from [`packaging/windows/suhina.iss`](../packaging/windows/suhina.iss), in the Windows build | a silent install: the programs, `suhina-cli --version`, the `.suhina` type in `HKCU`; then a silent uninstall that leaves no folder and no type |
+| `suhina-<version>-windows-x86_64-setup.exe` | Inno Setup 7 from [`packaging/windows/suhina.iss`](../packaging/windows/suhina.iss), in the Windows build | a silent install for the current user: the programs, `suhina-cli --version`, the `.suhina` type in `HKCU`; a silent uninstall that leaves no folder and no type; then the same for all users in Program Files, with the setup run a second time over it as the updater runs it, the type in `HKLM` and one uninstall entry |
 | `Suhina-<version>-macos-universal.dmg` | [`scripts/macos_dmg.sh`](../scripts/macos_dmg.sh), in the macOS build | the image mounted: the Applications link, the app's signature, the `.suhina` type in its `Info.plist`, `suhina-cli --version` |
 | `suhina_<version>_amd64.deb`, `Suhina-<version>-x86_64.AppImage`, `Suhina-<version>-x86_64.flatpak` | [`scripts/linux_packages.sh`](../scripts/linux_packages.sh), in the job `linux-installers` (Ubuntu 24.04) from the Linux package | the deb installed with apt (the CLI, a plug-in through the host, the type, the icon, the desktop entry and AppStream metadata validated) and removed; the AppImage unpacked and its CLI run; the Flatpak installed and its CLI run |
 
@@ -741,8 +741,11 @@ The nightly's are named `suhina-nightly-windows-x86_64-setup.exe`, `Suhina-night
 (`suhina-<version>-<platform>.`): updaters before ADR 0042 pick their package by that beginning
 alone ([`scripts/test_installers.py`](../scripts/test_installers.py) checks it).
 
-- **Windows** installs for the current user into `%LOCALAPPDATA%\Programs\Suhina`, with no
-  administrator rights, so the in-app updater can write there; a start menu entry, optionally a
+- **Windows** asks who to install for: the current user (the default) into
+  `%LOCALAPPDATA%\Programs\Suhina` with no administrator rights, or all users into Program Files
+  after Windows asks for an administrator; the folder can be changed. Where Suhina can write, the
+  in-app updater replaces the programs; elsewhere it runs the nightly's setup
+  ([updates spec](spec/updates.md) › Installing in place). A start menu entry, optionally a
   desktop shortcut, the uninstall entry (without a version, which an in-app update would leave
   stale) and the `.suhina` type. `suhina.exe` carries Suhina's icon,
   [`assets/brand/suhina.ico`](../assets/brand/suhina.ico); [`scripts/make_icons.py`](../scripts/make_icons.py)

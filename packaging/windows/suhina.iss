@@ -8,11 +8,13 @@
 ;            /DOutputDir=<folder> /DOutputBaseName=suhina-0.1.0-rc.1-windows-x86_64-setup
 ;            packaging\windows\suhina.iss
 ;
-; It installs for the current user only, into %LOCALAPPDATA%\Programs\Suhina, with no
-; administrator rights: the in-app updater puts a new build in the folder the program runs from
-; (docs/spec/updates.md › Installing in place), and it can only do that in a folder the user may
-; write to. For the same reason the uninstall entry carries no version: an update from inside
-; Suhina would leave it naming the old one.
+; It asks who to install for. For the current user (the default) it installs into
+; %LOCALAPPDATA%\Programs\Suhina with no administrator rights, where the in-app updater puts a
+; new build in place (docs/spec/updates.md › Installing in place). For all users it installs into
+; Program Files after Windows asks for an administrator; Suhina cannot write there, so its
+; updater downloads the next setup and runs it (crates/update/src/setup.rs), with /RELAUNCH=1 so
+; the setup starts Suhina again. Either way the folder can be changed. The uninstall entry
+; carries no version: an update from inside Suhina would leave it naming the old one.
 
 #ifndef AppVersion
   #error Pass the version: /DAppVersion=0.1.0
@@ -43,7 +45,9 @@ AppCopyright=Copyright (C) 2026 The Suhina contributors, GPL-3.0-or-later
 DefaultDirName={autopf}\Suhina
 DefaultGroupName=Suhina
 DisableProgramGroupPage=yes
+; Asked on the first page: "Install for me only" (the default) or "Install for all users".
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -93,7 +97,8 @@ Name: "{autoprograms}\Suhina"; Filename: "{app}\suhina.exe"
 Name: "{autodesktop}\Suhina"; Filename: "{app}\suhina.exe"; Tasks: desktopicon
 
 [Registry]
-; HKA is HKEY_CURRENT_USER here (PrivilegesRequired=lowest). The .suhina file type: Suhina's icon
+; HKA is HKEY_CURRENT_USER for the current user and HKEY_LOCAL_MACHINE for all users. The .suhina
+; file type: Suhina's icon
 ; and Suhina to open it; a second start hands the project to a Suhina already running.
 Root: HKA; Subkey: "Software\Classes\.suhina"; ValueType: string; ValueName: ""; ValueData: "Suhina.Project"; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\.suhina\OpenWithProgids"; ValueType: string; ValueName: "Suhina.Project"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
@@ -107,6 +112,15 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\suhina.e
 
 [Run]
 Filename: "{app}\suhina.exe"; Description: "{cm:LaunchProgram,Suhina}"; Flags: nowait postinstall skipifsilent
+; An update Suhina started (crates/update/src/setup.rs): Suhina starts again, as the person who
+; ran it and not as the administrator the setup runs as.
+Filename: "{app}\suhina.exe"; Flags: nowait runasoriginaluser; Check: RelaunchAsked
+
+[Code]
+function RelaunchAsked: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 [UninstallDelete]
 ; What the in-app updater leaves or adds after the install: the files it moved aside

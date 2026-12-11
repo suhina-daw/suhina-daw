@@ -108,8 +108,24 @@ A download or an install in progress has nothing to put off and shows no **Later
 
 The new files go where the running `suhina` is: the folder the package was unpacked to, or the
 one an installer put it in ([ADR 0042](../decisions/0042-installers.md)): on Windows
-`%LOCALAPPDATA%\Programs\Suhina`, which the user may write to, and on macOS wherever `Suhina.app`
+`%LOCALAPPDATA%\Programs\Suhina` or a folder the person chose, and on macOS wherever `Suhina.app`
 was dragged.
+
+- **Windows, installed where Suhina cannot write** (for all users in Program Files, or another
+  protected folder; the installer's `unins000.exe` beside the programs tells an installed Suhina,
+  and writing is tried, not guessed): the updater downloads the nightly's
+  `suhina-nightly-windows-x86_64-setup.exe` to the user's temporary folder instead of the package,
+  holds the file open so no other program can change, move or delete it, and checks it against
+  GitHub's digest; a setup GitHub lists no digest for is not kept. The line then reads
+  *… is downloaded: restart to install it (Windows asks for an administrator)*. **Restart now**
+  starts the setup as Suhina closes, with `/SILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS
+  /RELAUNCH=1 /DIR="<the folder>"`: Windows asks for an administrator, the setup shows its
+  progress, replaces the programs in the same folder and starts Suhina again as the person, not
+  as the administrator. Declining Windows' question leaves the old build in place, and the next
+  check offers the update again. Quitting without *Restart now* runs nothing; the download is
+  deleted at the next start. Test builds come as packages, so with the test builds channel such
+  an install says so instead of listing them. An installed Suhina in a folder it can write to
+  updates in place like an unpacked package.
 
 - **A deb or a Flatpak:** the package carries a `package-manager` file beside the programs, naming
   its kind. The updater does not download: **Download update now** opens Help › Check for

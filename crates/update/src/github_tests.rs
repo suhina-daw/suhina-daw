@@ -29,7 +29,8 @@ const RELEASE: &str = r#"{
 
 #[test]
 fn the_nightly_release_names_its_version_and_this_platforms_package() {
-    let build = nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", false)).unwrap_or_else(|e| panic!("{e}"));
+    let build =
+        nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", Source::Package)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(build.version, "0.0.1-nightly.20261018+c176a33");
     assert_eq!(build.url, "https://example.invalid/w.zip");
     assert_eq!(build.size, 17_954_272);
@@ -37,18 +38,27 @@ fn the_nightly_release_names_its_version_and_this_platforms_package() {
     assert!(!build.needs_sign_in);
     // A package without a digest has no checksum to compare, and one for another platform
     // is an error.
-    let linux = nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", false)).unwrap_or_else(|e| panic!("{e}"));
+    let linux =
+        nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", Source::Package)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(linux.url, "https://example.invalid/l.tar.gz");
     assert_eq!(linux.sha256, None);
-    assert!(nightly(RELEASE.as_bytes(), &nightly_file("macos-universal", false)).is_err());
-    assert!(nightly(b"<html>", &nightly_file("linux-x86_64", false)).is_err());
+    assert!(nightly(RELEASE.as_bytes(), &nightly_file("macos-universal", Source::Package)).is_err());
+    assert!(nightly(b"<html>", &nightly_file("linux-x86_64", Source::Package)).is_err());
 }
 
 #[test]
 fn a_suhina_running_from_an_appimage_updates_from_the_appimage() {
-    let build = nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", true)).unwrap_or_else(|e| panic!("{e}"));
+    let build =
+        nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", Source::AppImage)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(build.url, "https://example.invalid/l.AppImage");
     assert_eq!(build.sha256.as_deref(), Some("aa6d371fb9a69598531690942f8f0ef495e518fdab4d3cc6e4abcb84f00f056b"));
+}
+
+#[test]
+fn a_suhina_installed_where_it_cannot_write_updates_from_the_setup() {
+    let build =
+        nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", Source::Setup)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(build.url, "https://example.invalid/w-setup.exe");
 }
 
 /// The installers beside the packages never begin as a package's name does: a build from before

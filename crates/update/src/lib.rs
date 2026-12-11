@@ -10,11 +10,13 @@
 //! asks it for its token only when the user connects it), compares versions (`version`), downloads
 //! a build on a thread of its own, checks its SHA-256 against GitHub's digest, unpacks it and moves
 //! each file in place of the running one, the old ones renamed aside on Windows and deleted on the
-//! next start (`install`).
+//! next start (`install`). An install in a folder the user may not write to is updated through
+//! Suhina's Windows setup instead (`setup`).
 
 pub mod github;
 pub mod install;
 pub mod net;
+pub mod setup;
 pub mod version;
 
 use std::path::{Path, PathBuf};
@@ -145,6 +147,9 @@ impl Updater {
         if build.needs_sign_in && token.is_none() {
             return Err("downloading a test build needs Suhina connected to your gh".to_string());
         }
+        if setup::needed(dir) {
+            return self.download_setup(build, dir, repaint);
+        }
         // Staged beside the program, or beside its app bundle, so moving it in place is a rename on
         // one disk.
         let staging = install::staging_folder(dir);
@@ -175,27 +180,70 @@ impl Updater {
         let program = install::unpack(&archive, &unpacked)?;
         install::put_in_place(&program, dir)
     }
+
+    /// Downloads the nightly's setup for the install in `dir` and checks it; it runs when Suhina
+    /// restarts ([`relaunch`]). The setup runs with an administrator's rights, so it is not kept
+    /// without a checksum to hold it to, and the checked file is held open until it runs.
+    fn download_setup(&self, build: &Build, dir: &Path, repaint: &dyn Fn()) -> Result<(), String> {
+        if build.pr.is_some() || build.needs_sign_in {
+            return Err(
+                "test builds come as packages, and Suhina cannot write to the folder it is installed in".to_string()
+            );
+        }
+        let expected = build.sha256.as_ref().ok_or("GitHub lists no checksum for the setup: not installed")?;
+        let file = setup::download_path()?;
+        net::download(&build.url, None, &file, &mut |done| {
+            self.shared.done.store(done, Ordering::Relaxed);
+            repaint();
+        })?;
+        self.set(Phase::Installing(build.clone()));
+        repaint();
+        let held = setup::hold(&file)?;
+        let got = install::sha256(&file)?;
+        if &got != expected {
+            drop(held);
+            setup::clean_up();
+            return Err(format!("the download's checksum is {got}, GitHub lists {expected}: not installed"));
+        }
+        setup::wait_for_restart(file, dir.to_path_buf(), held);
+        Ok(())
+    }
 }
 
 /// Reads the channel's builds and picks the one newer than `current`.
 fn check(channel: Channel, current: &str) -> Result<(Option<Build>, Vec<Build>), String> {
     let platform = github::platform().ok_or("there are no packages for this platform")?;
-    let appimage = appimage().is_some();
+    let source = source();
     match channel {
         Channel::Nightly => {
-            let file = github::nightly_file(platform, appimage);
+            let file = github::nightly_file(platform, source);
             let nightly = github::nightly(&net::get(github::NIGHTLY_URL, None)?, &file)?;
             let newer = version::nightly_is_newer(current, &nightly.version).then(|| nightly.clone());
             Ok((newer, vec![nightly]))
         }
-        Channel::TestBuilds if appimage => {
+        Channel::TestBuilds if source == github::Source::AppImage => {
             Err("test builds come as packages, not AppImages: unpack one to try test builds".to_string())
         }
+        Channel::TestBuilds if source == github::Source::Setup => Err(
+            "test builds come as packages, and Suhina cannot write to the folder it is installed in: unpack one to try test builds"
+                .to_string(),
+        ),
         Channel::TestBuilds => {
             let builds =
                 github::test_builds(&net::get(github::ARTIFACTS_URL, None)?, platform, &version::core(current))?;
             Ok((newer_test_build(current, &builds), builds))
         }
+    }
+}
+
+/// Which of the nightly's files updates the running Suhina.
+fn source() -> github::Source {
+    if appimage().is_some() {
+        github::Source::AppImage
+    } else if program_folder().is_ok_and(|dir| setup::needed(&dir)) {
+        github::Source::Setup
+    } else {
+        github::Source::Package
     }
 }
 
@@ -249,6 +297,7 @@ pub fn program_folder() -> Result<PathBuf, String> {
 /// Deletes what an earlier update left beside the program; called once at start. Beside an
 /// AppImage, only the unfinished download: the AppImage's folder holds the person's own files.
 pub fn clean_up() {
+    setup::clean_up();
     let Ok(dir) = program_folder() else { return };
     if appimage().is_some() {
         let _removed = std::fs::remove_dir_all(install::staging_folder(&dir));
@@ -259,7 +308,11 @@ pub fn clean_up() {
 
 /// Starts the program again (the updated one), with the arguments this one had; called as the
 /// window closes after Restart now. From an AppImage, the AppImage, which is the new one now.
+/// When a downloaded setup waits ([`setup::waiting`]), the setup, which starts Suhina when done.
 pub fn relaunch() -> Result<(), String> {
+    if setup::start()? {
+        return Ok(());
+    }
     let exe = match appimage() {
         Some(image) => image,
         None => std::env::current_exe().map_err(|e| format!("could not find the running program: {e}"))?,

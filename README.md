@@ -155,7 +155,7 @@ on [Discord](https://discord.gg/rgwp4DDNsU) or in the
 [issues](https://github.com/suhina-daw/suhina-daw/issues). The binaries are not signed yet,
 so macOS and Windows warn before running them. On Linux they need the ALSA library (`libasound2`).
 Each platform also has installers beside the packages: `suhina-…-windows-x86_64-setup.exe`
-(installs for you alone, no administrator rights), `Suhina-…-macos-universal.dmg` (drag Suhina to
+(for you alone with no administrator rights, or for all users in Program Files), `Suhina-…-macos-universal.dmg` (drag Suhina to
 Applications), and for Linux `suhina_…_amd64.deb` (`sudo apt install ./suhina_…_amd64.deb`),
 `Suhina-…-x86_64.AppImage` (make it executable and run it) and `Suhina-…-x86_64.flatpak`
 (`flatpak install ./Suhina-…-x86_64.flatpak`). Installed from the setup, the disk image, the deb
