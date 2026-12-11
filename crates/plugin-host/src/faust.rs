@@ -752,7 +752,7 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
             while !used.insert(id) {
                 id = id.wrapping_add(1);
             }
-            let (group, name) = param.path.rsplit_once('/').unwrap_or(("", param.path.as_str()));
+            let (_, name) = param.path.rsplit_once('/').unwrap_or(("", param.path.as_str()));
             let read_only = !param.kind.is_writable();
             let steps = if matches!(param.kind, ParamKind::Button | ParamKind::CheckButton) { 1 } else { 0 };
             let own = voice.is_some_and(|voice| {
@@ -766,7 +766,8 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 id,
                 path: param.path.clone(),
                 name: if param.label.is_empty() { name.to_owned() } else { param.label.clone() },
-                group: group.to_owned(),
+                // The panel shows the parameter's own name, not its whole Faust path.
+                group: String::new(),
                 min: param.min,
                 max: param.max,
                 default: param.init,

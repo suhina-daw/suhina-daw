@@ -95,7 +95,8 @@ not play while it is the instrument.
 
 ## Parameters, state and the host
 
-The UI tree's values cross as atomics: the control thread writes a value and the audio thread
+Each parameter is listed by its own label, not by its full Faust path. The UI tree's values
+cross as atomics: the control thread writes a value and the audio thread
 applies every global parameter at the start of a block; automation and a parameter event apply at
 their frame in the block. The voice frequency and gate are written when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
 change re-initialises every `Dsp` on the audio thread at a block boundary and clears the voices.
