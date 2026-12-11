@@ -41,6 +41,7 @@ Each area skill names the files, functions, test helpers and documents for its c
 | A view, a menu, the Settings window, a setting, the theme, a UI test | [`suhina-ui`](../suhina-ui/SKILL.md) |
 | A parameter on a built-in device, a new built-in device | [`suhina-devices`](../suhina-devices/SKILL.md) |
 | Playback, the launcher, an engine test, golden renders | [`suhina-engine`](../suhina-engine/SKILL.md) |
+| A block in `crates/dsp`, a Faust reference render | [`faust-references`](../faust-references/SKILL.md) |
 | *How to check it* steps | [`how-to-check`](../how-to-check/SKILL.md) |
 | A bug seen in the running app (lag, a stall, something late) | [`trace-debugging`](../trace-debugging/SKILL.md) |
 
