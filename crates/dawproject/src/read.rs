@@ -743,6 +743,8 @@ impl<'c> Reader<'c> {
             enabled,
             state,
             params: Vec::new(),
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             inputs: Vec::new(),

@@ -27,11 +27,12 @@ use suhina_model::{
     ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
     DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
     GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
-    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
-    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
-    MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send,
-    SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange,
-    Track, TrackId, Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_HIDDEN_PARAMS, MAX_INPUT_CHANNEL, MAX_KNOB_PARAMS,
+    MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
+    MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE,
+    Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint,
+    TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, max_clip_gain,
+    valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -44,7 +45,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 23;
+pub const VERSION: u64 = 24;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -553,6 +554,17 @@ fn device_value(d: &Device) -> Value {
         // Only an instrument whatever its plug-in is now says so (#1416).
         if d.instrument {
             map.insert("instrument".into(), json!(true));
+        }
+        // From version 21: the plug-in parameters its panel leaves out, and those it draws as
+        // knobs, in order, each once; left out when it has none, so every other device keeps its
+        // shape.
+        for (key, ids) in [("hidden_params", &d.hidden_params), ("knob_params", &d.knob_params)] {
+            if !ids.is_empty() {
+                let mut ids = ids.clone();
+                ids.sort_unstable();
+                ids.dedup();
+                map.insert(key.into(), json!(ids));
+            }
         }
         // Only a device with a key (sidechain) says so, so other devices keep their shape.
         if !d.inputs.is_empty() {
@@ -1356,6 +1368,27 @@ fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
         .collect()
 }
 
+/// A device's `hidden_params` or `knob_params` (version 24 on): plug-in parameter ids, whole
+/// numbers within `max`.
+fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec<u32>, ProjectFileError> {
+    let listed = list(d, key, at)?;
+    if listed.len() > max {
+        return Err(format!("{at}.{key}: at most {max} parameters").into());
+    }
+    let mut ids: Vec<u32> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| ProjectFileError(format!("{at}.{key}[{i}]: expected a parameter id")))
+        })
+        .collect::<Result<_, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
 fn read_lane_layouts(p: &Obj) -> Result<Vec<LaneLayout>, ProjectFileError> {
     let listed = list(p, "lane_layouts", "project")?;
@@ -1741,6 +1774,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         enabled: flag(d, "enabled", true, at)?,
         state: bytes(d, "state", at)?.map(Into::into),
         params,
+        hidden_params: read_plugin_param_ids(d, at, "hidden_params", MAX_HIDDEN_PARAMS)?,
+        knob_params: read_plugin_param_ids(d, at, "knob_params", MAX_KNOB_PARAMS)?,
         automation,
         clip_host: flag(d, "clip_host", false, at)?,
         extensions,

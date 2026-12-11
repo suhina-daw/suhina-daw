@@ -1033,9 +1033,9 @@ text-input { background-color: #15171A; }
 Every dialog is one element, `dialog`, told apart by its `name` attribute: `about`, `agent`,
 `ara-edits`, `backup`, `closing`, `color-picker` (the track color window), `export`,
 `folder-drop`, `group-removal`, `loading`, `missing-files`, `move-folder`, `name-clash`,
-`project` (New or open), `reset-warp` (the audio editor's Reset warp), `save`, `splash`,
-`theme-exists`, `unfreeze`, `unsaved` and `updates`. One rule
-styles them all, and one more styles one:
+`plugin-configure` (a plug-in's parameters), `project` (New or open), `reset-warp` (the audio
+editor's Reset warp), `save`, `splash`, `theme-exists`, `unfreeze`, `unsaved` and `updates`. One
+rule styles them all, and one more styles one:
 
 ```css
 dialog { background-color: var(--panel-background); border-color: var(--border-strong); border-radius: 8px; padding: 12px; }
