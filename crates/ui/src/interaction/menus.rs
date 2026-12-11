@@ -570,7 +570,7 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             midi_output_choices(ui, menu.track, to, actions);
         });
     }
-    if menu::entry(ui, "Add Faust device…", None, true).clicked() {
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
         actions.push(Action::new("ui.addFaust", json!({ "track": track })));
         ui.close();
     }
