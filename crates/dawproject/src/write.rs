@@ -370,7 +370,7 @@ impl<'a> Writer<'a> {
                 self.warn(format!("device {}: a placeholder has no DAWproject element; left out", device.name));
                 return;
             }
-            DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Group(_) => {
+            DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Faust { .. } | DeviceKind::Group(_) => {
                 self.warn(format!(
                     "device {}: Suhina's own devices and groups have no DAWproject element; left out",
                     device.name

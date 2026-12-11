@@ -76,6 +76,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy { after: After::Recent(Recent::SdFile), ..Policy::DEFAULT },
     },
     CommandSpec {
+        id: "device.addFaust",
+        label: "Load a Faust .dsp effect and add it to a track; the plug-in host compiles it and reports its parameters",
+        params: &[
+            DEVICE_TRACK,
+            param("path", ParamType::Path(PathKind::File), "path to a .dsp file"),
+            optional(
+                "position",
+                ParamType::DevicePath,
+                "where in the chain, from 0 (default: last), or inside a group as a path such as \"2/1/3\"",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::add_faust,
+        policy: Policy { after: After::Recent(Recent::Device), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "device.updateSd",
         label: "Update an embedded .sd device to a newer revision and migrate its saved parameter values",
         params: &[

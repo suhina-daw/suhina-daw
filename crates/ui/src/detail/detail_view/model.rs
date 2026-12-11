@@ -927,6 +927,7 @@ pub(super) fn device_box(
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Au { .. }
             | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
     )
     .then(|| plugins(id, path));
     DeviceBox {
@@ -939,6 +940,7 @@ pub(super) fn device_box(
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
+            DeviceKind::Faust { .. } => "faust".into(),
             DeviceKind::Clap { .. }
             | DeviceKind::Vst3 { .. }
             | DeviceKind::Vst2 { .. }
@@ -948,6 +950,7 @@ pub(super) fn device_box(
         },
         kind: match &d.kind {
             DeviceKind::Builtin(_) => "Suhina".into(),
+            DeviceKind::Faust { .. } => "Faust".into(),
             DeviceKind::Sd => d
                 .state
                 .as_deref()

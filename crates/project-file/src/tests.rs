@@ -85,6 +85,7 @@ fn everything() -> Project {
             }],
             ..Device::new("Community Gain", DeviceKind::Sd)
         },
+        Device { ..Device::new("Faust Gain", DeviceKind::Faust { path: "/home/me/faust/gain.dsp".into() }) },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
         Device {
             state: Some(vec![1, 2, 3].into()),
@@ -1709,6 +1710,12 @@ fn a_file_of_every_version_reads() {
         if version < 19 {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
+        if version < 24 {
+            // Faust devices came with version 24 (ADR 0042).
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Faust Gain");
+            }
         }
         if version < 23 {
             // AUv3 came with version 23.

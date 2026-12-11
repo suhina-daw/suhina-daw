@@ -192,6 +192,30 @@ fn an_offline_render_runs_a_projects_plug_in_effect() {
 }
 
 #[test]
+fn an_offline_render_runs_a_faust_effect() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-engine", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let device = Device::new("Faust Gain", DeviceKind::Faust { path: path.display().to_string() });
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let wet = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    let dry = render_offline(&p, SR, 512, suhina_session::devices()).unwrap();
+    let half: Vec<f32> = dry.iter().map(|s| s * 0.5).collect();
+    assert!(max_diff(&wet[..dry.len()], &half) < 1e-6, "{}", max_diff(&wet[..dry.len()], &half));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn an_offline_render_plays_notes_on_a_plug_in_instrument() {
     // The VST3 test plug-in answers each note with its velocity on the note's frame and
     // reports 32 frames of latency; it is the track's instrument, so no sine voices play.

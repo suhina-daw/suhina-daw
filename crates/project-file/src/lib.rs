@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 23;
+pub const VERSION: u64 = 24;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -523,6 +523,7 @@ fn device_value(d: &Device) -> Value {
     let kind = match &d.kind {
         DeviceKind::Builtin(id) => json!({ "type": "builtin", "id": id }),
         DeviceKind::Sd => json!({ "type": "sd" }),
+        DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
@@ -1671,6 +1672,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let kind = match k.get("type").and_then(Value::as_str) {
         Some("builtin") => DeviceKind::Builtin(required_text(k, "id", &kind_at)?),
         Some("sd") => DeviceKind::Sd,
+        Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },

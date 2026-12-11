@@ -1793,3 +1793,21 @@ fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
         assert!(refused.is_err_and(|e| e.contains("cannot be automated")), "{param} has no lane");
     }
 }
+
+#[test]
+fn faust_effects_load_into_tracks_with_their_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "gain");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: path.display().to_string() });
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert_eq!(listed[0]["kind"], "faust");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "audio");
+    assert_eq!(created["device"]["kind"], "faust");
+    let _ = std::fs::remove_dir_all(folder);
+}

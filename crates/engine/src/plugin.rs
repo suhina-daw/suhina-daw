@@ -585,6 +585,7 @@ pub fn plugin_key(channel: ChannelId, kind: &DeviceKind, device: DeviceId, nth: 
         DeviceKind::Vst2 { id } => (3, id.to_string()),
         DeviceKind::Au { id } => (4, id.clone()),
         DeviceKind::Au3 { id } => (5, id.clone()),
+        DeviceKind::Faust { path } => (6, path.clone()),
         DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Foreign { .. } | DeviceKind::Group(_) => return None,
     };
     // FNV-1a: stable across runs and builds, unlike the standard library's hasher.

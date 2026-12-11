@@ -567,6 +567,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     let (kind, id) = match &device.kind {
         DeviceKind::Builtin(id) => ("builtin", Some(id.clone())),
         DeviceKind::Sd => ("sd", None),
+        DeviceKind::Faust { path } => ("faust", Some(path.clone())),
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
         DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
@@ -948,6 +949,7 @@ pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Au { .. }
             | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
     )
 }
 
@@ -1192,6 +1194,41 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
         "device": position, "id": graph.id, "name": graph.name, "kind": "sd",
         "replaced": replaced.map(|(_, name)| name),
     }))
+}
+
+/// Adds a Faust effect: the `.dsp` source is the device, and the plug-in host compiles it when
+/// the track loads (ADR 0042). Its parameters are reported once it runs.
+pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let given = Args::new(params).raw_str("path").ok_or("path must be a .dsp file")?;
+    let path = std::path::Path::new(given);
+    if !path.is_file() {
+        return Err(format!("{}: no such file", path.display()).into());
+    }
+    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
+        return Err("a Faust device runs a .dsp file".into());
+    }
+    let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Faust".into());
+    let path = crate::files::absolute(path);
+    let device = Device::new(name.clone(), DeviceKind::Faust { path: path.display().to_string() });
+    if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
+        return Ok(json!({ "device": value, "name": name, "kind": "faust" }));
+    }
+    let first_effect = first_effect_position(session, params)?;
+    let channel = device_channel(session, params)?;
+    if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES {
+        return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+    }
+    let position = match Args::new(params).value("position") {
+        None => channel.devices.len(),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n <= channel.devices.len())
+            .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+    };
+    check_effect_position(first_effect, channel.devices.len(), position)?;
+    channel.devices.insert(position, device);
+    Ok(json!({ "device": position, "name": name, "kind": "faust" }))
 }
 
 pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
