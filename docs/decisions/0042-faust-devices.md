@@ -50,10 +50,10 @@ second in-process runtime.
 1. **A Faust device is a `.dsp` source, not a compiled blob.** The project stores the source and
    the parameter values; the compiled program is derived, cached and disposable. Editing the
    source is editing the device, the same way a code view edits it.
-2. **faust-rs is pinned in the workspace and runs in a sandboxed host process.** A new
-   `suhina-faust-host` (or a mode of the existing host, still open) speaks the plug-in protocol:
-   audio blocks, parameter and note events, the transport, the deadline, and a restart after a
-   crash or a hang. The engine and the UI process never load the compiler or the DSP.
+2. **faust-rs is pinned in the workspace and runs in the existing sandboxed plug-in host.**
+   `suhina-plugin-host` gains a `faust:<path>` instance kind and speaks the protocol it already
+   speaks: audio blocks, parameter and note events, the transport, the deadline, and a restart
+   after a crash or a hang. The engine and the UI process never load the compiler or the DSP.
 3. **Compile in the host, off the audio thread.** Compilation happens when the device loads, when
    the source changes and when the sample rate changes; the result is cached by source hash,
    compiler version and precision. A compile error is a device state shown to the user, never a
@@ -133,9 +133,6 @@ Three gaps the spike found, each an open question below:
   device declares the libraries it imports.
 - **Diagnostics.** Upstream a typed error in the `faust` crate, or have the host call the C API's
   diagnostics entry points; the UI needs the source ranges and fixes, not a summary.
-- **The host.** A new `suhina-faust-host` process, or a mode of the existing plug-in host. The
-  protocol and restart model are the same; the second keeps one host's code but mixes two
-  runtimes.
 - **The project format.** Whether the `.dsp` lives beside the project or inside it, what a
   missing file does, how Collect and Save captures imports, and whether the compiled artifact is
   cached in the project or only in the settings folder.
@@ -157,5 +154,8 @@ Three gaps the spike found, each an open question below:
 - A `.dsp` is text, so agents can write and edit devices and the UI can show a diff. The same
   property makes a shared device executable content: it runs in the sandbox, with the same
   permissions and collect rules as an extension.
+- The first implementation runs in the existing plug-in host (#1852), so it shares the host's
+  round trip, deadline, restart and state handling; a separate host stays possible if the
+  compiler's memory or build shape demands one.
 - The reference renders from #1849 give the built-in blocks a second implementation; the same
   idea can check the example devices that ship with the feature.
