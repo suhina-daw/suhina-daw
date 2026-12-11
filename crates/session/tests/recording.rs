@@ -265,6 +265,7 @@ fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     built.contents.push(ClipContent {
         linked: false,

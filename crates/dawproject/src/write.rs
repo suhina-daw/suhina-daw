@@ -1192,7 +1192,7 @@ fn unrolled_notes(notes: &[Note], clip: &Clip) -> Vec<Note> {
             if !duration.is_finite() || duration <= 0.0 {
                 continue;
             }
-            let mut played = **note;
+            let mut played = (**note).clone();
             played.time = start;
             played.duration = duration;
             out.push(played);

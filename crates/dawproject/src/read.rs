@@ -1231,6 +1231,7 @@ impl<'c> Reader<'c> {
                 channel,
                 muted: false,
                 velocity_range: 0,
+                expression: None,
             });
         }
         if skipped > 0 {
