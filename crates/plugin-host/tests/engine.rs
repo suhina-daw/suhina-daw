@@ -216,6 +216,29 @@ fn an_offline_render_runs_a_faust_effect() {
 }
 
 #[test]
+fn an_offline_render_plays_notes_on_a_faust_instrument() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/faust-synth.dsp");
+    let device = Device {
+        instrument: true,
+        ..Device::new("Faust Synth", DeviceKind::Faust { path: path.display().to_string() })
+    };
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let out = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
+        SR,
+        256,
+        None,
+    )
+    .unwrap();
+    let left: Vec<f32> = out.chunks(2).map(|frame| frame[0]).collect();
+    // The gate is open from the note's first frame: 0.5, not the built-in sine's silent start.
+    assert!((left[0] - 0.5).abs() < 1e-5, "the Faust instrument plays the note: {}", left[0]);
+}
+
+#[test]
 fn an_offline_render_plays_notes_on_a_plug_in_instrument() {
     // The VST3 test plug-in answers each note with its velocity on the note's frame and
     // reports 32 frames of latency; it is the track's instrument, so no sine voices play.

@@ -672,7 +672,15 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         "name": device.name,
         "kind": kind,
         "id": id,
-        "role": graph.as_ref().map(|graph| role_of_sd(graph.role)).or(info.map(|info| info.role)).map(role_name),
+        "role": graph
+            .as_ref()
+            .map(|graph| role_of_sd(graph.role))
+            .or(info.map(|info| info.role))
+            .map(role_name)
+            .or_else(|| {
+                matches!(&device.kind, DeviceKind::Faust { .. })
+                    .then_some(if device.instrument { "instrument" } else { "effect" })
+            }),
         "enabled": device.enabled,
         "known": kind != "builtin" || info.is_some(),
         "params": params,
@@ -1196,8 +1204,31 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
     }))
 }
 
-/// Adds a Faust effect: the `.dsp` source is the device, and the plug-in host compiles it when
-/// the track loads (ADR 0042). Its parameters are reported once it runs.
+/// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
+/// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
+pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
+    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    if size > 1024 * 1024 {
+        return Err("a .dsp source is at most 1 MiB".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut role = None;
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("").trim();
+        let Some(rest) = line.strip_prefix("declare ") else { continue };
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let key = parts.next().unwrap_or("");
+        if key != "role" {
+            continue;
+        }
+        let value = parts.next().unwrap_or("").trim().trim_end_matches(';').trim().trim_matches('"');
+        role = Some(value.eq_ignore_ascii_case("instrument"));
+    }
+    Ok(role.unwrap_or(false))
+}
+
+/// Adds a Faust effect or instrument: the `.dsp` source is the device, and the plug-in host
+/// compiles it when the track loads (ADR 0042). Its parameters are reported once it runs.
 pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let given = Args::new(params).raw_str("path").ok_or("path must be a .dsp file")?;
     let path = std::path::Path::new(given);
@@ -1208,10 +1239,45 @@ pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, 
         return Err("a Faust device runs a .dsp file".into());
     }
     let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Faust".into());
+    let instrument = faust_instrument(path)?;
     let path = crate::files::absolute(path);
-    let device = Device::new(name.clone(), DeviceKind::Faust { path: path.display().to_string() });
+    let device =
+        Device { instrument, ..Device::new(name.clone(), DeviceKind::Faust { path: path.display().to_string() }) };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
-        return Ok(json!({ "device": value, "name": name, "kind": "faust" }));
+        return Ok(json!({ "device": value, "name": name, "kind": "faust", "instrument": instrument }));
+    }
+    if instrument {
+        let track = track_or_main_id(&session.project, params)?;
+        // Main (no track of its own) and returns play no notes either.
+        if !session.project.track(track).is_some_and(|t| t.content.notes) {
+            return Err("an instrument goes on a MIDI track".into());
+        }
+        let replaced = instrument_in(session, params)?;
+        let channel = device_channel(session, params)?;
+        if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES && replaced.is_none() {
+            return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+        }
+        let midi_prefix = midi_prefix(&channel.devices);
+        let position = match Args::new(params).value("position") {
+            None => midi_prefix,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n <= channel.devices.len())
+                .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+        };
+        if position != midi_prefix {
+            return Err(format!(
+                "an instrument goes after the track's {midi_prefix} MIDI effects (position {midi_prefix})"
+            )
+            .into());
+        }
+        let position = take_out(&mut channel.devices, replaced.as_ref(), position);
+        channel.devices.insert(position, device);
+        return Ok(json!({
+            "device": position, "name": name, "kind": "faust", "instrument": true,
+            "replaced": replaced.map(|(_, name)| name),
+        }));
     }
     let first_effect = first_effect_position(session, params)?;
     let channel = device_channel(session, params)?;
@@ -1228,7 +1294,7 @@ pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, 
     };
     check_effect_position(first_effect, channel.devices.len(), position)?;
     channel.devices.insert(position, device);
-    Ok(json!({ "device": position, "name": name, "kind": "faust" }))
+    Ok(json!({ "device": position, "name": name, "kind": "faust", "instrument": false }))
 }
 
 pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

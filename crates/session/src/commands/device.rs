@@ -77,7 +77,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.addFaust",
-        label: "Load a Faust .dsp effect and add it to a track; the plug-in host compiles it and reports its parameters",
+        label: "Load a Faust .dsp effect or instrument and add it to a track; an instrument plays the track's notes, an effect goes last; the plug-in host compiles it and reports its parameters",
         params: &[
             DEVICE_TRACK,
             param("path", ParamType::Path(PathKind::File), "path to a .dsp file"),

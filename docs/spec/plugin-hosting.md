@@ -493,8 +493,9 @@ bargraph is read-only. A parameter's id is a hash of its Faust path; the control
 values into atomics, and the audio thread applies them at the start of a block. The state is a
 versioned envelope of the source hash and the parameter values, so a state from another source is
 refused. A program that fails to compile is a load error; a non-finite output sample is replaced
-with zero. The first version is an effect: no editor and no note handling. faust-rs is pinned to
-the revision in `Cargo.toml`, and only `crates/plugin-host` depends on it.
+with zero. A program that declares `role "instrument"` runs one voice per note ([Faust
+devices](faust-devices.md)); the first version has no editor. faust-rs is pinned to the revision
+in `Cargo.toml`, and only `crates/plugin-host` depends on it.
 
 ## VST2 projects
 

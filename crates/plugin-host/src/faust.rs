@@ -4,14 +4,20 @@
 //! Faust devices in the plug-in host (ADR 0042): a `.dsp` is compiled with the pinned faust-rs
 //! when the instance loads, its UI tree becomes the instance's parameters, and its DSP runs on
 //! the instance's audio thread. The engine never sees faust-rs: it sends a `faust:<path>` spec
-//! and audio blocks like any other hosted effect.
+//! and audio blocks like any other hosted device.
+//!
+//! An effect runs one `Dsp`. An instrument, which says `declare role "instrument";`, runs one
+//! `Dsp` per voice: the host allocates a voice for each note, sets its frequency and gate, mixes
+//! the voices, and releases them when their sound is gone. The program names those parameters
+//! with `declare voice_freq "freq";` and `declare voice_gate "gate";` (the defaults), and its
+//! other parameters stay global controls, applied to every voice.
 //!
 //! The compiler runs on the control thread at load. Parameter changes arrive from the control
 //! thread as atomics and are written to the DSP at the start of a block; audio processing takes
 //! no lock and allocates nothing. A program that compiles but produces a non-finite sample has
 //! that sample replaced with zero, like a plug-in's bad output.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
@@ -24,6 +30,16 @@ use crate::hosted::HostedPlugin;
 
 /// The version of the state envelope this module writes.
 const STATE_VERSION: u8 = 1;
+/// Voices an instrument gets when it declares none.
+const DEFAULT_VOICES: usize = 16;
+/// The most voices one instrument gets.
+const MAX_VOICES: usize = 32;
+/// A released voice is let go after this long, even if it never goes silent.
+const MAX_RELEASE_SECONDS: f64 = 10.0;
+/// A released voice under this peak for [`SILENT_SEGMENTS`] segments is let go.
+const SILENT_PEAK: f32 = 1e-5;
+/// How many rendered segments a released voice stays under [`SILENT_PEAK`] before it is free.
+const SILENT_SEGMENTS: u32 = 4;
 
 /// A parameter of a compiled program: its stable id, its Faust path and range, and the value the
 /// control thread writes and the audio thread reads.
@@ -37,6 +53,8 @@ struct Slot {
     default: f64,
     steps: u32,
     read_only: bool,
+    /// Set from the program's notes, not by the person (an instrument's frequency and gate).
+    voice: bool,
     value: AtomicU64,
 }
 
@@ -53,11 +71,21 @@ impl Slot {
             text: String::new(),
             steps: self.steps,
             list: false,
-            automatable: !self.read_only,
+            automatable: !self.read_only && !self.voice,
             read_only: self.read_only,
-            hidden: false,
+            hidden: self.voice,
         }
     }
+}
+
+/// The parameters a note writes: their paths and ranges.
+struct VoiceParams {
+    freq: String,
+    gate: String,
+    freq_min: f64,
+    freq_max: f64,
+    gate_min: f64,
+    gate_max: f64,
 }
 
 /// What the control and audio sides share: the parameters and the request to re-apply them.
@@ -67,6 +95,10 @@ struct Shared {
     sample_rate: AtomicI32,
     /// The `.dsp` source the ids and state belong to.
     source_hash: u64,
+    /// Whether the program plays notes.
+    instrument: bool,
+    /// The parameters a note sets, for an instrument.
+    voice: Option<VoiceParams>,
 }
 
 /// One instance, as the host's loop drives it.
@@ -85,19 +117,58 @@ impl FaustPlugin {
         let source_hash = fnv1a64(&source);
         let factory = Factory::from_file(path, &CompileOptions::for_backend(Backend::Interp))
             .map_err(|error| error.to_string())?;
-        let dsp = factory.create_dsp_instance(sample_rate.round() as i32).map_err(|error| error.to_string())?;
-        if dsp.get_num_outputs() == 0 {
+        let rate = sample_rate.round() as i32;
+        let first = factory.create_dsp_instance(rate).map_err(|error| error.to_string())?;
+        if first.get_num_outputs() == 0 {
             return Err(format!("{path}: the program has no outputs"));
         }
+        let metadata: HashMap<String, String> = first.metadata().into_iter().collect();
+        let instrument = metadata.get("role").is_some_and(|role| role.eq_ignore_ascii_case("instrument"));
+        let voice = if instrument {
+            let freq_name = metadata.get("voice_freq").map_or("freq", String::as_str);
+            let gate_name = metadata.get("voice_gate").map_or("gate", String::as_str);
+            let freq = first.param(freq_name).ok_or_else(|| {
+                format!("{path}: an instrument needs a {freq_name:?} parameter; declare voice_freq to name another")
+            })?;
+            let gate = first.param(gate_name).ok_or_else(|| {
+                format!("{path}: an instrument needs a {gate_name:?} parameter; declare voice_gate to name another")
+            })?;
+            Some(VoiceParams {
+                freq: freq.path.clone(),
+                gate: gate.path.clone(),
+                freq_min: freq.min,
+                freq_max: freq.max,
+                gate_min: gate.min,
+                gate_max: gate.max,
+            })
+        } else {
+            None
+        };
+        let voices = if instrument {
+            metadata
+                .get("voices")
+                .and_then(|count| count.parse::<usize>().ok())
+                .unwrap_or(DEFAULT_VOICES)
+                .clamp(1, MAX_VOICES)
+        } else {
+            1
+        };
+        let mut dsps = Vec::with_capacity(voices);
+        dsps.push(first);
+        for _ in 1..voices {
+            dsps.push(factory.create_dsp_instance(rate).map_err(|error| error.to_string())?);
+        }
         let shared = Arc::new(Shared {
-            slots: slots(&dsp),
+            slots: slots(&dsps[0], voice.as_ref()),
             dirty: AtomicBool::new(false),
-            sample_rate: AtomicI32::new(sample_rate.round() as i32),
+            sample_rate: AtomicI32::new(rate),
             source_hash,
+            instrument,
+            voice,
         });
         let channels = served.channels() as usize;
         let max_frames = served.max_frames() as usize;
-        let block = FaustBlock::new(dsp, Arc::clone(&shared), channels, max_frames);
+        let block = FaustBlock::new(dsps, Arc::clone(&shared), channels, max_frames);
         let stop = Arc::new(AtomicBool::new(false));
         let wake_audio = served.waker().map_err(|error| error.to_string())?;
         let audio_stop = Arc::clone(&stop);
@@ -190,38 +261,195 @@ impl HostedPlugin for FaustPlugin {
     }
 }
 
-/// The instance's audio processing: its compiled DSP and the buffers its channels are fed from.
-struct FaustBlock {
+/// One voice of an instrument: its own DSP, the note it holds and where its release is.
+struct Voice {
     dsp: Dsp,
+    key: u8,
+    gate: bool,
+    /// Frames since the note started, for stealing the oldest voice.
+    age: u64,
+    /// Frames since the note was released, `None` while it is held.
+    released: Option<u32>,
+    /// Rendered segments the released voice has been silent.
+    silent: u32,
+}
+
+impl Voice {
+    fn new(dsp: Dsp) -> Self {
+        Self { dsp, key: 0, gate: false, age: 0, released: None, silent: 0 }
+    }
+}
+
+/// The instance's audio processing: an effect's DSP, or an instrument's voices and their mix.
+struct FaustBlock {
     shared: Arc<Shared>,
     channels: usize,
     max_frames: usize,
+    rate: i32,
     input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
-    rate: i32,
+    /// An instrument's sum of its voices.
+    mix: Vec<Vec<f32>>,
+    effect: Option<Dsp>,
+    voices: Vec<Voice>,
 }
 
 impl FaustBlock {
-    fn new(dsp: Dsp, shared: Arc<Shared>, channels: usize, max_frames: usize) -> Self {
-        let input = vec![vec![0.0; max_frames]; dsp.get_num_inputs()];
-        let output = vec![vec![0.0; max_frames]; dsp.get_num_outputs()];
+    fn new(mut dsps: Vec<Dsp>, shared: Arc<Shared>, channels: usize, max_frames: usize) -> Self {
+        let input = vec![vec![0.0; max_frames]; dsps[0].get_num_inputs()];
+        let output = vec![vec![0.0; max_frames]; dsps[0].get_num_outputs()];
+        let mix = if shared.instrument { vec![vec![0.0; max_frames]; dsps[0].get_num_outputs()] } else { Vec::new() };
+        let (effect, voices) = if shared.instrument {
+            (None, dsps.into_iter().map(Voice::new).collect())
+        } else {
+            (dsps.pop(), Vec::new())
+        };
         let rate = shared.sample_rate.load(Ordering::Relaxed);
-        Self { dsp, shared, channels, max_frames, input, output, rate }
+        Self { shared, channels, max_frames, rate, input, output, mix, effect, voices }
     }
 
-    /// Writes every parameter to the DSP, after a state load or a sample-rate change.
+    /// Writes every global parameter to the effect or every voice, after a state load or a
+    /// sample-rate change. The voice parameters belong to the notes, not to this.
     fn apply(&mut self) {
-        for slot in &self.shared.slots {
-            if !slot.read_only {
-                let value = f64::from_bits(slot.value.load(Ordering::Relaxed));
-                let _ = self.dsp.set_param_value(&slot.path, value);
+        let slots = &self.shared.slots;
+        let apply = |dsp: &mut Dsp| {
+            for slot in slots {
+                if !slot.read_only && !slot.voice {
+                    let value = f64::from_bits(slot.value.load(Ordering::Relaxed));
+                    let _ = dsp.set_param_value(&slot.path, value);
+                }
+            }
+        };
+        if let Some(dsp) = &mut self.effect {
+            apply(dsp);
+        }
+        for voice in &mut self.voices {
+            apply(&mut voice.dsp);
+        }
+    }
+
+    fn reset_voices(&mut self) {
+        for voice in &mut self.voices {
+            voice.gate = false;
+            voice.key = 0;
+            voice.released = None;
+            voice.silent = 0;
+            voice.age = 0;
+        }
+    }
+
+    fn note_on(&mut self, key: u8) {
+        let Some(params) = &self.shared.voice else { return };
+        // A retrigger releases the voice already on this key and takes another.
+        for voice in &mut self.voices {
+            if voice.gate && voice.key == key {
+                voice.gate = false;
+                voice.released = Some(0);
+                voice.silent = 0;
+                let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
             }
         }
+        // A free voice; else a released one; else the oldest.
+        let free = self.voices.iter().position(|voice| !voice.gate && voice.released.is_none()).or_else(|| {
+            self.voices
+                .iter()
+                .enumerate()
+                .filter(|(_, voice)| !voice.gate)
+                .max_by_key(|(_, voice)| voice.released.unwrap_or(0))
+                .map(|(index, _)| index)
+        });
+        let Some(index) =
+            free.or_else(|| self.voices.iter().enumerate().max_by_key(|(_, voice)| voice.age).map(|(index, _)| index))
+        else {
+            return;
+        };
+        let hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let hz = hz.clamp(params.freq_min, params.freq_max);
+        let slots = &self.shared.slots;
+        let voice = &mut self.voices[index];
+        voice.dsp.instance_clear();
+        let _ = voice.dsp.set_param_value(&params.freq, hz);
+        for slot in slots {
+            if !slot.read_only && !slot.voice {
+                let value = f64::from_bits(slot.value.load(Ordering::Relaxed));
+                let _ = voice.dsp.set_param_value(&slot.path, value);
+            }
+        }
+        let _ = voice.dsp.set_param_value(&params.gate, params.gate_max);
+        voice.key = key;
+        voice.gate = true;
+        voice.released = None;
+        voice.silent = 0;
+        voice.age = 0;
+    }
+
+    fn note_off(&mut self, key: u8) {
+        let Some(params) = &self.shared.voice else { return };
+        for voice in &mut self.voices {
+            if voice.gate && voice.key == key {
+                voice.gate = false;
+                voice.released = Some(0);
+                voice.silent = 0;
+                let _ = voice.dsp.set_param_value(&params.gate, params.gate_min);
+            }
+        }
+    }
+
+    /// Renders the voices over `start..end` into the mix, letting go of the ones that are done.
+    fn render_segment(&mut self, start: usize, end: usize) {
+        let len = end - start;
+        if len == 0 {
+            return;
+        }
+        let inputs: Vec<&[f32]> = self.input.iter().map(|channel| &channel[..len]).collect();
+        let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..len]).collect();
+        let max_release = (MAX_RELEASE_SECONDS * f64::from(self.rate)).max(0.0) as u32;
+        for voice in &mut self.voices {
+            if !voice.gate && voice.released.is_none() {
+                continue;
+            }
+            if voice.dsp.compute::<f32>(len, &inputs, &mut outputs).is_err() {
+                continue;
+            }
+            let mut peak = 0.0f32;
+            for (mix, output) in self.mix.iter_mut().zip(outputs.iter()) {
+                for (sum, &sample) in mix[start..end].iter_mut().zip(output.iter()) {
+                    *sum += sample;
+                    peak = peak.max(sample.abs());
+                }
+            }
+            voice.age = voice.age.saturating_add(len as u64);
+            if let Some(released) = voice.released {
+                let released = released.saturating_add(len as u32);
+                voice.silent = if peak <= SILENT_PEAK { voice.silent.saturating_add(1) } else { 0 };
+                if voice.silent >= SILENT_SEGMENTS || released > max_release {
+                    voice.gate = false;
+                    voice.key = 0;
+                    voice.released = None;
+                    voice.silent = 0;
+                } else {
+                    voice.released = Some(released);
+                }
+            }
+        }
+    }
+
+    fn process_effect(&mut self, input: &[f32], frames: usize) -> bool {
+        let Some(dsp) = &mut self.effect else { return false };
+        audio::feed_main(input, self.channels, frames, self.input.iter_mut().map(Vec::as_mut_slice));
+        {
+            let inputs: Vec<&[f32]> = self.input.iter().map(|channel| &channel[..frames]).collect();
+            let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..frames]).collect();
+            if dsp.compute::<f32>(frames, &inputs, &mut outputs).is_err() {
+                return false;
+            }
+        }
+        true
     }
 }
 
 impl audio::Block for FaustBlock {
-    fn process(&mut self, input: &[f32], _events: &[suhina_ipc::Event], output: &mut [f32]) {
+    fn process(&mut self, input: &[f32], events: &[suhina_ipc::Event], output: &mut [f32]) {
         let frames = input.len().checked_div(self.channels).unwrap_or(0).min(self.max_frames);
         if frames == 0 || self.output.is_empty() {
             output.fill(0.0);
@@ -229,24 +457,46 @@ impl audio::Block for FaustBlock {
         }
         let rate = self.shared.sample_rate.load(Ordering::Relaxed);
         if rate != self.rate {
-            self.dsp.init(rate);
+            if let Some(dsp) = &mut self.effect {
+                dsp.init(rate);
+            }
+            for voice in &mut self.voices {
+                voice.dsp.init(rate);
+            }
             self.rate = rate;
+            self.reset_voices();
             self.apply();
             self.shared.dirty.store(false, Ordering::Relaxed);
         } else if self.shared.dirty.swap(false, Ordering::Relaxed) {
             self.apply();
         }
 
-        audio::feed_main(input, self.channels, frames, self.input.iter_mut().map(Vec::as_mut_slice));
-        {
-            let inputs: Vec<&[f32]> = self.input.iter().map(|channel| &channel[..frames]).collect();
-            let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..frames]).collect();
-            if self.dsp.compute::<f32>(frames, &inputs, &mut outputs).is_err() {
+        if !self.shared.instrument {
+            if !self.process_effect(input, frames) {
                 output.fill(0.0);
                 return;
             }
+            audio::collect_main(self.output.iter().map(Vec::as_slice), self.channels, frames, output);
+        } else {
+            for channel in &mut self.mix {
+                channel[..frames].fill(0.0);
+            }
+            let mut at = 0usize;
+            for event in events {
+                let frame = (event.frame as usize).min(frames);
+                if frame > at {
+                    self.render_segment(at, frame);
+                    at = frame;
+                }
+                match event.kind {
+                    suhina_ipc::EventKind::NoteOn { key, .. } => self.note_on(key),
+                    suhina_ipc::EventKind::NoteOff { key, .. } => self.note_off(key),
+                    _ => {}
+                }
+            }
+            self.render_segment(at, frames);
+            audio::collect_main(self.mix.iter().map(Vec::as_slice), self.channels, frames, output);
         }
-        audio::collect_main(self.output.iter().map(Vec::as_slice), self.channels, frames, output);
         for sample in output.iter_mut() {
             if !sample.is_finite() {
                 *sample = 0.0;
@@ -255,8 +505,9 @@ impl audio::Block for FaustBlock {
     }
 }
 
-/// The parameters a compiled program declares, with ids stable for a given path.
-fn slots(dsp: &Dsp) -> Vec<Slot> {
+/// The parameters a compiled program declares, with ids stable for a given path. The frequency
+/// and gate of an instrument are marked as the notes' own and hidden from the panel.
+fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
     let mut used = HashSet::new();
     dsp.params()
         .map(|param| {
@@ -267,6 +518,7 @@ fn slots(dsp: &Dsp) -> Vec<Slot> {
             let (group, name) = param.path.rsplit_once('/').unwrap_or(("", param.path.as_str()));
             let read_only = !param.kind.is_writable();
             let steps = if matches!(param.kind, ParamKind::Button | ParamKind::CheckButton) { 1 } else { 0 };
+            let own = voice.is_some_and(|voice| param.path == voice.freq || param.path == voice.gate);
             Slot {
                 id,
                 path: param.path.clone(),
@@ -277,6 +529,7 @@ fn slots(dsp: &Dsp) -> Vec<Slot> {
                 default: param.init,
                 steps,
                 read_only,
+                voice: own,
                 value: AtomicU64::new(param.init.to_bits()),
             }
         })

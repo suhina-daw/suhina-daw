@@ -1,0 +1,96 @@
+---
+description: How a Faust .dsp device works - effects and instruments, the declare lines that name a role and a voice's frequency and gate, voice allocation and note mapping, parameters, state, the sandboxed host, and Collect and save
+read_when: Faust device, .dsp, faust-rs, instrument voices, declare role, voice_freq, voice_gate, voices, Faust instruments, Collect and save
+type: spec
+status: current
+last_verified: 2026-12-10
+covers:
+  - crates/plugin-host/src/faust.rs
+  - crates/session/src/devices.rs
+  - crates/plugin-host/tests/data/faust-gain.dsp
+  - crates/plugin-host/tests/data/faust-synth.dsp
+---
+
+# Faust devices
+
+A **Faust device** is a `.dsp` text file a project holds, compiled by the pinned faust-rs and run
+by `suhina-plugin-host` in the sandbox (ADR 0042, #1850, › Context).
+The engine never loads the compiler or the DSP: it sends the usual `faust:<path>` spec, audio
+blocks and note events, and the host answers like any other hosted device.
+
+The file is the device. It is added with `device.addFaust`, dropped from the Finder onto a track,
+or chosen with **File › Add Faust effect…**; `track.add { faust }` makes a track with one. The
+project stores the source path and the parameter values.
+
+## What the source declares
+
+The metadata comments in the program name what the host does with it:
+
+| Declaration | Meaning |
+|---|---|
+| `declare role "instrument";` | The program plays notes. Without it the device is an effect. |
+| `declare voice_freq "freq";` | The parameter a note's frequency is written to, by path, shortname or label. Default `freq`. |
+| `declare voice_gate "gate";` | The parameter a note's gate is written to. Default `gate`. |
+| `declare voices "16";` | Voices the instrument gets, 1 to 32. Default 16. |
+
+An instrument's frequency and gate parameters must exist in its UI tree, or the load fails with
+the reason. They are hidden from the panel and not automatable: the notes own them. Everything
+else the UI tree declares is a global control, applied to every voice.
+
+The source is self-contained: the first version does not search the Faust libraries, so
+`import("stdfaust.lib")` fails at load. A later library set is its own decision.
+
+## Effects
+
+An effect compiles one `Dsp`. Its audio inputs and outputs meet the link by the plug-in channel
+rule (a mono source reaches both sides of a stereo link, and the other way round). Its UI tree
+becomes the device's parameters, with ids from their Faust paths. MIDI notes are ignored; the
+first version has no editor.
+
+## Instruments
+
+An instrument compiles one `Dsp` per voice and plays the track's notes:
+
+- A **note-on** releases a voice already on its key, then takes a free voice, else a released
+  one, else the one started longest ago. The voice's state is cleared, its **frequency** is set to
+  `440 × 2^((key − 69) / 12)` clamped to the parameter's range, and its **gate** to the gate
+  parameter's maximum.
+- A **note-off** sets that voice's gate to the parameter's minimum and marks it released. A
+  released voice is let go after its output has been silent for four rendered segments (a short
+  release), or after ten seconds.
+- The block is rendered in segments at the events' frames, so a note starts on its frame, not
+  the block's.
+- Velocity, pitch bend, pressure and per-note expression are ignored. Voices are mixed in the
+  host; the DSP's own output is not clipped, but a non-finite sample becomes zero.
+
+The session sets `Device.instrument` from the source's `role` declaration when the device is
+added, so the engine routes the track's notes to it. A Faust instrument goes on a MIDI track,
+after its MIDI effects, and replaces the instrument already there. The track's built-in voices do
+not play while it is the instrument.
+
+## Parameters, state and the host
+
+The UI tree's values cross as atomics: the control thread writes a value and the audio thread
+applies every global parameter at the start of a block; the voice frequency and gate are written
+when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
+change re-initialises every `Dsp` on the audio thread at a block boundary and clears the voices.
+
+The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
+parameter count and each value as an `f64`. A state from another source is refused. The compiler
+runs on the control thread when the device loads; a compile error is a load error, not a crash.
+
+## Files
+
+The project file stores the device as `{"type": "faust", "path": …}` and `instrument` (the
+generic device field). A path inside the project folder is saved relative to it and resolved when
+the project opens; a path outside stays absolute. **Collect and save** copies the source into
+`Samples/Collected` beside the audio and points the device at the copy
+([missing files](missing-files.md) › Collect and save). Backups keep the source absolute, since a
+backup lives in another folder; saving the project writes it relative again.
+
+## Not in the first version
+
+- No Faust libraries or `import` (the program is one self-contained file).
+- No velocity, pitch bend, pressure, MPE or per-note expression.
+- No editor: parameters are the generated values the host reports.
+- The source path of a device outside the project folder stays absolute until Collect and save.

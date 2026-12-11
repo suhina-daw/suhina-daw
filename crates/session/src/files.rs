@@ -230,7 +230,9 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
                 }
             })
         }
-        (_, _, None, Some(_)) => Some(Role::Effect),
+        (_, _, None, Some(path)) => {
+            Some(if crate::devices::faust_instrument(Path::new(path))? { Role::Instrument } else { Role::Effect })
+        }
         (Some(id), None, None, None) => {
             match suhina_device_registry::info(id) {
                 Some(info) => Some(info.role),

@@ -1837,3 +1837,32 @@ fn collect_and_save_copies_a_faust_source_into_the_project() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-synth", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("synth.dsp");
+    std::fs::write(
+        &path,
+        "declare role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "pitch" })).unwrap();
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["instrument"], true);
+    assert_eq!(added["device"], 1, "an instrument follows the MIDI effects");
+    assert!(session.project().channels[0].devices[1].instrument);
+
+    let audio = suhina_test_support::ProjectBuilder::new().audio_track(1, "Audio").build_without_ids();
+    let mut audio = Session::new(suhina_test_support::with_ids(audio));
+    assert!(
+        run(&mut audio, "device.addFaust", json!({ "track": 1, "path": path })).is_err(),
+        "an instrument cannot go on an audio track"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}

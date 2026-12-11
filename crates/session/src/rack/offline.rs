@@ -156,7 +156,7 @@ fn start_one(
         // A Faust device has no catalog entry: its source is the spec.
         DeviceKind::Faust { path } => {
             let spec = format!("faust:{path}");
-            (spec.clone(), false, Some(spec), true, Vec::new())
+            (spec.clone(), device.instrument, Some(spec), true, Vec::new())
         }
         _ => {
             let Some((matched, instrument)) = find(&env.catalog, device) else { return Ok(None) };

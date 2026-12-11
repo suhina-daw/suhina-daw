@@ -1642,7 +1642,7 @@ impl Rack {
                     let spec = format!("faust:{path}");
                     (
                         spec.clone(),
-                        false,
+                        device.instrument,
                         Some(spec),
                         (device.name.clone(), "Faust".to_string(), "own process"),
                         true,

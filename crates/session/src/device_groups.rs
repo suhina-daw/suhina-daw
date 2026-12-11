@@ -141,7 +141,13 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
             Ok(suhina_device_sdk::DeviceRole::MidiEffect) => Kind::MidiEffect,
             _ => Kind::Effect,
         },
-        DeviceKind::Faust { .. } => Kind::Effect,
+        DeviceKind::Faust { .. } => {
+            if device.instrument {
+                Kind::Instrument
+            } else {
+                Kind::Effect
+            }
+        }
         DeviceKind::Clap { .. }
         | DeviceKind::Vst3 { .. }
         | DeviceKind::Vst2 { .. }
