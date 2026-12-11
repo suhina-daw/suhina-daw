@@ -10,7 +10,7 @@ use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Ui, Vec2};
 
 use crate::app::project_dialog::{self, CloseChoice};
 use crate::kit::dialog;
-use crate::kit::element::{caption_ink, error_ink, hint_ink, name_ink};
+use crate::kit::element::{accent_ink, caption_ink, error_ink, hint_ink, name_ink, value_ink};
 use crate::kit::theme::{self, PAD};
 use crate::kit::{controls, widgets};
 
@@ -40,6 +40,17 @@ pub(crate) struct SourceEditor {
     pub original: String,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// A save whose reload is still being watched: the track and device path to ask about.
+    pub reload: Option<(suhina_engine::model::TrackId, serde_json::Value)>,
+}
+
+/// The device path a command carries (an index, or an index path for a device in a group).
+pub(crate) fn device_path(value: &serde_json::Value) -> Option<Vec<usize>> {
+    match value {
+        serde_json::Value::Number(number) => usize::try_from(number.as_u64()?).ok().map(|index| vec![index]),
+        serde_json::Value::Array(items) => items.iter().map(|item| usize::try_from(item.as_u64()?).ok()).collect(),
+        _ => None,
+    }
 }
 
 /// Draws the editor over the window. `None` keeps it open; a choice closes it or saves.
@@ -80,7 +91,7 @@ fn draw(
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         egui::ScrollArea::vertical().id_salt("faust-source-scroll").auto_shrink([false, false]).show(ui, |ui| {
             let font = egui::TextStyle::Monospace.resolve(ui.style());
-            let colors = Colors::of(ui);
+            let colors = Colors::of();
             let mut layouter = move |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                 let job = highlight(buffer.as_str(), font.clone(), &colors, wrap_width);
                 ui.painter().layout_job(job)
@@ -153,13 +164,15 @@ struct Colors {
 }
 
 impl Colors {
-    fn of(ui: &Ui) -> Self {
+    fn of() -> Self {
         Self {
-            plain: ui.visuals().text_color(),
+            plain: name_ink(),
             comment: hint_ink(),
-            string: name_ink(),
-            number: caption_ink(),
-            keyword: name_ink(),
+            // Strings and keywords take the accent, numbers the value color: a theme keeps them
+            // apart from the text, so the highlighter reads even in a dialog.
+            string: accent_ink(),
+            number: value_ink(),
+            keyword: accent_ink(),
             declaration: caption_ink(),
             operator: hint_ink(),
         }
@@ -307,6 +320,7 @@ mod tests {
             original: "process = _ * 0.5;\n".into(),
             notice: None,
             error: None,
+            reload: None,
         };
         let mut harness = egui_kittest::Harness::builder().with_size(Vec2::new(900.0, 700.0)).build_ui_state(
             |ui, state: &mut SourceEditor| {

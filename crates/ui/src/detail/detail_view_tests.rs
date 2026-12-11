@@ -1087,6 +1087,38 @@ fn a_plug_in_shows_where_it_stands_and_what_its_button_does() {
 }
 
 #[test]
+fn a_faust_device_opens_its_source_from_the_panel() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0]
+        .devices
+        .push(Device { instrument: true, ..Device::new("Synth", DeviceKind::Faust { path: "/tmp/synth.dsp".into() }) });
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report(PluginStatus::Running, false)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    assert!(chain.devices.last().is_some_and(|device| device.faust));
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 200.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_stack(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Edit source Synth").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "ui.editFaustSource");
+    assert_eq!(harness.state()[0].params, json!({ "track": 1, "device": 0 }));
+}
+
+#[test]
 fn a_clips_ara_editor_lands_in_the_clip_view_or_offers_to_open() {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;

@@ -1276,6 +1276,13 @@ impl Plugin {
         self.kept.get()
     }
 
+    /// Forgets the state kept for a restart, and the parameters set since it: for a Faust
+    /// device whose source changed, where the old state no longer belongs to the program.
+    pub fn forget_state(&mut self) {
+        self.kept = KeptState::default();
+        lock(&self.params_since).clear();
+    }
+
     /// Reads the plug-in's state and keeps it for a restart. Right after it was given a state, a
     /// plug-in that still reports the one it had before gives the state it was given
     /// ([`KeptState`]).

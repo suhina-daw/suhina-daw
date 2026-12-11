@@ -2265,6 +2265,15 @@ impl Rack {
         }
     }
 
+    /// Forgets the state kept for a plug-in restart, as a Faust source change makes it stale.
+    pub fn forget_state(&mut self, key: u64) -> Result<(), CommandError> {
+        let instance = self.instances.get_mut(&key).ok_or("the device has no plug-in running")?;
+        if let Some(control) = instance.control.as_mut() {
+            control.forget_state();
+        }
+        Ok(())
+    }
+
     /// Restarts the plug-in device `key` in a fresh host process with its last state, in the
     /// background; it plays again once it has started.
     pub fn restart(&mut self, key: u64) -> Result<(), CommandError> {

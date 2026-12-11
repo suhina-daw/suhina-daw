@@ -101,14 +101,16 @@ runs on the control thread when the device loads; a compile error is a load erro
 
 ## Editing the source
 
-A Faust device's menu has **Edit Faust source…**: its `.dsp` text in a dialog, with a small
-highlighter (comments, strings, numbers, keywords, the key after `declare`, and operators),
-**Save and reload** and **Revert**. `device.faustSource` reads the file and
+A Faust device's menu has **Edit Faust source…**, and its panel button says **Edit source**
+(the **Open editor** button is for a plug-in with a native editor): its `.dsp` text in a dialog,
+with a small highlighter (comments, strings, numbers, keywords, the key after `declare`, and
+operators), **Save and reload** and **Revert**. `device.faustSource` reads the file and
 `device.setFaustSource` writes it, so the CLI and MCP edit the same text. Saving clears the saved
-state and restarts the device when it runs; the role is fixed for the device's life, since an
-effect turning into an instrument would change where its notes go, so a role change is refused
-and the device is added again. Undo cannot bring back the old file text: the `.dsp` is the
-person's file, not part of the project.
+state and restarts the device when it runs; the state the host kept for a restart and the
+parameter edits since it are forgotten first, since they belong to the old source. The role is
+fixed for the device's life, since an effect turning into an instrument would change where its
+notes go, so a role change is refused and the device is added again. Undo cannot bring back the
+old file text: the `.dsp` is the person's file, not part of the project.
 
 ## Files
 

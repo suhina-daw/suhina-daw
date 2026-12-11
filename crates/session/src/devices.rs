@@ -1338,6 +1338,11 @@ pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<
     }
     std::fs::write(&path, source).map_err(|e| format!("{path}: {e}"))?;
     device.state = None;
+    // The source changed: the old state and the parameters set since it no longer belong to
+    // the program, so a restart must not put them back.
+    if let Ok(key) = plugin_key(session, params) {
+        let _ = session.plugins.forget_state(key);
+    }
     let restarted = if session.plugins.env().is_some() { restart(session, params).is_ok() } else { false };
     Ok(json!({ "path": path, "saved": true, "restarted": restarted }))
 }

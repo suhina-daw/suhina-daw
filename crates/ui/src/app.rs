@@ -2619,6 +2619,27 @@ impl App {
             }
         }
         if let Some(mut editor) = self.source_editor.take() {
+            if let Some((track, device)) = editor.reload.clone() {
+                let report = source_editor::device_path(&device).and_then(|path| {
+                    self.projects.session_mut(None).ok().and_then(|s| s.plugin_report_at(track, &path))
+                });
+                match report.map(|report| report.status) {
+                    Some(PluginStatus::Running) => {
+                        editor.reload = None;
+                        editor.notice = Some("Saved; the device reloaded.".to_owned());
+                        editor.error = None;
+                    }
+                    Some(PluginStatus::Crashed(why)) | Some(PluginStatus::Failed(why)) => {
+                        editor.reload = None;
+                        editor.error = Some(format!("The device did not start: {why}"));
+                    }
+                    Some(PluginStatus::Missing) => {
+                        editor.reload = None;
+                        editor.error = Some("The device's plug-in is missing.".to_owned());
+                    }
+                    _ => {}
+                }
+            }
             match source_editor::show(ui, window, &mut editor) {
                 Some(source_editor::SourceChoice::Save) => {
                     let params = json!({
@@ -2628,11 +2649,13 @@ impl App {
                     });
                     match self.projects.execute("device.setFaustSource", &params) {
                         Ok(result) => {
-                            editor.notice = Some(if result["restarted"].as_bool() == Some(true) {
-                                "Saved; the device reloads.".to_owned()
+                            let restarted = result["restarted"].as_bool() == Some(true);
+                            editor.notice = Some(if restarted {
+                                "Saved; the device is reloading…".to_owned()
                             } else {
                                 "Saved; the device reloads when the project opens.".to_owned()
                             });
+                            editor.reload = restarted.then(|| (editor.track, editor.device.clone()));
                             editor.original.clone_from(&editor.text);
                             editor.error = None;
                         }
@@ -3325,6 +3348,7 @@ impl App {
                         original: source,
                         notice: None,
                         error: None,
+                        reload: None,
                     });
                 }
                 Err(e) => self.status = Status::Error(e.message().to_owned()),

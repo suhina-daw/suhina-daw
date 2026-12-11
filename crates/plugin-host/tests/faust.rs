@@ -62,6 +62,38 @@ fn a_faust_gain_runs_and_its_parameter_moves() {
 }
 
 #[test]
+fn a_saved_faust_source_reloads_in_a_restarted_host() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-reload", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let (mut plugin, mut audio) = Plugin::start(launch_file(&path)).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    assert_eq!(audio.process(&[1.0; FRAMES * 2], &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-6, "{}", output[0]);
+    plugin.save_state().unwrap();
+    plugin.forget_state();
+
+    std::fs::write(&path, "process = _ * 0.25;\n").unwrap();
+    let mut audio = plugin.restart().unwrap();
+    assert_eq!(audio.process(&[1.0; FRAMES * 2], &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.25).abs() < 1e-6, "{}", output[0]);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_stdfaust_program_restarts_with_its_library() {
+    let (mut plugin, mut audio) = Plugin::start(launch("faust-stdfaust.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 69, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|s| s.abs() > 1e-4), "the first instance is silent");
+    let mut audio = plugin.restart().unwrap();
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|s| s.abs() > 1e-4), "the restarted instance is silent");
+}
+
+#[test]
 fn one_faust_note_releases() {
     let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
     let mut output = [0.0f32; FRAMES * 2];
