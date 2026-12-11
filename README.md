@@ -232,8 +232,11 @@ both have to sit next to `suhina`:
 
 ```sh
 cargo build --release
-cargo test --workspace
+scripts/test_workspace.sh
 ```
+
+`scripts/test_workspace.sh` runs the workspace tests with two build jobs and two test threads, so
+a developer machine does not exhaust its memory; `--parallel` uses every core instead.
 
 ### When a build cannot write files (Windows)
 
@@ -292,7 +295,7 @@ is an [issue](https://github.com/suhina-daw/suhina-daw/issues) in this repositor
    to do) or `python scripts/docs.py covers PATH` (by the code you change), and read [`docs/architecture.md`](docs/architecture.md) to see where
    the code goes.
 4. **Build and test** as [Building](#building) shows; before the pull request run `cargo fmt --all`,
-   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and
+   `cargo clippy --workspace --all-targets -- -D warnings`, `scripts/test_workspace.sh` and
    `python scripts/docs.py check`.
 5. **Open a pull request** that says `Closes #<issue>` and fills in the template.
 
