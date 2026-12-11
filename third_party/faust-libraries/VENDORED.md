@@ -34,7 +34,7 @@ needs the program to define the missing environment before importing the library
 ```
 aa = library("aanl.lib");   // with an installed set or FAUST_LIB
 import("stdfaust.lib");
-process = re.zita_rev_fdn;
+// a function of reverbs.lib or envelopes.lib built on aa.clip resolves now
 ```
 
 `sf.lib` names `old/*.lib` only inside a comment, so no shipped file imports those. A program
