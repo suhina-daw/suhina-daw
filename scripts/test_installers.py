@@ -107,9 +107,10 @@ class WindowsInstaller(unittest.TestCase):
             return any(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in patterns)
 
         # Every file a Windows package holds, and the copies the updater moves aside.
-        for name in ("suhina.exe", "suhina-cli.exe", "suhina-plugin-host-32.exe", "suhina-lua-runner.exe",
-                     "README.md", "ATTRIBUTION.md", "LICENSE", "NOTICE", "LICENSE-APACHE",
-                     "LICENSE-signalsmith.txt"):
+        names = windows_package_files()
+        self.assertIn("suhina.exe", names)
+        self.assertIn("LICENSE-signalsmith.txt", names)
+        for name in names:
             self.assertTrue(removed(name), name)
             self.assertTrue(removed(name + ".old"), name + ".old")
             self.assertTrue(removed(name + ".old2"), name + ".old2")
@@ -121,6 +122,22 @@ class WindowsInstaller(unittest.TestCase):
         script = read("packaging/windows/suhina.iss")
         self.assertIn('ValueData: """{app}\\suhina.exe"" ""%1"""', script)
         self.assertIn('ValueData: """{app}\\suhina.exe"",0"', script)
+
+
+def windows_package_files():
+    """The files release.yml's "Collect the package" step puts in a Windows package, read from the
+    workflow, so a file added there is checked against the uninstaller without editing this list."""
+    workflow = read(".github/workflows/release.yml")
+    names = dict(re.findall(r"(?m)^  ([A-Z]+): (suhina[a-z-]*)$", workflow))
+    step = workflow.split("- name: Collect the package", 1)[1].split("- name:", 1)[0]
+    windows = step.split("Windows)", 1)[1].split(";;", 1)[0]
+    loop = re.search(r'for bin in ((?:"\$[A-Z]+" ?)+); do', windows).group(1)
+    files = {names[var] + ".exe" for var in re.findall(r"\$([A-Z]+)", loop)}
+    files |= {names[var] + suffix for var, suffix in re.findall(r'"dist/\$PACKAGE/\$([A-Z]+)([^"$]+)"', windows)}
+    common = step.split("esac", 1)[1]
+    for sources in re.findall(r'(?m)^\s*cp ((?:\S+ )+)"dist/\$PACKAGE/"$', common):
+        files |= {source.rsplit("/", 1)[-1] for source in sources.split()}
+    return sorted(files)
 
 
 class SystemPackages(unittest.TestCase):
