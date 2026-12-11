@@ -5480,6 +5480,7 @@ dependencies = [
  "suhina-engine",
  "suhina-fs",
  "suhina-library",
+ "suhina-mac-open",
  "suhina-media",
  "suhina-midi",
  "suhina-output",
@@ -5843,6 +5844,15 @@ dependencies = [
  "sha2",
  "suhina-plugins",
  "suhina-session",
+]
+
+[[package]]
+name = "suhina-mac-open"
+version = "0.0.1"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

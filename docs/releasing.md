@@ -23,6 +23,12 @@ covers:
   - scripts/test_merge_approval.py
   - scripts/branch_update.py
   - scripts/macos_app.sh
+  - scripts/macos_dmg.sh
+  - scripts/linux_packages.sh
+  - scripts/make_icons.py
+  - packaging/windows/suhina.iss
+  - packaging/flatpak/io.github.suhina_daw.Suhina.yml
+  - assets/brand/suhina.ico
   - assets/brand/suhina-icon.png
   - scripts/release_notes.py
   - scripts/discord_post.py
@@ -709,11 +715,56 @@ icon, which macOS draws with rounded corners, where an image set at run time is 
 from outside a bundle (`cargo run`), and on the other platforms, the app gives its window the same
 PNG, so the Dock and the About panel still show Suhina's icon. The ad hoc signature names no developer; it is
 there because Apple silicon runs only signed code and because macOS calls an unsigned downloaded
-bundle damaged rather than offering to open it. The icon of the Windows executable file,
-the Linux desktop entry and the `.suhina` file type are still to come ([#607](https://github.com/suhina-daw/suhina-daw/issues/607)). The smoke test runs the VST3 test plug-in built into the host through the
+bundle damaged rather than offering to open it. The Windows executable carries Suhina's icon,
+and the installers but the AppImage register the `.suhina` file type and, on Linux, the desktop
+entry ([Installers](#installers)); the AppImage carries them inside and installs nothing on the
+computer; a package unpacked from an archive registers nothing, which the app
+offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607). The smoke test runs the VST3 test plug-in built into the host through the
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
 `LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the ported code,
 `LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher).
+
+## Installers
+
+Beside each package the workflow makes the platform's installers from the same files
+([ADR 0042](decisions/0042-installers.md)), installs each on its runner and checks it, and
+publishes it with its SHA-256:
+
+| Installer | Made by | Checked by |
+|---|---|---|
+| `suhina-<version>-windows-x86_64-setup.exe` | Inno Setup 7 from [`packaging/windows/suhina.iss`](../packaging/windows/suhina.iss), in the Windows build | a silent install for the current user: the programs, `suhina-cli --version`, the `.suhina` type in `HKCU`; a silent uninstall that leaves no folder and no type; then the same for all users in Program Files, with the setup run a second time over it as the updater runs it, the type in `HKLM` and one uninstall entry |
+| `Suhina-<version>-macos-universal.dmg` | [`scripts/macos_dmg.sh`](../scripts/macos_dmg.sh), in the macOS build | the image mounted: the Applications link, the app's signature, the `.suhina` type in its `Info.plist`, `suhina-cli --version` |
+| `suhina_<version>_amd64.deb`, `Suhina-<version>-x86_64.AppImage`, `Suhina-<version>-x86_64.flatpak` | [`scripts/linux_packages.sh`](../scripts/linux_packages.sh), in the job `linux-installers` (Ubuntu 24.04) from the Linux package | the deb installed with apt (the CLI, a plug-in through the host, the type, the icon, the desktop entry and AppStream metadata validated) and removed; the AppImage unpacked and its CLI run; the Flatpak installed and its CLI run |
+
+The nightly's are named `suhina-nightly-windows-x86_64-setup.exe`, `Suhina-nightly-…` and
+`suhina_nightly_amd64.deb`. No installer's name begins like a package's
+(`suhina-<version>-<platform>.`): updaters before ADR 0042 pick their package by that beginning
+alone ([`scripts/test_installers.py`](../scripts/test_installers.py) checks it).
+
+- **Windows** asks who to install for: the current user (the default) into
+  `%LOCALAPPDATA%\Programs\Suhina` with no administrator rights, or all users into Program Files
+  after Windows asks for an administrator; the folder can be changed. Where Suhina can write, the
+  in-app updater replaces the programs; elsewhere it runs the nightly's setup
+  ([updates spec](spec/updates.md) › Installing in place). A start menu entry, optionally a
+  desktop shortcut, the uninstall entry (without a version, which an in-app update would leave
+  stale) and the `.suhina` type. `suhina.exe` carries Suhina's icon,
+  [`assets/brand/suhina.ico`](../assets/brand/suhina.ico); [`scripts/make_icons.py`](../scripts/make_icons.py)
+  makes it and the Linux PNGs (`assets/brand/icons/`) from `suhina-icon.png` (run it again when the
+  icon changes; it needs Pillow).
+- **macOS:** the image holds `Suhina.app`, a link to Applications and the licences. The bundle
+  declares the `.suhina` type and opens it (`scripts/macos_app.sh`); Finder's open-documents event
+  reaches the app through `crates/mac-open`.
+- **Linux:** one app id, `io.github.suhina_daw.Suhina`, names the desktop entry, the AppStream
+  metadata, the MIME package and the icon ([`packaging/linux/`](../packaging/linux/)), the
+  Flatpak ([`packaging/flatpak/`](../packaging/flatpak/)) and the window. The deb and the Flatpak
+  carry a `package-manager` file, so the updater does not replace them and says to install the
+  newer package by hand; the AppImage
+  updates itself ([updates spec](spec/updates.md) › Installing in place). The Flatpak bundle names
+  Flathub as where its runtime comes from.
+
+The tools are pinned in `release.yml` with their checksums: Inno Setup 7.1.1, appimagetool 1.9.1
+and the AppImage runtime 20251108 (the release assets' GitHub digests); a new version changes the
+URL and the checksum together. The Flatpak's runtime version is the manifest's `runtime-version`.
 
 ## Reminders
 
@@ -725,8 +776,7 @@ Secrets that expire, so a release checks them before they stop a bot in the midd
 
 ## Not yet
 
-The binaries are not signed with a developer identity: macOS Gatekeeper and Windows SmartScreen
-warn about them. On Windows and Linux the desktop app is a bare executable, not an installer, and
-on macOS `Suhina.app` comes in a `.tar.gz`, not a disk image. Installers (AppImage, deb, rpm,
-Flatpak, MSI, a macOS disk image), code signing and notarisation, and Linux aarch64 and Windows
-arm64 builds come with M8 (ROADMAP).
+The binaries and installers are not signed with a developer identity: macOS Gatekeeper and Windows
+SmartScreen warn about them. Code signing and notarisation
+([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS), an rpm, Suhina on Flathub (which
+builds from source), and Linux aarch64 and Windows arm64 builds come with M8 (ROADMAP).
