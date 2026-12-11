@@ -347,3 +347,9 @@ fn a_broken_faust_program_is_a_load_error() {
     let started = Plugin::start(launch("faust-broken.dsp"));
     assert!(started.is_err(), "a broken program loaded");
 }
+
+#[test]
+fn a_faust_program_with_too_many_channels_is_a_load_error() {
+    let error = Plugin::start(launch("faust-channels.dsp")).err().expect("a 65-channel program loaded");
+    assert!(error.to_string().contains("more than 64"), "{error}");
+}

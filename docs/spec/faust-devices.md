@@ -22,8 +22,9 @@ covers:
 
 # Faust devices
 
-A **Faust device** is a `.dsp` text file a project holds, compiled by the pinned faust-rs and run
-by `suhina-plugin-host` in the sandbox (ADR 0042, #1850, › Context).
+A **Faust device** is a `.dsp` text file a project holds, compiled by the pinned faust-rs (its
+Cranelift JIT first, the interpreter as a fallback) and run by `suhina-plugin-host` in the sandbox
+(ADR 0042, #1850, › Context).
 The engine never loads the compiler or the DSP: it sends the usual `faust:<path>` spec, audio
 blocks and note events, and the host answers like any other hosted device.
 
@@ -70,7 +71,8 @@ names them and their licences.
 An effect compiles one `Dsp`. Its audio inputs and outputs meet the link by the plug-in channel
 rule (a mono source reaches both sides of a stereo link, and the other way round). Its UI tree
 becomes the device's parameters, with ids from their Faust paths. MIDI notes are ignored; it has
-no editor window of its own.
+no editor window of its own. A program with no outputs, or with more than 64 input or output
+channels, is a load error.
 
 ## Instruments
 
@@ -119,8 +121,11 @@ change re-initialises every `Dsp` on the audio thread at a block boundary and cl
 The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
 parameter count and each value as an `f64`. A state from another source is refused, and a value
 that is not a finite number or is outside its parameter's range is brought to the default or the
-range when the state loads. The compiler runs on the control thread when the device loads; a
-compile error is a load error, not a crash.
+range when the state loads. The compiler runs on the control thread when the device loads. It
+starts with the Cranelift JIT, whose per-sample cost keeps a polyphonic instrument's voices
+inside the block, and falls back to the interpreter when the JIT refuses a program
+([ADR 0042](../decisions/0042-faust-devices.md) › Which backend). A compile error is a
+load error, not a crash.
 
 ## Editing the source
 

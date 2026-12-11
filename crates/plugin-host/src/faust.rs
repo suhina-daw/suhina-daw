@@ -3,8 +3,9 @@
 
 //! Faust devices in the plug-in host (ADR 0042): a `.dsp` is compiled with the pinned faust-rs
 //! when the instance loads, its UI tree becomes the instance's parameters, and its DSP runs on
-//! the instance's audio thread. The engine never sees faust-rs: it sends a `faust:<path>` spec
-//! and audio blocks like any other hosted device.
+//! the instance's audio thread. The compiler takes the Cranelift JIT when it accepts the program
+//! and the interpreter when it does not. The engine never sees faust-rs: it sends a `faust:<path>`
+//! spec and audio blocks like any other hosted device.
 //!
 //! An effect runs one `Dsp`. An instrument, which says `declare role "instrument";`, runs one
 //! `Dsp` per voice: the host allocates a voice for each note, sets its frequency and gate, mixes
@@ -150,13 +151,14 @@ impl FaustPlugin {
         let path = spec.strip_prefix("faust:").ok_or_else(|| format!("not a Faust device: {spec:?}"))?;
         let source = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
         let source_hash = fnv1a64(&source);
-        let mut compile = CompileOptions::for_backend(Backend::Interp);
-        compile.import_dirs = import_dirs();
-        let factory = Factory::from_file(path, &compile).map_err(|error| error.to_string())?;
+        let factory = compile_factory(path, import_dirs()).map_err(|error| error.to_string())?;
         let rate = sample_rate.round() as i32;
         let first = factory.create_dsp_instance(rate).map_err(|error| error.to_string())?;
         if first.get_num_outputs() == 0 {
             return Err(format!("{path}: the program has no outputs"));
+        }
+        if first.get_num_inputs() > MAX_CHANNELS || first.get_num_outputs() > MAX_CHANNELS {
+            return Err(format!("{path}: the program declares more than {MAX_CHANNELS} input or output channels"));
         }
         let metadata: HashMap<String, String> = first.metadata().into_iter().collect();
         let instrument = metadata.get("role").is_some_and(|role| role.eq_ignore_ascii_case("instrument"));
@@ -327,6 +329,9 @@ impl HostedPlugin for FaustPlugin {
 
 /// Frames a stolen voice fades out over before its Dsp is free again.
 const STEAL_FADE_FRAMES: u32 = 256;
+
+/// The most input or output channels a Faust program may declare: the plug-in link's bound.
+const MAX_CHANNELS: usize = suhina_ipc::MAX_CHANNELS as usize;
 
 /// A voice stolen by a new note, fading out into the mix.
 struct Tail {
@@ -600,12 +605,21 @@ impl FaustBlock {
         if len == 0 {
             return;
         }
-        let inputs: Vec<&[f32]> = self.input.iter().map(|channel| &channel[..len]).collect();
-        let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..len]).collect();
+        let mut inputs: [&[f32]; MAX_CHANNELS] = [&[]; MAX_CHANNELS];
+        for (slot, channel) in inputs.iter_mut().zip(self.input.iter()) {
+            *slot = &channel[..len];
+        }
+        let inputs = &inputs[..self.input.len()];
+        let output_channels = self.output.len();
+        let mut outputs: [&mut [f32]; MAX_CHANNELS] = std::array::from_fn(|_| &mut [] as &mut [f32]);
+        for (slot, channel) in outputs.iter_mut().zip(self.output.iter_mut()) {
+            *slot = &mut channel[..len];
+        }
+        let outputs = &mut outputs[..output_channels];
         let max_release = (MAX_RELEASE_SECONDS * f64::from(self.rate)).max(0.0) as u32;
         for voice in &mut self.voices {
             if let Some(tail) = &mut voice.tail {
-                if tail.dsp.compute::<f32>(len, &inputs, &mut outputs).is_ok() {
+                if tail.dsp.compute::<f32>(len, inputs, outputs).is_ok() {
                     for (mix, output) in self.mix.iter_mut().zip(outputs.iter()) {
                         for (index, (sum, &sample)) in mix[start..end].iter_mut().zip(output.iter()).enumerate() {
                             let gain = tail.left.saturating_sub(index as u32) as f32 / STEAL_FADE_FRAMES as f32;
@@ -624,7 +638,7 @@ impl FaustBlock {
             if !voice.gate && voice.released.is_none() {
                 continue;
             }
-            if voice.dsp.compute::<f32>(len, &inputs, &mut outputs).is_err() {
+            if voice.dsp.compute::<f32>(len, inputs, outputs).is_err() {
                 continue;
             }
             let mut peak = 0.0f32;
@@ -681,9 +695,18 @@ impl FaustBlock {
         let Some(dsp) = &mut self.effect else { return false };
         audio::feed_main(input, self.channels, frames, self.input.iter_mut().map(Vec::as_mut_slice));
         {
-            let inputs: Vec<&[f32]> = self.input.iter().map(|channel| &channel[..frames]).collect();
-            let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..frames]).collect();
-            if dsp.compute::<f32>(frames, &inputs, &mut outputs).is_err() {
+            let mut inputs: [&[f32]; MAX_CHANNELS] = [&[]; MAX_CHANNELS];
+            for (slot, channel) in inputs.iter_mut().zip(self.input.iter()) {
+                *slot = &channel[..frames];
+            }
+            let inputs = &inputs[..self.input.len()];
+            let output_channels = self.output.len();
+            let mut outputs: [&mut [f32]; MAX_CHANNELS] = std::array::from_fn(|_| &mut [] as &mut [f32]);
+            for (slot, channel) in outputs.iter_mut().zip(self.output.iter_mut()) {
+                *slot = &mut channel[..frames];
+            }
+            let outputs = &mut outputs[..output_channels];
+            if dsp.compute::<f32>(frames, inputs, outputs).is_err() {
                 return false;
             }
         }
@@ -815,6 +838,26 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
         .collect()
 }
 
+/// Compiles `path` with the fastest backend that takes it. The Cranelift JIT runs a polyphonic
+/// instrument several times faster than the interpreter, whose per-voice cost can overrun a block
+/// ([ADR 0042](../../../docs/decisions/0042-faust-devices.md) › Which backend); a program the JIT
+/// refuses, its lowering still moving, falls back to the interpreter.
+fn compile_factory(path: &str, import_dirs: Vec<PathBuf>) -> Result<Factory, String> {
+    let options = |backend| {
+        let mut compile = CompileOptions::for_backend(backend);
+        compile.import_dirs = import_dirs.clone();
+        compile
+    };
+    match Factory::from_file(path, &options(Backend::Cranelift)) {
+        Ok(factory) => Ok(factory),
+        Err(jit) => {
+            suhina_plugins::trace!("faust: the Cranelift backend refused {path}: {jit}; using the interpreter");
+            Factory::from_file(path, &options(Backend::Interp))
+                .map_err(|interpreted| format!("{interpreted} (the Cranelift backend: {jit})"))
+        }
+    }
+}
+
 /// The folders `import(...)` searches: `FAUST_LIB`, the folders beside the host, and the usual
 /// install folders. The packaged set is `faust/` beside the host; its `dx7/` folder holds the
 /// libraries that `all.lib` and `stdfaust.lib` import by their installed names.
@@ -880,16 +923,23 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
+    /// The host's own compiler path starts with the Cranelift JIT: the interpreter's per-voice
+    /// cost runs a polyphonic instrument past its block.
+    #[test]
+    fn the_host_compiles_with_the_cranelift_jit() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/faust-gain.dsp");
+        let factory = compile_factory(&path.display().to_string(), import_dirs()).unwrap();
+        assert_eq!(factory.backend(), Backend::Cranelift);
+    }
+
     /// The packaged folder alone, with its `dx7/` folder, compiles every shipped aggregator: a
     /// machine's installed Faust set must not fill a gap in the vendored files.
     #[test]
     fn the_packaged_libraries_are_self_contained() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/faust-libraries");
-        let mut compile = CompileOptions::for_backend(Backend::Interp);
-        compile.import_dirs = vec![root.join("dx7"), root];
         for name in ["faust-all.dsp", "faust-dattorro.dsp"] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
-            if let Err(error) = Factory::from_file(&path, &compile) {
+            if let Err(error) = compile_factory(&path.display().to_string(), vec![root.join("dx7"), root.clone()]) {
                 panic!("{name}: {error}");
             }
         }

@@ -490,9 +490,10 @@ tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` 
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
 
 Faust devices are a development tier of their own (ADR 0042, proposed): the host loads a `.dsp`
-named `faust:<path>` with the pinned `faust` crate, compiles it with the interpreter when the
-instance loads (on the main thread, never in the engine), and runs its `Dsp` on the audio thread
-through the same main-channel rule as a plug-in. The program's UI tree becomes the instance's
+named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
+interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
+in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
+plug-in. The program's UI tree becomes the instance's
 parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
 bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
 values into atomics, and the audio thread applies them at the start of a block. The state is a

@@ -4,7 +4,7 @@ read_when: Faust device, .dsp, faust-rs, user-authored DSP, text device, DSP lan
 type: decision
 status: proposed
 built: no
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 covers:
   - crates/plugin-host
   - crates/dsp
@@ -56,8 +56,10 @@ second in-process runtime.
    after a crash or a hang. The engine and the UI process never load the compiler or the DSP.
 3. **Compile in the host, off the audio thread.** Compilation happens when the device loads, when
    the source changes and when the sample rate changes; the result is cached by source hash,
-   compiler version and precision. A compile error is a device state shown to the user, never a
-   panic and never audio-thread work.
+   compiler version and precision. The Cranelift JIT runs first and the interpreter only takes a
+   program the JIT refuses, because a polyphonic instrument's voices must fit the block
+   ([Which backend](#which-backend-2026-12-11)). A compile error is a device state shown to the
+   user, never a panic and never audio-thread work.
 4. **An effect is one `Dsp`; an instrument is one `Dsp` per voice.** Faust has no MIDI, no voice
    allocation and no stealing, so the host owns them: a bounded voice count, note-on/off to a
    free voice, the oldest or quietest stolen, one output mix. A voice is a `Dsp` instance created
@@ -109,6 +111,19 @@ core for these graphs, with parameter changes at tens of nanoseconds) and that C
 10–20 times cheaper per sample at a modest compile-time cost. They do not cover a large
 polyphonic instrument or many devices at once; that is the next measurement.
 
+### Which backend (2026-12-11)
+
+The next measurement is a user-authored eight-voice subtractive synth (`ember.dsp`: 34
+parameters, four oscillators, a filter and two envelopes per voice). With the interpreter, eight
+voices took 2.45 ms for a 64-frame block, and 10.5 ms when eight note events shared the block; at
+48 kHz a 64-frame block is 1.33 ms, so the host's blocks went late and the engine dropped them,
+and the sound cut out as a chord filled the voices. With the Cranelift JIT, the eight voices took
+93.5 µs and the whole 64-frame block through the host 0.71 ms (2.3 ms for 512 frames against a
+10.7 ms block). The host compiles with the Cranelift JIT and falls back to the interpreter when
+the JIT refuses a program, so the JIT's moving lowering subset cannot make a device unloadable.
+Both backends run in the same `suhina-plugin-host` process; the JIT compiles Faust's own lowering,
+not arbitrary code, and the sandbox boundary is unchanged.
+
 Three gaps the spike found, each an open question below:
 
 - the supported `faust` API returns only a one-line compile error, while the typed diagnostics
@@ -123,10 +138,6 @@ Three gaps the spike found, each an open question below:
 
 ## Not decided yet
 
-- **Interpreter or Cranelift first.** The interpreter is portable, has no JIT and is enough for
-  the measured graphs; Cranelift is much cheaper per sample but its serialized form and lowering
-  subset are still moving. A mixed policy (interpreter by default, JIT for heavy devices) is
-  also open.
 - **Voices.** The maximum voice count, the stealing rule, whether a voice is a `Dsp` or a
   polyphonic wrapper, and how note events reach the host.
 - **The library set.** Which Faust libraries ship, how they are versioned and licensed, and how a
