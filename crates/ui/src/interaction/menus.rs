@@ -760,6 +760,7 @@ pub struct ClipLinks {
 /// is on, so their copies leave the clips they land on as they are. `clips` is the selection the
 /// click fell in, or the one clip it fell on; `enabled` is whether the clicked clip plays now, and
 /// `links` what it offers of linking ([`ClipLinks`]).
+#[allow(clippy::too_many_arguments)]
 pub fn clip_menu(
     ui: &mut Ui,
     track: TrackId,

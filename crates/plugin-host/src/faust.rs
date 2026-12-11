@@ -197,9 +197,12 @@ impl FaustPlugin {
         } else {
             1
         };
-        let mut dsps = Vec::with_capacity(voices);
+        // An instrument gets a spare Dsp per voice: a stolen voice fades out on the old one
+        // while the new note starts on the spare, so the reuse does not click.
+        let count = if instrument { voices.saturating_mul(2) } else { 1 };
+        let mut dsps = Vec::with_capacity(count);
         dsps.push(first);
-        for _ in 1..voices {
+        for _ in 1..count {
             dsps.push(factory.create_dsp_instance(rate).map_err(|error| error.to_string())?);
         }
         let shared = Arc::new(Shared {
@@ -305,9 +308,22 @@ impl HostedPlugin for FaustPlugin {
     }
 }
 
+/// Frames a stolen voice fades out over before its Dsp is free again.
+const STEAL_FADE_FRAMES: u32 = 256;
+
+/// A voice stolen by a new note, fading out into the mix.
+struct Tail {
+    dsp: Dsp,
+    left: u32,
+}
+
 /// One voice of an instrument: its own DSP, the note it holds and where its release is.
 struct Voice {
     dsp: Dsp,
+    /// A cleared Dsp for a new note while the stolen one fades; `None` while the tail runs.
+    spare: Option<Dsp>,
+    /// The stolen voice, if one is fading.
+    tail: Option<Tail>,
     /// The host note id for an identified note, -1 for an ordinary one.
     id: i32,
     /// The MIDI channel of an ordinary note; identified notes match by id.
@@ -326,9 +342,11 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(dsp: Dsp) -> Self {
+    fn new(dsp: Dsp, spare: Dsp) -> Self {
         Self {
             dsp,
+            spare: Some(spare),
+            tail: None,
             id: -1,
             channel: 0,
             key: 0,
@@ -362,7 +380,12 @@ impl FaustBlock {
         let output = vec![vec![0.0; max_frames]; dsps[0].get_num_outputs()];
         let mix = if shared.instrument { vec![vec![0.0; max_frames]; dsps[0].get_num_outputs()] } else { Vec::new() };
         let (effect, voices) = if shared.instrument {
-            (None, dsps.into_iter().map(Voice::new).collect())
+            let mut dsps = dsps.into_iter();
+            let mut voices = Vec::new();
+            while let (Some(dsp), Some(spare)) = (dsps.next(), dsps.next()) {
+                voices.push(Voice::new(dsp, spare));
+            }
+            (None, voices)
         } else {
             (dsps.pop(), Vec::new())
         };
@@ -387,11 +410,24 @@ impl FaustBlock {
         }
         for voice in &mut self.voices {
             apply(&mut voice.dsp);
+            if let Some(spare) = &mut voice.spare {
+                apply(spare);
+            }
+            if let Some(tail) = &mut voice.tail {
+                apply(&mut tail.dsp);
+            }
         }
     }
 
     fn reset_voices(&mut self) {
         for voice in &mut self.voices {
+            if let Some(tail) = voice.tail.take() {
+                voice.spare = Some(tail.dsp);
+            }
+            voice.dsp.instance_clear();
+            if let Some(spare) = &mut voice.spare {
+                spare.instance_clear();
+            }
             voice.gate = false;
             voice.id = -1;
             voice.key = 0;
@@ -433,6 +469,18 @@ impl FaustBlock {
         let base_hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
         let slots = &self.shared.slots;
         let voice = &mut self.voices[index];
+        if voice.gate || voice.released.is_some() {
+            // The voice still rings: fade it out on its old Dsp while the new note starts on
+            // the spare. With no spare (a second steal within the fade), the old clear is the
+            // fallback.
+            if voice.tail.is_none()
+                && let Some(spare) = voice.spare.take()
+            {
+                let old = std::mem::replace(&mut voice.dsp, spare);
+                voice.tail = Some(Tail { dsp: old, left: STEAL_FADE_FRAMES });
+            }
+        }
+        // The Dsp the new note starts on is either unused or returned by a finished tail.
         voice.dsp.instance_clear();
         if let Some(param) = &params.freq {
             let hz = base_hz.clamp(params.freq_min, params.freq_max);
@@ -515,6 +563,23 @@ impl FaustBlock {
         let mut outputs: Vec<&mut [f32]> = self.output.iter_mut().map(|channel| &mut channel[..len]).collect();
         let max_release = (MAX_RELEASE_SECONDS * f64::from(self.rate)).max(0.0) as u32;
         for voice in &mut self.voices {
+            if let Some(tail) = &mut voice.tail {
+                if tail.dsp.compute::<f32>(len, &inputs, &mut outputs).is_ok() {
+                    for (mix, output) in self.mix.iter_mut().zip(outputs.iter()) {
+                        for (index, (sum, &sample)) in mix[start..end].iter_mut().zip(output.iter()).enumerate() {
+                            let gain = tail.left.saturating_sub(index as u32) as f32 / STEAL_FADE_FRAMES as f32;
+                            *sum += sample * gain;
+                        }
+                    }
+                }
+                tail.left = tail.left.saturating_sub(len as u32);
+                if tail.left == 0 {
+                    let tail = voice.tail.take();
+                    if let Some(tail) = tail {
+                        voice.spare = Some(tail.dsp);
+                    }
+                }
+            }
             if !voice.gate && voice.released.is_none() {
                 continue;
             }
@@ -540,6 +605,33 @@ impl FaustBlock {
                 } else {
                     voice.released = Some(released);
                 }
+            }
+        }
+    }
+
+    /// Applies a parameter event from the engine, at its frame: the UI and automation reach a
+    /// running device this way, not only through the control thread's `set_param`.
+    fn set_global(&mut self, id: u32, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        let Some(slot) = self.shared.slots.iter().find(|slot| slot.id == id) else { return };
+        if slot.read_only || slot.voice {
+            return;
+        }
+        let value = f64::from(value).clamp(slot.min, slot.max);
+        slot.value.store(value.to_bits(), Ordering::Relaxed);
+        let path = slot.path.as_str();
+        if let Some(dsp) = &mut self.effect {
+            let _ = dsp.set_param_value(path, value);
+        }
+        for voice in &mut self.voices {
+            let _ = voice.dsp.set_param_value(path, value);
+            if let Some(spare) = &mut voice.spare {
+                let _ = spare.set_param_value(path, value);
+            }
+            if let Some(tail) = &mut voice.tail {
+                let _ = tail.dsp.set_param_value(path, value);
             }
         }
     }
@@ -582,11 +674,38 @@ impl audio::Block for FaustBlock {
         }
 
         if !self.shared.instrument {
-            if !self.process_effect(input, frames) {
+            let mut at = 0usize;
+            for event in events {
+                let frame = (event.frame as usize).min(frames);
+                if frame > at {
+                    let len = frame - at;
+                    if !self.process_effect(&input[at * self.channels..], len) {
+                        output.fill(0.0);
+                        return;
+                    }
+                    audio::collect_main(
+                        self.output.iter().map(Vec::as_slice),
+                        self.channels,
+                        len,
+                        &mut output[at * self.channels..],
+                    );
+                    at = frame;
+                }
+                if let suhina_ipc::EventKind::Param { id, value } = event.kind {
+                    self.set_global(id, value);
+                }
+            }
+            let len = frames - at;
+            if !self.process_effect(&input[at * self.channels..], len) {
                 output.fill(0.0);
                 return;
             }
-            audio::collect_main(self.output.iter().map(Vec::as_slice), self.channels, frames, output);
+            audio::collect_main(
+                self.output.iter().map(Vec::as_slice),
+                self.channels,
+                len,
+                &mut output[at * self.channels..],
+            );
         } else {
             for channel in &mut self.mix {
                 channel[..frames].fill(0.0);
@@ -608,6 +727,7 @@ impl audio::Block for FaustBlock {
                     suhina_ipc::EventKind::Expression { kind, value } => {
                         self.expression(event.note, kind, value);
                     }
+                    suhina_ipc::EventKind::Param { id, value } => self.set_global(id, value),
                     _ => {}
                 }
             }

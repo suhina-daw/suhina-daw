@@ -206,6 +206,29 @@ fn an_identified_faust_note_follows_its_expressions() {
 }
 
 #[test]
+fn a_parameter_event_reaches_a_running_faust_effect() {
+    let (mut plugin, mut audio) = Plugin::start(launch("faust-gain.dsp")).unwrap();
+    let gain = plugin.params().unwrap()[0].id;
+    let mut output = [0.0f32; FRAMES * 2];
+    let change = [suhina_ipc::Event::param(0, gain, 0.25)];
+    assert_eq!(audio.process_with_events(&[1.0; FRAMES * 2], &change, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.25).abs() < 1e-6, "{}", output[0]);
+}
+
+#[test]
+fn a_parameter_event_reaches_a_running_faust_instrument() {
+    let (mut plugin, mut audio) = Plugin::start(launch("faust-gate.dsp")).unwrap();
+    let gain = plugin.params().unwrap().into_iter().find(|param| param.name == "gain").expect("gain").id;
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-6, "{}", output[0]);
+    let change = [suhina_ipc::Event::param(0, gain, 0.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &change, &mut output, PATIENT), Outcome::Done);
+    assert!(output[0].abs() < 1e-6, "{}", output[0]);
+}
+
+#[test]
 fn a_faust_device_uses_the_packaged_libraries() {
     let (_plugin, mut audio) = Plugin::start(launch("faust-stdfaust.dsp")).unwrap();
     let mut output = [0.0f32; FRAMES * 2];

@@ -80,7 +80,8 @@ An instrument compiles one `Dsp` per voice and plays the track's notes:
   with the note-on as expression events at the same frame.
 - A **note-off** sets that voice's gate to the parameter's minimum and marks it released. A
   released voice is let go after its output has been silent for four rendered segments (a short
-  release), or after ten seconds.
+  release), or after ten seconds. A voice a new note needs while it still rings fades out over
+  256 frames on its old Dsp while the new note starts on a spare, so the steal does not click.
 - The block is rendered in segments at the events' frames, so a note starts on its frame, not
   the block's.
 - Channel-wide pitch bend and pressure are ignored; a note's velocity and identified per-note
@@ -95,8 +96,8 @@ not play while it is the instrument.
 ## Parameters, state and the host
 
 The UI tree's values cross as atomics: the control thread writes a value and the audio thread
-applies every global parameter at the start of a block; the voice frequency and gate are written
-when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
+applies every global parameter at the start of a block; automation and a parameter event apply at
+their frame in the block. The voice frequency and gate are written when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
 change re-initialises every `Dsp` on the audio thread at a block boundary and clears the voices.
 
 The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
