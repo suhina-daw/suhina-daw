@@ -565,7 +565,9 @@ factory and VST3's `moduleinfo.json` are read without instantiating plug-ins whe
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
 folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
 exception: macOS's registry is their source, and the standard Component folders are listed only
-to switch that registry scan on and off (ADR 0041). Implemented in
+to switch that registry scan on and off (ADR 0041). Inside the Flatpak the system's folders
+(`/usr/lib/clap`, `/usr/lib/vst3` and the others) are the runtime's, so the computer's own are
+read under `/run/host`, which the Flatpak opens read only (ADR 0042 › 5). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,

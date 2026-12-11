@@ -68,8 +68,9 @@ release page. The button:
 
 1. downloads the platform's package (`suhina-nightly-windows-x86_64.zip`,
    `suhina-nightly-macos-universal.tar.gz` or `suhina-nightly-linux-x86_64.tar.gz`, see
-   [releasing.md › Packages](../releasing.md#packages)) to a folder beside the running program,
-   with a progress bar;
+   [releasing.md › Packages](../releasing.md#packages)), or `Suhina-nightly-x86_64.AppImage` when
+   Suhina runs from an AppImage, to a folder beside the running program, with a progress bar. The
+   file is picked by its exact name;
 2. checks its SHA-256 against the `digest` GitHub lists for the asset, and stops on a mismatch;
 3. unpacks it and puts each file in place of the running one (below);
 4. says *Update installed* with **Restart now**, which quits as File › Quit does (asking about
@@ -105,7 +106,42 @@ A download or an install in progress has nothing to put off and shows no **Later
 
 ## Installing in place
 
-The new files go where the running `suhina` is: the folder the package was unpacked to.
+The new files go where the running `suhina` is: the folder the package was unpacked to, or the
+one an installer put it in ([ADR 0042](../decisions/0042-installers.md)): on Windows
+`%LOCALAPPDATA%\Programs\Suhina` or a folder the person chose, and on macOS wherever `Suhina.app`
+was dragged.
+
+- **Windows, installed where Suhina cannot write** (for all users in Program Files, or another
+  protected folder; the installer's `unins000.exe` beside the programs tells an installed Suhina,
+  and writing is tried, not guessed): the updater downloads the nightly's
+  `suhina-nightly-windows-x86_64-setup.exe` to the user's temporary folder instead of the package,
+  holds the file open so no other program can change, move or delete it, and checks it against
+  GitHub's digest; a setup GitHub lists no digest for is not kept. The line then reads
+  *… is downloaded: restart to install it (Windows asks for an administrator)*. **Restart now**
+  starts the setup as Suhina closes, with `/SILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS
+  /RELAUNCH=1 /DIR="<the folder>"`: Windows asks for an administrator, the setup shows its
+  progress, replaces the programs in the same folder and starts Suhina again as the person, not
+  as the administrator. Declining Windows' question leaves the old build in place, and the next
+  check offers the update again. Quitting without *Restart now* runs nothing; the download is
+  deleted at the next start. Test builds come as packages, so with the test builds channel such
+  an install says so instead of listing them. An installed Suhina in a folder it can write to
+  updates in place like an unpacked package.
+
+- **A deb or a Flatpak:** the package carries a `package-manager` file beside the programs, naming
+  its kind. The updater does not download: **Download update now** opens Help › Check for
+  updates…, which says *Suhina was installed from its deb package: download the newer deb package
+  from the release page and install it the same way* (or *Flatpak package*). No Suhina package
+  repository exists yet, so the system's software updates do not bring it. The check still tells
+  when a newer nightly is out.
+- **An AppImage** (`APPIMAGE` names the file it runs from, and the program runs from inside
+  `APPDIR`, where the runtime mounted it; a program another AppImage started inherits both
+  variables and runs from elsewhere, so it is not taken for one): the new AppImage is downloaded
+  beside it, checked against GitHub's digest and for the AppImage mark at its start, made executable and
+  moved over the running one in one rename; the running Suhina keeps the old one's files until it
+  quits, and **Restart now** starts the AppImage. The file keeps its name, so a launcher or link
+  that points to it still works, even when the name holds the old version. The start's clean-up deletes only an unfinished
+  download beside it, since the AppImage's folder holds the person's own files. Test builds come
+  as packages, so with the test builds channel an AppImage says so instead of listing them.
 
 - **Windows** does not let a running program's file be overwritten, but does let it be renamed. Each
   file the package replaces is renamed to `<name>.old` first, and the new one is moved in. The next

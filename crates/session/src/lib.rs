@@ -141,8 +141,9 @@ pub use projects::{
     policy, project_commands,
 };
 pub use rack::{
-    BlockCounts, Hosted, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress, PluginReport,
-    PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline, start_offline_device,
+    BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
+    PluginReport, PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline,
+    start_offline_device,
 };
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
@@ -1391,6 +1392,22 @@ impl Session {
             .or_else(|| catalog.plugins().find(|p| p.ara))
             .or_else(|| catalog.plugins().filter(|p| p.spec().starts_with("vst3:")).find(melodyne))?;
         Some((chosen.name.clone(), chosen.spec()))
+    }
+
+    /// The project's plug-in devices that the rack has an instance for, in the project's order,
+    /// each with the track or channel it is on: what the trace lists as loaded plug-ins. Never
+    /// waits for a host.
+    pub fn loaded_plugins(&self) -> Vec<LoadedPlugin> {
+        suhina_engine::plugin_devices(&self.project)
+            .into_iter()
+            .filter_map(|device| {
+                let mut loaded = self.plugins.loaded(device.key)?;
+                let track = device.track.and_then(|id| self.project.track(id)).map(|track| track.name.clone());
+                let channel = || self.project.channel(device.channel).map(|channel| channel.name.clone());
+                loaded.place = track.or_else(channel).unwrap_or_default();
+                Some(loaded)
+            })
+            .collect()
     }
 
     /// The tracks whose chain runs a plug-in bound to their audio clips (ARA), each with the

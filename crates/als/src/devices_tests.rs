@@ -524,7 +524,7 @@ fn zone(start: u32, end: u32, root: u32, extra: &str) -> String {
 fn sampler_from(xml: &str) -> (Option<SamplerImport>, Vec<String>) {
     let doc = roxmltree::Document::parse(xml).unwrap_or_else(|e| panic!("{e}"));
     let mut warnings = Vec::new();
-    let import = sampler(doc.root_element(), &mut |w| warnings.push(w));
+    let import = sampler(doc.root_element(), false, &mut |w| warnings.push(w));
     (import, warnings)
 }
 

@@ -29,6 +29,7 @@ suhina-session = { path = "crates/session" }
 suhina-automation = { path = "crates/automation" }
 suhina-media = { path = "crates/media" }
 suhina-mp3 = { path = "crates/mp3" }
+suhina-mac-open = { path = "crates/mac-open" }
 suhina-library = { path = "crates/library" }
 suhina-dsp = { path = "crates/dsp" }
 suhina-instrument-analysis = { path = "crates/instrument-analysis" }

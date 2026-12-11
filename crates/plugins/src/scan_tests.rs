@@ -363,3 +363,14 @@ fn the_catalog_keeps_ara_and_reads_older_vst3_entries_again() {
     // An unknown version is still dropped.
     assert!(Catalog::from_json(r#"{ "version": 9, "entries": [] }"#).entries().is_empty());
 }
+
+/// Inside the Flatpak, the computer's plug-in folders are read from under /run/host.
+#[test]
+fn the_flatpak_reads_the_computers_plug_in_folders_under_run_host() {
+    let system: Vec<PathBuf> = LINUX_SYSTEM_FOLDERS.iter().map(PathBuf::from).collect();
+    let host = under_flatpak_host(&system);
+    assert_eq!(host.len(), system.len());
+    assert_eq!(host[0], PathBuf::from("/run/host/usr/lib/clap"));
+    assert_eq!(host[3], PathBuf::from("/run/host/usr/local/lib/vst3"));
+    assert!(under_flatpak_host(&[PathBuf::from("relative/vst3")]).is_empty(), "only absolute folders move");
+}

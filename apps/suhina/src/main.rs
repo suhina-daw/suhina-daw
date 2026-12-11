@@ -87,6 +87,9 @@ Options > Settings > Theme > Themes folder, or SUHINA_THEMES=<folder>, which win
 const APP_ID: &str = "Suhina";
 /// The app id before the program was renamed: where its settings were kept.
 const OLD_APP_ID: &str = "Loopwerk"; // rename_suhina: keep
+/// The window's app id on Linux: the name of the desktop entry and the Flatpak's id
+/// (`packaging/linux/`, ADR 0042 › 5).
+const LINUX_APP_ID: &str = "io.github.suhina_daw.Suhina";
 /// How long the process may take to end once quitting has let go of the projects (#823): what
 /// still runs then (plug-ins unloading in their hosts, one after another) is left to the hosts,
 /// which end on their own once this process is gone.
@@ -176,6 +179,13 @@ fn main() -> ExitCode {
     // One app per build: a second start hands its project to the first and exits.
     let repaint = std::sync::Arc::new(std::sync::OnceLock::new());
     let Ok(agents) = endpoints(&args, &repaint) else { return ExitCode::SUCCESS };
+    // macOS sends the projects Finder opens as an Apple event, from launch on (ADR 0042 › 4).
+    let finder_repaint = std::sync::Arc::clone(&repaint);
+    suhina_mac_open::install(Box::new(move || {
+        if let Some(ctx) = finder_repaint.get() {
+            ctx.request_repaint();
+        }
+    }));
     // Settings kept under the program's old name are copied to the new one on the first start.
     let old_folders = [
         (suhina_plugins::library::old_settings_folder(), suhina_plugins::library::new_settings_folder()),
@@ -316,11 +326,21 @@ fn main() -> ExitCode {
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
     }
+    // On Linux the window's app id names the desktop entry the packages install, so the
+    // desktop shows its icon and name (ADR 0042 › 5). eframe would keep its storage in a folder
+    // named after it: the storage file stays where it was.
+    let persistence_path = if cfg!(target_os = "linux") {
+        viewport = viewport.with_app_id(LINUX_APP_ID);
+        default_data_dir().map(|d| d.join("app.ron"))
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport,
         renderer,
         wgpu_options: wgpu_options(),
         event_loop_builder: x11_first(),
+        persistence_path,
         ..Default::default()
     };
     let animations = args.animations;
@@ -418,6 +438,8 @@ fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
                 };
                 continue;
             }
+            // The process serial number older macOS versions give an app Finder starts.
+            flag if flag.starts_with("-psn_") => continue,
             flag if flag.starts_with('-') => return Err(format!("unknown argument: {flag}")),
             path => Source::Als(PathBuf::from(path)),
         };
@@ -579,6 +601,7 @@ impl Window {
             return;
         }
         self.serve_agents(ui.ctx());
+        self.open_finder_files(ui.ctx());
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.mac_menu {
             for id in menu.take() {
@@ -723,6 +746,33 @@ impl Window {
         }
     }
 
+    /// The projects Finder asked Suhina to open while it runs (macOS; ADR 0042 › 4): the window
+    /// comes forward and each opens in a tab of its own, as a later start's project does.
+    fn open_finder_files(&mut self, ctx: &eframe::egui::Context) {
+        let taken = suhina_mac_open::take();
+        if taken.files.is_empty() && taken.left_out == 0 {
+            return;
+        }
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+        self.open_taken(taken);
+    }
+
+    /// Opens what Finder asked for, each in a tab of its own, and says when it asked for more
+    /// than Suhina opens at once.
+    fn open_taken(&mut self, taken: suhina_mac_open::Taken) {
+        for path in taken.files {
+            self.open(&path, OpenAs::NewTab);
+        }
+        if taken.left_out > 0 {
+            self.app.set_status(Status::Error(format!(
+                "{} more projects were not opened: Suhina opens up to {} at once",
+                taken.left_out,
+                suhina_mac_open::MOST
+            )));
+        }
+    }
+
     /// After drawing: the person's answers to agents and the agents they disconnected.
     fn answer_agents(&mut self) {
         let Some(agents) = self.agents.as_ref() else { return };
@@ -763,9 +813,15 @@ impl Window {
         if let Some(warning) = warnings.first() {
             self.app.set_status(Status::Hint(warning.clone()));
         }
+        // The projects Finder launched Suhina to open (macOS) take the place of the startup
+        // project; they open below, after the one given on the command line, if any.
+        let finder = suhina_mac_open::take();
         match source {
             // What Settings › Projects and backups › Startup project says; the last project is the newest recent one.
-            Source::Nothing => self.app.open_at_start(self.recent.existing().into_iter().next()),
+            Source::Nothing if finder.files.is_empty() => {
+                self.app.open_at_start(self.recent.existing().into_iter().next());
+            }
+            Source::Nothing => {}
             Source::Demo => {
                 self.app.projects_mut().close_preview_output();
                 let session = Session::new(suhina_ui::demo::demo_project());
@@ -774,6 +830,7 @@ impl Window {
             }
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
+        self.open_taken(finder);
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its
@@ -1428,6 +1485,9 @@ mod tests {
         assert!(matches!(parse(&["--help"]), Ok(None)));
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["a.als", "b.als"]).is_err());
+        // The process serial number older macOS versions give an app Finder starts is no project.
+        let psn = parse(&["-psn_0_12345", "Song.suhina"]).ok().flatten().map(|a| a.source);
+        assert_eq!(psn, Some(Source::Als("Song.suhina".into())));
     }
 
     #[test]
