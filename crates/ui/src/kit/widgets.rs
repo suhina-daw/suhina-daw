@@ -2032,6 +2032,58 @@ pub(crate) fn push_button(ui: &Ui, painter: &Painter, rect: Rect, id: &str, resp
     push_face(ui, painter, rect, response, (label, Push::Plain), Some(id));
 }
 
+/// `text` laid out on one line in `font` with `spacing` points after each letter, in `color`: the
+/// captions and text buttons a canvas sets in spaced capitals over its own artwork.
+pub(crate) fn spaced_galley(ui: &Ui, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::text::TextFormat { font_id: font, extra_letter_spacing: spacing, color, ..Default::default() },
+    );
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+/// A text button in a layout, set in spaced capitals over a canvas's own artwork: `text` in
+/// capitals in `ink`, a little fainter until it is pointed at, with `label` its accessible label.
+/// `underline` draws the line of the chosen or primary one under it; any other shows a faint one
+/// under the pointer and a full one while it has the keyboard's focus. Not `enabled`, it is drawn
+/// at a third of its strength and takes no click.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn caps_button(
+    ui: &mut Ui,
+    label: &str,
+    text: &str,
+    font: FontId,
+    spacing: f32,
+    ink: Color32,
+    underline: Option<Color32>,
+    enabled: bool,
+) -> Response {
+    let galley = spaced_galley(ui, &text.to_uppercase(), font, spacing, ink);
+    // As wide as the laid-out word, so it never runs past the space it takes; the line sits 4
+    // points under it.
+    let size = Vec2::new(galley.size().x.max(1.0), galley.size().y + 6.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let hovered = if enabled { hover(ui, &response) } else { 0.0 };
+        let color = ink.gamma_multiply(if enabled { 0.8 + 0.2 * hovered } else { 0.35 });
+        let painter = ui.painter();
+        painter.galley_with_override_text_color(rect.min, galley, color);
+        let line = rect.bottom() - 1.0;
+        if let Some(accent) = underline {
+            painter.hline(rect.x_range(), line, Stroke::new(2.0, accent));
+        } else if response.has_focus() {
+            painter.hline(rect.x_range(), line, Stroke::new(1.0, color));
+        } else if hovered > 0.0 {
+            painter.hline(rect.x_range(), line, Stroke::new(1.0, ink.gamma_multiply(0.35 * hovered)));
+        }
+    }
+    response
+}
+
 /// A button with `text` on it, `label` for screen readers and tests; true when clicked. Its id is
 /// its label in its layer, so a dialog drawn over a panel with a button of the same label (the
 /// start panel's *Download update now* under Help › Check for updates…) gets a button of its own

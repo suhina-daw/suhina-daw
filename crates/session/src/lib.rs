@@ -58,6 +58,10 @@ mod freeze_cache;
 mod freeze_lock;
 mod freeze_render;
 mod history;
+mod instrument_analysis;
+mod instrument_folder;
+mod instrument_presets;
+pub(crate) mod instrument_profile;
 mod lane_layout;
 mod launch;
 mod library;
@@ -82,6 +86,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+pub use instrument_presets::{InstrumentPresetReference, instrument_preset_reference};
 mod scales;
 mod selection;
 mod sends;
@@ -118,6 +123,8 @@ pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
+pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView, ContinuationSummary};
+pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport};
 pub use library::{
     Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
 };
@@ -142,6 +149,10 @@ pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
 pub use soundmap::{scope_files, sound_map_commands};
+pub use suhina_instrument_analysis::Outcome as SampleAnalysisOutcome;
+pub use suhina_instrument_analysis::modal::Engine as ModalFitEngine;
+pub use suhina_instrument_analysis::modal::Outcome as ModalFitOutcome;
+pub use suhina_instrument_analysis::{KeyCandidate as SampleKey, KeyMode as SampleKeyMode};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
 pub use track_kind::takes_any_kind;
@@ -379,6 +390,7 @@ impl PreparedDawproject {
 }
 
 pub struct Session {
+    analysis: instrument_analysis::Jobs,
     project: Project,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
@@ -469,6 +481,7 @@ impl Session {
         // color it shows, once. Not an edit: nothing to undo.
         project.fill_track_colors();
         Self {
+            analysis: instrument_analysis::Jobs::default(),
             project,
             source: None,
             imported_media: Vec::new(),
@@ -2352,6 +2365,7 @@ impl Session {
         let Some(previous) = self.history.undo.pop() else { return false };
         let undone = std::mem::replace(&mut self.project, previous);
         self.keep_counter(&undone);
+        self.keep_view(&undone);
         self.history.redo.push(undone);
         self.history.changes = self.history.changes.wrapping_add(1);
         true
@@ -2361,6 +2375,7 @@ impl Session {
         let Some(next) = self.history.redo.pop() else { return false };
         let undone = std::mem::replace(&mut self.project, next);
         self.keep_counter(&undone);
+        self.keep_view(&undone);
         self.history.undo.push(undone);
         self.history.changes = self.history.changes.wrapping_add(1);
         true
@@ -2371,6 +2386,12 @@ impl Session {
     /// the undo took away (ADR 0025).
     fn keep_counter(&mut self, left: &Project) {
         self.project.next_id = self.project.next_id.max(left.next_id);
+    }
+
+    /// Keeps the view state of the project an undo or redo stepped away from: the pages the
+    /// devices' panels show are no undo step, so stepping through the history never turns them.
+    fn keep_view(&mut self, left: &Project) {
+        self.project.panel_pages.clone_from(&left.panel_pages);
     }
 }
 

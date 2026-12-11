@@ -1106,6 +1106,7 @@ pub fn device_menu(
     at: &crate::detail::detail_view::DeviceAt,
     branches: Option<usize>,
     is_builtin: bool,
+    collect_instrument: bool,
     name: &str,
     sidechain: Option<&crate::detail::detail_view::SidechainBox>,
     actions: &mut Vec<Action>,
@@ -1148,10 +1149,11 @@ pub fn device_menu(
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // Drawn every frame, Enter or not, so the rows under it keep their place.
         let clicked = menu::entry(ui, "Save as preset…", None, true).clicked();
-        if (enter || clicked) && !draft.trim().is_empty() {
+        let collect = collect_instrument && menu::entry(ui, "Save collected preset…", None, true).clicked();
+        if (enter || clicked || collect) && !draft.trim().is_empty() {
             actions.push(Action::new(
                 "device.savePreset",
-                json!({ "track": track.0, "device": device, "name": draft.trim() }),
+                json!({ "track": track.0, "device": device, "name": draft.trim(), "collect": collect }),
             ));
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
