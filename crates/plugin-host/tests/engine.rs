@@ -563,7 +563,7 @@ fn the_selection_reading_gives_a_plugins_generated_sliders_to_a_controller() {
     session.execute("transport.play", &json!({})).unwrap();
     // The session's host-ready wait: the start, and its first parameter list, are answered
     // before it returns; no polling on a wall clock here.
-    session.wait_for_plugins(PATIENT);
+    session.wait_for_plugins();
     let selected = session.execute("track.select", &json!({ "track": 1 })).unwrap();
     let params = selected["device"]["params"].as_array().unwrap();
     let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();
@@ -938,17 +938,54 @@ fn plug_ins_sharing_a_process_render_the_same_as_each_in_its_own() {
 /// Four tracks, as few as the render pool takes (`PARALLEL_MIN`), each the base project's track
 /// with `devices(n)` (notes on every track).
 fn tracks(devices: impl Fn(u32) -> Vec<Device>) -> Project {
+    tracks_of(4, devices)
+}
+
+/// `count` tracks, each the base project's track with `devices(n)` (notes on every track).
+fn tracks_of(count: u32, devices: impl Fn(u32) -> Vec<Device>) -> Project {
     let mut p = project(2.0, true, Vec::new());
     let (track, channel, lane) = (p.tracks[0].clone(), p.channels[0].clone(), p.arrangement.lanes[0].clone());
     p.tracks.clear();
     p.channels.clear();
     p.arrangement.lanes.clear();
-    for id in 1..=4u32 {
+    for id in 1..=count {
         p.tracks.push(Track { id: TrackId(id), channel: Some(ChannelId(id)), ..track.clone() });
         p.channels.push(Channel { id: ChannelId(id), devices: devices(id), ..channel.clone() });
         p.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(id)), ..lane.clone() });
     }
     p
+}
+
+/// A big project's plug-ins finish starting faster than the audio thread takes them (#1831). Its
+/// queue holds 64, and here 130 start while the renderer takes no block at all. None fails for
+/// it: each one runs, the ones the queue had no room for wait in the session, and once the
+/// renderer plays, every one of them is in the engine and is handed its blocks.
+#[test]
+fn plug_ins_the_engine_has_no_room_for_yet_wait_and_none_fails() {
+    const COUNT: u32 = 130;
+    let p = tracks_of(COUNT, |_| vec![plugin_device("gain")]);
+    let (mut session, mut renderer) = session(p, true);
+    session.execute("transport.play", &json!({})).unwrap();
+    // Waits for each start's own report, not a deadline: 130 host processes may take a busy
+    // runner a while.
+    let notices = session.wait_for_plugins();
+    let status = |session: &mut Session, track: u32| {
+        session.execute("device.plugin", &json!({ "track": track, "device": 0 })).unwrap()
+    };
+    for track in 1..=COUNT {
+        let status = status(&mut session, track);
+        assert_eq!(status["status"], "running", "track {track}: {status} {notices:?}");
+    }
+    // The renderer plays: each sync hands over what the queue has room for by then.
+    for _ in 0..8 {
+        session.sync_plugins();
+        play(&mut renderer, 2);
+    }
+    for track in 1..=COUNT {
+        let status = status(&mut session, track);
+        assert_eq!(status["status"], "running", "track {track}: {status}");
+        assert!(status["blocks"].as_u64() > Some(0), "track {track} never reached the engine: {status}");
+    }
 }
 
 /// `p` rendered offline on `threads` threads with its plug-ins in host processes of their own,

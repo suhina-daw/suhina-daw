@@ -3,7 +3,8 @@
 
 //! The detail area's Clip / Devices switch and the double-click on a track that shows its devices
 //! (`docs/spec/ui-clip-editor.md` › Where it opens): from an Arrangement header, a Launcher column's
-//! name and its channel strip, opening a hidden detail area, and never changing the project.
+//! name and its channel strip, Main's header and strip, opening a hidden detail area, and never
+//! changing the project.
 
 #![allow(clippy::unwrap_used)] // test helpers outside #[test] functions
 
@@ -270,6 +271,69 @@ fn a_double_click_on_a_strip_control_is_the_controls_own() {
     hide_detail_area(&mut harness);
     double_click_at(&mut harness, fader);
     assert!(!shows_device(&harness, "Utility"), "the fader's double-click resets it, nothing more");
+}
+
+/// The window on [`project`] with a Saturator on Main and Main's volume at half its gain, in the
+/// Arrangement view or the Launcher view.
+fn with_main_device(arrangement_view: bool) -> Harness<'static, App> {
+    let mut project = project();
+    let main = project.channel_of_track_mut(TrackId::MAIN).unwrap();
+    main.devices.push(device("Saturator"));
+    main.volume = 0.5;
+    let mut harness = if arrangement_view { arrangement() } else { window() };
+    harness.state_mut().set_session(Session::new(project), &[]);
+    harness.run();
+    harness
+}
+
+fn main_volume(harness: &Harness<'static, App>) -> f64 {
+    project_now(harness).main_channel().unwrap().volume
+}
+
+/// Main's header in the Arrangement: one click selects Main and leaves a hidden detail area
+/// hidden (#950); a double-click opens it on Main's devices, as a track's header does (#1800).
+#[test]
+fn a_double_click_on_mains_arrangement_header_opens_its_devices() {
+    let mut harness = with_main_device(true);
+    let before = project_now(&harness);
+    hide_detail_area(&mut harness);
+    // Main's name, at the header's left, clear of its volume field, meter and envelope button.
+    let header = harness.get_by_label("Select Main").rect();
+    let spot = Pos2::new(header.left() + 30.0, harness.get_by_label("Main volume").rect().center().y);
+    harness.hover_at(spot);
+    harness.run();
+    harness.drag_at(spot);
+    harness.run();
+    harness.drop_at(spot);
+    harness.run();
+    assert_eq!(harness.state().arrangement().selected_tracks.first(), Some(&TrackId::MAIN));
+    assert!(!shows_device(&harness, "Saturator"), "one click leaves the detail area hidden");
+
+    double_click_at(&mut harness, spot);
+    assert!(shows_device(&harness, "Saturator"), "the detail area opened on Main's devices");
+    assert_eq!(harness.state().arrangement().selected_tracks.first(), Some(&TrackId::MAIN));
+    assert_eq!(project_now(&harness), before);
+}
+
+/// Main's header and strip in the Launcher do the same, and a double-click on Main's volume is
+/// the control's own: it resets the volume and opens nothing (#1800).
+#[test]
+fn a_double_click_on_mains_launcher_header_or_strip_opens_its_devices() {
+    let mut harness = with_main_device(false);
+    hide_detail_area(&mut harness);
+    let volume = harness.get_by_label("Main volume").rect().center();
+    double_click_at(&mut harness, volume);
+    assert!(!shows_device(&harness, "Saturator"), "the volume's double-click opens nothing");
+    assert_eq!(main_volume(&harness), 1.0, "and resets Main's volume to 0 dB");
+
+    let header = harness.get_all_by_label("Select Main").next().unwrap().rect().center();
+    double_click_at(&mut harness, header);
+    assert!(shows_device(&harness, "Saturator"), "the header's double-click opened Main's devices");
+
+    hide_detail_area(&mut harness);
+    let strip = harness.get_all_by_label("Select Main").nth(1).unwrap().rect();
+    double_click_at(&mut harness, Pos2::new(strip.left() + 4.0, strip.top() + 4.0));
+    assert!(shows_device(&harness, "Saturator"), "the strip's double-click opened Main's devices");
 }
 
 /// The demo project's Drums track with the two NAM devices on its channel, each with its

@@ -1009,6 +1009,113 @@ fn ram_is_shown_in_megabytes_or_gigabytes() {
     assert!(memory_stats::memory_stats().is_some_and(|s| s.physical_mem > 0));
 }
 
+/// The window's memory goes into the trace at first, once a minute, and when it moved by more
+/// than a tenth, not at every reading.
+#[test]
+fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
+    use super::memory_trace::worth_tracing;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert!(worth_tracing(None, GIB, 0.0));
+    assert!(!worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+}
+
+/// The trace lists the loaded plug-ins by host process, each process with its memory, and the
+/// ones no process is known for apart; the list's shape leaves the memory out, so it is written
+/// again only when a plug-in starts, stops or moves.
+#[test]
+fn the_trace_lists_loaded_plug_ins_by_host_process() {
+    use super::memory_trace::loaded_lines;
+    use suhina_session::LoadedPlugin;
+    const MIB: u64 = 1024 * 1024;
+    let plugin =
+        |name: &str, found: &'static str, status: &'static str, process: Option<u32>, place: &str| LoadedPlugin {
+            name: name.into(),
+            spec: if name.is_empty() { String::new() } else { format!("vst3:/plug-ins/{name}.vst3#id") },
+            found,
+            status,
+            process,
+            place: place.into(),
+        };
+    let plugins = [
+        plugin("Sampler 8", "same", "running", Some(4812), "guitar"),
+        plugin("Piano", "newer-version", "running", Some(5120), "piano"),
+        plugin("Sampler 8", "same", "running", Some(4812), "melody"),
+        plugin("Echo", "same", "loading", None, "A-Delay"),
+        plugin("", "", "missing", None, "bass"),
+    ];
+    let (lines, shape) = loaded_lines(&plugins, &[(5120, 800 * MIB), (4812, 1865 * MIB)]);
+    assert_eq!(
+        lines,
+        [
+            "5 plug-ins in 2 host processes",
+            "host 4812, 1.8 GB: Sampler 8 [vst3, same] on \"guitar\"; Sampler 8 [vst3, same] on \"melody\"",
+            "host 5120, 800 MB: Piano [vst3, newer-version] on \"piano\"",
+            "no host process known: Echo [vst3, same] on \"A-Delay\" (loading); an unknown plug-in on \"bass\" (missing)",
+        ]
+    );
+    // The same plug-ins with other memory readings are the same list.
+    let (_, later) = loaded_lines(&plugins, &[(5120, 900 * MIB), (4812, 2000 * MIB)]);
+    assert_eq!(shape, later);
+    // A process named by a plug-in before its first memory report is listed too.
+    // A process's first report is a change: the list is written again with its size.
+    let (early, unreported) = loaded_lines(&plugins[..1], &[]);
+    let (_, reported) = loaded_lines(&plugins[..1], &[(4812, 300 * MIB)]);
+    assert_ne!(unreported, reported);
+    assert_eq!(early[1], "host 4812, no memory report yet: Sampler 8 [vst3, same] on \"guitar\"");
+    assert_eq!(early[0], "1 plug-in in 1 host process");
+    let (none, _) = loaded_lines(&[], &[]);
+    assert_eq!(none, ["0 plug-ins in 0 host processes"]);
+}
+
+/// The trace's breakdown counts the open project's decoded audio by its samples' bytes and the
+/// window's textures, and says them in one line.
+#[test]
+fn the_memory_breakdown_counts_audio_and_textures() {
+    use super::memory_trace::Parts;
+    const MIB: u64 = 1024 * 1024;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let ctx = egui::Context::default();
+    let before = Parts::gather(&app.projects, &ctx);
+    assert_eq!(before.projects, 1);
+
+    // A second of stereo at 48 kHz is 96 000 samples of four bytes.
+    let mut pool = app.session().unwrap().audio().clone();
+    let audio = suhina_engine::AudioData { sample_rate: 48_000, channels: 2, samples: vec![0.0; 96_000] };
+    pool.files.insert("counted.wav".into(), std::sync::Arc::new(audio));
+    let id = app.projects.active().unwrap();
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    let _texture =
+        ctx.load_texture("counted", egui::ColorImage::filled([64, 32], egui::Color32::WHITE), Default::default());
+    let after = Parts::gather(&app.projects, &ctx);
+    assert_eq!(after.audio, (before.audio.0 + 1, before.audio.1 + 384_000));
+    // The same decoded samples under a second name (the copy Collect and save makes) count once.
+    let mut pool = app.session().unwrap().audio().clone();
+    let shared = std::sync::Arc::clone(&pool.files["counted.wav"]);
+    pool.files.insert("Samples/counted.wav".into(), shared);
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    assert_eq!(Parts::gather(&app.projects, &ctx).audio, after.audio);
+    assert_eq!(after.textures.0, before.textures.0 + 1);
+    assert_eq!(after.textures.1, before.textures.1 + 64 * 32 * 4);
+
+    let parts = Parts {
+        projects: 2,
+        audio: (3, 87 * MIB),
+        states: (9, 12 * MIB),
+        undo: 34,
+        textures: (214, 96 * MIB),
+        committed: Some(612 * MIB),
+    };
+    assert_eq!(
+        parts.text(),
+        "2 projects, audio 3 files 87 MB, plug-in states 9 copies 12 MB, textures 214 in 96 MB, undo 34 steps, \
+         committed 612 MB"
+    );
+}
+
 /// One export runs on its worker at a time: a second is refused with where it is said, and
 /// a dialog opened over the running one shows it busy again instead of starting over the
 /// running job's receiver. What runs is the one whose result is taken, and closing the

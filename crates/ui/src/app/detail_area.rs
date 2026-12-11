@@ -10,7 +10,7 @@ const DOUBLE_ESCAPE: f64 = 0.45;
 
 impl App {
     /// A double-click on a track (an Arrangement header, a Launcher column's name or channel
-    /// strip) selects it and shows its devices, opening the detail area; a clip selected on
+    /// strip, Main's header or strip) selects it and shows its devices, opening the detail area; a clip selected on
     /// another track is no longer selected (`docs/spec/ui-clip-editor.md` › Where it opens).
     pub(super) fn devices_asked(&mut self) {
         let before = (self.track_devices, self.detail_showing, self.detail_open);

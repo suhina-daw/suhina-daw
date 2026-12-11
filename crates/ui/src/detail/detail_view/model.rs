@@ -969,8 +969,15 @@ pub(super) fn device_box(
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
 ) -> DeviceBox {
-    let report = matches!(d.kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
-        .then(|| plugins(id, path));
+    let report = matches!(
+        d.kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+    )
+    .then(|| plugins(id, path));
     // Its panel and Configure list read the parameters its plug-in listed while it runs (#679).
     let plugin_parameters = report
         .as_ref()
@@ -988,7 +995,11 @@ pub(super) fn device_box(
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
-            DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } => "plugin".into(),
+            DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. } => "plugin".into(),
             _ => "unsupported".into(),
         },
         kind: match &d.kind {
@@ -1010,6 +1021,8 @@ pub(super) fn device_box(
             DeviceKind::Clap { .. } => "CLAP".into(),
             DeviceKind::Vst3 { .. } => "VST3".into(),
             DeviceKind::Vst2 { .. } => "VST2".into(),
+            DeviceKind::Au { .. } => "AU".into(),
+            DeviceKind::Au3 { .. } => "AUv3".into(),
             DeviceKind::Foreign { format, .. } => format!("Not supported ({format})"),
             DeviceKind::Group(_) => "Group".into(),
         },

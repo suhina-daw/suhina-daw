@@ -9,7 +9,7 @@
 //! the params first: the MCP tools alone once, and a launch script's steps when its caller has
 //! a workspace to confine with.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -127,9 +127,9 @@ fn confine_export(workspace: &Workspace, params: &mut Value) -> Result<(), Strin
     Ok(())
 }
 
-/// `project.save` writes below the write root only. Its `path` (with `.suhina` added as the
-/// session adds it) must be there; without a path it saves over the project's own `.suhina` file,
-/// which must be there too. Either way an existing file is
+/// `project.save` writes below the write root only. Its `path` must be there, with the extension
+/// the format picks (`.suhina`, or `.dawproject` for a DAWproject copy); without a path it saves
+/// over the project's own `.suhina` file, which must be there too. Either way an existing file is
 /// replaced only with `overwrite: true`, an MCP parameter that is taken out before the command
 /// runs.
 fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>) -> Result<(), String> {
@@ -141,21 +141,23 @@ fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>
     if let Some(object) = params.as_object_mut() {
         object.remove("overwrite");
     }
-    let mut path = match params.get("path") {
-        Some(Value::String(path)) if !path.trim().is_empty() => PathBuf::from(path.trim()),
-        Some(Value::String(_)) | None | Some(Value::Null) => match source {
-            Some(source) if suhina_session::is_project_file(source) => source.to_path_buf(),
-            // The command itself says it needs a path.
-            _ => return Ok(()),
-        },
+    let path = match params.get("path") {
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
+        Some(Value::String(_)) | None | Some(Value::Null) => None,
         Some(_) => return Err("path must be text".into()),
     };
-    if !suhina_session::is_project_file(&path) {
-        let mut name = path.file_name().map(|n| n.to_os_string()).ok_or("give the project a file name")?;
-        name.push(".");
-        name.push(suhina_session::PROJECT_EXTENSION);
-        path.set_file_name(name);
+    let format = match params.get("format") {
+        Some(Value::String(format)) => Some(format.as_str()),
+        None | Some(Value::Null) => None,
+        Some(_) => return Err("format must be text".into()),
+    };
+    if path.is_none() && source.is_none_or(|source| !suhina_session::is_project_file(source)) {
+        // The command itself says it needs a path.
+        return Ok(());
     }
+    // The same destination the command resolves, after the format picks the extension, so the
+    // file checked here is exactly the file the writer replaces.
+    let (path, _) = suhina_session::save_destination(source, path, format)?;
     let text = path.to_str().ok_or("the path is not valid text")?;
     let target = workspace.writable(text, overwrite)?;
     params["path"] = json!(display_path(&target));

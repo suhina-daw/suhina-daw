@@ -128,8 +128,9 @@ pub struct PluginsView {
     pub found: Vec<PluginRow>,
     /// Files that failed to load, and why.
     pub failed: Vec<(String, String)>,
-    /// Files built for another processor, and why they do not load here.
-    pub incompatible: Vec<(String, String)>,
+    /// Files built for another processor, why they do not load here, and the bundle that
+    /// installs an Audio Unit when the registry names one.
+    pub incompatible: Vec<(String, String, Option<String>)>,
     /// A scan is running in the background.
     pub scanning: bool,
     /// The folder typed into the add field, and the format chosen for it.
@@ -143,7 +144,7 @@ pub struct PluginsView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
     pub path: String,
-    /// `any`, `vst3`, `clap` or `vst2`.
+    /// `any`, `vst3`, `clap`, `vst2` or `au`.
     pub format: String,
     pub enabled: bool,
     /// One of the system's: it can be switched off, not removed.
@@ -2608,6 +2609,7 @@ pub(crate) fn plugin_folders(
         "vst3" => "VST3",
         "clap" => "CLAP",
         "vst2" => "VST2",
+        "au" => "AU",
         "any" if mac => "CLAP, VST3 and VST2",
         _ => "CLAP and VST3",
     };
@@ -2654,8 +2656,13 @@ pub(crate) fn plugin_folders(
     *y += 4.0;
     let r = line(y, 20.0);
     let add = Rect::from_min_max(Pos2::new(r.right() - 64.0, r.top()), r.max);
+    let addable: Vec<FolderFormat> = FolderFormat::ADDABLE.into_iter().filter(|format| format.supported()).collect();
+    if !plugins.new_format.supported() {
+        plugins.new_format = FolderFormat::Any;
+    }
+    let count = addable.len() as f32;
     let formats = Rect::from_min_max(
-        Pos2::new(add.left() - 4.0 - 4.0 * 52.0, r.top() + 2.0),
+        Pos2::new(add.left() - 4.0 - count * 52.0, r.top() + 2.0),
         Pos2::new(add.left() - 4.0, r.bottom() - 2.0),
     );
     let field = Rect::from_min_max(r.min, Pos2::new(formats.left() - 4.0, r.bottom()));
@@ -2668,16 +2675,15 @@ pub(crate) fn plugin_folders(
     );
     edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plug-in folder to add"));
     widgets::input_line(ui, &edit);
-    let width = formats.width() / 4.0;
-    for (index, (format, title)) in [
-        (FolderFormat::Any, "All"),
-        (FolderFormat::Vst3, "VST3"),
-        (FolderFormat::Clap, "CLAP"),
-        (FolderFormat::Vst2, "VST2"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let width = formats.width() / count;
+    for (index, format) in addable.into_iter().enumerate() {
+        let title = match format {
+            FolderFormat::Any => "All",
+            FolderFormat::Vst3 => "VST3",
+            FolderFormat::Clap => "CLAP",
+            FolderFormat::Vst2 => "VST2",
+            FolderFormat::Au => "AU",
+        };
         let cell = Rect::from_min_size(
             Pos2::new(formats.left() + index as f32 * width, formats.top()),
             Vec2::new(width - 1.0, formats.height()),

@@ -87,6 +87,14 @@ fn everything() -> Project {
         },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
         Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
+        },
+        Device {
+            state: Some(vec![4, 5, 6].into()),
+            ..Device::new("Upper", DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() })
+        },
+        Device {
             state: Some(b"/home/me/Suhina/NAM models/edge.nam".to_vec().into()),
             params: vec![DeviceParam::new("inputGain", -3.5), DeviceParam::new("eqMidFreq", 800.0)],
             ..Device::new("Amp", DeviceKind::Builtin("nam-amp-modeler".into()))
@@ -1607,7 +1615,7 @@ fn every_feature() -> Project {
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
-    // Version 21: plug-in parameters left out of its generated panel, and one drawn as a knob.
+    // Version 24: plug-in parameters left out of its generated panel, and one drawn as a knob.
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
@@ -1706,6 +1714,18 @@ fn a_file_of_every_version_reads() {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
         }
+        if version < 23 {
+            // AUv3 came with version 23.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Upper");
+            }
+        }
+        if version < 22 {
+            // Audio Units came with version 22.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Lower");
+            }
+        }
         if version < 16 {
             // The stretch modes' settings came with version 16.
             for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
@@ -1726,11 +1746,13 @@ fn a_file_of_every_version_reads() {
             }
         }
         if version < 21 {
-            // A track's MIDI output and a plug-in's hidden and knob parameters came with version
-            // 21 (docs/spec/midi-output.md).
+            // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
             for track in &mut expected.tracks {
                 track.midi_output = MidiOutput::default();
             }
+        }
+        if version < 24 {
+            // A plug-in's hidden and knob parameters came with version 24 (docs/spec/plugin-hosting.md).
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
                 device.hidden_params.clear();
                 device.knob_params.clear();
@@ -2061,7 +2083,7 @@ fn a_notes_velocity_range_round_trips_and_is_checked() {
 }
 
 /// A plug-in's hidden parameters and its knobs are written only when it has some, read back as
-/// they were, and a value that is not a parameter id refuses the file (version 21).
+/// they were, and a value that is not a parameter id refuses the file (version 24).
 #[test]
 fn a_devices_hidden_plugin_parameters_round_trip_and_are_checked() {
     let mut project = every_feature();

@@ -146,6 +146,51 @@ fn edits_for_devices_the_project_no_longer_holds_are_left_out() {
     assert!(project.channels[0].devices[0].params.is_empty());
 }
 
+/// An AUv3 host reports only the unit editor's moves, so a value inside its lane's recent
+/// range is still a move by hand and turns the lane off (#1205).
+#[test]
+fn an_au3_editors_move_inside_its_lanes_range_turns_the_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    // Stopped at beat 4 the lane plays 0.5; 0.75 is inside its 0..1 range, which an AUv3
+    // reports only for a user's move.
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (true, true));
+    assert!(!enabled(&project));
+    assert_eq!(project.channels[0].devices[0].params[0].value, 0.75);
+}
+
+/// A stale echo of the value the project already keeps changes nothing, so it cannot turn the
+/// lane off even when it comes from an AUv3 whose reports are otherwise trusted.
+#[test]
+fn a_report_of_the_stored_value_does_not_turn_its_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    project.channels[0].devices[0].params.push(DeviceParam::new("0", 0.75));
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (false, false));
+    assert!(enabled(&project));
+}
+
+/// Other formats report their own moves, so a report equal to the stored value is still a move
+/// by hand there: it turns the lane off, unlike an AUv3's stale sync.
+#[test]
+fn a_vst3_report_of_the_stored_value_still_turns_its_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].params.push(DeviceParam::new("0", 0.75));
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    assert_eq!(
+        touched_by_hand(&project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]),
+        [(TrackId(1), 0, 0)],
+        "the move is shown for its lane"
+    );
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (false, true));
+    assert!(!enabled(&project));
+}
+
 /// A plug-in project whose device has an enabled lane on parameter 0: 0 at beat 0 up to 1 at beat 8.
 fn with_lane() -> Project {
     let mut project = project();

@@ -12,7 +12,8 @@
 //! them in turn and answers once ([`audio`]).
 //! When the control connection closes, the engine is gone and the process exits.
 //!
-//! What it can load: CLAP plug-ins ([`clap`]), the CLAP test plug-ins built in for tests
+//! What it can load: CLAP plug-ins ([`clap`]), VST3 plug-ins, on macOS Audio Units (AUv2 in
+//! `au`, AUv3 in `au3`), the CLAP test plug-ins built in for tests
 //! ([`test_clap`], [`test_clap_delay`], [`test_clap_ports`]), and simple test processors
 //! ([`processors`]) that crash or hang on purpose. With the `vst2` feature (ADR 0022) it
 //! gains the VST2 interface layer (`vst2`, under the feature, so no link here): the ported VeSTige definitions, the mock
@@ -64,6 +65,10 @@ mod ara;
 #[cfg_attr(target_arch = "aarch64", path = "ara_sys/arm.rs")]
 #[cfg_attr(not(target_arch = "aarch64"), path = "ara_sys/x86.rs")]
 mod ara_sys;
+#[cfg(target_os = "macos")]
+mod au;
+#[cfg(target_os = "macos")]
+mod au3;
 mod audio;
 mod clap;
 mod denormals;
@@ -195,15 +200,24 @@ fn main() {
         (Some("--control"), Some(address)) => address,
         (Some("--scan"), Some(file)) => scan(file),
         (Some("--scan-worker"), None) => scan_worker(),
+        #[cfg(target_os = "macos")]
+        (Some("--scan-au"), None) => scan_au(),
         #[cfg(feature = "vst2")]
         (Some("--vst2-probe"), Some(name)) => vst2_probe(name),
         _ => {
-            #[cfg(feature = "vst2")]
+            #[cfg(all(target_os = "macos", feature = "vst2"))]
+            eprintln!(
+                "usage: suhina-plugin-host --control <address> | --scan <file> | --scan-au | \
+                 --scan-worker | --vst2-probe <plug-in>"
+            );
+            #[cfg(all(target_os = "macos", not(feature = "vst2")))]
+            eprintln!("usage: suhina-plugin-host --control <address> | --scan <file> | --scan-au | --scan-worker");
+            #[cfg(all(not(target_os = "macos"), feature = "vst2"))]
             eprintln!(
                 "usage: suhina-plugin-host --control <address> | --scan <file> | --scan-worker | \
                  --vst2-probe <plug-in>"
             );
-            #[cfg(not(feature = "vst2"))]
+            #[cfg(all(not(target_os = "macos"), not(feature = "vst2")))]
             eprintln!("usage: suhina-plugin-host --control <address> | --scan <file> | --scan-worker");
             std::process::exit(2);
         }
@@ -251,8 +265,21 @@ fn scan(file: &str) -> ! {
     std::process::exit(code);
 }
 
+/// `--scan-au`: describes every Audio Unit registered with macOS as an effect or an
+/// instrument, AUv2 and AUv3 alike, on one line after [`suhina_plugins::scan::SCAN_MARKER`], and exits.
+#[cfg(target_os = "macos")]
+fn scan_au() -> ! {
+    use suhina_plugins::scan::{SCAN_MARKER, scan_json_au};
+    println!("{SCAN_MARKER}{}", scan_json_au(&au::scan_all()));
+    std::process::exit(0);
+}
+
 /// The plug-ins `file` holds (see [`scan`] for the `test:` names).
 fn describe(file: &str) -> Result<Vec<suhina_plugins::scan::PluginInfo>, String> {
+    #[cfg(target_os = "macos")]
+    if file.starts_with("au:") || file.starts_with("au3:") {
+        return au::describe(file);
+    }
     match file {
         "test:crash" => std::process::exit(3),
         "test:hang" => loop {
@@ -339,6 +366,16 @@ fn start(
     ara: Option<suhina_plugins::protocol::AraDocument>,
 ) -> Result<Loaded, String> {
     let served = Served::open(link).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if plugin.starts_with("au:") || plugin.starts_with("au3:") {
+        if ara.is_some() {
+            return Err("only a VST3 plug-in can be bound to an ARA document".into());
+        }
+        if plugin.starts_with("au3:") {
+            return au3::Au3Plugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
+        }
+        return au::AuPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
+    }
     if plugin.starts_with("clap:")
         || plugin == "test:clap"
         || plugin == "test:clap-mix"
@@ -545,121 +582,126 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_memory = Instant::now();
     // Messages read while placements and sizes were gathered, to answer next, in order.
     let mut held: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
-    loop {
-        // Between messages: the plug-ins' main-thread callbacks and their editors' windows.
-        window::pump();
-        release_settled();
-        // Space in an editor window plays or stops the engine, as it does in Suhina's own.
-        for _ in 0..window::take_transport_keys() {
-            send(&mut writer, &Message::TransportKey)?;
-        }
-        // The computer keyboard's note keys pressed in an editor window, while it plays (#944).
-        for (key, pressed) in window::take_typed_keys() {
-            send(&mut writer, &Message::TypedKey { key, pressed })?;
-        }
-        // The app's shortcuts pressed in an editor window: Suhina runs them as its own.
-        for press in window::take_shortcut_keys() {
-            send(&mut writer, &Message::ShortcutKey(press))?;
-        }
-        // The button on an editor window's title bar: the engine keeps it as its setting.
-        if let Some(on) = window::take_shortcuts_toggled() {
-            send(&mut writer, &Message::ShortcutsToggled { on })?;
-        }
-        // What ARA plug-ins asked of the transport (their play buttons, their timeline).
-        for request in ara::take_playback_requests() {
-            send(&mut writer, &Message::AraPlayback(request))?;
-        }
-        // The engine's control bar adds this process's RAM to the program's; report it without
-        // being asked, off the control thread, once a second.
-        if last_memory.elapsed() >= MEMORY_EVERY {
-            if let Some(stats) = memory_stats::memory_stats() {
-                send(&mut writer, &Message::Memory { bytes: stats.physical_mem as u64 })?;
+    // A failed write leaves the loop through this result, but never before the instances below
+    // are unloaded: their audio workers borrow the units and must be stopped and joined.
+    let outcome = (|| -> Result<(), Box<dyn std::error::Error>> {
+        loop {
+            // Between messages: the plug-ins' main-thread callbacks and their editors' windows.
+            window::pump();
+            release_settled();
+            // Space in an editor window plays or stops the engine, as it does in Suhina's own.
+            for _ in 0..window::take_transport_keys() {
+                send(&mut writer, &Message::TransportKey)?;
             }
-            last_memory = Instant::now();
-        }
-        for (instance, loaded) in &mut instances {
-            for (id, value) in loaded.tick() {
-                send(&mut writer, &Message::ParamChanged { instance: *instance, id, value })?;
+            // The computer keyboard's note keys pressed in an editor window, while it plays (#944).
+            for (key, pressed) in window::take_typed_keys() {
+                send(&mut writer, &Message::TypedKey { key, pressed })?;
             }
-            for (region, notes, truncated) in loaded.take_ara_notes() {
-                send(&mut writer, &Message::AraNotes { instance: *instance, region, notes, truncated })?;
+            // The app's shortcuts pressed in an editor window: Suhina runs them as its own.
+            for press in window::take_shortcut_keys() {
+                send(&mut writer, &Message::ShortcutKey(press))?;
             }
-            if let Some(progress) = loaded.take_ara_analysis() {
-                send(&mut writer, &Message::AraAnalysis { instance: *instance, progress })?;
+            // The button on an editor window's title bar: the engine keeps it as its setting.
+            if let Some(on) = window::take_shortcuts_toggled() {
+                send(&mut writer, &Message::ShortcutsToggled { on })?;
             }
-            if let Some(latency) = loaded.latency_changed() {
-                send(&mut writer, &Message::LatencyChanged { instance: *instance, latency })?;
+            // What ARA plug-ins asked of the transport (their play buttons, their timeline).
+            for request in ara::take_playback_requests() {
+                send(&mut writer, &Message::AraPlayback(request))?;
             }
-            if loaded.editor_tick() {
-                send(&mut writer, &Message::EditorClosed { instance: *instance })?;
-            } else if let Some(size) = loaded.editor_resized() {
-                send(
-                    &mut writer,
-                    &Message::EditorResized { instance: *instance, width: size.width, height: size.height },
-                )?;
-            }
-        }
-        let message = match held.pop_front().map_or_else(|| next_message(&messages), Ok) {
-            Ok(message) => message,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        // Placements and sizes of an editor queued while the host was busy (a splitter dragged:
-        // one of each a frame): only the newest of each counts, so the editor goes straight to
-        // where and how big the window wants it now rather than laying itself out again for
-        // every step on the way, which a heavy editor (Melodyne) took longer to do than a frame.
-        let message = match message {
-            Message::PlaceEditor { instance, .. } | Message::FitEditor { instance, .. } if held.is_empty() => {
-                let (mut place, mut fit) = (None, None);
-                let mut keep = |message: Message| match message {
-                    Message::PlaceEditor { instance: same, .. } | Message::FitEditor { instance: same, .. }
-                        if same != instance =>
-                    {
-                        Some(message)
-                    }
-                    Message::PlaceEditor { .. } => {
-                        place = Some(message);
-                        None
-                    }
-                    Message::FitEditor { .. } => {
-                        fit = Some(message);
-                        None
-                    }
-                    other => Some(other),
-                };
-                let mut rest = keep(message);
-                while rest.is_none() {
-                    let Ok(next) = messages.try_recv() else { break };
-                    rest = keep(next);
+            // The engine's control bar adds this process's RAM to the program's; report it without
+            // being asked, off the control thread, once a second.
+            if last_memory.elapsed() >= MEMORY_EVERY {
+                if let Some(stats) = memory_stats::memory_stats() {
+                    send(&mut writer, &Message::Memory { bytes: stats.physical_mem as u64 })?;
                 }
-                held.extend(fit);
-                held.extend(rest);
-                match place {
-                    Some(place) => place,
-                    None => match held.pop_front() {
-                        Some(first) => first,
-                        None => continue,
-                    },
+                last_memory = Instant::now();
+            }
+            for (instance, loaded) in &mut instances {
+                for (id, value) in loaded.tick() {
+                    send(&mut writer, &Message::ParamChanged { instance: *instance, id, value })?;
+                }
+                for (region, notes, truncated) in loaded.take_ara_notes() {
+                    send(&mut writer, &Message::AraNotes { instance: *instance, region, notes, truncated })?;
+                }
+                if let Some(progress) = loaded.take_ara_analysis() {
+                    send(&mut writer, &Message::AraAnalysis { instance: *instance, progress })?;
+                }
+                if let Some(latency) = loaded.latency_changed() {
+                    send(&mut writer, &Message::LatencyChanged { instance: *instance, latency })?;
+                }
+                if loaded.editor_tick() {
+                    send(&mut writer, &Message::EditorClosed { instance: *instance })?;
+                } else if let Some(size) = loaded.editor_resized() {
+                    send(
+                        &mut writer,
+                        &Message::EditorResized { instance: *instance, width: size.width, height: size.height },
+                    )?;
                 }
             }
-            other => other,
-        };
-        if message == Message::Quit {
-            break;
+            let message = match held.pop_front().map_or_else(|| next_message(&messages), Ok) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            // Placements and sizes of an editor queued while the host was busy (a splitter dragged:
+            // one of each a frame): only the newest of each counts, so the editor goes straight to
+            // where and how big the window wants it now rather than laying itself out again for
+            // every step on the way, which a heavy editor (Melodyne) took longer to do than a frame.
+            let message = match message {
+                Message::PlaceEditor { instance, .. } | Message::FitEditor { instance, .. } if held.is_empty() => {
+                    let (mut place, mut fit) = (None, None);
+                    let mut keep = |message: Message| match message {
+                        Message::PlaceEditor { instance: same, .. } | Message::FitEditor { instance: same, .. }
+                            if same != instance =>
+                        {
+                            Some(message)
+                        }
+                        Message::PlaceEditor { .. } => {
+                            place = Some(message);
+                            None
+                        }
+                        Message::FitEditor { .. } => {
+                            fit = Some(message);
+                            None
+                        }
+                        other => Some(other),
+                    };
+                    let mut rest = keep(message);
+                    while rest.is_none() {
+                        let Ok(next) = messages.try_recv() else { break };
+                        rest = keep(next);
+                    }
+                    held.extend(fit);
+                    held.extend(rest);
+                    match place {
+                        Some(place) => place,
+                        None => match held.pop_front() {
+                            Some(first) => first,
+                            None => continue,
+                        },
+                    }
+                }
+                other => other,
+            };
+            if message == Message::Quit {
+                break;
+            }
+            if suhina_plugins::trace::on() {
+                suhina_plugins::trace!("host gets {}", traced(&message, 400));
+            }
+            if let Some(reply) = answer(&mut instances, &writer, message) {
+                send(&mut writer, &reply)?;
+            }
         }
-        if suhina_plugins::trace::on() {
-            suhina_plugins::trace!("host gets {}", traced(&message, 400));
-        }
-        if let Some(reply) = answer(&mut instances, &writer, message) {
-            send(&mut writer, &reply)?;
-        }
-    }
+        Ok(())
+    })();
     for (_, loaded) in std::mem::take(&mut instances) {
         loaded.unload();
     }
     // The process ends: what has not settled is left to it rather than waited for.
     SETTLING.with(|settling| std::mem::forget(settling.take()));
-    Ok(())
+    outcome
 }
 
 /// The reply to one message from the engine (anything but `quit`); `None` for a message that
