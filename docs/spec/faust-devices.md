@@ -13,6 +13,7 @@ covers:
   - crates/plugin-host/tests/data/faust-gain.dsp
   - crates/plugin-host/tests/data/faust-synth.dsp
   - crates/plugin-host/tests/data/faust-pitch.dsp
+  - crates/plugin-host/tests/data/faust-gate.dsp
 ---
 
 # Faust devices
@@ -33,16 +34,17 @@ The metadata comments in the program name what the host does with it:
 | Declaration | Meaning |
 |---|---|
 | `declare role "instrument";` | The program plays notes. Without it the device is an effect. |
-| `declare voice_freq "freq";` | The parameter a note's frequency is written to, by path, shortname or label. Default `freq`. |
+| `declare voice_freq "freq";` | The parameter a note's frequency is written to, by path, shortname or label. Optional; default `freq`. An unpitched instrument (a bell, a drum) can leave it out and the note only operates its gate. |
 | `declare voice_gate "gate";` | The parameter a note's gate is written to. Default `gate`. |
 | `declare voice_velocity "velocity";` | The parameter a note's velocity (0 to 1) is written to, when the program has one. Optional; default `velocity`. |
 | `declare voice_pressure "pressure";` | The parameter a note's pressure (0 to 1) is written to. Optional; default `pressure`. |
 | `declare voice_timbre "timbre";` | The parameter a note's timbre (0 to 1) is written to. Optional; default `timbre`. |
 | `declare voices "16";` | Voices the instrument gets, 1 to 32. Default 16. |
 
-An instrument's frequency and gate parameters must exist in its UI tree, or the load fails with
-the reason. They are hidden from the panel and not automatable: the notes own them. Everything
-else the UI tree declares is a global control, applied to every voice.
+An instrument's gate parameter must exist in its UI tree, or the load fails with the reason. The
+frequency parameter is optional: an instrument without one is unpitched and a note only opens
+and closes its gate. Both are hidden from the panel and not automatable: the notes own them.
+Everything else the UI tree declares is a global control, applied to every voice.
 
 `import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
 `third_party/faust-libraries` there), `FAUST_LIB`, and the usual Faust install folders
@@ -64,9 +66,9 @@ An instrument compiles one `Dsp` per voice and plays the track's notes:
 
 - A **note-on** takes a free voice, else a released one, else the one started longest ago. An
   ordinary note first releases the voice already on its key; an identified note does not, since
-  it is its own occurrence. The voice's state is cleared, its **frequency** is set to
-  `440 × 2^((key − 69) / 12)` clamped to the parameter's range, and its **gate** to the gate
-  parameter's maximum.
+  it is its own occurrence. The voice's state is cleared, its **gate** is set to the gate
+  parameter's maximum, and, when the program declares a frequency parameter, its **frequency**
+  is set to `440 × 2^((key − 69) / 12)` clamped to the parameter's range.
 - The note's **velocity**, 0 to 1, is written to the velocity parameter when the program declares
   one; otherwise it is ignored.
 - An **identified note** (the engine's MPE and per-note path) keeps its occurrence id over the

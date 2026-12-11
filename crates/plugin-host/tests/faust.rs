@@ -128,6 +128,21 @@ fn a_faust_instrument_plays_notes_and_releases_them() {
 }
 
 #[test]
+fn an_unpitched_faust_instrument_plays_without_a_frequency_parameter() {
+    let (mut plugin, mut audio) = Plugin::start(launch("faust-gate.dsp")).unwrap();
+    let params = plugin.params().unwrap();
+    assert!(params.iter().any(|param| param.name == "gate" && param.hidden), "{params:?}");
+    assert!(!params.iter().any(|param| param.name == "freq"), "{params:?}");
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!((output[0] - 0.5).abs() < 1e-6, "the gate opened: {}", output[0]);
+    let off = [suhina_ipc::Event::note_off(0, 0, 60, 0.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &off, &mut output, PATIENT), Outcome::Done);
+    assert!(output[0].abs() < 1e-6, "the gate closed: {}", output[0]);
+}
+
+#[test]
 fn a_faust_note_sets_its_velocity() {
     let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
     let mut output = [0.0f32; FRAMES * 2];

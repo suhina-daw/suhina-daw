@@ -92,7 +92,8 @@ struct VoiceParam {
 
 /// The parameters a note writes: their paths and ranges.
 struct VoiceParams {
-    freq: String,
+    /// The parameter a note's frequency is written to; an unpitched instrument has none.
+    freq: Option<VoiceParam>,
     gate: String,
     freq_min: f64,
     freq_max: f64,
@@ -146,9 +147,11 @@ impl FaustPlugin {
         let voice = if instrument {
             let freq_name = metadata.get("voice_freq").map_or("freq", String::as_str);
             let gate_name = metadata.get("voice_gate").map_or("gate", String::as_str);
-            let freq = first.param(freq_name).ok_or_else(|| {
-                format!("{path}: an instrument needs a {freq_name:?} parameter; declare voice_freq to name another")
-            })?;
+            let freq = first.param(freq_name).map(|param| VoiceParam {
+                path: param.path.clone(),
+                min: param.min,
+                max: param.max,
+            });
             let gate = first.param(gate_name).ok_or_else(|| {
                 format!("{path}: an instrument needs a {gate_name:?} parameter; declare voice_gate to name another")
             })?;
@@ -170,11 +173,12 @@ impl FaustPlugin {
                 min: param.min,
                 max: param.max,
             });
+            let (freq_min, freq_max) = freq.as_ref().map_or((20.0, 20_000.0), |freq| (freq.min, freq.max));
             Some(VoiceParams {
-                freq: freq.path.clone(),
+                freq,
                 gate: gate.path.clone(),
-                freq_min: freq.min,
-                freq_max: freq.max,
+                freq_min,
+                freq_max,
                 gate_min: gate.min,
                 gate_max: gate.max,
                 velocity,
@@ -427,11 +431,13 @@ impl FaustBlock {
             return;
         };
         let base_hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
-        let hz = base_hz.clamp(params.freq_min, params.freq_max);
         let slots = &self.shared.slots;
         let voice = &mut self.voices[index];
         voice.dsp.instance_clear();
-        let _ = voice.dsp.set_param_value(&params.freq, hz);
+        if let Some(param) = &params.freq {
+            let hz = base_hz.clamp(params.freq_min, params.freq_max);
+            let _ = voice.dsp.set_param_value(&param.path, hz);
+        }
         if let Some(param) = &params.velocity {
             let _ = voice.dsp.set_param_value(&param.path, f64::from(velocity).clamp(param.min, param.max));
         }
@@ -480,9 +486,10 @@ impl FaustBlock {
         let Some(voice) = self.voices.iter_mut().find(|voice| voice.id == id) else { return };
         match kind {
             0 => {
+                let Some(param) = &params.freq else { return };
                 voice.pitch = f64::from(value.clamp(-256.0, 256.0));
                 let hz = (voice.base_hz * 2f64.powf(voice.pitch / 12.0)).clamp(params.freq_min, params.freq_max);
-                let _ = voice.dsp.set_param_value(&params.freq, hz);
+                let _ = voice.dsp.set_param_value(&param.path, hz);
             }
             1 => {
                 if let Some(param) = &params.pressure {
@@ -629,7 +636,7 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
             let read_only = !param.kind.is_writable();
             let steps = if matches!(param.kind, ParamKind::Button | ParamKind::CheckButton) { 1 } else { 0 };
             let own = voice.is_some_and(|voice| {
-                param.path == voice.freq
+                voice.freq.as_ref().is_some_and(|freq| param.path == freq.path)
                     || param.path == voice.gate
                     || voice.velocity.as_ref().is_some_and(|velocity| param.path == velocity.path)
                     || voice.pressure.as_ref().is_some_and(|pressure| param.path == pressure.path)
