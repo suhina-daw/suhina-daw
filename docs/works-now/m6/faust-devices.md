@@ -1,4 +1,4 @@
-- **Faust devices:** drop a `.dsp` file on a track, choose **File › Add Faust effect…**, or add one
+- **Faust devices:** drop a `.dsp` file on a track, choose **File › Add Faust device…**, or add one
   with `device.addFaust`; the sandboxed host compiles it with faust-rs. An effect exposes its
   interface's parameters, and one that declares `role "instrument"` plays the track's notes with
   polyphonic voices, their velocity, and per-note pitch, pressure and timbre from an MPE

@@ -54,7 +54,7 @@ impl App {
                 .enabled(has_project)
                 .hint("Copy the audio and Faust sources the project uses from other folders into its own folder, then save")
                 .into(),
-            Item::new("menu.addFaust", "Add Faust effect…")
+            Item::new("menu.addFaust", "Add Faust device…")
                 .enabled(has_project && self.selected_track().is_some())
                 .hint("Run a .dsp effect on the selected track")
                 .into(),

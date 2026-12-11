@@ -2329,14 +2329,14 @@ impl App {
             }
             PickField::FaustFile => {
                 let Some(track) = self.selected_track() else {
-                    self.status = Status::Hint("Select a track before adding a Faust effect".into());
+                    self.status = Status::Hint("Select a track before adding a Faust device".into());
                     return;
                 };
                 match self.projects.execute("device.addFaust", &json!({ "track": track.0, "path": text })) {
                     Ok(_) => {
                         self.show_devices_of(track);
                         let name = path.file_name().map_or_else(|| text.clone(), |n| n.to_string_lossy().into_owned());
-                        self.status = Status::Done(format!("Added the Faust effect {name}"));
+                        self.status = Status::Done(format!("Added the Faust device {name}"));
                     }
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }

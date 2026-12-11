@@ -83,7 +83,7 @@ impl PickField {
             Self::ThemesFolder => "Themes folder",
             Self::DataFolder => "Settings folder",
             Self::IrFolder => "Cabinet sounds folder",
-            Self::FaustFile => "Add a Faust effect (.dsp)",
+            Self::FaustFile => "Add a Faust device (.dsp)",
             Self::CopyToFolder => "Copy the samples to",
             Self::ThemePackage => "Import a theme",
             Self::MissingFile => "Locate the missing file",

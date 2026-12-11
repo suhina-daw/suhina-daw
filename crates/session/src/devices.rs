@@ -1236,7 +1236,7 @@ pub(crate) fn faust_instrument_text(text: &str) -> bool {
     role.unwrap_or(false)
 }
 
-/// Adds a Faust effect or instrument: the `.dsp` source is the device, and the plug-in host
+/// Adds a Faust device: the `.dsp` source is the device, and the plug-in host
 /// compiles it when the track loads (ADR 0042). Its parameters are reported once it runs.
 pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let given = Args::new(params).raw_str("path").ok_or("path must be a .dsp file")?;
