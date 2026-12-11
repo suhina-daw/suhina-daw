@@ -83,6 +83,20 @@ const UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Editor closings (and sizes, and latencies) remembered for instances that have not asked yet.
 const MAX_CLOSED_EDITORS: usize = 4096;
 
+/// The highest sample rate a plug-in is started or reconfigured at, in Hz.
+const MAX_SAMPLE_RATE: f64 = 768_000.0;
+
+/// Refuses a sample rate that is no number, not positive or over [`MAX_SAMPLE_RATE`].
+fn check_sample_rate(sample_rate: f64) -> Result<(), PluginError> {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > MAX_SAMPLE_RATE {
+        return Err(PluginError::Protocol("invalid sample rate".into()));
+    }
+    Ok(())
+}
+
+/// Most times [`Plugin::settle_latency`] asks a host whose plug-in keeps reporting new latencies.
+const SETTLE_ROUNDS: usize = 8;
+
 #[derive(Debug)]
 pub enum PluginError {
     Io(std::io::Error),
@@ -209,9 +223,7 @@ impl PluginAudio {
     /// renderer has stopped and before the new one starts. The control half may stay on
     /// its session thread, including while an editor is open.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let shared = self.group.upgrade().ok_or_else(|| PluginError::Protocol("the plug-in was unloaded".into()))?;
         let deadline = Instant::now() + timeout;
         let mut group = lock_until(&shared, deadline).ok_or(PluginError::Timeout("reconfigure"))?;
@@ -1069,6 +1081,7 @@ impl Plugin {
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
     pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        check_sample_rate(launch.sample_rate)?;
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
@@ -1132,6 +1145,28 @@ impl Plugin {
             }
         }
         self.latency
+    }
+
+    /// The latency the plug-in has once the host has served what it asked for, for a render that
+    /// is planned with it once and cannot follow it later. A plug-in given its saved settings may
+    /// say only then that its latency changed. The host tells the engine so between two messages,
+    /// before it answers the next one, so a ping's answer comes after every change asked for by
+    /// then. Asked again while there is news, as a restart for a new latency may bring another, at
+    /// most [`SETTLE_ROUNDS`] times. `None` when it could not be confirmed: the host did not
+    /// answer, went away, or still had news after the last round. [`Plugin::latency`] is then
+    /// the last one known, which may be lower than the plug-in's.
+    pub fn settle_latency(&mut self) -> Option<u32> {
+        for _ in 0..SETTLE_ROUNDS {
+            let mut group = lock(&self.group);
+            if group.generation != self.generation || !group.ping(self.launch.timeout) {
+                return None;
+            }
+            match group.take_latency(self.instance) {
+                Some(latency) if latency != self.latency => self.latency = latency,
+                _ => return Some(self.latency),
+            }
+        }
+        None
     }
 
     /// What the user moved in the plug-in's editor since the last call, as (id, value) pairs
@@ -1333,9 +1368,7 @@ impl Plugin {
     /// Changes the audio rate without replacing the instance or its editor. The caller
     /// must stop submitting audio first. A failed request requires explicit recovery.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let instance = self.instance;
         let reply = self.request_within(
             timeout,

@@ -771,3 +771,110 @@ fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
     until(&mut session, &mut renderer, "starting for the first time", runs);
     is_expected(played_peak(&mut session, &mut renderer), "unfrozen after opening");
 }
+
+/// A plug-in whose saved settings change its latency reports it only after taking them. The
+/// export is planned with the latency it has then: its file is the one without the plug-in,
+/// sample for sample, from the first frame, with the plug-in on a track or on Main, and a volume
+/// lane on the track and one on Main stay on the sound they scale (#1780).
+#[test]
+fn an_export_follows_a_latency_the_saved_settings_bring() {
+    const DELAY: u32 = 3000;
+    let export = |on: Option<usize>| {
+        let mut project = project();
+        let mut device = project.channels[0].devices.remove(0);
+        device.state = Some(DELAY.to_le_bytes().to_vec().into());
+        // A dry track beside it, which shows whether the two are lined up.
+        let (track, lane) = (project.tracks[0].clone(), project.arrangement.lanes[0].clone());
+        project.tracks.push(Track { id: TrackId(2), channel: Some(ChannelId(2)), ..track });
+        project.channels.push(Channel::new(ChannelId(2), "Dry"));
+        project.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(2)), ..lane });
+        project.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(3), "Main") });
+        // The track is silent for the second beat, Main for the second half of the first.
+        for (channel, from, to) in [(0, 1.0, 2.0), (2, 0.5, 1.0)] {
+            project.channels[channel].automation.push(AutomationLane {
+                param: "volume".into(),
+                enabled: true,
+                points: [(0.0, 1.0), (from, 1.0), (from, 0.0), (to, 0.0), (to, 1.0)]
+                    .into_iter()
+                    .map(|(beat, value)| AutomationPoint::new(beat, value))
+                    .collect(),
+            });
+        }
+        if let Some(channel) = on {
+            project.channels[channel].devices.push(device);
+        }
+        assert_eq!(project.assign_ids(), Ok(()));
+        let data = ExportData {
+            warnings: Vec::new(),
+            project,
+            audio: AudioPool::new(),
+            assets: DeviceAssets::new(),
+            plugins: Some(env_of("test:clap-delay")),
+            folder: None,
+            trusted: Trusted::default(),
+            title: String::new(),
+            implicit_tones: true,
+            frozen: Default::default(),
+        };
+        let path = std::env::temp_dir().join(format!("suhina-export-latency-{}-{on:?}.wav", std::process::id()));
+        let params = json!({ "path": path.display().to_string(), "overwrite": true });
+        let summary = export_from(&data, &params).unwrap();
+        assert_eq!(summary["warnings"], json!([]));
+        assert_eq!(summary["misses"], 0);
+        let samples = suhina_media::decode_file(&path).unwrap().samples;
+        let _ = std::fs::remove_file(&path);
+        samples
+    };
+    let plain = export(None);
+    assert!(plain.iter().any(|s| s.abs() > 0.1), "the notes sound");
+    for (channel, name) in [(0, "the track"), (2, "Main")] {
+        let delayed = export(Some(channel));
+        // With a device the export runs on for its tail (silence here), so it is no shorter.
+        assert!(
+            delayed.len() >= plain.len(),
+            "the plug-in on {name}: {} samples, {} without it",
+            delayed.len(),
+            plain.len()
+        );
+        assert!(delayed[plain.len()..].iter().all(|s| s.abs() < 1e-4), "the plug-in on {name}: silence after the end");
+        let off = plain.iter().zip(&delayed).position(|(a, b)| (a - b).abs() > 1e-4);
+        assert_eq!(off, None, "the plug-in on {name}: the first sample that differs");
+    }
+}
+
+/// A render through one plug-in plans with the latency its saved settings bring, and refuses
+/// one longer than the render's limit instead of sizing its buffers by it (#1780); a render
+/// longer than an hour, one over the samples' memory cap and a sample rate no plug-in is
+/// started at are refused the same way.
+#[test]
+fn a_plug_in_render_takes_the_latency_its_settings_bring_and_refuses_one_too_long() {
+    let render = |sample_rate: f64, delay: u32, tail: usize| {
+        let launch = suhina_plugins::Launch {
+            host: env_of("test:clap-delay").host.clone(),
+            plugin: "test:clap-delay".into(),
+            channels: 2,
+            max_frames: suhina_plugins::offline::BLOCK_FRAMES,
+            sample_rate,
+            timeout: PATIENT,
+            group: None,
+            ara: None,
+        };
+        let state = suhina_plugins::SavedState { data: delay.to_le_bytes().to_vec(), controller: None };
+        let input: Vec<f32> = (0..4096).flat_map(|i| [((i as f32) * 0.05).sin() * 0.8; 2]).collect();
+        suhina_plugins::offline::render_with_events(launch, Some(state), &input, &[], tail).map(|r| (input, r))
+    };
+    let (input, rendered) = render(f64::from(SR), 3000, 0).unwrap();
+    assert!(rendered.state_refused.is_none());
+    let off = input.iter().zip(&rendered.samples).position(|(a, b)| (a - b).abs() > 1e-4);
+    assert_eq!(off, None, "the delay is taken out from the first frame");
+    // 2 seconds at 1000 Hz are 2000 frames.
+    let refused = render(1000.0, 3000, 0);
+    assert!(matches!(&refused, Err(e) if e.to_string().contains("latency of 3000 frames")), "{:?}", refused.err());
+    let endless = render(f64::from(SR), 0, usize::MAX);
+    assert!(matches!(&endless, Err(e) if e.to_string().contains("the limit is")), "{:?}", endless.err());
+    // An hour at 768 kHz is within the frame limit, but over the memory cap.
+    let huge = render(768_000.0, 0, 768_000 * 3599);
+    assert!(matches!(&huge, Err(e) if e.to_string().contains("GiB")), "{:?}", huge.err());
+    let absurd = render(1e20, 0, usize::MAX);
+    assert!(absurd.is_err(), "a sample rate over the limit is refused");
+}

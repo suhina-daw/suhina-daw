@@ -89,7 +89,6 @@ pub(crate) fn start_offline_without(
                 if !started.parameter_identity_matches && !device.automation.is_empty() {
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
-                let info = PluginSlotInfo { instrument: started.instrument, latency: started.control.latency() };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
                 let list = started.control.params().ok();
                 if let Some(list) = &list {
@@ -97,6 +96,16 @@ pub(crate) fn start_offline_without(
                 }
                 let unmatched = unmatched_parameters(started.imported, list.as_deref());
                 offline.notices.extend(unmatched_notice(&device.name, &unmatched));
+                // Its latency with its saved settings, which it may report only after taking them:
+                // the render's graph is built once, and does not follow a later change.
+                let latency = started.control.settle_latency().unwrap_or_else(|| {
+                    offline.notices.push(format!(
+                        "{}: its latency could not be confirmed, so the export may start late",
+                        device.name
+                    ));
+                    started.control.latency()
+                });
+                let info = PluginSlotInfo { instrument: started.instrument, latency };
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)
                     .without_parameters(&unmatched)
