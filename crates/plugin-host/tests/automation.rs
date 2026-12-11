@@ -271,3 +271,112 @@ fn a_shown_plug_ins_parameters_are_listed_in_the_background_for_its_panel() {
     let listed = session.plugin_report_at(track, &[0]).unwrap().params;
     assert_eq!(listed.map(|list| list[0].id), Some(0), "the new process's list");
 }
+
+/// The VST2 gain the test VST3 plug-in says it replaces, which plays it ([`stand_in_env`]), with
+/// its gain (parameter 0) set to 0.25 and an imported lane on it that holds it at 0, which the
+/// import named `name`.
+fn imported_gain(name: &str) -> Device {
+    let lane = AutomationLane {
+        param: "0".into(),
+        points: [(0.0, 0.0), (512.0, 0.0)].iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+        enabled: true,
+    };
+    let ids = format!("0\t{name}\t{:016x}\n", lane.fingerprint());
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 0x4761_696E });
+    device.params = vec![DeviceParam::new("0", 0.25)];
+    device.automation = vec![lane];
+    device.extensions.0.push(Extension { format: "als".into(), key: "ParameterIds".into(), data: ids.into_bytes() });
+    device
+}
+
+/// The test VST3 plug-in, which says it replaces the VST2 gain `Gain`.
+fn stand_in_env() -> Arc<PluginEnv> {
+    let mut catalog = Catalog::new();
+    let path = PathBuf::from("test:vst3");
+    let info = PluginInfo {
+        path: path.clone(),
+        id: "vst3".into(),
+        name: "Test vst3".into(),
+        vendor: "Suhina".into(),
+        version: "1".into(),
+        features: vec!["audio-effect".into()],
+        replaces: vec!["5653544761696E6761696E0000000000".into()],
+        ara: false,
+    };
+    catalog.insert(path, vec![info]);
+    Arc::new(PluginEnv::new(catalog, PathBuf::from(env!("CARGO_BIN_EXE_suhina-plugin-host"))))
+}
+
+/// The level of `device` rendered offline on its stand-in, as a share of the dry sound.
+fn rendered_level(device: Device) -> (f64, Vec<String>) {
+    let dry = render_offline(&project(4.0, Vec::new()), SR, 512, suhina_session::devices()).unwrap();
+    let p = project(4.0, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &stand_in_env(), SR);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let notices = started.notices.clone();
+    let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins);
+    let wet = render_offline_from(&p, inputs, SR, 512, None).unwrap();
+    (rms(&wet, BEAT, 3 * BEAT) / rms(&dry, BEAT, 3 * BEAT), notices)
+}
+
+/// On a plug-in standing in, an imported lane of a parameter it lists under another name is held
+/// back and the set value plays; one it lists by the same name plays; a lane drawn in its place
+/// plays (#1810).
+#[test]
+fn an_offline_render_holds_back_only_an_imported_lane_its_stand_in_does_not_match() {
+    // Its id 0 is "Gain", not "Volume": the imported lane waits, the set value 0.25 plays.
+    let (level, notices) = rendered_level(imported_gain("Volume"));
+    assert!((level - 0.25).abs() < 0.02, "{level}");
+    assert!(notices.iter().any(|n| n.contains("Volume")), "{notices:?}");
+    // The same name: the lane plays, holding the gain at 0.
+    let (level, notices) = rendered_level(imported_gain("Gain"));
+    assert!(level < 1e-3, "{level}");
+    assert!(notices.is_empty(), "{notices:?}");
+    // A lane drawn in place of the imported one plays, though the name still differs.
+    let mut drawn = imported_gain("Volume");
+    drawn.automation[0].points[1].value = 1.0;
+    drawn.automation[0].points[0].value = 1.0;
+    let (level, _) = rendered_level(drawn);
+    assert!((level - 1.0).abs() < 0.02, "{level}");
+}
+
+/// While a plug-in standing in plays, a value set by hand on a parameter whose imported lane
+/// waits is heard, and so is a lane drawn on it in Suhina; undone, the imported lane waits again
+/// (#1810).
+#[test]
+fn a_held_imported_lane_leaves_its_parameter_to_set_values_and_drawn_lanes() {
+    let p = project(512.0, vec![imported_gain("Volume")]);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    renderer.set_offline(true);
+    let mut session = Session::new(p);
+    session.set_implicit_tones(true);
+    session.attach_player(Player::new(renderer.controller(), None));
+    session.rack_mut().set_env(stand_in_env());
+    session.execute("transport.play", &json!({})).unwrap();
+    let notices = session.wait_for_plugins();
+    assert!(notices.iter().any(|n| n.contains("Volume")), "{notices:?}");
+    let device = json!({ "track": 1, "device": 0 });
+    assert_eq!(session.execute("device.plugin", &device).unwrap()["status"], "running");
+    play(&mut renderer, 100);
+    let level = |out: &[f32]| rms(out, 0, out.len() / 2);
+    // The imported lane (gain 0) waits: the set value 0.25 plays.
+    let held = level(&play(&mut renderer, 10));
+    assert!(held > 0.01, "{held}");
+    // Set by hand to 0.5: twice as loud.
+    session.execute("device.setParam", &json!({ "track": 1, "device": 0, "param": "0", "value": 0.5 })).unwrap();
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    let set = level(&play(&mut renderer, 10));
+    assert!((set / held - 2.0).abs() < 0.05, "{held} then {set}");
+    // A lane drawn in its place, at 0: silent.
+    let automate = json!({ "track": 1, "device": 0, "param": "0", "points": [0, 0.0, 1000, 0.0] });
+    session.execute("device.setAutomation", &automate).unwrap();
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    assert!(level(&play(&mut renderer, 10)) < 1e-6);
+    // Undone: the imported lane is back, and waits again.
+    session.execute("edit.undo", &json!({})).unwrap();
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    assert!(level(&play(&mut renderer, 10)) > 0.01);
+}

@@ -137,6 +137,7 @@ pub(crate) struct Updater {
     /// What is known about the project's plug-in devices; every graph is built with it.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: crate::PluginSteps,
+    plugin_held: crate::PluginHeld,
     plugins: Producer<(u64, Processor)>,
     retired_plugins: Consumer<Processor>,
     /// The tempo map of the last graph sent, which plays once the swaps before it are done.
@@ -225,6 +226,7 @@ impl Renderer {
             param_seq: 0,
             plugin_info: self.plugin_info.clone(),
             plugin_steps: self.plugin_steps.clone(),
+            plugin_held: self.plugin_held.clone(),
             plugins,
             retired_plugins,
             tempo: Arc::clone(&self.graph.tempo),
@@ -832,6 +834,7 @@ impl Controller {
         let mut plugins = Plugins {
             info: updater.plugin_info.clone(),
             steps: updater.plugin_steps.clone(),
+            held: updater.plugin_held.clone(),
             processors: HashMap::new(),
             carried: false,
         };
@@ -976,6 +979,12 @@ impl Controller {
     /// ([`Plugins::steps`]). Takes effect with the next [`Controller::update`].
     pub fn set_plugin_steps(&mut self, steps: crate::PluginSteps) {
         self.updater.plugin_steps = steps;
+    }
+
+    /// Tells the graphs built from now on which imported lanes of each plug-in device wait for
+    /// their plug-in ([`crate::PluginHeld`]). Takes effect with the next [`Controller::update`].
+    pub fn set_plugin_held(&mut self, held: crate::PluginHeld) {
+        self.updater.plugin_held = held;
     }
 
     /// What the graphs are built with about plug-in devices.

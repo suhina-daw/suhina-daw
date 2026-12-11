@@ -23,8 +23,10 @@ const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
 
 /// The extension that marks a plug-in device whose lanes name parameters by the ids the file
-/// gave, with a line of id, tab and the plug-in's name for each: on another plug-in that stands in
-/// for it the session plays only the lanes of parameters it has too.
+/// gave, with a line of id, tab, the plug-in's name, tab and the lane's
+/// [`suhina_model::AutomationLane::fingerprint`] in hex for each: on another plug-in that stands
+/// in for it the session plays such a lane, while it is still the one imported, only when the
+/// plug-in has that parameter too.
 const PARAMETER_IDS: &str = "ParameterIds";
 
 /// One point of an envelope.
@@ -291,9 +293,9 @@ impl Reader {
                 })
                 .collect();
             if let Some(lane) = self.lane(who, &param, &events, &values) {
-                device.automation.push(lane);
                 let name = value(slot, &["ParameterName"]).unwrap_or_default().replace(char::is_control, " ");
-                ids.push_str(&format!("{param}\t{name}\n"));
+                ids.push_str(&format!("{param}\t{name}\t{:016x}\n", lane.fingerprint()));
+                device.automation.push(lane);
             }
         }
         if !ids.is_empty() {

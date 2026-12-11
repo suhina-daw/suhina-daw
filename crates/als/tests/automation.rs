@@ -303,8 +303,10 @@ fn a_plugins_parameters_become_lanes_by_their_own_ids() {
     assert_eq!(points(lane(&devices[1].automation, "1")), [(0.0, 0.5), (8.0, 0.1000000015), (12.0, 1.0)]);
     // The ids are these plug-ins' own: the devices keep their names, for when another plug-in
     // stands in.
-    for (device, ids) in devices.iter().zip(["50797\tLevel\n", "1\tGain\n"]) {
+    // Each with the mark of the lane imported, which tells it from one drawn in its place.
+    for (device, (id, name)) in devices.iter().zip([("50797", "Level"), ("1", "Gain")]) {
         let kept = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds");
+        let ids = format!("{id}\t{name}\t{:016x}\n", lane(&device.automation, id).fingerprint());
         assert_eq!(kept.map(|e| e.data.as_slice()), Some(ids.as_bytes()));
     }
 }

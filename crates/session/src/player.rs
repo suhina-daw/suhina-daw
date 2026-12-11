@@ -371,6 +371,12 @@ impl Player {
         self.controller.set_plugin_steps(steps);
     }
 
+    /// Which imported lanes of each plug-in device wait for their plug-in, for the graphs built
+    /// from now on: they are left out, and the device's set values play.
+    pub fn set_plugin_held(&mut self, held: suhina_engine::PluginHeld) {
+        self.controller.set_plugin_held(held);
+    }
+
     /// Builds the engine's graphs from now on with `audio` (ADR 0011).
     pub fn set_audio(&mut self, audio: std::sync::Arc<suhina_engine::AudioPool>) {
         self.controller.set_audio(audio);

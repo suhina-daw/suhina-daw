@@ -48,7 +48,7 @@ pub struct OfflineDevice {
     /// Whether imported parameter ids match the installed plug-in.
     pub parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<super::catalog::ImportedParam>,
     /// Why the plug-in did not take the state the project saved, if it did not; it runs with
     /// its own defaults then.
     pub refused: Option<String>,
@@ -95,11 +95,14 @@ pub(crate) fn start_offline_without(
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
                 }
+                // Its imported lanes of parameters that list does not have are left out (#1810).
                 let unmatched = unmatched_parameters(started.imported, list.as_deref());
                 offline.notices.extend(unmatched_notice(&device.name, &unmatched));
+                if !unmatched.is_empty() {
+                    offline.plugins.set_held(found.key, held_lanes(&unmatched));
+                }
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)
-                    .without_parameters(&unmatched)
                     .with_instrument_transport(started.instrument, sample_rate);
                 offline.plugins.insert(found.key, info, Box::new(hosted));
                 offline.controls.push(started.control);

@@ -407,7 +407,7 @@ struct Instance {
     spec: String,
     parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<catalog::ImportedParam>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -792,6 +792,11 @@ pub struct Rack {
     next_carry: u64,
     /// The stepped parameters the player was last told of ([`Rack::step_map`]).
     steps_sent: suhina_engine::PluginSteps,
+    /// The imported lanes held back the player was last told of ([`Rack::held_map`]).
+    held_sent: suhina_engine::PluginHeld,
+    /// The held lanes of each running plug-in device the last notice named, so a notice follows
+    /// each change of them and is not given again for the same.
+    held_told: suhina_engine::PluginHeld,
     /// The one plug-in device this rack starts, when it is limited to one ([`Rack::only`]).
     only: Option<u64>,
 }
@@ -833,6 +838,8 @@ impl Default for Rack {
             carries: Vec::new(),
             next_carry: 0,
             steps_sent: Default::default(),
+            held_sent: Default::default(),
+            held_told: Default::default(),
             only: None,
         }
     }
@@ -1554,6 +1561,35 @@ impl Rack {
         self.instances.iter().filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.steps.as_ref()?)))).collect()
     }
 
+    /// The imported lanes of each plug-in device standing in for another that are not played:
+    /// those of parameters its last list does not have, all of them before it lists any
+    /// ([`unmatched_parameters`]). A running plug-in's that changed since the last notice are
+    /// named in `notices`.
+    fn held_map(&mut self, notices: &mut Vec<String>) -> suhina_engine::PluginHeld {
+        let mut held = suhina_engine::PluginHeld::new();
+        let mut told = suhina_engine::PluginHeld::new();
+        for (key, instance) in &self.instances {
+            if instance.imported.is_empty() {
+                continue;
+            }
+            let listed = instance.listed.as_ref().map(|(list, _)| &list[..]);
+            let unmatched = unmatched_parameters(instance.imported.clone(), listed);
+            let lanes = held_lanes(&unmatched);
+            if instance.status == PluginStatus::Running {
+                if self.held_told.get(key) != Some(&lanes) {
+                    let name = instance.plugin.as_ref().map_or("", |p| p.0.as_str());
+                    notices.extend(unmatched_notice(name, &unmatched));
+                }
+                told.insert(*key, std::sync::Arc::clone(&lanes));
+            }
+            if !lanes.is_empty() {
+                held.insert(*key, lanes);
+            }
+        }
+        self.held_told = told;
+        held
+    }
+
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
     /// for its reports to be matched with what the lane sent: holding each value until the next
     /// point (a switch, a list of choices), or along the line in steps of a size (#1482); `None`
@@ -1697,6 +1733,14 @@ impl Rack {
         if steps != self.steps_sent {
             player.set_plugin_steps(steps.clone());
             self.steps_sent = steps;
+            changed = true;
+        }
+        // The imported lanes their plug-ins have not listed the parameter of, compared again
+        // with each listing (#1810): the engine leaves them out.
+        let held = self.held_map(&mut notices);
+        if held != self.held_sent {
+            player.set_plugin_held(held.clone());
+            self.held_sent = held;
             changed = true;
         }
         if changed {
@@ -1986,7 +2030,6 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
-            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -2002,11 +2045,9 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
-                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
-                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
                     // It runs from here on. The engine takes its audio half below, or at a later

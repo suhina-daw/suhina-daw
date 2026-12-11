@@ -110,7 +110,14 @@ impl SlotParams {
     /// The values and lanes of `device`, its lanes in frames at `frames_per_beat`; the lanes of
     /// the parameters in `stepped` hold each value until the next point. Allocates: call it off
     /// the audio thread.
+    #[cfg(test)]
     pub(crate) fn new(device: &Device, frames_per_beat: f64, stepped: &[u32]) -> Self {
+        Self::holding(device, frames_per_beat, stepped, &[])
+    }
+
+    /// [`SlotParams::new`], leaving out the lanes in `held`: imported lanes that wait for their
+    /// plug-in ([`crate::PluginHeld`]). Allocates: call it off the audio thread.
+    pub(crate) fn holding(device: &Device, frames_per_beat: f64, stepped: &[u32], held: &[crate::HeldLane]) -> Self {
         let mut base: Vec<(u32, f64)> = Vec::new();
         for DeviceParam { id, value } in &device.params {
             let (Some(id), true) = (param_id(id), value.is_finite()) else { continue };
@@ -124,6 +131,10 @@ impl SlotParams {
         for lane in &device.automation {
             let Some(id) = param_id(&lane.param) else { continue };
             if lanes.len() >= MAX_LANES || lanes.iter().any(|l| l.id == id) {
+                continue;
+            }
+            // Its set value plays in its place, as for a lane that is off.
+            if held.iter().any(|(held, mark)| *held == id && mark.is_none_or(|mark| mark == lane.fingerprint())) {
                 continue;
             }
             // A lane that is off (#395) or has no points is left out.
@@ -461,6 +472,37 @@ mod tests {
                 ParamEvent { frame: 0, id: 9, value: 0.75 }
             ]
         );
+    }
+
+    /// An imported lane that waits for its plug-in is left out, and the set value of its
+    /// parameter plays; a lane of the same id with other points (drawn in its place) plays, as
+    /// does a lane of another id (#1810).
+    #[test]
+    fn a_held_lane_is_left_out_and_its_set_value_plays() {
+        let imported: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
+        let drawn: &[(f64, f64)] = &[(0.0, 0.5), (2.0, 0.5)];
+        let mark = |points: &[(f64, f64)]| device(&[], &[("1", points)]).automation[0].fingerprint();
+        let first_values = |lanes: &[(&str, &[(f64, f64)])], held: &[crate::HeldLane]| {
+            let mut params = SlotParams::holding(&device(&[("1", 0.25)], lanes), 100.0, &[], held);
+            params.plan(Some(0), 0, 64);
+            params.block().to_vec()
+        };
+        let set = ParamEvent { frame: 0, id: 1, value: 0.25 };
+        let lane_start = |id, value| ParamEvent { frame: 0, id, value };
+        // Not held: the set value, then the lane from its first point.
+        assert_eq!(first_values(&[("1", imported)], &[]), [set, lane_start(1, 0.0)]);
+        // Held while it is the lane imported, or any lane of the id when no mark was kept.
+        for held in [(1, Some(mark(imported))), (1, None)] {
+            assert_eq!(first_values(&[("1", imported)], &[held]), [set], "{held:?}");
+        }
+        // A lane drawn in its place, and a lane of another id, play.
+        assert_eq!(first_values(&[("1", drawn)], &[(1, Some(mark(imported)))]), [set, lane_start(1, 0.5)]);
+        assert_eq!(first_values(&[("2", imported)], &[(1, None)]), [set, lane_start(2, 0.0)]);
+        // A value set by hand while playing goes to the plug-in.
+        let mut params = SlotParams::holding(&device(&[], &[("1", imported)]), 100.0, &[], &[(1, None)]);
+        params.set(1, 0.75);
+        params.plan(Some(0), 0, 64);
+        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 1, value: 0.75 }]);
     }
 
     /// A parameter that takes steps holds each point's value until the next, as drawn (#1205).
