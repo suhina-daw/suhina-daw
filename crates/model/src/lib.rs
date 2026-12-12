@@ -421,6 +421,11 @@ pub enum DeviceKind {
     Builtin(String),
     /// A data-only effect graph, stored as `.sd` JSON in `Device::state`.
     Sd,
+    /// A user-authored Faust device (`ADR 0043`), run by the plug-in host: the `.dsp` source's
+    /// path as the project stores it.
+    Faust {
+        path: String,
+    },
     Clap {
         id: String,
     },
@@ -431,6 +436,16 @@ pub enum DeviceKind {
     /// `id` is the plug-in's 32-bit unique id.
     Vst2 {
         id: u32,
+    },
+    /// An Audio Unit (AUv2), by its component triple (`aufx/lpas/appl`): the type, subtype and
+    /// manufacturer codes.
+    Au {
+        id: String,
+    },
+    /// An Audio Unit v3 app extension, by its component triple prefixed `au3:`: the type,
+    /// subtype and manufacturer codes.
+    Au3 {
+        id: String,
     },
     /// A device native to another DAW that Suhina cannot run, kept as a placeholder so the
     /// chain keeps its shape. `format` names the source format (`"als"`), `id` the device type.
@@ -562,13 +577,28 @@ impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
     pub fn is_external_instrument(&self) -> bool {
-        matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. })
-            && self.instrument
+        matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) && self.instrument
     }
 
     /// Retain the source's instrument role independently of the installed plugin catalog.
     pub fn mark_external_instrument(&mut self) {
-        if matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. }) {
+        if matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) {
             self.instrument = true;
         }
     }

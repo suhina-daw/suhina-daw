@@ -156,7 +156,8 @@ impl MidiMapping {
             | EventKind::Beat { .. }
             | EventKind::Bar { .. }
             | EventKind::Cycle { .. }
-            | EventKind::CycleSeconds { .. } => return None,
+            | EventKind::CycleSeconds { .. }
+            | EventKind::Expression { .. } => return None,
         };
         let id = (*self.table.get(number)?)?;
         Some((number, id, value.clamp(0.0, 1.0)))
@@ -271,7 +272,8 @@ fn note(event: &LinkEvent) -> Option<Event> {
         | EventKind::Beat { .. }
         | EventKind::Bar { .. }
         | EventKind::Cycle { .. }
-        | EventKind::CycleSeconds { .. } => return None,
+        | EventKind::CycleSeconds { .. }
+        | EventKind::Expression { .. } => return None,
     }
     Some(out)
 }

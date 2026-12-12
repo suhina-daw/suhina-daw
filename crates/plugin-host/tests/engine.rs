@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use suhina_engine::{RenderInputs, RenderOptions, render_offline_from};
 
 use serde_json::json;
-use suhina_engine::{AudioPool, Renderer, plugin_devices, render_offline};
+use suhina_device_api::{NoteExpressionKind, NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+use suhina_engine::{AudioPool, LiveEvent, LiveSource, Renderer, plugin_devices, render_offline};
 use suhina_model::*;
 use suhina_plugins::scan::{Catalog, PluginInfo};
 use suhina_plugins::{Health, Launch, Plugin};
@@ -173,6 +174,8 @@ fn an_offline_render_runs_a_projects_plug_in_effect() {
     let p = project(2.0, false, vec![plugin_device("gain")]);
     let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
     assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(!started.plugins.info()[&key].note_instances, "a Faust effect takes ordinary notes");
     let wet = render_offline_from(
         &p,
         RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
@@ -189,6 +192,130 @@ fn an_offline_render_runs_a_projects_plug_in_effect() {
     assert!(max_diff(&wet[..dry.len()], &half) < 1e-6, "{}", max_diff(&wet[..dry.len()], &half));
     assert!(wet[dry.len()..].iter().all(|s| s.abs() < 1e-6));
     assert!(dry.iter().any(|s| s.abs() > 0.1));
+}
+
+#[test]
+fn an_offline_render_runs_a_faust_effect() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-engine", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let device = Device::new("Faust Gain", DeviceKind::Faust { path: path.display().to_string() });
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(!started.plugins.info()[&key].note_instances, "a Faust effect takes ordinary notes");
+    let wet = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    let dry = render_offline(&p, SR, 512, suhina_session::devices()).unwrap();
+    let half: Vec<f32> = dry.iter().map(|s| s * 0.5).collect();
+    assert!(max_diff(&wet[..dry.len()], &half) < 1e-6, "{}", max_diff(&wet[..dry.len()], &half));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn an_offline_render_plays_notes_on_a_faust_instrument() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/faust-synth.dsp");
+    let device = Device {
+        instrument: true,
+        ..Device::new("Faust Synth", DeviceKind::Faust { path: path.display().to_string() })
+    };
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 1, "{:?}", started.notices);
+    let key = plugin_devices(&p)[0].key;
+    assert!(started.plugins.info()[&key].instrument && started.plugins.info()[&key].note_instances);
+    let out = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins),
+        SR,
+        256,
+        None,
+    )
+    .unwrap();
+    let left: Vec<f32> = out.chunks(2).map(|frame| frame[0]).collect();
+    // The gate is open from the note's first frame: 0.5, not the built-in sine's silent start.
+    assert!((left[0] - 0.5).abs() < 1e-5, "the Faust instrument plays the note: {}", left[0]);
+}
+
+#[test]
+fn a_faust_instrument_that_the_session_starts_takes_identified_notes() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/faust-pitch.dsp");
+    let device = Device {
+        instrument: true,
+        ..Device::new("Faust Pitch", DeviceKind::Faust { path: path.display().to_string() })
+    };
+    let mut p = project(4.0, false, vec![device]);
+    p.assign_ids().unwrap();
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    renderer.set_offline(true);
+    let mut controller = renderer.controller();
+    let mut live = controller.take_live_input().unwrap();
+    let mut session = Session::new(p);
+    session.attach_player(Player::new(controller, None));
+    session.rack_mut().set_env(env());
+    session.execute("track.setArm", &json!({ "track": 1, "armed": true })).unwrap();
+    until(&mut session, &mut renderer, "starting", |status| status["status"] == "running");
+
+    let id = NoteInstanceId::from_parts(99, 1).unwrap();
+    let at = |event| LiveEvent::Instance { id, event };
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at(NoteInstanceEvent::On { key: 69, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (base, _) = play(&mut renderer, 4);
+    assert!((base[0] - 0.445).abs() < 1e-4, "the note plays at its key: {}", base[0]);
+
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at(NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pitch, value: 12.0 })
+    ));
+    let (up, _) = play(&mut renderer, 4);
+    assert!((up[0] - 0.885).abs() < 1e-4, "the note bends an octave up: {}", up[0]);
+
+    assert!(live.send_from(LiveSource { port: 1, channel: 1 }, at(NoteInstanceEvent::Off { key: 69, velocity: 0.5 })));
+    let (off, _) = play(&mut renderer, 4);
+    assert!(off[0].abs() < 1e-5, "the note releases: {}", off[0]);
+
+    // Stop ends the identified notes; the same occurrence id starts again, and must sound
+    // rather than be dropped as a duplicate of the stopped one.
+    let second = NoteInstanceId::from_parts(99, 2).unwrap();
+    let at_second = |event| LiveEvent::Instance { id: second, event };
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at_second(NoteInstanceEvent::On { key: 69, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (held, _) = play(&mut renderer, 2);
+    assert!(held[0].abs() > 1e-5, "the note before Stop sounds: {}", held[0]);
+    session.execute("transport.stop", &json!({})).unwrap();
+    let (stopped, _) = play(&mut renderer, 4);
+    assert!(stopped.iter().all(|sample| sample.abs() < 1e-5), "Stop releases the note: {stopped:?}");
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at_second(NoteInstanceEvent::On { key: 67, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (again, _) = play(&mut renderer, 4);
+    assert!(again.iter().any(|sample| sample.abs() > 1e-5), "a note after Stop sounds: {again:?}");
+}
+
+#[test]
+fn an_offline_render_refuses_a_relative_faust_source() {
+    let device = Device::new("Relative Faust", DeviceKind::Faust { path: "../outside.dsp".into() });
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 0, "a relative source must not start");
+    assert!(
+        started.notices.iter().any(|notice| notice.contains("absolute")),
+        "the render says why: {:?}",
+        started.notices
+    );
 }
 
 #[test]
@@ -561,7 +688,7 @@ fn the_selection_reading_gives_a_plugins_generated_sliders_to_a_controller() {
     session.execute("transport.play", &json!({})).unwrap();
     // The session's host-ready wait: the start, and its first parameter list, are answered
     // before it returns; no polling on a wall clock here.
-    session.wait_for_plugins(PATIENT);
+    session.wait_for_plugins();
     let selected = session.execute("track.select", &json!({ "track": 1 })).unwrap();
     let params = selected["device"]["params"].as_array().unwrap();
     let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();
@@ -936,17 +1063,54 @@ fn plug_ins_sharing_a_process_render_the_same_as_each_in_its_own() {
 /// Four tracks, as few as the render pool takes (`PARALLEL_MIN`), each the base project's track
 /// with `devices(n)` (notes on every track).
 fn tracks(devices: impl Fn(u32) -> Vec<Device>) -> Project {
+    tracks_of(4, devices)
+}
+
+/// `count` tracks, each the base project's track with `devices(n)` (notes on every track).
+fn tracks_of(count: u32, devices: impl Fn(u32) -> Vec<Device>) -> Project {
     let mut p = project(2.0, true, Vec::new());
     let (track, channel, lane) = (p.tracks[0].clone(), p.channels[0].clone(), p.arrangement.lanes[0].clone());
     p.tracks.clear();
     p.channels.clear();
     p.arrangement.lanes.clear();
-    for id in 1..=4u32 {
+    for id in 1..=count {
         p.tracks.push(Track { id: TrackId(id), channel: Some(ChannelId(id)), ..track.clone() });
         p.channels.push(Channel { id: ChannelId(id), devices: devices(id), ..channel.clone() });
         p.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(id)), ..lane.clone() });
     }
     p
+}
+
+/// A big project's plug-ins finish starting faster than the audio thread takes them (#1831). Its
+/// queue holds 64, and here 130 start while the renderer takes no block at all. None fails for
+/// it: each one runs, the ones the queue had no room for wait in the session, and once the
+/// renderer plays, every one of them is in the engine and is handed its blocks.
+#[test]
+fn plug_ins_the_engine_has_no_room_for_yet_wait_and_none_fails() {
+    const COUNT: u32 = 130;
+    let p = tracks_of(COUNT, |_| vec![plugin_device("gain")]);
+    let (mut session, mut renderer) = session(p, true);
+    session.execute("transport.play", &json!({})).unwrap();
+    // Waits for each start's own report, not a deadline: 130 host processes may take a busy
+    // runner a while.
+    let notices = session.wait_for_plugins();
+    let status = |session: &mut Session, track: u32| {
+        session.execute("device.plugin", &json!({ "track": track, "device": 0 })).unwrap()
+    };
+    for track in 1..=COUNT {
+        let status = status(&mut session, track);
+        assert_eq!(status["status"], "running", "track {track}: {status} {notices:?}");
+    }
+    // The renderer plays: each sync hands over what the queue has room for by then.
+    for _ in 0..8 {
+        session.sync_plugins();
+        play(&mut renderer, 2);
+    }
+    for track in 1..=COUNT {
+        let status = status(&mut session, track);
+        assert_eq!(status["status"], "running", "track {track}: {status}");
+        assert!(status["blocks"].as_u64() > Some(0), "track {track} never reached the engine: {status}");
+    }
 }
 
 /// `p` rendered offline on `threads` threads with its plug-ins in host processes of their own,

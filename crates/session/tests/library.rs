@@ -171,6 +171,49 @@ fn what_is_added_to_a_project_becomes_recent() {
 }
 
 #[test]
+fn faust_devices_become_recent_by_their_role() {
+    let settings = temp("faust-recent-settings");
+    let sources = temp("faust-recent-sources");
+    let effect = sources.join("gain.dsp");
+    let instrument = sources.join("synth.dsp");
+    std::fs::write(&effect, "process = _ * 0.5;\n").unwrap();
+    std::fs::write(&instrument, "declare role \"instrument\";\ngate = button(\"gate\");\nprocess = gate * 0.5;\n")
+        .unwrap();
+    let mut p = projects(&settings);
+    run(&mut p, "device.addFaust", json!({ "track": 1, "path": effect.display().to_string() })).unwrap();
+    run(&mut p, "device.addFaust", json!({ "track": 1, "path": instrument.display().to_string() })).unwrap();
+    let recent = run(&mut p, "library.recent", json!({})).unwrap();
+    assert_eq!(recent["effects"], json!([effect.display().to_string()]));
+    assert_eq!(recent["instruments"], json!([instrument.display().to_string()]));
+    // A track made with a Faust instrument records it too, and the extra parameters are refused.
+    let lead = sources.join("lead.dsp");
+    std::fs::write(&lead, "declare role \"instrument\";\ngate = button(\"gate\");\nprocess = gate * 0.5;\n").unwrap();
+    assert!(
+        run(&mut p, "track.add", json!({ "faust": lead.display().to_string(), "stock": "fm-synth/warm-fm-bass" }))
+            .is_err()
+    );
+    run(&mut p, "track.add", json!({ "faust": lead.display().to_string() })).unwrap();
+    let recent = run(&mut p, "library.recent", json!({})).unwrap();
+    assert_eq!(recent["instruments"], json!([lead.display().to_string(), instrument.display().to_string()]));
+    // Editing a device's source adds no recent item: the path in `device` is not a plug-in name.
+    let before = run(&mut p, "library.recent", json!({ "group": "plugins" })).unwrap();
+    run(
+        &mut p,
+        "device.setFaustSource",
+        json!({
+            "track": 1,
+            "device": "0",
+            "source": "declare role \"instrument\";\ngate = button(\"gate\");\nprocess = gate * 0.25;\n",
+        }),
+    )
+    .unwrap();
+    let after = run(&mut p, "library.recent", json!({ "group": "plugins" })).unwrap();
+    assert_eq!(after, before);
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&sources);
+}
+
+#[test]
 fn pins_and_tags_are_kept_between_runs() {
     let settings = temp("tags");
     let mut p = projects(&settings);

@@ -173,6 +173,9 @@ impl Renderer {
                 chain.release_held(frame);
             }
         }
+        if everything {
+            self.live.forget_instances();
+        }
         self.active_audio_count = 0;
     }
 

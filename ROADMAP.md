@@ -13,7 +13,7 @@ primary platform; Windows and macOS are supported.
 | M5 | **Audio playback:** imported audio clips with gain, transpose, warping and time-stretching | done (verified by ear on a heavily warped set) |
 | M6 | **Plug-ins:** CLAP and VST3 hosting, sandboxed out of process (AGENTS.md rule 5, ADR 0006), and projects with VST2 plug-ins opened through their VST3 versions | in progress: CLAP and VST3 plug-ins load, play in the app and in renders with latency compensation, keep their state and survive crashes in their own process; editors on Windows, Linux X11 and macOS (there in a window of their own); their parameters automated from lanes in the Arrangement view; still to do: Wayland editors ([#30](https://github.com/suhina-daw/suhina-daw/issues/30)) |
 | M7 | **More formats:** DAWproject import and export | import and export work: tracks, channels, clips, notes, audio with warps, scenes, markers, automation and plug-in state; the format's generic devices come in as placeholders ([spec](docs/spec/dawproject-format.md)) |
-| M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, MSI) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes and a nightly build work; installers and signed builds to come ([#180](https://github.com/suhina-daw/suhina-daw/issues/180)) |
+| M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, a Windows setup, a macOS disk image) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes, a nightly build and installers (a Windows setup, a macOS disk image, a deb, an AppImage and a Flatpak) work; signed builds and Suhina on Flathub to come ([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS) |
 
 What Suhina aims at, what it leaves out and the order the missing parts are built in:
 [ADR 0016](docs/decisions/0016-scope.md) (proposed). The README's status figure shows how much of
@@ -455,9 +455,10 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - anything not understood yet is skipped with a warning; the project still opens
 
 - arrangement automation: the envelopes of tracks and the main track on volume, pan and track
-  on/off, on the parameters of the format's own devices Suhina has a counterpart for, and on a
-  rack's first eight macros come in as lanes, with their curves and jumps; a send's, a device
-  switch's and a plug-in parameter's envelopes are named in a warning (format spec › Automation)
+  on/off, on the parameters of the format's own devices Suhina has a counterpart for (its sample
+  players too), on a rack's first eight macros and on hosted plug-ins' parameters come in as
+  lanes, with their curves and jumps; a send's, a device switch's and the envelopes of VST3
+  parameters stored in a range of the plug-in's own are named in a warning (format spec › Automation)
 
 - an audio clip's warp mode: each of the format's six modes comes in as Suhina's stretch mode for
   the same purpose, on clips and on a sampler's sample; a clip also takes the settings of its mode
@@ -802,6 +803,25 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   are kept in the settings folder, within a limit (Settings › Projects and backups › Space for
   frozen tracks), and rendered again when one is missing. Exports play them too (`track.freeze`,
   `track.unfreeze`; `docs/spec/track-freeze.md`).
+
+- **Audio Units** on macOS load, play and render out of process: AUv2 through its AudioToolbox
+  properties and Cocoa view, AUv3 through `AUAudioUnit`'s asynchronous instantiation, render
+  block, parameter tree and view controller. Both keep their state, open their editors in
+  resizable windows, report parameter moves made in them, follow transport, tempo, beat, bar and
+  loop, hear notes and controllers as instruments or music effects, take a sidechain key on
+  their auxiliary input buses and restart when their latency changes; scans find them through
+  the system registry, list the processors each is built for, show where its bundle is
+  installed, and Settings › Plug-ins lists and switches the AU component folders.
+
+- **Faust devices:** drop a `.dsp` file on a track, choose **File › Add Faust device…** (Ctrl+Shift+F),
+  a track's or clip's right-click menu, or add one with `device.addFaust`; the sandboxed host compiles it with faust-rs. An effect exposes its
+  interface's parameters, and one that declares `role "instrument"` plays the track's notes with
+  polyphonic voices, their velocity, and per-note pitch, pressure and timbre from an MPE
+  controller. Its declared name, author, version, license, copyright and description are shown in
+  the source editor, and its name names the device. The release ships the licensed subset of the Faust
+  libraries, so `import("stdfaust.lib")`, `all.lib` and `sf.lib` work without a Faust install; its
+  menu opens the `.dsp` in a highlighted source editor that reloads it, and **Collect and save**
+  copies the source (not files it imports locally) into the project's folder.
 
 ### M8 UI (in progress)
 - `suhina` opens a Live Set (as an argument, or dropped on the window) or `--demo`, plays it
@@ -1431,4 +1451,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   the same block, a muted track sends no new notes, and a stop or a change ends every note it
   held (`track.setMidiOutput`, `docs/spec/midi-output.md`). MIDI clock
   and CC automation out are still to come.
+
+- **Installers** beside each package (ADR 0042, `docs/releasing.md` › Installers): a Windows
+  setup that installs for the user alone into `%LOCALAPPDATA%\Programs\Suhina`, or for all users
+  into Program Files, or into a folder of your choice, with a start menu entry and an
+  uninstaller (where Suhina cannot write, an update runs the new setup at the restart), a macOS disk image to drag `Suhina.app` to Applications, and for
+  Linux a deb, an AppImage and a Flatpak. Each but the AppImage registers the `.suhina` type:
+  projects show Suhina's icon and open in Suhina, from Finder too. `suhina.exe` has Suhina's icon.
+  A newer deb or Flatpak is installed by hand, the same way; an AppImage updates itself from inside
+  Suhina.
 

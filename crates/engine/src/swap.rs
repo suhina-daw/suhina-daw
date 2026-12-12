@@ -706,7 +706,14 @@ impl Taken {
     fn take_graph(&mut self, graph: &mut Graph) {
         for chain in &mut graph.chains {
             for slot in chain.plugin_slots() {
-                self.info.insert(slot.key, PluginSlotInfo { instrument: slot.instrument, latency: slot.latency });
+                self.info.insert(
+                    slot.key,
+                    PluginSlotInfo {
+                        instrument: slot.instrument,
+                        note_instances: slot.note_instances,
+                        latency: slot.latency,
+                    },
+                );
                 if let Some(processor) = slot.processor.take() {
                     self.processors.insert(slot.key, processor);
                 }
@@ -985,11 +992,16 @@ impl Controller {
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
     /// it plays from the next block in which a graph has its slot, replacing any processor
-    /// there (a restarted plug-in replaces its crashed one). Fails if the queue is full.
-    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::ControlError> {
+    /// there (a restarted plug-in replaces its crashed one). When the queue is full (it holds
+    /// `PLUGIN_QUEUE`, and the audio thread empties it block by block) the processor comes
+    /// back, to be sent again later: a full queue passes, and the plug-in runs meanwhile.
+    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::PluginNotTaken> {
         let updater = &mut self.updater;
         updater.collect();
-        updater.plugins.push((key, processor)).map_err(|_| crate::ControlError::Full("plug-ins"))
+        updater
+            .plugins
+            .push((key, processor))
+            .map_err(|rtrb::PushError::Full((_, processor))| crate::PluginNotTaken(processor))
     }
 
     /// Drops processors the audio thread has given back (replaced, or of removed devices), and

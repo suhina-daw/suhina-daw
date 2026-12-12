@@ -20,7 +20,7 @@
 
 mod ahead;
 pub use assets::DeviceAssets;
-pub use control_error::ControlError;
+pub use control_error::{ControlError, PluginNotTaken};
 /// What a plug-in's link waits for, handed to the engine to wait for several at once (#1256).
 pub use suhina_ipc::Watch;
 mod control_error;

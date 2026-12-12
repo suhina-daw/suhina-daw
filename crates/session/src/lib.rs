@@ -136,8 +136,9 @@ pub use projects::{
     policy, project_commands,
 };
 pub use rack::{
-    BlockCounts, Hosted, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress, PluginReport,
-    PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline, start_offline_device,
+    BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
+    PluginReport, PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline,
+    start_offline_device,
 };
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
@@ -1404,6 +1405,22 @@ impl Session {
         Some((chosen.name.clone(), chosen.spec()))
     }
 
+    /// The project's plug-in devices that the rack has an instance for, in the project's order,
+    /// each with the track or channel it is on: what the trace lists as loaded plug-ins. Never
+    /// waits for a host.
+    pub fn loaded_plugins(&self) -> Vec<LoadedPlugin> {
+        suhina_engine::plugin_devices(&self.project)
+            .into_iter()
+            .filter_map(|device| {
+                let mut loaded = self.plugins.loaded(device.key)?;
+                let track = device.track.and_then(|id| self.project.track(id)).map(|track| track.name.clone());
+                let channel = || self.project.channel(device.channel).map(|channel| channel.name.clone());
+                loaded.place = track.or_else(channel).unwrap_or_default();
+                Some(loaded)
+            })
+            .collect()
+    }
+
     /// The tracks whose chain runs a plug-in bound to their audio clips (ARA), each with the
     /// first such device's index in its chain.
     pub fn ara_tracks(&self) -> Vec<(suhina_model::TrackId, usize)> {
@@ -1431,10 +1448,11 @@ impl Session {
         self.plugins.fit_editors(&keyed);
     }
 
-    /// Waits up to `timeout` until none of the project's plug-ins is still starting.
-    pub fn wait_for_plugins(&mut self, timeout: std::time::Duration) -> Vec<String> {
+    /// Waits until none of the project's plug-ins is still starting: each start answers within
+    /// its launch's timeout, and this waits for those answers rather than a clock of its own.
+    pub fn wait_for_plugins(&mut self) -> Vec<String> {
         match self.sync.player.as_mut() {
-            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player, timeout),
+            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player),
             None => Vec::new(),
         }
     }
@@ -1471,6 +1489,9 @@ impl Session {
                 suhina_model::DeviceKind::Clap { .. }
                     | suhina_model::DeviceKind::Vst3 { .. }
                     | suhina_model::DeviceKind::Vst2 { .. }
+                    | suhina_model::DeviceKind::Au { .. }
+                    | suhina_model::DeviceKind::Au3 { .. }
+                    | suhina_model::DeviceKind::Faust { .. }
             )
         });
         let Ok(param) = usize::try_from(id) else { return false };
@@ -1624,7 +1645,8 @@ impl Session {
     ) -> Result<(Self, Vec<String>), CommandError> {
         let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
-            let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            suhina_project_file::resolve_faust(&mut project, path.parent().unwrap_or(Path::new(".")));
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
             let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
@@ -1753,6 +1775,7 @@ impl Session {
         }
         let (mut project, states) = self.heard();
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
+        suhina_project_file::rebase_faust(&mut project, &to);
         suhina_project_file::write_file(&path, &project).map_err(|e| CommandError::new(e.0))?;
         if !copy {
             self.source = Some(path.clone());
@@ -1770,6 +1793,8 @@ impl Session {
         let states = self.plugins.known_states();
         let mut project = self.with_states(&states);
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), folder, &|f, a| self.loaded_path(f, a));
+        // Faust sources stay absolute in a backup: it lives in another folder, so a relative
+        // source would resolve against the wrong one. Saving the project makes it relative.
         project
     }
 

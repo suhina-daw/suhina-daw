@@ -83,7 +83,11 @@ fn with_level(project: &Project) -> (Plugins, Seen) {
     let (level, seen) = Level::new();
     let mut plugins = Plugins::new();
     if let Some(found) = plugin_devices(project).first() {
-        plugins.insert(found.key, PluginSlotInfo { instrument: false, latency: 0 }, Box::new(level));
+        plugins.insert(
+            found.key,
+            PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
+            Box::new(level),
+        );
     }
     (plugins, seen)
 }

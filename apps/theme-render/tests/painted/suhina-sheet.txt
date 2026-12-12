@@ -9,10 +9,10 @@ browser-plug-ins suhina-sheet 62b58dbc3e42d96a
 browser-search suhina-sheet 27905c7adef01046
 clip-audio suhina-sheet 17849f3947f3b10c
 clip-midi suhina-sheet 0359abe7c04d562d
-color-menu-saved suhina-sheet fc85a14e2f498e67
+color-menu-saved suhina-sheet 7fb82bd92dad18d5
 color-picker suhina-sheet 896848c4f11171f0
 color-picker-field suhina-sheet 589b9cb57a1d09aa
-context-menu suhina-sheet 027f28d3b66c203a
+context-menu suhina-sheet e98b36165c773bad
 control-bar-toggles suhina-sheet 4165e6e57583a369
 count-in-menu suhina-sheet 6a0c8553e573edef
 cpu suhina-sheet 0ada80475633d52d
@@ -38,7 +38,7 @@ launcher-hover suhina-sheet 7ceb32df7b6fa234
 launcher-scrolled suhina-sheet 48c91c03871cbd49
 launcher-selected suhina-sheet 5067eb375f45b234
 launcher-toggles suhina-sheet fa26d7c508ccf084
-menu suhina-sheet 8c699f5525b7bf67
+menu suhina-sheet 0f6df8a6e04f9fa7
 missing-files suhina-sheet 09688bd0f21133ad
 new-theme-dialog suhina-sheet 143f2d2da3f30ac0
 piano-roll suhina-sheet 131c0d110c66ee3b
@@ -53,7 +53,7 @@ settings-appearance suhina-sheet 11852b5e3a1457a8
 settings-audio suhina-sheet 8efb00a5ee2db788
 settings-browser suhina-sheet 6742bca700d7b1f3
 settings-devices suhina-sheet 25058ac4bdf9d1a6
-settings-keys suhina-sheet c337abac3d040c34
+settings-keys suhina-sheet 04647b630d982f5c
 settings-launcher suhina-sheet 963e92d8ade015a5
 settings-menu suhina-sheet c8725913b61bd95d
 settings-midi suhina-sheet d64ad3a64a245e48
