@@ -1583,8 +1583,10 @@ same either way: the two are two ways of working on it.
   row it starts in stays faint behind it, so the pitch the bend starts from is seen. A note
   without a bend is a straight band of the same thickness along the middle of its row, its row
   faint behind it, so every note is drawn alike while bends are drawn as bent notes. Zoomed so far
-  out that a kept LFO's wave turns within the band's thickness, the band follows the curve
-  without the LFO, and the range the wave swings over is drawn faint under it. This holds
+  out that a cycle of a kept LFO's wave would be narrower than 24 points (and than four bands),
+  the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
+  it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
+  plays. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
 - **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the
   note: it selects it, a drag moves the note with its bend, a drag of its first or last 5 points

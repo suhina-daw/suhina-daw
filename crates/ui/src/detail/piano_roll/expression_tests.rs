@@ -244,31 +244,34 @@ fn a_note_without_a_bend_is_a_straight_band_while_bends_are_drawn_bent() {
 }
 
 #[test]
-fn only_a_wave_turning_inside_its_bands_width_is_too_dense() {
-    // a triangle wave turning every 4 points against an 8-point band: dense
-    let wave: Vec<Pos2> = (0..60).map(|i| Pos2::new(i as f32 * 2.0, [0.0, 1.5, 3.0, 1.5][i % 4])).collect();
-    assert!(too_dense(&wave, 8.0));
-    // zoomed in ten times it turns every 40 points: followed
-    let wide: Vec<Pos2> = wave.iter().map(|p| Pos2::new(p.x * 10.0, p.y * 10.0)).collect();
-    assert!(!too_dense(&wide, 8.0));
-    // a bend turns nowhere
-    let bend = [Pos2::new(0.0, 50.0), Pos2::new(10.0, 50.0), Pos2::new(20.0, 10.0), Pos2::new(90.0, 10.0)];
-    assert!(!too_dense(&bend, 8.0));
-}
-
-#[test]
-fn a_dense_waves_envelope_runs_straight_from_peak_to_peak() {
-    // a triangle wave between 0 and 3 turning every 4 points: its envelope is its top and bottom
-    let wave: Vec<Pos2> = (0..60).map(|i| Pos2::new(i as f32 * 2.0, [0.0, 1.5, 3.0, 1.5][i % 4])).collect();
-    let around = envelope(&wave);
-    assert_eq!(around.len(), wave.len());
-    assert!(around[4..56].iter().all(|&(_, top, bottom)| top == 0.0 && bottom == 3.0), "{around:?}");
-    // a wave that grows: between two peaks the top runs straight, with no step
-    let growing: Vec<Pos2> = (0..40).map(|i| Pos2::new(i as f32, [0.0, 1.0, 0.0, -1.0][i % 4] * i as f32)).collect();
-    let around = envelope(&growing);
-    let (peak, next) = (growing[7], growing[11]);
-    let (_, top, _) = around[9];
-    assert!((top - (peak.y + next.y) / 2.0).abs() < 1e-4, "{top} between {peak:?} and {next:?}");
+fn a_wave_too_fast_to_follow_is_drawn_slower_with_its_swing() {
+    let lfo = Lfo {
+        wave: suhina_engine::model::LfoWave::Sine,
+        shape: 0.0,
+        period: 1.0 / 16.0,
+        shift: 0.5,
+        amount: 1.0,
+        base: 0.0,
+        attack: 0.5,
+        decay: 0.0,
+        seed: 0,
+    };
+    let kept = NoteLfo::new(ExpressionKind::Pitch, (0.0, 4.0), lfo);
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![Note::new(0.0, 4.0, 60, 0.8)]);
+    let mut layout = layout(&clip, &PianoRollState::default());
+    layout.bent = true;
+    // zoomed in, a cycle is wide enough: drawn as it is
+    layout.beat_width = 1000.0;
+    assert_eq!(shown_lfo(&layout, kept), kept);
+    // zoomed out, a cycle drawn at least four bands and MIN_CYCLE wide, the rest kept
+    layout.beat_width = 40.0;
+    let shown = shown_lfo(&layout, kept);
+    let wide = MIN_CYCLE.max(band_width(&layout) * 4.0);
+    let cycle = shown.lfo.period as f32 * (layout.x_of(1.0) - layout.x_of(0.0));
+    assert!((cycle - wide).abs() < 1e-3, "{cycle} against {wide}");
+    assert_eq!((shown.lfo.amount, shown.lfo.attack, shown.from, shown.to), (1.0, 0.5, 0.0, 4.0));
+    // its delay is as long in beats as before
+    assert!((shown.lfo.shift * shown.lfo.period - lfo.shift * lfo.period).abs() < 1e-9);
 }
 
 #[test]

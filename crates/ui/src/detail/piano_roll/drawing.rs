@@ -244,6 +244,45 @@ pub(crate) fn part_style(class: &str, states: &[crate::kit::element::Attr]) -> P
     })
 }
 
+/// Note `i` (`note`) where the drag in progress, `preview`, puts it: moved, resized or with its
+/// velocity changed while selected, or set by a velocity line. Its curves go with it.
+pub(super) fn shown_note(
+    layout: &Layout,
+    state: &PianoRollState,
+    preview: Option<&Effect>,
+    i: usize,
+    note: &Note,
+) -> Note {
+    if let Some(Effect::VelocityLine { set, .. }) = preview {
+        return match set.iter().find(|(index, _)| *index == i) {
+            Some((_, midi)) => Note { velocity: (midi.clamp(1.0, 127.0) / 127.0) as f32, ..note.clone() },
+            None => note.clone(),
+        };
+    }
+    if !state.selected.contains(&i) {
+        return note.clone();
+    }
+    match preview {
+        Some(&Effect::Move(beats, keys, rows)) => Note {
+            time: note.time + beats,
+            key: super::edits::moved_key(&layout.rows, note.key, keys, rows),
+            ..note.clone()
+        },
+        Some(&Effect::Resize(by)) => Note { duration: (note.duration + by).max(MIN_LENGTH), ..note.clone() },
+        Some(&Effect::ResizeStart(by)) => {
+            Note { time: note.time + by, duration: (note.duration - by).max(MIN_LENGTH), ..note.clone() }
+        }
+        Some(&Effect::Velocity(by)) => {
+            let midi = (f64::from(suhina_session::midi_velocity(note.velocity)) + by).clamp(1.0, 127.0);
+            Note { velocity: (midi / 127.0) as f32, ..note.clone() }
+        }
+        Some(&Effect::VelocityRange(range)) => {
+            Note { velocity_range: i8::try_from(range.clamp(-127, 127)).unwrap_or(0), ..note.clone() }
+        }
+        _ => note.clone(),
+    }
+}
+
 /// Draws the grid, the notes, the velocity lane, the key column and the ruler's bar numbers;
 /// `played` is the part of the content the clip plays (› Ruler): the grid and the notes outside
 /// it are shaded.
@@ -410,36 +449,7 @@ pub(super) fn draw(
     ghost_view::paint(&grid_painter, &clip.ghosts, layout.grid, |g| layout.note_rect(&g.note()));
 
     // Notes, where a drag in progress puts them.
-    let shown = |i: usize, note: &Note| -> Note {
-        if let Some(Effect::VelocityLine { set, .. }) = &preview {
-            return match set.iter().find(|(index, _)| *index == i) {
-                Some((_, midi)) => Note { velocity: (midi.clamp(1.0, 127.0) / 127.0) as f32, ..note.clone() },
-                None => note.clone(),
-            };
-        }
-        if !state.selected.contains(&i) {
-            return note.clone();
-        }
-        match preview {
-            Some(Effect::Move(beats, keys, rows)) => Note {
-                time: note.time + beats,
-                key: super::edits::moved_key(&layout.rows, note.key, keys, rows),
-                ..note.clone()
-            },
-            Some(Effect::Resize(by)) => Note { duration: (note.duration + by).max(MIN_LENGTH), ..note.clone() },
-            Some(Effect::ResizeStart(by)) => {
-                Note { time: note.time + by, duration: (note.duration - by).max(MIN_LENGTH), ..note.clone() }
-            }
-            Some(Effect::Velocity(by)) => {
-                let midi = (f64::from(suhina_session::midi_velocity(note.velocity)) + by).clamp(1.0, 127.0);
-                Note { velocity: (midi / 127.0) as f32, ..note.clone() }
-            }
-            Some(Effect::VelocityRange(range)) => {
-                Note { velocity_range: i8::try_from(range.clamp(-127, 127)).unwrap_or(0), ..note.clone() }
-            }
-            _ => note.clone(),
-        }
-    };
+    let shown = |i: usize, note: &Note| shown_note(layout, state, preview.as_ref(), i, note);
     let selecting = match preview {
         Some(Effect::Select(rect)) => Some(rect),
         _ => None,
@@ -520,12 +530,6 @@ pub(super) fn draw(
             suhina_engine::model::ExpressionKind::Pitch,
         );
         let band = super::expression::band_line(layout, &note, &curve);
-        // Zoomed far out, a wave too dense to follow: the band along the curve without its LFO,
-        // the swing's range faint under it.
-        let (band, swing) = match super::expression::dense_band(layout, &note, &curve, &band) {
-            Some((base, columns)) => (base, columns),
-            None => (band, Vec::new()),
-        };
         let band_rect = Rect::from_points(&band).expand(layout.key_height);
         if !rect.intersects(layout.grid) && !(band.len() > 1 && band_rect.intersects(layout.grid)) {
             continue;
@@ -560,21 +564,6 @@ pub(super) fn draw(
             let width = super::expression::band_width(layout);
             // The row it starts in stays, faint, behind it: where the bend starts from.
             grid_painter.rect_filled(rect, radius, fill.gamma_multiply(0.22));
-            if swing.len() > 1 {
-                // the envelope as one strip of quads, top and bottom joined point by point
-                let color = fill.gamma_multiply(0.4);
-                let mut mesh = egui::Mesh::default();
-                for &(x, top, bottom) in &swing {
-                    mesh.colored_vertex(Pos2::new(x, top), color);
-                    mesh.colored_vertex(Pos2::new(x, bottom), color);
-                }
-                for i in 0..swing.len() as u32 - 1 {
-                    let at = i * 2;
-                    mesh.add_triangle(at, at + 1, at + 2);
-                    mesh.add_triangle(at + 1, at + 3, at + 2);
-                }
-                grid_painter.add(egui::Shape::mesh(mesh));
-            }
             let edge = if selected { Some(style.border.unwrap_or(outline)) } else { style.border.filter(|_| !muted) };
             if let Some(edge) = edge {
                 grid_painter.add(egui::Shape::line(band.clone(), Stroke::new(width + 2.0, edge)));

@@ -25,8 +25,9 @@ use std::collections::BTreeSet;
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
 use suhina_engine::model::expression::{curve_value, shaped};
-use suhina_engine::model::{ExpressionKind, ExpressionPoint, MAX_CURVE_POINTS, Note, NoteId, NoteLfo};
+use suhina_engine::model::{ExpressionKind, ExpressionPoint, Lfo, MAX_CURVE_POINTS, Note, NoteId, NoteLfo};
 
+use super::edits::Effect;
 use super::{Layout, PianoClip, PianoRollState, Tool, nearest_line};
 use crate::interaction::key_name::key_name;
 use crate::interaction::timeline_grid::TimelineGrid;
@@ -455,8 +456,33 @@ fn has_curve(note: &Note, kind: ExpressionKind) -> bool {
     note.expression().is_some_and(|e| !e.curve(kind).is_empty() || e.has_lfo(kind))
 }
 
+/// The fewest points one cycle of an LFO's wave is drawn across. Zoomed far out a faster wave
+/// laid its swings over one another in a jagged block, and an outline of its range read as a
+/// shape of its own; drawn slower, it reads as the same wave seen zoomed in.
+const MIN_CYCLE: f32 = 24.0;
+
+/// `lfo` as it is drawn at `layout`'s zoom: a cycle narrower than [`MIN_CYCLE`] (and than four
+/// bent bands on the pitch curve) drawn that wide, with the same swing, envelope and delay.
+fn shown_lfo(layout: &Layout, lfo: NoteLfo) -> NoteLfo {
+    let per_beat = f64::from((layout.x_of(1.0) - layout.x_of(0.0)).abs());
+    let fewest = if lfo.kind == ExpressionKind::Pitch && layout.bent {
+        MIN_CYCLE.max(band_width(layout) * 4.0)
+    } else {
+        MIN_CYCLE
+    };
+    let cycle = lfo.lfo.period * per_beat;
+    if !(per_beat > 0.0 && cycle.is_finite()) || cycle >= f64::from(fewest) {
+        return lfo;
+    }
+    let period = f64::from(fewest) / per_beat;
+    // a positive shift is a delay of that many cycles: kept as long in beats
+    let shift = if lfo.lfo.shift > 0.0 { (lfo.lfo.shift * lfo.lfo.period / period).min(1.0) } else { lfo.lfo.shift };
+    NoteLfo { lfo: Lfo { period, shift, ..lfo.lfo }, ..lfo }
+}
+
 /// The line of a curve `lfos` ride on: sampled every 2 points across the note, at most 4000
-/// times, the curve's value with their swing, kept in the kind's range.
+/// times, the curve's value with their swing, kept in the kind's range. A wave too fast to
+/// follow at this zoom is drawn slower ([`shown_lfo`]).
 fn lfo_line(
     layout: &Layout,
     note: &Note,
@@ -464,6 +490,7 @@ fn lfo_line(
     curve: &[ExpressionPoint],
     lfos: &[NoteLfo],
 ) -> Vec<Pos2> {
+    let lfos: Vec<NoteLfo> = lfos.iter().map(|l| shown_lfo(layout, *l)).collect();
     let width = (layout.x_of(note.time + note.duration.max(0.0)) - layout.x_of(note.time)).abs();
     let steps = ((width / 2.0).ceil() as usize).clamp(1, 4000);
     (0..=steps)
@@ -556,15 +583,23 @@ fn inks(ui: &Ui) -> Inks {
 
 /// Draws the curves: pitch over the grid, the lanes below the notes with their toggles, the
 /// selected notes' handles, the hovered or dragged point's value, and the point menu.
-pub(super) fn draw(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRollState) {
+/// `preview` is the notes' drag in progress: what it moves is drawn where it puts it.
+pub(super) fn draw(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRollState, preview: Option<&Effect>) {
     let inks = inks(ui);
     let hover = ui.ctx().pointer_hover_pos();
-    draw_curves(ui, layout, clip, state, ExpressionKind::Pitch, layout.grid, &inks, hover);
+    let notes: Vec<Note> = clip
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(i, note)| super::drawing::shown_note(layout, state, preview, i, note))
+        .collect();
+    let curves = Curves { clip, notes: &notes, inks: &inks, hover };
+    draw_curves(ui, layout, &curves, state, ExpressionKind::Pitch, layout.grid);
     for (lane, rect) in &state.mpe.rects {
         draw_lane_frame(ui, layout, *lane, *rect, &inks);
         match lane.kind() {
-            Some(kind) => draw_curves(ui, layout, clip, state, kind, *rect, &inks, hover),
-            None if *lane == Lane::Release => draw_release(ui, layout, clip, state, *rect, &inks),
+            Some(kind) => draw_curves(ui, layout, &curves, state, kind, *rect),
+            None if *lane == Lane::Release => draw_release(ui, layout, &notes, state, *rect, &inks),
             None => {}
         }
     }
@@ -600,22 +635,30 @@ fn draw_lfo_preview(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRol
 }
 
 #[allow(clippy::too_many_arguments)]
+/// What [`draw_curves`] draws from: the clip, its notes where a drag puts them, the colors and
+/// the pointer.
+struct Curves<'a> {
+    clip: &'a PianoClip,
+    notes: &'a [Note],
+    inks: &'a Inks,
+    hover: Option<Pos2>,
+}
+
 fn draw_curves(
     ui: &Ui,
     layout: &Layout,
-    clip: &PianoClip,
+    curves: &Curves<'_>,
     state: &PianoRollState,
     kind: ExpressionKind,
     area: Rect,
-    inks: &Inks,
-    hover: Option<Pos2>,
 ) {
     if area.height() < 4.0 {
         return;
     }
+    let Curves { clip, notes, inks, hover } = *curves;
     let painter = ui.painter_at(area);
     let font = crate::kit::theme::ui_font(crate::kit::theme::TEXT_SMALL);
-    for (index, note) in clip.notes.iter().enumerate() {
+    for (index, note) in notes.iter().enumerate() {
         let id = clip.notes.id(index);
         let dragged_lfo = with_lfo_drag(state, id, note.clone());
         let note = &dragged_lfo;
@@ -731,12 +774,12 @@ fn column_of(layout: &Layout, rect: Rect) -> Rect {
 }
 
 /// The release lane: a stem at each note's start as high as its release velocity.
-fn draw_release(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRollState, rect: Rect, inks: &Inks) {
+fn draw_release(ui: &Ui, layout: &Layout, notes: &[Note], state: &PianoRollState, rect: Rect, inks: &Inks) {
     if rect.height() < 4.0 {
         return;
     }
     let painter = ui.painter_at(rect);
-    for (index, note) in clip.notes.iter().enumerate() {
+    for (index, note) in notes.iter().enumerate() {
         let selected = state.selected.contains(&index);
         let value = match &state.mpe.release {
             Some((notes, value)) if notes.contains(&index) => *value,
@@ -872,74 +915,6 @@ const MAX_BAND: f32 = 8.0;
 pub(super) fn band_width(layout: &Layout) -> f32 {
     let share = layout.bent_width.clamp(0.1, 1.0);
     ((layout.key_height - 2.0) * share).min(MAX_BAND * share / 0.5).max(2.0)
-}
-
-/// The range a dense wave swings over: `(x, top, bottom)` at each point of its line.
-pub(super) type Envelope = Vec<(f32, f32, f32)>;
-
-/// A bent note's band whose LFO wave turns too often to follow at the band's thickness (zoomed far
-/// out, a band along it laid its swings over one another in a jagged block): the band's line
-/// without the LFO's swing, and the range the wave swings over as its envelope `(x, top,
-/// bottom)`, one per point of `line`. None when the band follows its wave, `line` being its line.
-pub(super) fn dense_band(
-    layout: &Layout,
-    note: &Note,
-    curve: &[ExpressionPoint],
-    line: &[Pos2],
-) -> Option<(Vec<Pos2>, Envelope)> {
-    if !layout.bent || kept_of(note, ExpressionKind::Pitch).is_empty() {
-        return None;
-    }
-    turn_spacing(line).filter(|between| *between < band_width(layout) * 1.5)?;
-    let base = lfo_line(layout, note, (ExpressionKind::Pitch, layout.grid), curve, &[]);
-    Some((base, envelope(line)))
-}
-
-/// The outline of the range `line`, a wave, swings over: at each of its points, its top and
-/// bottom, each drawn straight from one of the wave's peaks (or troughs) to the next, the line's
-/// own ends counted as both. A window's top and bottom stepped at each new peak, a staircase.
-fn envelope(line: &[Pos2]) -> Envelope {
-    let ends = line.first().into_iter().chain(line.last());
-    let turns = |peak: fn(f32, f32) -> bool| -> Vec<Pos2> {
-        let mut at: Vec<Pos2> = line
-            .windows(3)
-            .filter(|w| peak(w[1].y, w[0].y) && !peak(w[2].y, w[1].y))
-            .map(|w| w[1])
-            .chain(ends.clone().copied())
-            .collect();
-        at.sort_by(|a, b| a.x.total_cmp(&b.x));
-        at
-    };
-    // screen y grows down: a peak is a turn from rising (y falling) to falling
-    let (tops, bottoms) = (turns(|y, before| y < before), turns(|y, before| y > before));
-    line.iter().map(|p| (p.x, along(&tops, p.x), along(&bottoms, p.x))).collect()
-}
-
-/// The y of the straight line through `points`, sorted by x, at `x`.
-fn along(points: &[Pos2], x: f32) -> f32 {
-    let after = points.partition_point(|p| p.x < x);
-    match (after.checked_sub(1).and_then(|i| points.get(i)), points.get(after)) {
-        (Some(a), Some(b)) if b.x > a.x => a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x),
-        (_, Some(b)) => b.y,
-        (Some(a), None) => a.y,
-        (None, None) => 0.0,
-    }
-}
-
-/// The mean distance along `line` between two of its turns (where it stops rising and falls, or
-/// the other way), when it turns at least four times.
-fn turn_spacing(line: &[Pos2]) -> Option<f32> {
-    let turns: Vec<f32> =
-        line.windows(3).filter(|w| (w[1].y - w[0].y) * (w[2].y - w[1].y) < 0.0).map(|w| w[1].x).collect();
-    let (first, last) = (turns.first()?, turns.last()?);
-    (turns.len() >= 4).then(|| (last - first).abs() / ((turns.len() - 1) as f32))
-}
-
-/// Whether `line` turns so often that a band `width` wide along it would lay one swing over the
-/// next: its mean distance between two turns is under one and a half widths.
-#[cfg(test)]
-fn too_dense(line: &[Pos2], width: f32) -> bool {
-    turn_spacing(line).is_some_and(|between| between < width * 1.5)
 }
 
 /// The middle line of `note`'s band while pitch bends are drawn as bent notes and its curve is

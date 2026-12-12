@@ -877,9 +877,11 @@ pub fn show(
     }
 
     let shape = shape.unwrap_or(clip.shape);
+    // The curves, handles and LFO bars go where the drag puts their notes, as the notes do.
+    let moving = preview.clone();
     draw(ui, &el, &layout, clip, state, grid, preview, shape.played());
     if state.expression.is_some() {
-        expression::draw(ui, &layout, clip, state);
+        expression::draw(ui, &layout, clip, state, moving.as_ref());
     }
     // A stroke let go this frame is drawn as it ends once more: its command runs after this frame,
     // so the notes it deletes, mutes or adds change from the next one, and no frame between shows
