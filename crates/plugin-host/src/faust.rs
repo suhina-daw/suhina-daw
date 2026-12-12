@@ -141,6 +141,11 @@ struct Shared {
     voice: Option<VoiceParams>,
 }
 
+/// What an audio thread hands back when it stops: the block to clear and the link to serve again.
+type ServedBlock = (Option<FaustBlock>, Served);
+/// An instance's audio thread, which returns its block and link when it stops.
+type AudioThread = std::thread::JoinHandle<ServedBlock>;
+
 /// One instance, as the host's loop drives it.
 pub(crate) struct FaustPlugin {
     /// The host's own instance number, for the audio thread a reset starts again.
@@ -149,7 +154,7 @@ pub(crate) struct FaustPlugin {
     stop: Arc<AtomicBool>,
     wake_audio: suhina_ipc::ServeWaker,
     /// `None` while [`FaustPlugin::reset_audio`] holds the block to clear it.
-    audio: Option<std::thread::JoinHandle<(Option<FaustBlock>, Served)>>,
+    audio: Option<AudioThread>,
 }
 
 impl FaustPlugin {
@@ -264,7 +269,7 @@ fn start_audio(
     instance: u32,
     block: FaustBlock,
     mut served: Served,
-) -> Result<(Arc<AtomicBool>, suhina_ipc::ServeWaker, std::thread::JoinHandle<(Option<FaustBlock>, Served)>), String> {
+) -> Result<(Arc<AtomicBool>, suhina_ipc::ServeWaker, AudioThread), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let wake_audio = served.waker().map_err(|error| error.to_string())?;
     let audio_stop = Arc::clone(&stop);
