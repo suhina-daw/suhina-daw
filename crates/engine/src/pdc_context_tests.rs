@@ -301,7 +301,7 @@ fn stock_pan_render(reference: bool, rate: u32, block: usize) -> Vec<f32> {
     let mut plugins = Plugins::new();
     plugins.insert(
         key,
-        PluginSlotInfo { instrument: false, latency: 257 },
+        PluginSlotInfo { instrument: false, note_instances: false, latency: 257 },
         Box::new(Delay { samples: vec![0.0; 514], cursor: 0 }),
     );
     let mut renderer = Renderer::build(

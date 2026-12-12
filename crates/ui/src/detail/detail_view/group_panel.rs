@@ -192,6 +192,7 @@ pub(super) fn group_panel(
             Some(group.branches.len()),
             device.is_builtin,
             false,
+            false,
             &device.name,
             None,
             actions,

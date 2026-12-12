@@ -398,7 +398,11 @@ fn found<'a>(catalog: &'a Catalog, kind: &DeviceKind, name: &str) -> Option<Opti
         DeviceKind::Clap { id } => Some(catalog.match_clap(id, name)),
         DeviceKind::Au { id } => Some(catalog.match_au(id, name)),
         DeviceKind::Au3 { id } => Some(catalog.match_au3(id, name)),
-        DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Foreign { .. } | DeviceKind::Group(_) => None,
+        DeviceKind::Builtin(_)
+        | DeviceKind::Sd
+        | DeviceKind::Faust { .. }
+        | DeviceKind::Foreign { .. }
+        | DeviceKind::Group(_) => None,
     }
 }
 
@@ -421,6 +425,7 @@ fn device_format(kind: &DeviceKind) -> (&'static str, String) {
         DeviceKind::Au3 { id } => ("au3", id.clone()),
         DeviceKind::Builtin(id) => ("builtin", id.clone()),
         DeviceKind::Sd => ("sd", String::new()),
+        DeviceKind::Faust { path } => ("faust", path.clone()),
         DeviceKind::Foreign { id, .. } => ("foreign", id.clone()),
         DeviceKind::Group(_) => ("group", String::new()),
     }

@@ -568,6 +568,17 @@
             "enabled": true,
             "id": 19,
             "kind": {
+              "path": "/home/me/faust/gain.dsp",
+              "type": "faust"
+            },
+            "name": "Faust Gain",
+            "params": [],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "id": 20,
+            "kind": {
               "id": 1234567,
               "type": "vst2"
             },
@@ -577,7 +588,7 @@
           },
           {
             "enabled": true,
-            "id": 20,
+            "id": 21,
             "kind": {
               "id": "aufx/lpas/appl",
               "type": "au"
@@ -588,7 +599,7 @@
           },
           {
             "enabled": true,
-            "id": 21,
+            "id": 22,
             "kind": {
               "id": "au3:aufx/lpas/appl",
               "type": "au3"
@@ -599,7 +610,7 @@
           },
           {
             "enabled": true,
-            "id": 22,
+            "id": 23,
             "kind": {
               "id": "nam-amp-modeler",
               "type": "builtin"
@@ -619,7 +630,7 @@
           },
           {
             "enabled": true,
-            "id": 23,
+            "id": 24,
             "kind": {
               "id": "nam-cab-loader",
               "type": "builtin"
@@ -666,7 +677,7 @@
               }
             ],
             "enabled": true,
-            "id": 24,
+            "id": 25,
             "kind": {
               "id": "com.example.clap",
               "type": "clap"
@@ -689,7 +700,7 @@
                 "key": "GlueCompressor"
               }
             ],
-            "id": 25,
+            "id": 26,
             "kind": {
               "format": "als",
               "id": "GlueCompressor",
@@ -936,13 +947,7 @@
         }
       ]
     },
-    "next_id": 26,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
+    "next_id": 27,
     "tracks": [
       {
         "audio": true,

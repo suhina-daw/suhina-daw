@@ -569,6 +569,12 @@ impl Live {
         Some(slot)
     }
 
+    /// Forgets every identified occurrence: a stop or an all-notes-off ended them, and the same
+    /// occurrence id may start again.
+    pub(crate) fn forget_instances(&mut self) {
+        self.instances.fill(None);
+    }
+
     /// Takes what the controllers sent since the last block, for a block starting at renderer
     /// frame `position`: a note without a time, or one whose frame has passed, plays at the
     /// block's first frame; a stamped one waits for its frame ([`Live::frame`]). Call it once

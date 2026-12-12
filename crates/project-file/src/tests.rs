@@ -85,6 +85,7 @@ fn everything() -> Project {
             }],
             ..Device::new("Community Gain", DeviceKind::Sd)
         },
+        Device { ..Device::new("Faust Gain", DeviceKind::Faust { path: "/home/me/faust/gain.dsp".into() }) },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
         Device {
             state: Some(vec![1, 2, 3].into()),
@@ -1723,12 +1724,12 @@ fn a_file_of_every_version_reads() {
             expected.tracks.retain(|t| !t.folder);
             expected.channels[0].devices.retain(|d| d.name != "Lost synth");
         }
-        if version < 24 {
-            // Panel pages came with version 24.
+        if version < 25 {
+            // Panel pages came with version 25.
             expected.panel_pages.clear();
         }
-        if version < 25 {
-            // An audio content's found notes came with version 25.
+        if version < 26 {
+            // An audio content's found notes came with version 26.
             expected.contents[1].extensions.0.retain(|e| e.key != "note_edits");
         }
         if version < 13 {
@@ -1746,6 +1747,12 @@ fn a_file_of_every_version_reads() {
         if version < 19 {
             // The EQ's cut slopes came with version 19.
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
+        if version < 24 {
+            // Faust devices came with version 24 (ADR 0043).
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Faust Gain");
+            }
         }
         if version < 23 {
             // AUv3 came with version 23.
@@ -2258,4 +2265,67 @@ fn a_frozen_that_is_not_a_bool_is_refused() {
     let text = to_json(&project).replacen("\"frozen\": true", "\"frozen\": 1", 1);
     let error = from_json(&text).unwrap_err().to_string();
     assert!(error.contains("project.tracks[0].frozen"), "{error}");
+}
+
+#[test]
+fn faust_source_paths_are_relative_inside_the_project_folder() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-path", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("Devices").join("gain.dsp");
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "Devices/gain.dsp");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_that_climbs_out_of_the_project_folder_stays_missing() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-climb", std::process::id()));
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: "../hidden.dsp".into() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "../hidden.dsp", "the project opens with the source still missing");
+}
+
+#[test]
+fn a_faust_source_outside_the_project_folder_stays_absolute() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside-source", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _;\n").unwrap();
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, &source.display().to_string(), "an outside source stays absolute");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(outside);
 }

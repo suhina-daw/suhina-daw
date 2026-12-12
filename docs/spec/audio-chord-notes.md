@@ -75,7 +75,7 @@ stream of a file with several is refused, as is a clip without audio.
   (as the audio region named it, and its absolute path), the chord's range in it in seconds, and
   for each note its key, its `f0` and inharmonicity, how loud it starts, how long it sounds, and
   its edit (semitones and gain). Clips that play the same content share the notes. A project file
-  holds it from version 25 ([format](suhina-format.md) › Versions). Data that does not read
+  holds it from version 26 ([format](suhina-format.md) › Versions). Data that does not read
   whole (another version, more than 16 notes, a value out of range) is treated as no notes.
 - **The edited sound** is a 32-bit float stereo WAV file in the folder `Note edits` next to the
   project file, named after the clip's content (`<name> notes.wav`), and the content's audio region names that file.

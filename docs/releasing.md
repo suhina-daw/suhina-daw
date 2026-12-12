@@ -3,7 +3,7 @@ description: How versions are numbered, how release builds, the nightly and test
 read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-12
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
@@ -689,9 +689,9 @@ policy; without that it never runs. A workflow that needs no write token and no 
 
 | Package | Built on | Contents |
 |---|---|---|
-| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`, `suhina-lua-runner`; needs `libasound2` |
-| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`, `suhina-lua-runner.exe` and `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins); no Visual C++ redistributable needed |
-| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli`, `suhina-plugin-host` and `suhina-lua-runner` in `Contents/MacOS`) and a `suhina-cli` link into it; macOS 11 or later |
+| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`, `suhina-lua-runner` and the Faust libraries in `faust/`; needs `libasound2` |
+| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`, `suhina-lua-runner.exe`, `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins) and the Faust libraries in `faust/`; no Visual C++ redistributable needed |
+| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli`, `suhina-plugin-host` and `suhina-lua-runner` in `Contents/MacOS`, and the Faust libraries in `Contents/Resources/faust`) and a `suhina-cli` link into it; macOS 11 or later |
 
 The nightly's packages are named `suhina-nightly-<platform>` instead. `suhina` is the desktop app,
 `suhina-cli` the command-line tool. `suhina-plugin-host` is the process plug-ins run in
@@ -703,6 +703,7 @@ the runner there too, so the four stay side by side.
 On macOS the desktop app is an app bundle, `Suhina.app`, which Finder opens with a double-click
 and which can be dragged to Applications. [`scripts/macos_app.sh`](../scripts/macos_app.sh), run by
 both `release.yml` and `test-build.yml`, moves the four binaries into `Suhina.app/Contents/MacOS`,
+puts the Faust libraries in `Suhina.app/Contents/Resources/faust`,
 writes its `Info.plist` (the bundle id `io.github.suhina-daw.suhina`, the version without its
 suffix, macOS 11, the copyright and licence line, and the text macOS shows when Suhina first asks
 for the microphone, for the tracks' audio inputs) and `Credits.html`, which puts the whole version

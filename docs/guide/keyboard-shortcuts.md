@@ -3,7 +3,7 @@ description: User guide to the keyboard shortcuts, one entry per action with its
 read_when: user guide, keyboard shortcuts, what does this key do, list of keys, every shortcut explained, keybindings, hotkeys, action ids, which action a key runs, back up keys, share keymap, keymap.json, rebind a key, keys for agents
 type: howto
 status: current
-last_verified: 2026-12-07
+last_verified: 2026-12-11
 covers:
   - crates/ui/src/settings/keymap.rs
   - crates/ui/src/settings/settings_view.rs
@@ -43,6 +43,7 @@ A key does nothing while you type in a text field, such as the browser's search 
 | Ctrl+N | `file.new` | Anywhere but the start panel, which offers the same | Opens the project dialog, where you make a new project or open an existing one. The project opens in a tab of its own. |
 | Ctrl+T | `track.addAudio` | A project | Adds an audio track. |
 | Ctrl+Shift+T | `track.addMidi` | A project | Adds a MIDI track. |
+| Ctrl+Shift+F | `track.addFaust` | A project, a track selected | Asks for a `.dsp` file and adds it to the selected track as an effect, or as an instrument when the source declares one. |
 | Ctrl+Shift+M | `clip.insertMidi` | Arrangement, a time selection | Puts an empty MIDI clip over the time selection on each of its MIDI tracks. |
 | A | `view.automation` | Arrangement | Shows every track's automation lanes, or hides them all when they all show. |
 | Alt+E | `view.gainEnvelope` | Arrangement, an audio clip selected | Opens the clip's gain envelope for editing on its waveform, or closes it: a click on the line adds a point, a drag moves one. |
