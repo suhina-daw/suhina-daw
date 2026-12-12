@@ -475,6 +475,7 @@ fn device_strip(
             &device.at,
             device.group.as_ref().map(|g| g.branches.len()),
             device.is_builtin,
+            device.faust,
             &device.name,
             device.sidechain.as_ref(),
             actions,
@@ -1093,6 +1094,12 @@ fn plugin_button(
     actions: &mut Vec<Action>,
 ) {
     let Some((label, command)) = device.plugin.as_ref().and_then(PluginBox::button) else { return };
+    // A Faust device has no plug-in editor: its source is what it edits.
+    let (label, command) = if device.faust && command == "device.openEditor" {
+        ("Edit source", "ui.editFaustSource")
+    } else {
+        (label, command)
+    };
     let top = rect.top() + ROW + PAD + PARAM_ROW + PAD / 2.0;
     let button = Rect::from_min_size(Pos2::new(rect.left() + PAD, top), Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT));
     if button.bottom() > rect.bottom() || !painter.clip_rect().intersects(button) {
@@ -1361,6 +1368,7 @@ fn device_panel(
             &device.at,
             device.group.as_ref().map(|g| g.branches.len()),
             device.is_builtin,
+            device.faust,
             &device.name,
             device.sidechain.as_ref(),
             actions,

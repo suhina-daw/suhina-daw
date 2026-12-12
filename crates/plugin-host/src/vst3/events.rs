@@ -192,7 +192,8 @@ impl MidiMapping {
             | EventKind::Beat { .. }
             | EventKind::Bar { .. }
             | EventKind::Cycle { .. }
-            | EventKind::CycleSeconds { .. } => return None,
+            | EventKind::CycleSeconds { .. }
+            | EventKind::Expression { .. } => return None,
         };
         let id = match channel_of(event) {
             0 => (*self.table.get(number)?)?,
@@ -333,7 +334,8 @@ fn note(event: &LinkEvent) -> Option<Event> {
         | EventKind::Beat { .. }
         | EventKind::Bar { .. }
         | EventKind::Cycle { .. }
-        | EventKind::CycleSeconds { .. } => return None,
+        | EventKind::CycleSeconds { .. }
+        | EventKind::Expression { .. } => return None,
     }
     Some(out)
 }

@@ -89,7 +89,11 @@ pub(crate) fn start_offline_without(
                 if !started.parameter_identity_matches && !device.automation.is_empty() {
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
-                let info = PluginSlotInfo { instrument: started.instrument, latency: started.control.latency() };
+                let info = PluginSlotInfo {
+                    instrument: started.instrument,
+                    note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                    latency: started.control.latency(),
+                };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
                 let list = started.control.params().ok();
                 if let Some(list) = &list {
@@ -152,7 +156,23 @@ fn start_one(
     state: Option<SavedState>,
 ) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(device) = device_of(project, found) else { return Ok(None) };
-    let Some((matched, instrument)) = find(&env.catalog, device) else { return Ok(None) };
+    let (spec, instrument, group, parameter_identity_matches, imported) = match &device.kind {
+        // A Faust device has no catalog entry: its source is the spec.
+        DeviceKind::Faust { path } => {
+            let spec = format!("faust:{path}");
+            (spec.clone(), device.instrument, Some(spec), true, Vec::new())
+        }
+        _ => {
+            let Some((matched, instrument)) = find(&env.catalog, device) else { return Ok(None) };
+            (
+                matched.plugin.spec(),
+                instrument,
+                env.launch_group(&matched),
+                parameter_identity_matches(device, matched.plugin),
+                imported_parameters(device, matched.plugin),
+            )
+        }
+    };
     let state = state.or_else(|| saved_state(device));
     let mut ara_sources = Vec::new();
     // Bound to its clips as the live rack binds it ([`crate::ara::binds_clips`]).
@@ -167,12 +187,12 @@ fn start_one(
     });
     let launch = Launch {
         host: env.host.clone(),
-        plugin: matched.plugin.spec(),
+        plugin: spec,
         channels: 4,
         max_frames: MAX_BLOCK_FRAMES as u32,
         sample_rate: f64::from(sample_rate),
         timeout: START_TIMEOUT,
-        group: env.launch_group(&matched),
+        group,
         ara,
     };
     let (control, audio, refused) = start(launch, state)?;
@@ -180,8 +200,8 @@ fn start_one(
         control,
         audio,
         instrument,
-        parameter_identity_matches: parameter_identity_matches(device, matched.plugin),
-        imported: imported_parameters(device, matched.plugin),
+        parameter_identity_matches,
+        imported,
         refused,
         _ara_sources: ara_sources,
     }))

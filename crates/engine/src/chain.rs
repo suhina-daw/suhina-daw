@@ -1264,6 +1264,10 @@ impl Chain {
                         break;
                     }
                     DeviceSlot::Device(_) => {}
+                    DeviceSlot::Plugin(plugin) => {
+                        native = plugin.instrument && plugin.note_instances;
+                        break;
+                    }
                     _ => break,
                 }
             }

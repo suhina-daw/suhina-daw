@@ -376,20 +376,40 @@ pub fn standard_folders() -> Vec<PathBuf> {
         folders.push(PathBuf::from("/System/Library/Components"));
     } else {
         folders.extend(env("HOME").map(|p| p.join(".clap")));
-        folders.push(PathBuf::from("/usr/lib/clap"));
-        folders.push(PathBuf::from("/usr/local/lib/clap"));
         folders.extend(env("HOME").map(|p| p.join(".vst3")));
-        folders.push(PathBuf::from("/usr/lib/vst3"));
-        folders.push(PathBuf::from("/usr/local/lib/vst3"));
         // VST2's: the same libraries, in the vst folders.
         folders.extend(env("HOME").map(|p| p.join(".vst")));
-        folders.push(PathBuf::from("/usr/lib/vst"));
-        folders.push(PathBuf::from("/usr/local/lib/vst"));
+        let system = LINUX_SYSTEM_FOLDERS.iter().map(PathBuf::from).collect::<Vec<_>>();
+        // Inside the Flatpak the system's own folders are the runtime's; the computer's are under
+        // /run/host, which the Flatpak opens read only (docs/decisions/0042-installers.md › 5).
+        if std::path::Path::new("/.flatpak-info").is_file() {
+            folders.extend(under_flatpak_host(&system));
+        }
+        folders.extend(system);
     }
     folders.extend(clap_path_folders());
     folders.retain(|f| f.is_dir());
     folders.dedup();
     folders
+}
+
+/// Where CLAP, VST3 and VST2 plug-ins are installed for every user of a Linux computer.
+const LINUX_SYSTEM_FOLDERS: [&str; 6] = [
+    "/usr/lib/clap",
+    "/usr/local/lib/clap",
+    "/usr/lib/vst3",
+    "/usr/local/lib/vst3",
+    "/usr/lib/vst",
+    "/usr/local/lib/vst",
+];
+
+/// The computer's own `folders` as a Flatpak sees them: under `/run/host`.
+fn under_flatpak_host(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders
+        .iter()
+        .filter_map(|f| f.strip_prefix("/").ok())
+        .map(|relative| PathBuf::from("/run/host").join(relative))
+        .collect()
 }
 
 /// The folders `CLAP_PATH` names.

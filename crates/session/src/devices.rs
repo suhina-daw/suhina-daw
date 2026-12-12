@@ -567,6 +567,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     let (kind, id) = match &device.kind {
         DeviceKind::Builtin(id) => ("builtin", Some(id.clone())),
         DeviceKind::Sd => ("sd", None),
+        DeviceKind::Faust { path } => ("faust", Some(path.clone())),
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
         DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
@@ -671,7 +672,15 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         "name": device.name,
         "kind": kind,
         "id": id,
-        "role": graph.as_ref().map(|graph| role_of_sd(graph.role)).or(info.map(|info| info.role)).map(role_name),
+        "role": graph
+            .as_ref()
+            .map(|graph| role_of_sd(graph.role))
+            .or(info.map(|info| info.role))
+            .map(role_name)
+            .or_else(|| {
+                matches!(&device.kind, DeviceKind::Faust { .. })
+                    .then_some(if device.instrument { "instrument" } else { "effect" })
+            }),
         "enabled": device.enabled,
         "known": kind != "builtin" || info.is_some(),
         "params": params,
@@ -948,6 +957,7 @@ pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Au { .. }
             | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
     )
 }
 
@@ -1191,6 +1201,426 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
     Ok(json!({
         "device": position, "id": graph.id, "name": graph.name, "kind": "sd",
         "replaced": replaced.map(|(_, name)| name),
+    }))
+}
+
+/// A Faust source is at most this large: the commands and the host share the limit.
+pub(crate) const MAX_FAUST_SOURCE_BYTES: usize = 1024 * 1024;
+
+/// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
+/// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
+pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
+    Ok(faust_instrument_text(&faust_text(path)?))
+}
+
+/// The text of a Faust source, with the size limit the commands and the host share. The file is
+/// read through the limit, not checked and then read whole: a file that grows, or is not a plain
+/// file at all, cannot make this wait or read without bound.
+pub(crate) fn faust_text(path: &std::path::Path) -> Result<String, CommandError> {
+    let bytes = suhina_fs::read_plain(path, MAX_FAUST_SOURCE_BYTES).map_err(|error| match error {
+        suhina_fs::ReadError::TooLarge(_) => "a .dsp source is at most 1 MiB".to_string(),
+        other => other.message(path, MAX_FAUST_SOURCE_BYTES),
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: the source is not UTF-8 text", path.display()).into())
+}
+
+/// The metadata a Faust source declares: the standard `declare` lines, when present.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FaustMetadata {
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub license: String,
+    pub copyright: String,
+    pub description: String,
+    /// Whether a `declare role` says the program is an instrument; `None` with no role.
+    pub role: Option<bool>,
+}
+
+impl FaustMetadata {
+    /// The metadata as the source editor shows it: absent fields are `null`.
+    pub(crate) fn json(&self) -> Value {
+        let value = |text: &str| if text.is_empty() { Value::Null } else { Value::String(text.to_owned()) };
+        json!({
+            "name": value(&self.name),
+            "author": value(&self.author),
+            "version": value(&self.version),
+            "license": value(&self.license),
+            "copyright": value(&self.copyright),
+            "description": value(&self.description),
+            "role": if self.role.unwrap_or(false) { "instrument" } else { "effect" },
+        })
+    }
+
+    fn set(&mut self, key: &str, value: String) {
+        match key {
+            "name" => self.name = value,
+            "author" => self.author = value,
+            "version" => self.version = value,
+            "license" => self.license = value,
+            "copyright" => self.copyright = value,
+            "description" => self.description = value,
+            "role" => self.role = Some(value.eq_ignore_ascii_case("instrument")),
+            _ => {}
+        }
+    }
+}
+
+/// One token of a Faust source, for its metadata declarations. Comments are already spaces
+/// (see [`faust_without_comments`]); a string is one token, so words inside it are not declarations.
+enum FaustToken<'a> {
+    Word(&'a str),
+    Text(&'a str),
+    Punct,
+}
+
+/// The words, strings and punctuation of `code`, in order.
+fn faust_tokens(code: &str) -> Vec<FaustToken<'_>> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < code.len() {
+        let Some(ch) = code[at..].chars().next() else { break };
+        if ch.is_whitespace() || ch == '\u{feff}' {
+            at += ch.len_utf8();
+            continue;
+        }
+        if ch == '"' {
+            let start = at;
+            at += ch.len_utf8();
+            while at < code.len() {
+                let Some(inner) = code[at..].chars().next() else { break };
+                if inner == '\\' {
+                    at += inner.len_utf8();
+                    if let Some(escaped) = code[at..].chars().next() {
+                        at += escaped.len_utf8();
+                    }
+                } else if inner == '"' {
+                    at += inner.len_utf8();
+                    break;
+                } else {
+                    at += inner.len_utf8();
+                }
+            }
+            tokens.push(FaustToken::Text(&code[start..at]));
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+            let start = at;
+            while at < code.len() {
+                let Some(inner) = code[at..].chars().next() else { break };
+                if inner.is_ascii_alphanumeric() || inner == '_' || inner == '$' {
+                    at += inner.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(FaustToken::Word(&code[start..at]));
+            continue;
+        }
+        tokens.push(FaustToken::Punct);
+        at += ch.len_utf8();
+    }
+    tokens
+}
+
+/// A declaration's value without its quotes and escapes.
+fn faust_declaration_value(token: &str) -> String {
+    let inner = token.strip_prefix('"').and_then(|text| text.strip_suffix('"')).unwrap_or(token);
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some(other) => value.push(other),
+                None => {}
+            }
+        } else {
+            value.push(ch);
+        }
+    }
+    value
+}
+
+/// The standard metadata a Faust source declares. A declaration may use any whitespace between
+/// its words, and may follow another statement on the same line; a string never declares one.
+pub(crate) fn faust_metadata(text: &str) -> FaustMetadata {
+    let code = faust_without_comments(text);
+    let tokens = faust_tokens(&code);
+    let mut metadata = FaustMetadata::default();
+    let mut at = 0;
+    while at < tokens.len() {
+        if !matches!(tokens.get(at), Some(FaustToken::Word("declare"))) {
+            at += 1;
+            continue;
+        }
+        let Some(FaustToken::Word(key)) = tokens.get(at + 1) else {
+            at += 1;
+            continue;
+        };
+        let value = match tokens.get(at + 2) {
+            Some(FaustToken::Word(value) | FaustToken::Text(value)) => faust_declaration_value(value),
+            _ => String::new(),
+        };
+        if !value.is_empty() {
+            metadata.set(key, value);
+        }
+        at += 3;
+    }
+    metadata
+}
+
+/// Whether `text`, a Faust source, declares itself an instrument; comments are ignored.
+pub(crate) fn faust_instrument_text(text: &str) -> bool {
+    faust_metadata(text).role.unwrap_or(false)
+}
+
+/// `text` with `//` and `/* ... */` comments replaced by spaces, keeping its lines. A string keeps
+/// its text, so a comment marker inside one is not a comment.
+fn faust_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                out.push_str("  ");
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                    out.push(' ');
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str("  ");
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    out.push(if next == '\n' { '\n' } else { ' ' });
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Adds a Faust device: the `.dsp` source is the device, and the plug-in host
+/// compiles it when the track loads (ADR 0043). Its parameters are reported once it runs.
+pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let given = Args::new(params).raw_str("path").ok_or("path must be a .dsp file")?;
+    let path = std::path::Path::new(given);
+    if !path.is_file() {
+        return Err(format!("{}: no such file", path.display()).into());
+    }
+    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
+        return Err("a Faust device runs a .dsp file".into());
+    }
+    let source = faust_text(path)?;
+    let metadata = faust_metadata(&source);
+    let instrument = metadata.role.unwrap_or(false);
+    let file_name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Faust".into());
+    let declared = metadata.name.trim();
+    let name = if declared.is_empty() { file_name } else { declared.chars().take(MAX_DEVICE_NAME).collect() };
+    let path = crate::files::absolute(path);
+    let device =
+        Device { instrument, ..Device::new(name.clone(), DeviceKind::Faust { path: path.display().to_string() }) };
+    if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
+        return Ok(json!({ "device": value, "name": name, "kind": "faust", "instrument": instrument }));
+    }
+    if instrument {
+        let track = track_or_main_id(&session.project, params)?;
+        // Main (no track of its own) and returns play no notes either.
+        if !session.project.track(track).is_some_and(|t| t.content.notes) {
+            return Err("an instrument goes on a MIDI track".into());
+        }
+        let replaced = instrument_in(session, params)?;
+        let channel = device_channel(session, params)?;
+        if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES && replaced.is_none() {
+            return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+        }
+        let midi_prefix = midi_prefix(&channel.devices);
+        let position = match Args::new(params).value("position") {
+            None => midi_prefix,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n <= channel.devices.len())
+                .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+        };
+        if position != midi_prefix {
+            return Err(format!(
+                "an instrument goes after the track's {midi_prefix} MIDI effects (position {midi_prefix})"
+            )
+            .into());
+        }
+        let position = take_out(&mut channel.devices, replaced.as_ref(), position);
+        channel.devices.insert(position, device);
+        return Ok(json!({
+            "device": position, "name": name, "kind": "faust", "instrument": true,
+            "replaced": replaced.map(|(_, name)| name),
+        }));
+    }
+    let first_effect = first_effect_position(session, params)?;
+    let channel = device_channel(session, params)?;
+    if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES {
+        return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+    }
+    let position = match Args::new(params).value("position") {
+        None => channel.devices.len(),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n <= channel.devices.len())
+            .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+    };
+    check_effect_position(first_effect, channel.devices.len(), position)?;
+    channel.devices.insert(position, device);
+    Ok(json!({ "device": position, "name": name, "kind": "faust", "instrument": false }))
+}
+
+/// The source of a Faust device, for the editor.
+pub(crate) fn faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let channel = device_channel_read(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.faustSource reads Faust devices only".into());
+    };
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
+    let source = faust_text(std::path::Path::new(path))?;
+    let metadata = faust_metadata(&source);
+    Ok(json!({
+        "id": device.id.0,
+        "path": path,
+        "source": source,
+        "name": device.name,
+        "metadata": metadata.json(),
+    }))
+}
+
+/// Writes a Faust device's source, then restarts the running device when the plug-in host is
+/// open. The role is fixed for a device's life: changing effect to instrument would change where
+/// notes go, so the editor asks for the device to be added again instead.
+pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let source = Args::new(params).raw_str("source").ok_or("source must be the .dsp text")?;
+    if source.len() > MAX_FAUST_SOURCE_BYTES {
+        return Err("a .dsp source is at most 1 MiB".into());
+    }
+    let id = match Args::new(params).value("id") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or("id must be a device id read with the source")?,
+        ),
+    };
+    let channel = device_channel(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.setFaustSource writes Faust devices only".into());
+    };
+    if let Some(id) = id
+        && device.id.0 != id
+    {
+        return Err("the device changed since its source was read; reopen the source editor".into());
+    }
+    let device_id = device.id.0;
+    let path = path.clone();
+    if !std::path::Path::new(&path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
+    let metadata = faust_metadata(source);
+    if metadata.role.unwrap_or(false) != device.instrument {
+        return Err("the role changed: remove the device and add the .dsp again".into());
+    }
+    // Saving the text the file already holds changes nothing: the running program keeps its
+    // state and no restart is asked for.
+    if faust_text(std::path::Path::new(&path)).is_ok_and(|current| current == source) {
+        return Ok(json!({
+            "id": device_id,
+            "path": path,
+            "saved": false,
+            "restarted": false,
+            "unchanged": true,
+            "metadata": metadata.json(),
+        }));
+    }
+    // Save beside the source and rename it into place: a full disk or an interrupted write
+    // leaves the old source as it was. A symlinked source keeps its link.
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
+    suhina_fs::write_atomic(&target, source).map_err(|e| format!("{path}: {e}"))?;
+    // Every device that names this source shares the file: all of them lose the state that
+    // belonged to the old text, and every running one restarts, not only the device edited.
+    let same = |candidate: &str| {
+        std::fs::canonicalize(candidate)
+            .map_or_else(|_| std::path::Path::new(candidate) == target, |real| real == target)
+    };
+    for channel in &mut session.project.channels {
+        let paths: Vec<Vec<usize>> = suhina_model::walk_devices(&channel.devices)
+            .into_iter()
+            .filter(|(_, device)| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+            .map(|(path, _)| path)
+            .collect();
+        for path in paths {
+            if let Some(device) = device_at_mut(&mut channel.devices, &path) {
+                device.state = None;
+            }
+        }
+    }
+    let keys: Vec<u64> = suhina_engine::plugin_devices(&session.project)
+        .into_iter()
+        .filter(|found| {
+            session
+                .project
+                .channels
+                .iter()
+                .find(|channel| channel.id == found.channel)
+                .and_then(|channel| device_at(&channel.devices, &found.path))
+                .is_some_and(|device| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+        })
+        .map(|found| found.key)
+        .collect();
+    let mut restarted = false;
+    for key in keys {
+        let _ = session.plugins.forget_state(key);
+        if session.plugins.env().is_some() && session.plugins.restart(key).is_ok() {
+            restarted = true;
+        }
+    }
+    Ok(json!({
+        "id": device_id,
+        "path": path,
+        "saved": true,
+        "restarted": restarted,
+        "metadata": metadata.json(),
     }))
 }
 

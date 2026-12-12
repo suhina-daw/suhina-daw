@@ -19,6 +19,17 @@ Apache-2.0, OFL, CC0, CC BY) and keep their license file next to them.
 | `suhina-light/theme.css`, `high-contrast/theme.css` | Suhina's own themes | Suhina contributors | Original work | GPL-3.0-or-later |
 | `assets/icons/piano-roll/*.svg` | The piano roll toolbar's icons (also the Arrangement's tools) | Juha Mikael (Suhina contributors) | Original work | GPL-3.0-or-later |
 | egui's default fonts (`epaint_default_fonts` crate, compiled in as fallbacks) | Ubuntu Light, Hack, Noto Emoji, emoji-icon-font | Canonical / Dalton Maag; Source Foundry; Google; John Slegers | [crates.io: epaint_default_fonts](https://crates.io/crates/epaint_default_fonts) | Ubuntu Font Licence 1.0, MIT, OFL-1.1 and Apache-2.0 (per font, in the crate) |
+| `assets/brand/suhina.ico`, `assets/brand/icons/suhina-*.png` | Suhina's icon at the sizes Windows and Linux use, made from `assets/brand/suhina-icon.png` by `scripts/make_icons.py` | Suhina contributors | Original work | GPL-3.0-or-later |
+
+## In the installers
+
+The installers ([ADR 0042](docs/decisions/0042-installers.md)) carry, besides Suhina's own files,
+the program that installs them, made by a tool the release workflow downloads at a pinned version:
+
+| Installer | What it carries | Author | Source | License |
+|---|---|---|---|---|
+| `suhina-…-windows-x86_64-setup.exe` | The setup and uninstall program of Inno Setup 7.1.1 | Jordan Russell, Martijn Laan | [jrsoftware.org](https://jrsoftware.org/isinfo.php), [jrsoftware/issrc](https://github.com/jrsoftware/issrc) | Inno Setup License ([license.txt](https://jrsoftware.org/files/is/license.txt)), permissive; its copyright notice stays in the setup |
+| `Suhina-…-x86_64.AppImage` | The AppImage type 2 runtime (20251108), which mounts the image and starts Suhina; it links squashfuse 0.5.2, libfuse 3.15.0 (patched), zstd, zlib, mimalloc and the musl C library statically | AppImage project contributors | [AppImage/type2-runtime](https://github.com/AppImage/type2-runtime) (its build scripts name the source of each library it links) | MIT; libfuse LGPL-2.1-or-later, squashfuse BSD-2-Clause, zstd BSD-3-Clause, zlib Zlib, mimalloc MIT, musl MIT |
 
 ## Documentation
 
@@ -56,6 +67,7 @@ with Suhina's own `fft.c` in place of upstream's, which is not redistributed.
 | `third_party/cpal` | CPAL 0.18.2 with ASIO callback and clock corrections | RustAudio CPAL contributors | https://github.com/RustAudio/cpal/tree/v0.18.2 | Apache-2.0 (`third_party/cpal/LICENSE`; see `third_party/cpal/VENDORED.md`) |
 | `third_party/lame` | LAME 3.100, the MP3 encoder's sources | The LAME Project (Mike Cheng, Mark Taylor and the authors named in its README) | https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz | LGPL-2.0-or-later, used as LGPL-2.1-or-later (`third_party/lame/COPYING`; see `VENDORED.md`) |
 | `third_party/nam-rs` | nam-rs 0.4.0 with NeuralAmpModelerCore's fast tanh and sigmoid | Leigh (OpenSauce) | https://github.com/OpenSauce/nam-rs/tree/97fba1ea22dc19e68d408adf2abd72252af5e4d6 | MIT (`third_party/nam-rs/LICENSE`, `NOTICE`; see `VENDORED.md`) |
+| `third_party/faust-libraries` | Faust standard libraries: the aggregators' closure | GRAME, Centre National de Creation Musicale, and the Faust contributors | [faustlibraries at c0af057](https://github.com/grame-cncm/faustlibraries/tree/c0af057) | LGPL-2.1-or-later with the Faust output exception (`third_party/faust-libraries/LICENSE-LGPL-2.1.txt`); the `dx7/` files `env.lib`, `lfo.lib`, `operator.lib` and `pitchenv.lib` are Apache-2.0 (`third_party/faust-libraries/licenses/apache-2.0.txt`); `quantizers.lib` is the Unlicense (`third_party/faust-libraries/licenses/unlicense.txt`); per-function AGPL-3.0-only, GPL-3.0-only, GPL-2.0-or-later, LGPL-2.1-only, LGPL-3.0-only, MIT, BSD-3-Clause and ISC declarations, with their texts, are in `third_party/faust-libraries/LICENSES.md` and `licenses/`; see `VENDORED.md` |
 
 ## Test data in the repository
 

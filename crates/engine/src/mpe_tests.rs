@@ -66,7 +66,11 @@ fn renderer(p: &Project, options: RenderOptions) -> (Renderer, Seen) {
     let mut plugins = Plugins::new();
     for found in crate::plugin_devices(p) {
         let recorder = Recorder { seen: Arc::clone(&seen), frames: 0 };
-        plugins.insert(found.key, PluginSlotInfo { instrument: true, latency: 0 }, Box::new(recorder));
+        plugins.insert(
+            found.key,
+            PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
+            Box::new(recorder),
+        );
     }
     let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins);
     (Renderer::build(p, inputs, SR, options).unwrap(), seen)
