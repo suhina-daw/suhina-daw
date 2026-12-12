@@ -1634,6 +1634,13 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
+    // Version 25: the notes found in a chord of an audio content's file, one of them moved.
+    project.contents[1].extensions.0.push(Extension {
+        format: "suhina".into(),
+        key: "note_edits".into(),
+        data: br#"{"version":1,"source":"Samples/loop.wav","absolute":null,"start":0.0,"end":1.5,"notes":[[60,261.6,0.0003,0.2,1.5,0.0,1.0],[64,329.7,0.0003,0.15,1.2,-1.0,1.0]]}"#
+            .to_vec(),
+    });
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1719,6 +1726,10 @@ fn a_file_of_every_version_reads() {
         if version < 24 {
             // Panel pages came with version 24.
             expected.panel_pages.clear();
+        }
+        if version < 25 {
+            // An audio content's found notes came with version 25.
+            expected.contents[1].extensions.0.retain(|e| e.key != "note_edits");
         }
         if version < 13 {
             // A note's velocity range came with version 13 (#1282).

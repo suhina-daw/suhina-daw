@@ -338,3 +338,106 @@ fn what_cannot_be_found_or_edited_is_refused_and_changes_nothing() {
         assert_eq!(midi.project(), &before, "{id}");
     }
 }
+
+#[test]
+fn notes_that_do_not_read_whole_are_no_notes() {
+    let dir = TempDir::new("note-edits-malformed");
+    let session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), false);
+    let note = |key: Value| json!([key, 261.6, 0.0003, 0.2, 1.5, 0.0, 1.0]);
+    let whole = |notes: Vec<Value>| json!({ "version": 1, "source": "chord.wav", "absolute": null, "start": 0.0, "end": 1.5, "notes": notes });
+    let without = |field: &str| {
+        let mut value = whole(vec![note(json!(60))]);
+        value.as_object_mut().unwrap().remove(field);
+        value.to_string().into_bytes()
+    };
+    let changed = |index: usize, value: Value| {
+        let mut one = note(json!(60));
+        one[index] = value;
+        whole(vec![one]).to_string().into_bytes()
+    };
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("nothing", Vec::new()),
+        ("not JSON", b"\xff\x00notes".to_vec()),
+        ("cut short", br#"{"version":1,"source":"chord.wav","start":0.0,"end":1.5,"notes":[[60,261.6"#.to_vec()),
+        ("not an object", b"[1, 2, 3]".to_vec()),
+        ("too long", {
+            let mut data = whole(vec![note(json!(60))]).to_string().into_bytes();
+            data.resize(16 * 1024 + 1, b' ');
+            data
+        }),
+        ("no version", without("version")),
+        ("no source", without("source")),
+        ("no start", without("start")),
+        ("no end", without("end")),
+        ("no notes", without("notes")),
+        ("a later version", {
+            let mut value = whole(vec![note(json!(60))]);
+            value["version"] = json!(2);
+            value.to_string().into_bytes()
+        }),
+        ("an end before the start", {
+            let mut value = whole(vec![note(json!(60))]);
+            value["end"] = json!(-1.0);
+            value.to_string().into_bytes()
+        }),
+        ("too many notes", whole((40..57).map(|key| note(json!(key))).collect()).to_string().into_bytes()),
+        ("a key twice", whole(vec![note(json!(60)), note(json!(60))]).to_string().into_bytes()),
+        ("a note cut short", whole(vec![json!([60, 261.6, 0.0003])]).to_string().into_bytes()),
+        ("a note that is no list", whole(vec![json!("C3")]).to_string().into_bytes()),
+    ];
+    for (index, value) in [
+        (0, json!(128)),
+        (0, json!(-1)),
+        (0, json!(60.5)),
+        (0, json!("60")),
+        (1, json!(0.0)),
+        (1, json!(1e9)),
+        (2, json!(-0.1)),
+        (2, json!(0.5)),
+        (3, json!(-1.0)),
+        (4, json!(21.0)),
+        (5, json!(24.5)),
+        (5, json!(-25.0)),
+        (6, json!(-0.1)),
+        (6, json!(4.5)),
+        (6, Value::Null),
+    ] {
+        cases.push(("a value out of range", changed(index, value)));
+    }
+
+    for (what, data) in cases {
+        let mut project = session.project().clone();
+        let content =
+            project.contents.iter_mut().find(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
+        content.unwrap().extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: "note_edits".into(),
+            data: data.clone(),
+        });
+        let mut opened = Session::new(project);
+        let shown = String::from_utf8_lossy(&data).chars().take(120).collect::<String>();
+        assert!(notes(&opened).is_none(), "{what}: {shown}");
+        let before = opened.project().clone();
+        for (id, params) in [("clip.setNote", with(json!({ "key": 60, "gain": 0 }))), ("clip.clearNotes", clip())] {
+            let refused = String::from(opened.execute(id, &params).unwrap_err());
+            assert!(refused.contains("no found notes"), "{what}: {id} said {refused}");
+            assert_eq!(opened.project(), &before, "{what}: {id}");
+        }
+    }
+
+    // The same data, whole, is one note.
+    let mut project = session.project().clone();
+    project
+        .contents
+        .iter_mut()
+        .find(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))))
+        .unwrap()
+        .extensions
+        .0
+        .push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: "note_edits".into(),
+            data: whole(vec![note(json!(60))]).to_string().into_bytes(),
+        });
+    assert_eq!(notes(&Session::new(project)).unwrap().notes.len(), 1);
+}
