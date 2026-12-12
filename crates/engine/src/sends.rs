@@ -743,20 +743,30 @@ impl Chain {
             return;
         };
         scratch.copy_from_slice(buffer);
-        send.delay.run(scratch);
-        let (gain_left, gain_right) = send.gains;
         let post_fader = send.post_fader;
         let pan = self.pan;
         let live = post_fader.then_some(self.live);
         let knob = send.live;
-        for (frame, ([l, r], [sl, sr])) in
-            input.as_chunks_mut::<2>().0.iter_mut().zip(scratch.as_chunks::<2>().0).enumerate()
-        {
+        // The lanes belong to the source frame. Apply them before the send's compensation delay,
+        // so a changing lane moves the sample it belongs to, not the sample delayed after it.
+        for (frame, [sl, sr]) in scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let fader = live.map_or(1.0, |live| live.at(frame)) * knob.at(frame);
-            // After the fader, the pan's live turn too, as the chain's own output has it.
+            let (lane_left, lane_right) = if post_fader {
+                self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.fader_gains(frame))
+            } else {
+                (1.0, 1.0)
+            };
+            // A pre-fader send still stops with the mute lane, over the lane's brief ramp; a
+            // post-fader one takes the mute from `fader_gains`.
+            let mute = if post_fader { 1.0 } else { self.mix.as_ref().map_or(1.0, |mix| mix.mute_gains(frame)) };
             let (pan_left, pan_right) = if post_fader { (pan.0.at(frame), pan.1.at(frame)) } else { (1.0, 1.0) };
-            *l += sl * gain_left * fader * pan_left;
-            *r += sr * gain_right * fader * pan_right;
+            *sl *= send.gains.0 * lane_left * mute * fader * pan_left;
+            *sr *= send.gains.1 * lane_right * mute * fader * pan_right;
+        }
+        send.delay.run(scratch);
+        for ([l, r], [sl, sr]) in input.as_chunks_mut::<2>().0.iter_mut().zip(scratch.as_chunks::<2>().0) {
+            *l += sl;
+            *r += sr;
         }
     }
 

@@ -626,7 +626,7 @@ fn move_selection(state: &mut BrowserState, step: isize) {
     };
     if let Some(row) = rows.get(next) {
         let item = row.item.clone();
-        state.anchor = Some(next);
+        state.anchor = Some(item.key.clone());
         state.select(vec![item]);
         state.scroll = state.scroll.min(next as f32 * ROW).max(next as f32 * ROW - ROW * 8.0);
     }
@@ -1386,10 +1386,11 @@ fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Mo
             }
             None => selected.push(row.item.clone()),
         }
-        state.anchor = Some(index);
+        state.anchor = Some(row.item.key.clone());
         state.select(selected);
     } else if modifiers.shift
-        && let Some(anchor) = state.anchor
+        && let Some(anchor_key) = state.anchor.as_deref()
+        && let Some(anchor) = rows.iter().position(|r| r.item.key == anchor_key)
     {
         let (a, b) = (anchor.min(index), anchor.max(index));
         let range: Vec<BrowserItem> = rows
@@ -1401,7 +1402,7 @@ fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Mo
             .collect();
         state.select(range);
     } else {
-        state.anchor = Some(index);
+        state.anchor = Some(row.item.key.clone());
         if state.selected.len() != 1 || state.selected.first().map(|s| &s.key) != Some(&row.item.key) {
             state.select(vec![row.item.clone()]);
         }

@@ -1367,8 +1367,9 @@ impl Renderer {
     }
 
     /// Renders the next `out.len() / 2` frames of interleaved stereo into `out`, overwriting it.
-    /// Commands from a [`Controller`] are applied first. Never allocates. The cue bus is
-    /// rendered too but not given out; see [`Renderer::process_with_cue`].
+    /// An odd trailing sample is left alone, as it is not a whole frame. Commands from a
+    /// [`Controller`] are applied first. Never allocates. The cue bus is rendered too but not
+    /// given out; see [`Renderer::process_with_cue`].
     pub fn process(&mut self, out: &mut [f32]) {
         self.process_parts(out, None);
     }
@@ -1381,6 +1382,9 @@ impl Renderer {
     }
 
     fn process_parts(&mut self, out: &mut [f32], cue: Option<&mut [f32]>) {
+        if out.len() < 2 {
+            return;
+        }
         // The CPU load is measured only in real time: an offline render runs flat out.
         let measured = if self.offline { None } else { Some(Instant::now()) };
         // The device needs this whole batch at one instant. Splitting it into
@@ -1453,6 +1457,9 @@ impl Renderer {
             // A count-in that has counted its beats starts the transport on this frame.
             self.end_count_in();
             let frames = (out.len() / 2).min(MAX_BLOCK);
+            if frames == 0 {
+                break;
+            }
             self.wait_to_start(frames as u64);
             let frames = self.frames_to_loop_end().map_or(frames, |to_end| frames.min(to_end.max(1)));
             let frames = self.frames_to_count_in_end().map_or(frames, |to_end| frames.min(to_end.max(1)));
@@ -1552,16 +1559,21 @@ impl Renderer {
         self.preview.begin(&self.graph.chains);
         // This block's audio input, and which tracks hear it: In always, Auto while armed.
         self.input.read(frames);
-        // Where this block is, for what is recorded in it: the beats of its first frame.
-        let beats_per_frame =
-            crate::tempo::beats_per_frame(self.graph.launcher.tempo_bpm(), f64::from(self.sample_rate));
+        // Where this block is, for what is recorded in it: the beats of its first frame. The
+        // launcher clock and the arrangement beat can run at different rates while a scene tempo
+        // plays, so each has its own.
         let arrangement_beat = crate::tempo::beat_at(&self.graph.tempo, self.time());
+        let arrangement_beats_per_frame =
+            crate::tempo::beats_per_frame(self.graph.tempo.bpm_at(arrangement_beat), f64::from(self.sample_rate));
+        let clock_beats_per_frame =
+            crate::tempo::beats_per_frame(self.graph.launcher.tempo_bpm(), f64::from(self.sample_rate));
         self.recorder.begin(
             self.transport.running,
             self.transport.position,
             self.graph.launcher.beat(),
             arrangement_beat,
-            beats_per_frame,
+            clock_beats_per_frame,
+            arrangement_beats_per_frame,
             self.live.delay(),
             self.input.waiting(),
             self.input.frames_consumed(),

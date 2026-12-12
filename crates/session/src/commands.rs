@@ -1234,7 +1234,7 @@ pub(crate) fn midi_output_json(output: &suhina_model::MidiOutput) -> Value {
 /// first part keeps its fade-in and the second its fade-out; fades are fitted to what is left.
 /// The first part keeps the clip's id; the second is a new clip and gets an id when the command
 /// is done ([`Project::assign_ids`]).
-pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
+pub(crate) fn make_room(p: &Project, clips: &mut Vec<Clip>, from: f64, to: f64) {
     let mut kept = Vec::with_capacity(clips.len() + 1);
     for clip in clips.drain(..) {
         let (start, end) = (clip.start, clip.start + clip.length);
@@ -1252,7 +1252,7 @@ pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
             kept.push(first);
         }
         if end > to {
-            let offset = content_at(&clip, to - start, 1.0);
+            let offset = content_at(&clip, to - start, crate::editing::content_rate(p, &clip));
             let mut second = Clip { start: to, length: end - to, offset, ..clip };
             if start < from {
                 second.id = suhina_model::ClipId::NONE;

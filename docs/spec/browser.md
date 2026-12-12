@@ -184,7 +184,9 @@ into its 32 voices.
 **Selection:** a click selects a row, as soon as the button goes down (so auto-play starts at
 once; a row that is part of a selection of several is selected alone when the button comes up,
 so pressing it to drag them all keeps the selection); Ctrl+click adds or removes a row; Shift+click selects the
-range from the last clicked row. A sample row shows a play button at its left while it is
+range from the last clicked row. A list rebuilt by a search, a category or a tag forgets that
+row, so a Shift-click starts a new range instead of reaching into an older list; opening a
+folder keeps its row, so the anchored range still begins there. A sample row shows a play button at its left while it is
 selected or under the pointer; clicking it previews the sample (a second click stops).
 
 **Double-click or Enter** (in the search field) on an item adds it to the selected track (see

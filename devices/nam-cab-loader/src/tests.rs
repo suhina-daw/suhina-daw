@@ -164,6 +164,21 @@ fn hp_takes_the_rumble_out() {
 }
 
 #[test]
+fn hp_turning_back_on_starts_from_a_cleared_filter() {
+    // Put the highpass in a state a bypassed filter would keep; switching it back on must
+    // clear that state rather than resuming from the samples before the bypass.
+    let mut l = loader(Some(direct_ir()), &[(param::HP, 1.0)]);
+    for _ in 0..100 {
+        let _ = l.sides[0].hp.process(1.0);
+    }
+    l.set_param(param::HP, 1.0);
+    assert_ne!(l.sides[0].hp.process(0.0), 0.0, "a write that keeps HP on keeps its history");
+    l.set_param(param::HP, 0.0);
+    l.set_param(param::HP, 1.0);
+    assert_eq!(l.sides[0].hp.process(0.0), 0.0, "the highpass kept its bypassed state");
+}
+
+#[test]
 fn a_mono_ir_feeds_both_sides() {
     // A two-tap mono IR: each side runs through the same taps, so a pulse in both repeats in
     // both.

@@ -1716,10 +1716,12 @@ impl Chain {
             for (frame, ([l, r], [cl, cr])) in
                 cue.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0).enumerate()
             {
+                // The cue hears the channel's lanes after its own devices, volume and pan.
+                let (lane_left, lane_right) = self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
                 // The pan is (1, 1) unless the chain applies it live.
                 let fader = live.at(frame);
-                *l += cl * cue_left * fader * pan.0.at(frame);
-                *r += cr * cue_right * fader * pan.1.at(frame);
+                *l += cl * cue_left * lane_left * fader * pan.0.at(frame);
+                *r += cr * cue_right * lane_right * fader * pan.1.at(frame);
             }
         }
     }

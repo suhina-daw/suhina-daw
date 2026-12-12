@@ -381,8 +381,9 @@ pub struct BrowserState {
     /// Open nodes: folders by path, headings and vendors by name.
     pub open: HashSet<String>,
     pub selected: Vec<BrowserItem>,
-    /// The row last clicked, for Shift+click.
-    pub anchor: Option<usize>,
+    /// The key of the row last clicked, for Shift+click. A key, not an index: opening a folder
+    /// rebuilds the rows and keeps the folder's place as the anchor.
+    pub anchor: Option<String>,
     /// Only items carrying any of these tags' ids ([#1254]: items and filters carry ids).
     pub tag_filter: Vec<u32>,
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
@@ -838,6 +839,11 @@ impl BrowserState {
         self.rows = rows;
         // What is no longer listed is no longer selected.
         let listed: HashSet<&str> = self.rows.iter().map(|r| r.item.key.as_str()).collect();
+        // A rebuilt list may still hold the anchor's row (opening a folder keeps it); one that
+        // does not must not stretch a Shift-click into an unrelated row.
+        if self.anchor.as_deref().is_some_and(|key| !listed.contains(key)) {
+            self.anchor = None;
+        }
         let before = self.selected.len();
         self.selected.retain(|s| listed.contains(s.key.as_str()));
         if before != self.selected.len() {

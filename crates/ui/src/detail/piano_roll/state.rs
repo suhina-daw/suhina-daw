@@ -481,6 +481,24 @@ impl PianoRollState {
         self.selected = last.iter().filter_map(|(_, id)| at.get(id).copied()).collect();
     }
 
+    /// The clip address the selection belongs to, for a tab restore to reconcile it before keys
+    /// run.
+    pub(crate) fn shown_address(&self) -> Option<&Value> {
+        self.shown.as_ref()
+    }
+
+    /// Reconciles the selection against the notes of the clip shown after a tab restored it. An
+    /// index selection with no note ids is cleared: it cannot be checked against another writer's
+    /// edits, and the next frame would otherwise act on the wrong notes.
+    pub(crate) fn reconcile_selection(&mut self, notes: &Notes) {
+        if self.selected_ids.is_some() {
+            self.follow_selection(notes);
+        } else {
+            self.selected.clear();
+            self.clear_span();
+        }
+    }
+
     /// Records which notes the selection is on, each index with its note's id, for
     /// [`Self::follow_selection`] in the next frame; `by_index` when this frame's own edit chose the
     /// indices the notes will have after it.

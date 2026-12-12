@@ -4,6 +4,13 @@
 use super::*;
 
 #[test]
+fn a_rebuilt_row_list_forgets_the_shift_anchor() {
+    let mut state = BrowserState { anchor: Some("old row".into()), ..BrowserState::default() };
+    state.set_rows(Vec::new());
+    assert_eq!(state.anchor, None, "an anchor into an older list must not stretch into the new one");
+}
+
+#[test]
 fn a_large_search_answers_from_its_own_thread_and_the_next_key_replaces_it() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let folder = std::env::temp_dir().join(format!("suhina-browser-search-{}-{nanos}", std::process::id()));
