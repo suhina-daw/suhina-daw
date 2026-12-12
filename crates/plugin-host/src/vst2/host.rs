@@ -1399,6 +1399,7 @@ impl crate::audio::Block for Vst2Block {
                 EventKind::Pressure { channel, value } => {
                     self.midis.push((event.frame, [0xd0 | channel, to_byte(value), 0, 0]));
                 }
+                EventKind::Expression { .. } => {}
             }
         }
         // The flags of what this block told, with VeSTige's own bits.

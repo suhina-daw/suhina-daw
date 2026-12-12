@@ -570,6 +570,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             midi_output_choices(ui, menu.track, to, actions);
         });
     }
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track })));
+        ui.close();
+    }
     // The devices on other tracks that can read this track as their key (sidechain): a pick
     // sets it, a picked one clears it again; the device's own Sidechain choice is the same.
     let readers: Vec<&KeyReader> =
@@ -756,8 +760,10 @@ pub struct ClipLinks {
 /// is on, so their copies leave the clips they land on as they are. `clips` is the selection the
 /// click fell in, or the one clip it fell on; `enabled` is whether the clicked clip plays now, and
 /// `links` what it offers of linking ([`ClipLinks`]).
+#[allow(clippy::too_many_arguments)]
 pub fn clip_menu(
     ui: &mut Ui,
+    track: TrackId,
     clips: &[(TrackId, ClipId)],
     stack: bool,
     enabled: bool,
@@ -837,6 +843,11 @@ pub fn clip_menu(
     let mute = if enabled { "Mute" } else { "Unmute" };
     if menu::entry(ui, mute, Some("0"), true).clicked() {
         actions.push(Action::new("clip.setEnabled", json!({ "clips": list.clone(), "enabled": !enabled })));
+        ui.close();
+    }
+    menu::separator(ui);
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track.0 })));
         ui.close();
     }
     if menu::entry(ui, "Delete", Some("Del"), true).clicked() {
@@ -1106,6 +1117,7 @@ pub fn device_menu(
     at: &crate::detail::detail_view::DeviceAt,
     branches: Option<usize>,
     is_builtin: bool,
+    faust: bool,
     name: &str,
     sidechain: Option<&crate::detail::detail_view::SidechainBox>,
     actions: &mut Vec<Action>,
@@ -1156,6 +1168,10 @@ pub fn device_menu(
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
+    }
+    if faust && menu::entry(ui, "Edit Faust source…", None, true).clicked() {
+        actions.push(Action::new("ui.editFaustSource", json!({ "track": track.0, "device": device })));
+        ui.close();
     }
     if menu::entry(ui, "Group", Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("device.group", json!({ "track": track.0, "device": device })));

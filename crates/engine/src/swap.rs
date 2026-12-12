@@ -706,7 +706,14 @@ impl Taken {
     fn take_graph(&mut self, graph: &mut Graph) {
         for chain in &mut graph.chains {
             for slot in chain.plugin_slots() {
-                self.info.insert(slot.key, PluginSlotInfo { instrument: slot.instrument, latency: slot.latency });
+                self.info.insert(
+                    slot.key,
+                    PluginSlotInfo {
+                        instrument: slot.instrument,
+                        note_instances: slot.note_instances,
+                        latency: slot.latency,
+                    },
+                );
                 if let Some(processor) = slot.processor.take() {
                     self.processors.insert(slot.key, processor);
                 }

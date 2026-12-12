@@ -1793,3 +1793,250 @@ fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
         assert!(refused.is_err_and(|e| e.contains("cannot be automated")), "{param} has no lane");
     }
 }
+
+#[test]
+fn faust_effects_load_into_tracks_with_their_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "gain");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: path.display().to_string() });
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert_eq!(listed[0]["kind"], "faust");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "audio");
+    assert_eq!(created["device"]["kind"], "faust");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn collect_and_save_copies_a_faust_source_into_the_project() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(&project_folder).unwrap_or_else(|e| panic!("{e}"));
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": source })).unwrap();
+    let collected = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap();
+    let copy = project_folder.join("Samples").join("Collected").join("gain.dsp");
+    assert_eq!(collected["devices"], json!([copy.display().to_string()]));
+    assert!(copy.is_file(), "the source is in the project folder");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: copy.display().to_string() });
+    let saved = session.save(&project_folder.join("song.suhina"), false).unwrap();
+    let reread = suhina_project_file::read_file(&saved).unwrap();
+    assert_eq!(
+        reread.channels[0].devices[0].kind,
+        DeviceKind::Faust { path: "Samples/Collected/gain.dsp".into() },
+        "the saved project names the source inside its folder"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_faust_path_that_is_not_a_dsp() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-ext", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("model.bin");
+    std::fs::write(&source, b"not a dsp").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Not DSP", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains(".dsp"), "{error:?}");
+    assert!(!project_folder.join("Samples").join("Collected").join("model.bin").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_relative_faust_path_that_leaves_the_folder() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-parent", std::process::id()));
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&project_folder).unwrap();
+    std::fs::write(root.join("secret.dsp"), "process = _;\n").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("inside the project folder"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_relative_faust_source_reports_the_device_missing() {
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap_err();
+    assert!(error.contains("source path is relative"), "{error}");
+}
+
+#[test]
+fn collect_refuses_a_faust_source_over_one_mib() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-big", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("big.dsp");
+    std::fs::write(&source, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Big", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_source_save_clears_every_device_that_names_the_same_file() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-shared", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut project = project();
+    for _ in 0..2 {
+        project.channels[0].devices.push(Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Gain", DeviceKind::Faust { path: path.display().to_string() })
+        });
+    }
+    let mut session = Session::new(project);
+    run(
+        &mut session,
+        "device.setFaustSource",
+        json!({
+            "track": 1, "device": 0, "source": "process = _ * 0.25;\n"
+        }),
+    )
+    .unwrap();
+    assert!(
+        session.project().channels[0].devices.iter().all(|device| device.state.is_none()),
+        "both devices lose the state of the old text"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "process = _ * 0.25;\n");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-synth", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("synth.dsp");
+    std::fs::write(
+        &path,
+        "declare role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "pitch" })).unwrap();
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["instrument"], true);
+    assert_eq!(added["device"], 1, "an instrument follows the MIDI effects");
+    assert!(session.project().channels[0].devices[1].instrument);
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi");
+    assert_eq!(created["device"]["instrument"], true);
+
+    let audio = suhina_test_support::ProjectBuilder::new().audio_track(1, "Audio").build_without_ids();
+    let mut audio = Session::new(suhina_test_support::with_ids(audio));
+    assert!(
+        run(&mut audio, "device.addFaust", json!({ "track": 1, "path": path })).is_err(),
+        "an instrument cannot go on an audio track"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_reads_and_writes_and_its_role_stays() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-source", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["path"], path.display().to_string());
+    assert_eq!(read["source"], "process = _ * 0.5;\n");
+    assert_eq!(read["metadata"]["role"], "effect");
+    let id = read["id"].as_u64().unwrap_or_else(|| panic!("the source names its device id"));
+    let written = "process = _ * 0.25;\n";
+    run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written);
+    let same =
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+            .unwrap();
+    assert_eq!(
+        (same["saved"].as_bool(), same["restarted"].as_bool(), same["unchanged"].as_bool()),
+        (Some(false), Some(false), Some(true))
+    );
+    assert!(
+        run(
+            &mut session,
+            "device.setFaustSource",
+            json!({ "track": 1, "device": 0, "id": id + 1, "source": written }),
+        )
+        .is_err(),
+        "a stale editor cannot write a device that took the old device's place"
+    );
+    let role = "declare role \"instrument\";\nprocess = _ * 0.25;\n";
+    assert!(
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": role }),)
+            .is_err(),
+        "a role change is refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written, "the refused text is not written");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_declares_its_name_author_version_license_and_description() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-metadata", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("ember.dsp");
+    std::fs::write(
+        &path,
+        "declare  name \"Ember Poly\";\n\
+         declare\tauthor \"A person\";\n\
+         declare version \"1.0.0\";\n\
+         declare license \"MIT\";\n\
+         declare copyright \"(c) A person\";\n\
+         declare description \"A two-oscillator polysynth.\";\n\
+         declare  role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "Ember Poly", "the declared name names the device");
+    assert_eq!(added["instrument"], true);
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["author"], "A person");
+    assert_eq!(read["metadata"]["version"], "1.0.0");
+    assert_eq!(read["metadata"]["license"], "MIT");
+    assert_eq!(read["metadata"]["copyright"], "(c) A person");
+    assert_eq!(read["metadata"]["description"], "A two-oscillator polysynth.");
+    assert_eq!(read["metadata"]["role"], "instrument");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi", "a declared instrument makes a MIDI track");
+    assert_eq!(created["device"]["instrument"], true);
+    assert_eq!(created["device"]["name"], "Ember Poly");
+    let _ = std::fs::remove_dir_all(folder);
+}

@@ -92,8 +92,13 @@ The output is the same, sample for sample, as one round trip each.
 ## Events in a block
 
 each block carries up to 1024 events (note on and off, MIDI controller, pitch
-bend, channel pressure, parameter value) as fixed 16-byte records with their frame
-(`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above); the host reads them into a list made beforehand, so neither side allocates.
+bend, channel pressure, identified-note expression, parameter value) as fixed 16-byte records
+with their frame (`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above);
+the host reads them into a list made beforehand, so neither side allocates.
+An `Expression` event carries one dimension of an identified note (pitch in semitones,
+pressure or timbre 0 to 1), and the record's note field is the host note id its note-on was
+given, so a voice can be addressed among several on a key. The Faust host applies it to that
+voice; the VST3, CLAP, AU and VST2 hosts ignore it until their note-expression adapters (#927).
 Two more kinds carry the song: `Transport` (playing, position in samples) and `Tempo`, sent
 with every block to a plug-in that follows the song (one loaded with an ARA document,
 [ADR 0033](../decisions/0033-ara-hosting.md)), which a VST3 host puts in the block's process context.
@@ -483,6 +488,20 @@ An AUv3 state load reads the parameter tree again, since a unit may change the p
 its state, and stops its audio thread while the watch the block uses is replaced. Transport,
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
+
+Faust devices are a development tier of their own (ADR 0043, proposed): the host loads a `.dsp`
+named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
+interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
+in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
+plug-in. The program's UI tree becomes the instance's
+parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
+bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
+values into atomics, and the audio thread applies them at the start of a block. The state is a
+versioned envelope of the source hash and the parameter values, so a state from another source is
+refused. A program that fails to compile is a load error; a non-finite output sample is replaced
+with zero. A program that declares `role "instrument"` runs one voice per note ([Faust
+devices](faust-devices.md)); the first version has no editor. faust-rs is pinned to the revision
+in `Cargo.toml`, and only `crates/plugin-host` depends on it.
 
 ## VST2 projects
 

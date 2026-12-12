@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 23 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 24 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -19,7 +19,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ```json
 {
   "format": "suhina",
-  "version": 23,
+  "version": 24,
   "project": {
     "transport": { "tempo_bpm": 120.0, "time_signature": [4, 4] },
     "tracks": [ … ], "channels": [ … ], "contents": [ … ],
@@ -109,6 +109,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 21 | A track's `midi_output` ([MIDI output](midi-output.md)); an earlier file sends no track's notes anywhere else | #1775 |
 | 22 | The Audio Unit device kind: a device's `kind` may be `{ "type": "au", "id": "aufx/lpas/appl" }` ([ADR 0041](../decisions/0041-audio-unit-hosting.md)); an earlier file has none | #1806 |
 | 23 | The AUv3 device kind: a device's `kind` may be `{ "type": "au3", "id": "au3:aufx/lpas/appl" }`; an earlier file has none | #1806 |
+| 24 | The Faust device kind: a device's `kind` may be `{ "type": "faust", "path": "/home/me/faust/gain.dsp" }` (ADR 0043, #1850); an earlier file has none | — |
 
 ## Parts
 

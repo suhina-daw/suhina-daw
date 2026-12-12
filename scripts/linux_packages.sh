@@ -53,6 +53,8 @@ mkdir -p "$lib" "$root/usr/bin"
 for program in "${programs[@]}"; do
   install -m 755 "$package/$program" "$lib/$program"
 done
+# The Faust libraries the host imports, beside the host (docs/spec/faust-devices.md).
+cp -R "$package/faust" "$lib/faust"
 ln -s ../lib/suhina/suhina "$root/usr/bin/suhina"
 ln -s ../lib/suhina/suhina-cli "$root/usr/bin/suhina-cli"
 install -D -m 644 "$repo/packaging/linux/$id.desktop" "$root/usr/share/applications/$id.desktop"

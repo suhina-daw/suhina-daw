@@ -909,6 +909,10 @@ fn a_missing_instrument_takes_the_notes_and_plays_nothing() {
     let mut hosted = Device::new("Synth", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
     hosted.mark_external_instrument();
     assert_eq!(render(vec![hosted.clone(), device("utility", &[])]), 0.0);
+    // A Faust instrument the host cannot compile takes the notes silently too, after its MIDI effects.
+    let faust_instrument =
+        Device { instrument: true, ..Device::new("Synth", DeviceKind::Faust { path: "/none/synth.dsp".into() }) };
+    assert_eq!(render(vec![device("pitch", &[]), faust_instrument]), 0.0);
     // The same device without the mark is an unknown device, not an instrument: the notes sound.
     let unmarked = Device::new("Synth", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
     assert!(render(vec![unmarked]) > 0.01);
