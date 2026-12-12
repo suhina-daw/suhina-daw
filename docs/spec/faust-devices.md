@@ -3,7 +3,7 @@ description: How a Faust .dsp device works - effects and instruments, the declar
 read_when: Faust device, .dsp, faust-rs, instrument voices, declare role, voice_freq, voice_gate, voices, voice_pressure, voice_timbre, MPE, per-note expression, Faust instruments, Collect and save
 type: spec
 status: current
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 covers:
   - crates/plugin-host/src/faust.rs
   - crates/ipc/src/events.rs

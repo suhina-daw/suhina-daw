@@ -1,5 +1,5 @@
 ---
-description: How a user-authored Faust DSP becomes a Suhina device - the .dsp source as the project artifact, a pinned faust-rs compiling in a sandboxed host, parameters from the Faust UI tree, voices for instruments, the spike's measurements, and the questions still open
+description: How a user-authored Faust DSP becomes a Suhina device - the .dsp source's path as the project artifact, a pinned faust-rs compiling in a sandboxed host, parameters from the Faust UI tree, voices for instruments, the spike's measurements, and the questions still open
 read_when: Faust device, .dsp, faust-rs, user-authored DSP, text device, DSP language, Faust compiler, faust host, voice allocation, faust parameters
 type: decision
 status: accepted
