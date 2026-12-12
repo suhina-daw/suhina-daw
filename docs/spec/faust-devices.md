@@ -175,7 +175,8 @@ the project opens; a path outside stays absolute. **Collect and save** copies th
 `Samples/Collected` beside the audio and points the device at the copy
 ([missing files](missing-files.md) › Collect and save). It copies a `.dsp` of at most 1 MiB and
 refuses any other file. A relative source path that climbs out of the project folder stays as
-written when the project opens; that device reports its source missing, and Collect refuses it. It
+written when the project opens; that device reports its source missing, the host refuses a relative
+source path (so a render cannot load it either), and Collect refuses it. It
 copies the device's own `.dsp`, not files that source imports in its
 folder; keep those inside the project folder yourself until collection follows them. The release
 puts the shipped Faust libraries in `faust/` beside `suhina-plugin-host` (on macOS in

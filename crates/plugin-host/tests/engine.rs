@@ -306,6 +306,19 @@ fn a_faust_instrument_that_the_session_starts_takes_identified_notes() {
 }
 
 #[test]
+fn an_offline_render_refuses_a_relative_faust_source() {
+    let device = Device::new("Relative Faust", DeviceKind::Faust { path: "../outside.dsp".into() });
+    let p = project(2.0, false, vec![device]);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &env(), SR);
+    assert_eq!(started.running(), 0, "a relative source must not start");
+    assert!(
+        started.notices.iter().any(|notice| notice.contains("absolute")),
+        "the render says why: {:?}",
+        started.notices
+    );
+}
+
+#[test]
 fn an_offline_render_plays_notes_on_a_plug_in_instrument() {
     // The VST3 test plug-in answers each note with its velocity on the note's frame and
     // reports 32 frames of latency; it is the track's instrument, so no sine voices play.

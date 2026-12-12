@@ -442,6 +442,13 @@ fn the_ember_sixteen_voice_instrument_plays() {
     assert!(output.iter().any(|sample| sample.abs() > 1e-5), "the eight notes are silent: {output:?}");
 }
 
+#[test]
+fn a_relative_faust_path_is_a_load_error() {
+    let error =
+        Plugin::start(launch_file(std::path::Path::new("../outside.dsp"))).err().expect("a relative Faust path loaded");
+    assert!(error.to_string().contains("absolute"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_faust_source_that_is_not_a_plain_file_is_a_load_error() {

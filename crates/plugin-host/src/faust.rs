@@ -161,6 +161,9 @@ impl FaustPlugin {
     /// Loads and compiles the program `spec` names (`faust:<path>`), then starts its audio thread.
     pub(crate) fn load(spec: &str, instance: u32, served: Served, sample_rate: f64) -> Result<Self, String> {
         let path = spec.strip_prefix("faust:").ok_or_else(|| format!("not a Faust device: {spec:?}"))?;
+        if std::path::Path::new(path).is_relative() {
+            return Err(format!("{path}: a Faust source path must be absolute"));
+        }
         // Read through the limit, not checked and then read whole: a file that grows, or is not
         // a plain file at all, cannot make the host wait or read without bound.
         let source =
@@ -949,7 +952,7 @@ fn group_labels(source: &[u8]) -> HashMap<String, String> {
                 while source.get(at).is_some_and(|&b| ident(b)) {
                     at += 1;
                 }
-                if matches!(&source[start..at], b"hgroup" | b"vgroup" | b"tgroup") {
+                if source.get(start..at).is_some_and(|name| matches!(name, b"hgroup" | b"vgroup" | b"tgroup")) {
                     while source.get(at).is_some_and(|b| b.is_ascii_whitespace()) {
                         at += 1;
                     }
@@ -968,9 +971,11 @@ fn group_labels(source: &[u8]) -> HashMap<String, String> {
                                     _ => at += 1,
                                 }
                             }
-                            let label = String::from_utf8_lossy(&source[start..at]);
-                            labels.insert(sanitize(&label), label.into_owned());
-                            at += 1;
+                            if let Some(raw) = source.get(start..at) {
+                                let label = String::from_utf8_lossy(raw);
+                                labels.insert(sanitize(&label), label.into_owned());
+                            }
+                            at = at.saturating_add(1).min(source.len());
                         }
                     }
                 }
@@ -1114,7 +1119,7 @@ fn uses_soundfile(source: &[u8]) -> bool {
                 while bytes.get(at).is_some_and(|&b| ident(b)) {
                     at += 1;
                 }
-                if &bytes[start..at] == b"soundfile" {
+                if bytes.get(start..at).is_some_and(|name| name == b"soundfile") {
                     let mut next = at;
                     while bytes.get(next).is_some_and(|b| b.is_ascii_whitespace()) {
                         next += 1;
@@ -1221,6 +1226,18 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group label at the end of the source, or one the scanner thinks is still open at a
+    /// trailing backslash, must not slice past the bytes.
+    #[test]
+    fn a_group_label_at_the_end_of_the_source_does_not_panic() {
+        let labels = group_labels(b"hgroup(\"Osc 1\", _)");
+        assert_eq!(labels.get("Osc_1").map(String::as_str), Some("Osc 1"));
+        // The scanner must not slice past a trailing backslash the compiler may read otherwise.
+        let _ = group_labels(b"hgroup(\"Osc 1\\");
+        let _ = group_labels(b"hgroup(\"Osc 1\\\"");
+        let _ = uses_soundfile(b"process = soundfile(\"x\\");
+    }
 
     /// The host's own compiler path starts with the Cranelift JIT: the interpreter's per-voice
     /// cost runs a polyphonic instrument past its block.
