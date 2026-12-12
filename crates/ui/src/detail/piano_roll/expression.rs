@@ -874,11 +874,85 @@ pub(super) fn band_width(layout: &Layout) -> f32 {
     ((layout.key_height - 2.0) * share).min(MAX_BAND * share / 0.5).max(2.0)
 }
 
+/// The range a dense wave swings over: `(x, top, bottom)` at each point of its line.
+pub(super) type Envelope = Vec<(f32, f32, f32)>;
+
+/// A bent note's band whose LFO wave turns too often to follow at the band's thickness (zoomed far
+/// out, a band along it laid its swings over one another in a jagged block): the band's line
+/// without the LFO's swing, and the range the wave swings over as its envelope `(x, top,
+/// bottom)`, one per point of `line`. None when the band follows its wave, `line` being its line.
+pub(super) fn dense_band(
+    layout: &Layout,
+    note: &Note,
+    curve: &[ExpressionPoint],
+    line: &[Pos2],
+) -> Option<(Vec<Pos2>, Envelope)> {
+    if !layout.bent || kept_of(note, ExpressionKind::Pitch).is_empty() {
+        return None;
+    }
+    turn_spacing(line).filter(|between| *between < band_width(layout) * 1.5)?;
+    let base = lfo_line(layout, note, (ExpressionKind::Pitch, layout.grid), curve, &[]);
+    Some((base, envelope(line)))
+}
+
+/// The outline of the range `line`, a wave, swings over: at each of its points, its top and
+/// bottom, each drawn straight from one of the wave's peaks (or troughs) to the next, the line's
+/// own ends counted as both. A window's top and bottom stepped at each new peak, a staircase.
+fn envelope(line: &[Pos2]) -> Envelope {
+    let ends = line.first().into_iter().chain(line.last());
+    let turns = |peak: fn(f32, f32) -> bool| -> Vec<Pos2> {
+        let mut at: Vec<Pos2> = line
+            .windows(3)
+            .filter(|w| peak(w[1].y, w[0].y) && !peak(w[2].y, w[1].y))
+            .map(|w| w[1])
+            .chain(ends.clone().copied())
+            .collect();
+        at.sort_by(|a, b| a.x.total_cmp(&b.x));
+        at
+    };
+    // screen y grows down: a peak is a turn from rising (y falling) to falling
+    let (tops, bottoms) = (turns(|y, before| y < before), turns(|y, before| y > before));
+    line.iter().map(|p| (p.x, along(&tops, p.x), along(&bottoms, p.x))).collect()
+}
+
+/// The y of the straight line through `points`, sorted by x, at `x`.
+fn along(points: &[Pos2], x: f32) -> f32 {
+    let after = points.partition_point(|p| p.x < x);
+    match (after.checked_sub(1).and_then(|i| points.get(i)), points.get(after)) {
+        (Some(a), Some(b)) if b.x > a.x => a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x),
+        (_, Some(b)) => b.y,
+        (Some(a), None) => a.y,
+        (None, None) => 0.0,
+    }
+}
+
+/// The mean distance along `line` between two of its turns (where it stops rising and falls, or
+/// the other way), when it turns at least four times.
+fn turn_spacing(line: &[Pos2]) -> Option<f32> {
+    let turns: Vec<f32> =
+        line.windows(3).filter(|w| (w[1].y - w[0].y) * (w[2].y - w[1].y) < 0.0).map(|w| w[1].x).collect();
+    let (first, last) = (turns.first()?, turns.last()?);
+    (turns.len() >= 4).then(|| (last - first).abs() / ((turns.len() - 1) as f32))
+}
+
+/// Whether `line` turns so often that a band `width` wide along it would lay one swing over the
+/// next: its mean distance between two turns is under one and a half widths.
+#[cfg(test)]
+fn too_dense(line: &[Pos2], width: f32) -> bool {
+    turn_spacing(line).is_some_and(|between| between < width * 1.5)
+}
+
 /// The middle line of `note`'s band while pitch bends are drawn as bent notes and its curve is
-/// `curve`; empty when they are not or it has no pitch curve.
+/// `curve`; empty when they are not. A note without a pitch curve is a band too, straight along
+/// the middle of its row, so every note is drawn at one thickness while bends are drawn as bent
+/// notes, bent or not.
 pub(super) fn band_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint]) -> Vec<Pos2> {
-    if !layout.bent || (curve.is_empty() && !has_curve(note, ExpressionKind::Pitch)) {
+    if !layout.bent {
         return Vec::new();
+    }
+    if curve.is_empty() && !has_curve(note, ExpressionKind::Pitch) {
+        let rect = layout.note_rect(note);
+        return vec![rect.left_center(), rect.right_center()];
     }
     curve_line(layout, note, ExpressionKind::Pitch, layout.grid, curve)
 }
@@ -1605,7 +1679,7 @@ fn point_gestures(
             }
             return false;
         }
-        actions.push(set_action(cx.clip, index, kind, &removed(curve, point, kind)));
+        actions.push(set_action(cx.clip, index, kind, &removed(curve, point)));
         state.mpe.selection = PointSelection::default();
         return true;
     }
@@ -1738,14 +1812,13 @@ pub(super) fn moved_points(
     out
 }
 
-/// `curve` without point `point`; points left only at the neutral value leave nothing.
-pub(super) fn removed(curve: &[ExpressionPoint], point: usize, kind: ExpressionKind) -> Vec<ExpressionPoint> {
+/// `curve` without point `point`, and nothing else: the points left stay even when they are all
+/// at the neutral value. A curve went whole once its points left were neutral, so deleting one of
+/// two points on a flat line deleted both.
+pub(super) fn removed(curve: &[ExpressionPoint], point: usize) -> Vec<ExpressionPoint> {
     let mut edited = curve.to_vec();
     if point < edited.len() {
         edited.remove(point);
-    }
-    if edited.iter().all(|p| p.value == kind.neutral()) {
-        edited.clear();
     }
     edited
 }
@@ -1797,7 +1870,7 @@ fn point_menu(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
     match picked {
         Some("edit") => typed = Some(value_text(menu.kind, point.value).trim_end_matches(" st").to_owned()),
         Some("delete") => {
-            actions.push(set_action(cx.clip, index, menu.kind, &removed(&curve, menu.point, menu.kind)));
+            actions.push(set_action(cx.clip, index, menu.kind, &removed(&curve, menu.point)));
             close = true;
         }
         _ => {}

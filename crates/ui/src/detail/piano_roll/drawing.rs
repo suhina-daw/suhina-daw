@@ -513,16 +513,19 @@ pub(super) fn draw(
         }
         // A note whose pitch bends, drawn bent: a band along its curve (› MPE › Bent notes).
         let note = super::expression::with_lfo_drag(state, clip.notes.id(i), note);
-        let band = super::expression::band_line(
-            layout,
+        let curve = super::expression::shown_curve(
+            state,
+            (i, clip.notes.id(i)),
             &note,
-            &super::expression::shown_curve(
-                state,
-                (i, clip.notes.id(i)),
-                &note,
-                suhina_engine::model::ExpressionKind::Pitch,
-            ),
+            suhina_engine::model::ExpressionKind::Pitch,
         );
+        let band = super::expression::band_line(layout, &note, &curve);
+        // Zoomed far out, a wave too dense to follow: the band along the curve without its LFO,
+        // the swing's range faint under it.
+        let (band, swing) = match super::expression::dense_band(layout, &note, &curve, &band) {
+            Some((base, columns)) => (base, columns),
+            None => (band, Vec::new()),
+        };
         let band_rect = Rect::from_points(&band).expand(layout.key_height);
         if !rect.intersects(layout.grid) && !(band.len() > 1 && band_rect.intersects(layout.grid)) {
             continue;
@@ -557,6 +560,21 @@ pub(super) fn draw(
             let width = super::expression::band_width(layout);
             // The row it starts in stays, faint, behind it: where the bend starts from.
             grid_painter.rect_filled(rect, radius, fill.gamma_multiply(0.22));
+            if swing.len() > 1 {
+                // the envelope as one strip of quads, top and bottom joined point by point
+                let color = fill.gamma_multiply(0.4);
+                let mut mesh = egui::Mesh::default();
+                for &(x, top, bottom) in &swing {
+                    mesh.colored_vertex(Pos2::new(x, top), color);
+                    mesh.colored_vertex(Pos2::new(x, bottom), color);
+                }
+                for i in 0..swing.len() as u32 - 1 {
+                    let at = i * 2;
+                    mesh.add_triangle(at, at + 1, at + 2);
+                    mesh.add_triangle(at + 1, at + 3, at + 2);
+                }
+                grid_painter.add(egui::Shape::mesh(mesh));
+            }
             let edge = if selected { Some(style.border.unwrap_or(outline)) } else { style.border.filter(|_| !muted) };
             if let Some(edge) = edge {
                 grid_painter.add(egui::Shape::line(band.clone(), Stroke::new(width + 2.0, edge)));

@@ -144,11 +144,16 @@ fn shift_keeps_a_drag_to_one_axis_and_makes_vertical_moves_fine() {
 }
 
 #[test]
-fn removing_the_last_non_neutral_point_clears_the_curve() {
+fn removing_a_point_removes_that_point_alone() {
+    // two points on a flat line: the first goes, the second stays
+    let flat = points(&[(0.5, 0.0), (1.0, 0.0)]);
+    assert_eq!(removed(&flat, 0), points(&[(1.0, 0.0)]));
     let curve = points(&[(0.0, 0.0), (1.0, 3.0)]);
-    assert!(removed(&curve, 1, ExpressionKind::Pitch).is_empty());
+    assert_eq!(removed(&curve, 1), points(&[(0.0, 0.0)]));
     let slide = points(&[(0.0, 0.5), (1.0, 0.9), (2.0, 0.2)]);
-    assert_eq!(removed(&slide, 1, ExpressionKind::Timbre), points(&[(0.0, 0.5), (2.0, 0.2)]));
+    assert_eq!(removed(&slide, 1), points(&[(0.0, 0.5), (2.0, 0.2)]));
+    // the last point takes the curve with it
+    assert!(removed(&points(&[(1.0, 0.0)]), 0).is_empty());
 }
 
 #[test]
@@ -225,6 +230,45 @@ fn no_hold_point_after_a_slope_without_a_change_or_without_room() {
     let close = points(&[(0.0, 0.0), (0.2, 0.0)]);
     let moved = moved_points(&close, &BTreeSet::new(), 1, delta, 1.0, ExpressionKind::Pitch, true);
     assert!(with_hold(&close, 1, &moved, (delta, 1.0, 0.25)).is_none());
+}
+
+#[test]
+fn a_note_without_a_bend_is_a_straight_band_while_bends_are_drawn_bent() {
+    let note = Note::new(0.0, 1.0, 60, 0.8);
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![note.clone()]);
+    let mut layout = layout(&clip, &PianoRollState::default());
+    assert!(band_line(&layout, &note, &[]).is_empty(), "drawn as lines: a block");
+    layout.bent = true;
+    let rect = layout.note_rect(&note);
+    assert_eq!(band_line(&layout, &note, &[]), vec![rect.left_center(), rect.right_center()]);
+}
+
+#[test]
+fn only_a_wave_turning_inside_its_bands_width_is_too_dense() {
+    // a triangle wave turning every 4 points against an 8-point band: dense
+    let wave: Vec<Pos2> = (0..60).map(|i| Pos2::new(i as f32 * 2.0, [0.0, 1.5, 3.0, 1.5][i % 4])).collect();
+    assert!(too_dense(&wave, 8.0));
+    // zoomed in ten times it turns every 40 points: followed
+    let wide: Vec<Pos2> = wave.iter().map(|p| Pos2::new(p.x * 10.0, p.y * 10.0)).collect();
+    assert!(!too_dense(&wide, 8.0));
+    // a bend turns nowhere
+    let bend = [Pos2::new(0.0, 50.0), Pos2::new(10.0, 50.0), Pos2::new(20.0, 10.0), Pos2::new(90.0, 10.0)];
+    assert!(!too_dense(&bend, 8.0));
+}
+
+#[test]
+fn a_dense_waves_envelope_runs_straight_from_peak_to_peak() {
+    // a triangle wave between 0 and 3 turning every 4 points: its envelope is its top and bottom
+    let wave: Vec<Pos2> = (0..60).map(|i| Pos2::new(i as f32 * 2.0, [0.0, 1.5, 3.0, 1.5][i % 4])).collect();
+    let around = envelope(&wave);
+    assert_eq!(around.len(), wave.len());
+    assert!(around[4..56].iter().all(|&(_, top, bottom)| top == 0.0 && bottom == 3.0), "{around:?}");
+    // a wave that grows: between two peaks the top runs straight, with no step
+    let growing: Vec<Pos2> = (0..40).map(|i| Pos2::new(i as f32, [0.0, 1.0, 0.0, -1.0][i % 4] * i as f32)).collect();
+    let around = envelope(&growing);
+    let (peak, next) = (growing[7], growing[11]);
+    let (_, top, _) = around[9];
+    assert!((top - (peak.y + next.y) / 2.0).abs() < 1e-4, "{top} between {peak:?} and {next:?}");
 }
 
 #[test]

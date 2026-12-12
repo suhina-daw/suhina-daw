@@ -1580,7 +1580,11 @@ same either way: the two are two ways of working on it.
   no more than 8 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
   readable on rows zoomed tall, in the
   note's own fill (selected, muted and faded as a note is), with its name at its start. The
-  row it starts in stays faint behind it, so the pitch the bend starts from is seen. This holds
+  row it starts in stays faint behind it, so the pitch the bend starts from is seen. A note
+  without a bend is a straight band of the same thickness along the middle of its row, its row
+  faint behind it, so every note is drawn alike while bends are drawn as bent notes. Zoomed so far
+  out that a kept LFO's wave turns within the band's thickness, the band follows the curve
+  without the LFO, and the range the wave swings over is drawn faint under it. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
 - **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the
   note: it selects it, a drag moves the note with its bend, a drag of its first or last 5 points
@@ -1607,7 +1611,8 @@ the last, the one under the pointer and the selected ones.
   a double-click in a selected note's time adds a point at the value under the pointer. A curve's
   first point after the note's start also gets one at its start at the neutral value (the note's
   own pitch, no pressure, the middle of slide), so the change starts from the note.
-- A **click on a point** removes it; a curve left with only neutral points goes.
+- A **click on a point** removes that point alone, also when the points left are all at the
+  neutral value; the curve goes with its last point.
 - **Dragging a point** moves it. Dragged past a neighbour, the neighbour goes. **Shift** keeps
   the drag to the axis it first moved along, and a vertical drag with Shift moves a tenth as far,
   for fine values. A point taken up or down off a flat stretch (the point before it has its value)
