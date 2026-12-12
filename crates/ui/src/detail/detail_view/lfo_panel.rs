@@ -164,11 +164,12 @@ fn fields(
             (part * bar).clamp(suhina_engine::model::lfo::MIN_LFO_PERIOD, suhina_engine::model::lfo::MAX_LFO_PERIOD);
         send(actions, "period", json!(period), false);
     }
-    // A number field of the panel: `value` in the units shown, sent as `to_param` of it.
+    // A number field of the panel: `value` in the units shown, sent as `to_param` of it; a
+    // double-click puts it back to `reset`, what the MPE LFO tool starts a new LFO with.
     let number = |ui: &mut egui::Ui,
                   actions: &mut Vec<Action>,
                   column: usize,
-                  (label, key, value, range): (&str, &str, f64, (f64, f64)),
+                  (label, key, value, range, reset): (&str, &str, f64, (f64, f64), f64),
                   unit: &str,
                   places: usize,
                   to_param: &dyn Fn(f64) -> f64| {
@@ -190,7 +191,7 @@ fn fields(
             align: Align2::RIGHT_CENTER,
             dim: false,
             semitones: false,
-            reset: None,
+            reset: Some(reset),
         };
         let id = Id::unique(("piano-mpe-lfo-field", key));
         number_field(ui, painter, field, id, &format!("LFO {key}"), value, text, spec).map(|change| {
@@ -199,14 +200,23 @@ fn fields(
         })
     };
     let percent = |v: f64| v / 100.0;
+    let start = crate::detail::midi_tools::ToolSettings::default();
     // Shape and shift.
-    number(ui, actions, 2, ("Shape", "shape", lfo.shape * 100.0, (-100.0, 100.0)), "%", 0, &percent);
-    number(ui, actions, 3, ("Shift", "shift", lfo.shift * 100.0, (-100.0, 100.0)), "%", 0, &percent);
+    number(ui, actions, 2, ("Shape", "shape", lfo.shape * 100.0, (-100.0, 100.0), start.lfo_shape), "%", 0, &percent);
+    number(ui, actions, 3, ("Shift", "shift", lfo.shift * 100.0, (-100.0, 100.0), start.lfo_shift), "%", 0, &percent);
     // Amount, and Reseed for the random wave.
     if pitch {
-        number(ui, actions, 4, ("Amount", "amount", lfo.amount, (-96.0, 96.0)), "st", 2, &|v| v);
+        number(ui, actions, 4, ("Amount", "amount", lfo.amount, (-96.0, 96.0), start.lfo_amount), "st", 2, &|v| v);
     } else {
-        number(ui, actions, 4, ("Amount", "amount", lfo.amount * 127.0, (-127.0, 127.0)), "", 0, &|v| v / 127.0);
+        number(
+            ui,
+            actions,
+            4,
+            ("Amount", "amount", lfo.amount * 127.0, (-127.0, 127.0), start.lfo_amount),
+            "",
+            0,
+            &|v| v / 127.0,
+        );
     }
     if lfo.wave == LfoWave::Random {
         let (_, field) = cell(7);
@@ -216,14 +226,23 @@ fn fields(
         }
     }
     // Attack and decay: together at most the whole stretch, so one set takes room from the other.
-    let attack = number(ui, actions, 5, ("Attack", "attack", lfo.attack * 100.0, (0.0, 100.0)), "%", 0, &percent);
+    let attack = number(
+        ui,
+        actions,
+        5,
+        ("Attack", "attack", lfo.attack * 100.0, (0.0, 100.0), start.lfo_attack),
+        "%",
+        0,
+        &percent,
+    );
     if let Some(v) = attack
         && lfo.decay * 100.0 > 100.0 - v
         && let Some(last) = actions.last_mut()
     {
         last.params["decay"] = json!((100.0 - v) / 100.0);
     }
-    let decay = number(ui, actions, 6, ("Decay", "decay", lfo.decay * 100.0, (0.0, 100.0)), "%", 0, &percent);
+    let decay =
+        number(ui, actions, 6, ("Decay", "decay", lfo.decay * 100.0, (0.0, 100.0), start.lfo_decay), "%", 0, &percent);
     if let Some(v) = decay
         && lfo.attack * 100.0 > 100.0 - v
         && let Some(last) = actions.last_mut()

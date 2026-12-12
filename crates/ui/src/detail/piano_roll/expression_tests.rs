@@ -301,6 +301,49 @@ fn a_negative_lfos_bar_is_below_its_curve() {
     assert!(above[0].1.bottom() < row, "{above:?} above {row}");
     let below = kept_bars(&layout, &with(-1.0), ExpressionKind::Pitch, area);
     assert!(below[0].1.top() > row, "{below:?} below {row}");
+    // two kept on one stretch: both shown, the later further out
+    let mut two = with(1.0);
+    two.expression_mut().lfos.push(NoteLfo::new(ExpressionKind::Pitch, (1.0, 3.0), lfo(0.5)));
+    let bars = kept_bars(&layout, &two, ExpressionKind::Pitch, area);
+    assert_eq!(bars.len(), 2);
+    assert!(bars[1].1.bottom() < bars[0].1.top(), "{bars:?}");
+}
+
+#[test]
+fn an_lfo_notes_middle_is_its_curve_without_the_wave() {
+    let lfo = Lfo {
+        wave: suhina_engine::model::LfoWave::Sine,
+        shape: 0.0,
+        period: 0.25,
+        shift: 0.0,
+        amount: 2.0,
+        base: 0.0,
+        attack: 0.0,
+        decay: 0.0,
+        seed: 0,
+    };
+    let plain = Note::new(0.0, 4.0, 60, 0.8);
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![plain.clone()]);
+    let layout = layout(&clip, &PianoRollState::default());
+    assert!(center_line(&layout, &plain, &[]).is_none(), "no LFO, no middle");
+    let mut waving = plain;
+    waving.expression_mut().lfos = vec![NoteLfo::new(ExpressionKind::Pitch, (0.0, 4.0), lfo)];
+    let middle = center_line(&layout, &waving, &[]).unwrap();
+    let row = pitch_y(&layout, 60.0).unwrap();
+    assert!(middle.iter().all(|p| (p.y - row).abs() < 1e-3), "flat on its row: {middle:?}");
+}
+
+#[test]
+fn a_selected_notes_bend_end_is_marked_at_its_pitch() {
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![
+        bent(0.0, 2.0, 60, &[(0.0, 0.0), (1.0, 2.0)]),
+        bent(2.0, 2.0, 60, &[(0.0, 0.0), (1.0, 0.0)]),
+    ]);
+    let mut state = PianoRollState::default();
+    let layout = layout(&clip, &state);
+    assert!(bend_ends(&layout, &clip, &state).is_empty(), "nothing selected");
+    state.selected = BTreeSet::from([0, 1]);
+    assert_eq!(bend_ends(&layout, &clip, &state), vec![pitch_y(&layout, 62.0).unwrap()], "the flat one has none");
 }
 
 #[test]

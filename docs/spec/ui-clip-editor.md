@@ -1366,18 +1366,22 @@ curve's limit; values outside the target's range are held at its ends.
 
 **A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
 just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
-(at the lane's bottom) while its amount is negative, named `LFO`:
+(at the lane's bottom) while its amount is negative, named `LFO`. Each Apply in Keep adds one;
+bars on one side whose stretches overlap stand in rows of their own, the later further out:
 
 - **A click on the bar** picks it and opens its own panel over the bar, its fields in one row: Wave, Rate, Shape, Shift,
   Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,
   Reseed. Each change is sent at once (`note.setLfo`), so the wave is heard and drawn as it is
-  edited, and a field's drag is one undo step. **×** closes it; picking another note lets it go.
+  edited, and a field's drag is one undo step; a double-click on a field puts it back to what the
+  MPE LFO tool starts a new LFO with (Shape, Shift, Attack and Decay 0, Amount 1). **×** closes
+  it; picking another note lets it go.
   The Transform tab's MPE LFO is not changed by a pick: it stays the settings a new LFO starts
   from.
 - **Dragging the bar** moves its stretch, **dragging an end** (`LFO start`, `LFO end`) moves that
   end, on the grid unless Alt is held and inside the note; **dragging the knob** in its middle
-  (`LFO depth`) up or down sets how far it swings (pitch by rows, in steps of 0.05 semitone; a lane
-  by its height). Each drag is one `note.setLfo`.
+  (`LFO depth`) up or down sets how far it swings (pitch by rows, in steps of 0.05 semitone, with
+  Shift ten times finer, in steps of 0.01; a lane by its height), and a double-click on the knob
+  puts it back to Amount 1. Each drag is one `note.setLfo`.
 - **Right-click on the bar:** **Bake into points** writes every LFO the note keeps into its curves
   (`note.bakeLfo`); **Delete LFO** removes it (`note.removeLfo`).
 
@@ -1587,7 +1591,9 @@ same either way: the two are two ways of working on it.
   out that a cycle of a kept LFO's wave would be narrower than 24 points (and than four bands),
   the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
   it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
-  plays. This holds
+  plays. A note keeping a pitch LFO shows the middle its wave swings around, its curve
+  without the LFO, as a dashed line in the selection's accent behind the wave. Where a selected
+  note's bend ends off its own key, a dot at that pitch at the key column's right edge marks it. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
 - **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the
   note: it selects it, a drag moves the note with its bend, a drag of its first or last 5 points

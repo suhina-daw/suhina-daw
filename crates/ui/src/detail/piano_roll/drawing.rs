@@ -564,6 +564,11 @@ pub(super) fn draw(
             let width = super::expression::band_width(layout);
             // The row it starts in stays, faint, behind it: where the bend starts from.
             grid_painter.rect_filled(rect, radius, fill.gamma_multiply(0.22));
+            // A wave's middle, dashed behind it: where the pitch is without its LFOs.
+            if let Some(center) = super::expression::center_line(layout, &note, &curve) {
+                let ink = super::expression::center_ink();
+                grid_painter.extend(egui::Shape::dashed_line(&center, Stroke::new(1.5, ink), 5.0, 4.0));
+            }
             let edge = if selected { Some(style.border.unwrap_or(outline)) } else { style.border.filter(|_| !muted) };
             if let Some(edge) = edge {
                 grid_painter.add(egui::Shape::line(band.clone(), Stroke::new(width + 2.0, edge)));

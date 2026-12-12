@@ -388,6 +388,15 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
             );
         }
     }
+    // Where the selected notes' bends end, a dot at that pitch at the keys' right edge (› MPE).
+    if state.expression.is_some() || layout.bent {
+        let ink = super::expression::center_ink();
+        for y in super::expression::bend_ends(layout, clip, state) {
+            let at = Pos2::new(layout.keys.right() - 6.0, y);
+            key_painter.circle_filled(at, 3.5, ink);
+            key_painter.circle_stroke(at, 3.5, Stroke::new(1.0, colors.line));
+        }
+    }
 }
 
 /// The scale strip: the octaves' names, and the name of the row under the pointer at its row.

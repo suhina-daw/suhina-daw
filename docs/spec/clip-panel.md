@@ -120,7 +120,8 @@ Every number in the column is a field that:
   sets it, Escape or a click elsewhere drops it, and the arrow keys step it, as they step every
   value control ([#707](https://github.com/suhina-daw/suhina-daw/issues/707)). A text that is not
   a number is ignored. A text field with a cursor opened on a click before; the MIDI tools' and a
-  kept LFO's fields are typed over the same way.
+  kept LFO's fields are typed over the same way, and a double-click puts
+  one of their fields back to its default.
 
 The fader and the knob follow a drag as the fields do, and take keys the same way: clicked, a
 number typed and Enter set them and the arrows step them (the fader 1 dB, Shift 0.1; the knob

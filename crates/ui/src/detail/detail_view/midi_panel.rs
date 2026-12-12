@@ -360,7 +360,13 @@ fn signed(value: f64) -> String {
     if value > 0.0 { format!("+{value}") } else { format!("{value}") }
 }
 
-/// A field of the tools that sets one of their settings (no command): dragged, stepped or typed.
+/// The tools' settings as they start: what a double-click on a field puts back.
+fn defaults() -> crate::detail::midi_tools::ToolSettings {
+    crate::detail::midi_tools::ToolSettings::default()
+}
+
+/// A field of the tools that sets one of their settings (no command): dragged, stepped or typed,
+/// and put back to `reset`, the setting's default, by a double-click.
 #[allow(clippy::too_many_arguments)]
 fn setting_field(
     ui: &mut Ui,
@@ -369,6 +375,7 @@ fn setting_field(
     name: &str,
     value: f64,
     range: (f64, f64),
+    reset: f64,
     shown: &dyn Fn(f64) -> String,
 ) -> Option<f64> {
     let field = Field {
@@ -379,7 +386,7 @@ fn setting_field(
         align: Align2::RIGHT_CENTER,
         dim: false,
         semitones: false,
-        reset: None,
+        reset: Some(reset),
     };
     let parse = |t: &str| plain_number(t);
     // Each place of the number is dragged on its own, as the tempo's are (› Value fields).
@@ -445,7 +452,16 @@ fn notes_tab(
         let field = Rect::from_min_size(Pos2::new(left.left(), y + NAME), Vec2::new(left.width(), s.field));
         let shown = |v: f64| format!("{} st", signed(v));
         let value = f64::from(state.tools.transpose);
-        if let Some(v) = setting_field(ui, painter, field, "Transpose by", value, (-24.0, 24.0), &shown) {
+        if let Some(v) = setting_field(
+            ui,
+            painter,
+            field,
+            "Transpose by",
+            value,
+            (-24.0, 24.0),
+            f64::from(defaults().transpose),
+            &shown,
+        ) {
             state.tools.transpose = v.round() as i32;
         }
         y += NAME + s.field + s.gap;
@@ -733,9 +749,16 @@ fn transform_tab(
                 explain(ui, time_name, "timing", "How far a note may start earlier or later, in milliseconds");
                 explain(ui, velocity_name, "velocity", "How far a note's velocity may move up or down");
                 let ms = |v: f64| format!("{v} ms");
-                if let Some(v) =
-                    setting_field(ui, painter, time_field, "Timing", settings.humanize_ms, (0.0, 50.0), &ms)
-                {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    time_field,
+                    "Timing",
+                    settings.humanize_ms,
+                    (0.0, 50.0),
+                    defaults().humanize_ms,
+                    &ms,
+                ) {
                     settings.humanize_ms = v;
                 }
                 let steps = |v: f64| format!("{v}");
@@ -746,6 +769,7 @@ fn transform_tab(
                     "Velocity",
                     settings.humanize_velocity,
                     (0.0, 127.0),
+                    defaults().humanize_velocity,
                     &steps,
                 ) {
                     settings.humanize_velocity = v;
@@ -783,6 +807,7 @@ fn transform_tab(
                         "Quantise amount",
                         quantize.amount,
                         (0.0, 100.0),
+                        crate::detail::piano_roll::QuantizeSettings::default().amount,
                         &percent,
                     ) {
                         quantize.amount = v;
@@ -809,9 +834,16 @@ fn transform_tab(
                 let [(name, field), _] = pair(body, y, s.field);
                 name_over(painter, name, "Velocity ±", Align2::LEFT_BOTTOM);
                 let steps = |v: f64| format!("{v}");
-                if let Some(v) =
-                    setting_field(ui, painter, field, "Randomise amount", settings.random_amount, (0.0, 127.0), &steps)
-                {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    field,
+                    "Randomise amount",
+                    settings.random_amount,
+                    (0.0, 127.0),
+                    defaults().random_amount,
+                    &steps,
+                ) {
                     settings.random_amount = v;
                 }
                 y += NAME + s.field + s.gap;
@@ -825,11 +857,29 @@ fn transform_tab(
                 name_over(painter, to_name, "To", Align2::LEFT_BOTTOM);
                 let steps = |v: f64| format!("{v}");
                 let from = f64::from(settings.ramp_from);
-                if let Some(v) = setting_field(ui, painter, from_field, "Ramp from", from, (1.0, 127.0), &steps) {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    from_field,
+                    "Ramp from",
+                    from,
+                    (1.0, 127.0),
+                    f64::from(defaults().ramp_from),
+                    &steps,
+                ) {
                     settings.ramp_from = v.round() as i32;
                 }
                 let to = f64::from(settings.ramp_to);
-                if let Some(v) = setting_field(ui, painter, to_field, "Ramp to", to, (1.0, 127.0), &steps) {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    to_field,
+                    "Ramp to",
+                    to,
+                    (1.0, 127.0),
+                    f64::from(defaults().ramp_to),
+                    &steps,
+                ) {
                     settings.ramp_to = v.round() as i32;
                 }
                 y += NAME + s.field + s.gap;
@@ -970,10 +1020,28 @@ fn lfo_settings(
     name_over(painter, b_name, "Shift", Align2::LEFT_BOTTOM);
     explain(ui, a_name, "lfo-shape", "Leans sine and triangle, narrows or widens square, makes random glide");
     explain(ui, b_name, "lfo-shift", "Positive waits before the wave starts, negative moves its phase");
-    if let Some(v) = setting_field(ui, painter, a_field, "LFO shape", settings.lfo_shape, (-100.0, 100.0), &percent) {
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO shape",
+        settings.lfo_shape,
+        (-100.0, 100.0),
+        defaults().lfo_shape,
+        &percent,
+    ) {
         settings.lfo_shape = v;
     }
-    if let Some(v) = setting_field(ui, painter, b_field, "LFO shift", settings.lfo_shift, (-100.0, 100.0), &percent) {
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        b_field,
+        "LFO shift",
+        settings.lfo_shift,
+        (-100.0, 100.0),
+        defaults().lfo_shift,
+        &percent,
+    ) {
         settings.lfo_shift = v;
     }
     y += NAME + s.field + s.gap;
@@ -986,12 +1054,23 @@ fn lfo_settings(
     name_over(painter, a_name, "Amount", Align2::LEFT_BOTTOM);
     let (reach, base_range, unit): (f64, (f64, f64), &dyn Fn(f64) -> String) =
         if pitch { (96.0, (-96.0, 96.0), &semitones) } else { (127.0, (0.0, 127.0), &steps) };
-    if let Some(v) = setting_field(ui, painter, a_field, "LFO amount", settings.lfo_amount, (-reach, reach), unit) {
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO amount",
+        settings.lfo_amount,
+        (-reach, reach),
+        defaults().lfo_amount,
+        unit,
+    ) {
         settings.lfo_amount = v;
     }
     if settings.lfo_mode == LfoMode::Replace {
         name_over(painter, b_name, "Base", Align2::LEFT_BOTTOM);
-        if let Some(v) = setting_field(ui, painter, b_field, "LFO base", settings.lfo_base, base_range, unit) {
+        if let Some(v) =
+            setting_field(ui, painter, b_field, "LFO base", settings.lfo_base, base_range, defaults().lfo_base, unit)
+        {
             settings.lfo_base = v;
         }
     }
@@ -1003,11 +1082,29 @@ fn lfo_settings(
     let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
     name_over(painter, a_name, "Attack", Align2::LEFT_BOTTOM);
     name_over(painter, b_name, "Decay", Align2::LEFT_BOTTOM);
-    if let Some(v) = setting_field(ui, painter, a_field, "LFO attack", settings.lfo_attack, (0.0, 100.0), &percent) {
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO attack",
+        settings.lfo_attack,
+        (0.0, 100.0),
+        defaults().lfo_attack,
+        &percent,
+    ) {
         settings.lfo_attack = v;
         settings.lfo_decay = settings.lfo_decay.min(100.0 - v);
     }
-    if let Some(v) = setting_field(ui, painter, b_field, "LFO decay", settings.lfo_decay, (0.0, 100.0), &percent) {
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        b_field,
+        "LFO decay",
+        settings.lfo_decay,
+        (0.0, 100.0),
+        defaults().lfo_decay,
+        &percent,
+    ) {
         settings.lfo_decay = v;
         settings.lfo_attack = settings.lfo_attack.min(100.0 - v);
     }

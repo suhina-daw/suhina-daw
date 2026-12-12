@@ -506,6 +506,37 @@ fn lfo_line(
         .collect()
 }
 
+/// The middle a note's pitch LFOs swing around: its pitch curve without them (its row's middle
+/// where it has no curve), drawn as a dashed line behind its wave. None when it keeps no pitch
+/// LFO.
+pub(super) fn center_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint]) -> Option<Vec<Pos2>> {
+    if kept_of(note, ExpressionKind::Pitch).is_empty() {
+        return None;
+    }
+    let line = lfo_line(layout, note, (ExpressionKind::Pitch, layout.grid), curve, &[]);
+    (line.len() > 1).then_some(line)
+}
+
+/// The color of [`center_line`]: the selection's accent, unlike the note's own fill.
+pub(super) fn center_ink() -> Color32 {
+    crate::kit::element::PIANO_NOTE.attr(crate::kit::element::Attr::Selected, true).look().accent()
+}
+
+/// Where the selected notes' bends end, as heights of the pitch they end at: the key column marks
+/// each with a dot. A bend that ends back on its own key has none.
+pub(super) fn bend_ends(layout: &Layout, clip: &PianoClip, state: &PianoRollState) -> Vec<f32> {
+    state
+        .selected
+        .iter()
+        .filter_map(|&i| {
+            let note = clip.notes.get(i)?;
+            let curve = shown_curve(state, (i, clip.notes.id(i)), note, ExpressionKind::Pitch);
+            let last = curve.last().filter(|p| p.value.abs() >= 0.5)?;
+            pitch_y(layout, f64::from(note.key) + last.value)
+        })
+        .collect()
+}
+
 /// `note` as drawn: with a kept LFO being dragged as the drag leaves it.
 pub(super) fn with_lfo_drag(state: &PianoRollState, id: Option<NoteId>, note: Note) -> Note {
     let Some(drag) = state.mpe.lfo_drag.as_ref().filter(|d| Some(d.note) == id) else { return note };
@@ -685,6 +716,11 @@ fn draw_curves(
             painter.add(Shape::line(line.clone(), Stroke::new(4.0, inks.edge.gamma_multiply(0.8))));
         }
         if !bent {
+            if kind == ExpressionKind::Pitch
+                && let Some(center) = center_line(layout, note, &curve)
+            {
+                painter.extend(Shape::dashed_line(&center, Stroke::new(1.0, center_ink()), 4.0, 3.0));
+            }
             painter.add(Shape::line(line, Stroke::new(if selected { 1.75 } else { 1.0 }, color)));
         }
         if kind == ExpressionKind::Pitch
@@ -874,7 +910,8 @@ pub(super) fn bend_handles(layout: &Layout, note: &Note, curve: &[ExpressionPoin
 /// The bar of each LFO `note` keeps on its `kind` curve, by its index among the note's LFOs:
 /// as long as its stretch, just above the curve there (pitch) or at the lane's top, or below the
 /// curve (at the lane's bottom) while its amount is negative, so the side it is on is the way the
-/// wave first swings.
+/// wave first swings. Bars on one side whose stretches overlap stand in rows of their own, the
+/// later further out, so a note keeping two LFOs on one stretch shows both.
 pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area: Rect) -> Vec<(usize, Rect)> {
     let Some(expression) = note.expression() else { return Vec::new() };
     let line = if kind == ExpressionKind::Pitch {
@@ -883,27 +920,32 @@ pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area
         Vec::new()
     };
     let lift = if layout.bent && kind == ExpressionKind::Pitch { band_width(layout) / 2.0 } else { 0.0 };
-    expression
-        .lfos
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.kind == kind)
-        .map(|(i, l)| {
-            let (left, right) = (layout.x_of(note.time + l.from), layout.x_of(note.time + l.to));
-            let under = l.lfo.amount < 0.0;
-            let ys = line.iter().filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0).map(|p| p.y);
-            let edge = if under { ys.fold(f32::NEG_INFINITY, f32::max) } else { ys.fold(f32::INFINITY, f32::min) };
-            let y = match (edge.is_finite(), under) {
-                (true, false) => edge - lift - 12.0,
-                (true, true) => edge + lift + 5.0,
-                (false, false) => area.top() + 2.0,
-                (false, true) => area.bottom() - 9.0,
-            };
-            let y = y.clamp(area.top() + 1.0, (area.bottom() - 8.0).max(area.top() + 1.0));
-            (i, Rect::from_min_max(Pos2::new(left, y), Pos2::new(right.max(left + 4.0), y + 7.0)))
-        })
-        .collect()
+    let mut bars: Vec<(usize, Rect, bool)> = Vec::new();
+    for (i, l) in expression.lfos.iter().enumerate().filter(|(_, l)| l.kind == kind) {
+        let (left, right) = (layout.x_of(note.time + l.from), layout.x_of(note.time + l.to));
+        let under = l.lfo.amount < 0.0;
+        let ys = line.iter().filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0).map(|p| p.y);
+        let edge = if under { ys.fold(f32::NEG_INFINITY, f32::max) } else { ys.fold(f32::INFINITY, f32::min) };
+        let y = match (edge.is_finite(), under) {
+            (true, false) => edge - lift - 12.0,
+            (true, true) => edge + lift + 5.0,
+            (false, false) => area.top() + 2.0,
+            (false, true) => area.bottom() - 9.0,
+        };
+        let right = right.max(left + 4.0);
+        // Out past every earlier bar on its side that it would overlap.
+        let y = bars
+            .iter()
+            .filter(|(_, bar, side)| *side == under && bar.left() < right && bar.right() > left)
+            .fold(y, |y, (_, bar, _)| if under { y.max(bar.top() + BAR_ROW) } else { y.min(bar.top() - BAR_ROW) });
+        let y = y.clamp(area.top() + 1.0, (area.bottom() - 8.0).max(area.top() + 1.0));
+        bars.push((i, Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + 7.0)), under));
+    }
+    bars.into_iter().map(|(i, bar, _)| (i, bar)).collect()
 }
+
+/// How far apart two kept LFOs' bars stand when they share a stretch: a bar's height and a gap.
+const BAR_ROW: f32 = 10.0;
 
 /// Whether `p` is over `note` or near its line.
 fn near_line(layout: &Layout, note: &Note, kind: ExpressionKind, line: &[Pos2], p: Pos2) -> bool {
@@ -993,19 +1035,30 @@ pub(super) fn handle_points(
     let kinds: Vec<ExpressionKind> = std::iter::once(ExpressionKind::Pitch)
         .chain(state.mpe.rects.iter().filter_map(|(lane, _)| lane.kind()))
         .collect();
-    for kind in kinds {
+    // One edit a frame: the first note that sends one ends the notes' turn. The menus and the
+    // kept LFO's panel are still drawn that frame, or they would vanish for it and flash back.
+    let mut edited = false;
+    'kinds: for kind in kinds {
         let Some(area) = area_of(state, layout, kind) else { continue };
         for &index in &selected {
             if handle_note(&cx, (index, kind, area), state, actions, &mut busy) {
-                return true;
+                edited = true;
+                break 'kinds;
             }
         }
     }
+    busy |= edited;
     busy |= point_menu(&cx, state, actions);
     busy |= lfo_menu(&cx, state, actions);
     busy |= kept_panel(&cx, state, actions);
+    // A drag let go ends the frame after (its edit has reached the clip then); one whose widget
+    // no frame made ends with the button.
     if state.mpe.lfo_drag.is_some() && !ui.input(|i| i.pointer.primary_down()) {
-        state.mpe.lfo_drag = None;
+        let let_go = ui.ctx().data(|d| d.get_temp::<u64>(Id::unique(LFO_DRAG_LET_GO)));
+        if let_go.is_none_or(|at| ui.ctx().cumulative_pass_nr() > at) {
+            state.mpe.lfo_drag = None;
+            ui.ctx().data_mut(|d| d.remove::<u64>(Id::unique(LFO_DRAG_LET_GO)));
+        }
     }
     // A drag whose widget no frame made (its note left the selection, a lane was hidden) never
     // hears the button let go: it ends with the button.
@@ -1385,6 +1438,19 @@ fn lfo_bar(
         if response.clicked() || response.drag_started() {
             state.mpe.kept = Some((id, lfo));
         }
+        // A double-click on its knob puts its depth back to what the MPE LFO tool starts with.
+        if part == LfoPart::Depth && response.double_clicked() {
+            let start = crate::detail::midi_tools::ToolSettings::default().lfo_amount;
+            let amount = if kind == ExpressionKind::Pitch { start } else { start / 127.0 };
+            if amount != kept.lfo.amount {
+                let mut params = cx.clip.address.clone();
+                params["note"] = json!({ "id": id.0 });
+                params["lfo"] = json!(lfo);
+                params["amount"] = json!(amount);
+                actions.push(Action::new("note.setLfo", params));
+                return true;
+            }
+        }
         let pos = cx.ui.ctx().pointer_latest_pos();
         if response.drag_started() {
             let press = cx.ui.input(|i| i.pointer.press_origin()).or(pos).unwrap_or_default();
@@ -1402,8 +1468,12 @@ fn lfo_bar(
             drag.now = dragged_lfo(cx, (note, kind, area), drag, pos);
         }
         if response.drag_stopped()
-            && let Some(drag) = state.mpe.lfo_drag.take_if(|d| d.note == id && d.index == lfo && d.part == part)
+            && let Some(drag) = state.mpe.lfo_drag.clone().filter(|d| d.note == id && d.index == lfo && d.part == part)
         {
+            // Drawn as it was let go once more: the edit runs after this frame, so the clip has
+            // it from the next one, and no frame between shows the LFO as it was before.
+            let pass = cx.ui.ctx().cumulative_pass_nr();
+            cx.ui.ctx().data_mut(|d| d.insert_temp(Id::unique(LFO_DRAG_LET_GO), pass));
             if drag.now != drag.from {
                 let mut params = cx.clip.address.clone();
                 params["note"] = json!({ "id": id.0 });
@@ -1422,6 +1492,9 @@ fn lfo_bar(
     }
     false
 }
+
+/// Where the frame a kept LFO's drag was let go in is kept: it is drawn as dragged until then.
+const LFO_DRAG_LET_GO: &str = "piano-mpe-lfo-drag-let-go";
 
 /// A kept LFO as `drag` leaves it with the pointer at `pos`: its stretch moved or an end of it,
 /// on the grid unless Alt is held and kept inside the note; or how far it swings, by rows
