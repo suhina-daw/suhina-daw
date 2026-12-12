@@ -395,7 +395,7 @@ fn read_wav(path: &Path) -> Fallible<(u32, u16, Vec<f32>)> {
                 bytes.get(body..body.saturating_add(size as usize).min(bytes.len())).ok_or("short data chunk")?;
             let width = (bits / 8) as usize;
             let samples: Vec<f32> = match (tag, bits) {
-                (3, 32) => data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+                (3, 32) => data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
                 (1, 16 | 24 | 32) => data
                     .chunks_exact(width)
                     .map(|c| {

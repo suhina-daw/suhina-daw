@@ -191,8 +191,8 @@ fn both_channels_are_edited_alike() {
     assert_eq!(output.len(), stereo.len());
     let changed = output.iter().zip(&stereo).filter(|(a, b)| (**a - **b).abs() > 1e-4).count();
     assert!(changed > stereo.len() / 4, "{changed} samples changed");
-    for frame in output.chunks_exact(2) {
-        assert!((frame[1] - 0.5 * frame[0]).abs() < 2e-3, "{frame:?}");
+    for frame @ [left, right] in output.as_chunks::<2>().0 {
+        assert!((right - 0.5 * left).abs() < 2e-3, "{frame:?}");
     }
 }
 
