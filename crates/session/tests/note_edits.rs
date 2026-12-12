@@ -1,0 +1,464 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Experimental: the notes of a struck chord in an audio clip, found and edited in place
+//! (`clip.findNotes`, `clip.takeNotes`, `clip.setNote`, `clip.clearNotes`). The offline render is
+//! the oracle: a clip whose note was moved plays as the chord struck with that note moved.
+#![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use suhina_engine::{AudioData, RenderInputs, render_offline_from};
+use suhina_model::{AudioPool, LaneData};
+use suhina_session::{SearchPhase, Session, blank_project};
+use suhina_test_support::{WavFormat, struck_strings, write_wav};
+
+use crate::support::run;
+use crate::temp_dir::TempDir;
+
+const SR: u32 = 48_000;
+/// The files' own rate: low, so a search is quick.
+const RATE: u32 = 22_050;
+const SECONDS: f64 = 2.0;
+/// How much closer than this, in dB, a moved note's render is to the chord struck that way.
+const MOVED_DB: f64 = 20.0;
+
+/// Strings struck together: each a key, how far it is tuned from it in semitones, and its gain.
+fn chord(strings: &[(u8, f64, f64)]) -> Vec<f32> {
+    struck_strings(RATE, SECONDS, strings)
+}
+
+/// A mono file of the strings on `keys` struck together as they are.
+fn chord_file(dir: &Path, name: &str, keys: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    let strings: Vec<_> = keys.iter().map(|key| (*key, 0.0, 1.0)).collect();
+    write_wav(&path, RATE, 1, WavFormat::Float32, &chord(&strings));
+    path
+}
+
+/// A blank project with the file as the one clip of track 3, saved in `dir` if `saved`.
+fn session_with(dir: &Path, file: &Path, saved: bool) -> Session {
+    let mut session = Session::new(blank_project());
+    run(&mut session, "clip.addFiles", json!({ "paths": [file.display().to_string()], "track": 3, "start": 0.0 }))
+        .unwrap();
+    if saved {
+        session.save(&dir.join("song.suhina"), false).unwrap();
+    }
+    session
+}
+
+fn clip() -> Value {
+    json!({ "track": 3, "index": 0 })
+}
+
+fn with(extra: Value) -> Value {
+    let mut params = clip();
+    for (name, value) in extra.as_object().unwrap() {
+        params[name] = value.clone();
+    }
+    params
+}
+
+/// The search for `keys` in the whole file, waited for.
+fn find(session: &mut Session, keys: &[u8]) {
+    run(session, "clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": keys }))).unwrap();
+    session.sync_note_search();
+    let view = session.note_search_view().unwrap();
+    assert_eq!(view.phase, SearchPhase::Ready, "{:?}", view.message);
+}
+
+/// The file the first audio clip's content plays.
+fn file(session: &Session) -> String {
+    session
+        .project()
+        .contents
+        .iter()
+        .find_map(|content| {
+            content.lanes.iter().find_map(|lane| match &lane.data {
+                LaneData::Audio(region) => Some(region.file.clone()),
+                LaneData::Notes(_) => None,
+            })
+        })
+        .unwrap()
+}
+
+fn notes(session: &Session) -> Option<suhina_session::NoteEdits> {
+    session.project().contents.iter().find_map(|content| session.note_edits(content.id))
+}
+
+fn render_with(session: &Session, pool: &AudioPool) -> Vec<f32> {
+    render_offline_from(session.project(), RenderInputs::from_audio(pool, suhina_session::devices()), SR, 512, None)
+        .unwrap()
+}
+
+fn render(session: &Session) -> Vec<f32> {
+    render_with(session, session.audio())
+}
+
+/// `reference` against what `tried` gets wrong of it, in dB.
+fn sdr(reference: &[f32], tried: &[f32]) -> f64 {
+    assert_eq!(reference.len(), tried.len());
+    let signal: f64 = reference.iter().map(|x| f64::from(*x).powi(2)).sum();
+    let error: f64 = reference.iter().zip(tried).map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2)).sum();
+    10.0 * (signal / error.max(1e-30)).log10()
+}
+
+/// What the project plays when the file its clip plays holds `strings` struck together.
+fn render_of(session: &Session, strings: &[(u8, f64, f64)]) -> Vec<f32> {
+    let mut pool = session.audio().clone();
+    let samples = chord(strings).iter().flat_map(|x| [*x, *x]).collect();
+    pool.files.insert(file(session), std::sync::Arc::new(AudioData { sample_rate: RATE, channels: 2, samples }));
+    render_with(session, &pool)
+}
+
+#[test]
+fn a_chords_note_is_found_taken_moved_and_played() {
+    let dir = TempDir::new("note-edits-move");
+    let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 64, 67]), true);
+    let source = file(&session);
+    let untouched = session.project().clone();
+    let before = render(&session);
+
+    // A search changes nothing, and neither does asking how it stands.
+    find(&mut session, &[60, 64, 67]);
+    let status = run(&mut session, "clip.noteSearch", json!({})).unwrap();
+    assert_eq!((status["status"].as_str(), &status["keys"]), (Some("ready"), &json!([60, 64, 67])));
+    assert_eq!(session.project(), &untouched);
+
+    // Taken, the notes are on the clip, and it still plays its file.
+    let taken = run(&mut session, "clip.takeNotes", clip()).unwrap();
+    assert_eq!(taken["notes"].as_array().map(Vec::len), Some(3));
+    let found = notes(&session).unwrap();
+    assert_eq!(found.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [60, 64, 67]);
+    assert_eq!((found.source.as_str(), found.start, found.end), (source.as_str(), 0.0, SECONDS));
+    for note in &found.notes {
+        let hz = 440.0 * 2.0_f64.powf((f64::from(note.key) - 69.0) / 12.0);
+        assert!((note.f0_hz / hz - 1.0).abs() < 0.003, "{note:?}");
+        assert!(note.level > 0.01 && note.seconds > 0.5 && !note.edited(), "{note:?}");
+    }
+    assert_eq!(file(&session), source);
+    assert_eq!(render(&session), before);
+    let took = session.project().clone();
+
+    // The third moved down a semitone: a new file next to the project, which plays as the
+    // minor chord struck does.
+    let moved = run(&mut session, "clip.setNote", with(json!({ "key": 64, "semitones": -1 }))).unwrap();
+    let edited = file(&session);
+    assert_eq!(moved["file"].as_str(), Some(edited.as_str()));
+    assert_ne!(edited, source);
+    assert_eq!(Path::new(&edited).parent(), Some(dir.join("Note edits").as_path()));
+    assert!(Path::new(&edited).is_file());
+    assert_eq!(notes(&session).unwrap().notes[1].semitones, -1.0);
+    let minor = render_of(&session, &[(60, 0.0, 1.0), (64, -1.0, 1.0), (67, 0.0, 1.0)]);
+    let after = render(&session);
+    assert!(sdr(&minor, &after) > MOVED_DB, "{} dB", sdr(&minor, &after));
+    assert!(sdr(&minor, &before) < 6.0, "{} dB", sdr(&minor, &before));
+    let moved_project = session.project().clone();
+
+    // One step back and forth.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &took);
+    assert_eq!(render(&session), before);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project(), &moved_project);
+    assert_eq!(render(&session), after);
+
+    // Its gain is set apart from where it is; silent, the chord is the fifth alone.
+    run(&mut session, "clip.setNote", with(json!({ "key": 64, "gain": 0 }))).unwrap();
+    let note = notes(&session).unwrap().notes[1];
+    assert_eq!((note.semitones, note.gain), (-1.0, 0.0));
+    assert_ne!(file(&session), edited, "every edit is a file of its own, so undo finds the earlier one");
+    let fifth = render_of(&session, &[(60, 0.0, 1.0), (67, 0.0, 1.0)]);
+    assert!(sdr(&fifth, &render(&session)) > MOVED_DB, "{} dB", sdr(&fifth, &render(&session)));
+
+    // Back where it was found, the clip plays its own file again.
+    run(&mut session, "clip.setNote", with(json!({ "key": 64, "semitones": 0, "gain": 1 }))).unwrap();
+    assert_eq!(file(&session), source);
+    assert_eq!(render(&session), before);
+
+    // A search for other keys keeps the edits of the notes it finds again.
+    run(&mut session, "clip.setNote", with(json!({ "key": 67, "gain": 0.5 }))).unwrap();
+    find(&mut session, &[64, 67]);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    let again = notes(&session).unwrap();
+    assert_eq!(again.notes.iter().map(|n| (n.key, n.gain)).collect::<Vec<_>>(), [(64, 1.0), (67, 0.5)]);
+    assert_eq!(again.source, source);
+    assert_ne!(file(&session), source);
+
+    // Cleared, nothing of them is left, and undo brings them back.
+    let edited = session.project().clone();
+    run(&mut session, "clip.clearNotes", clip()).unwrap();
+    assert_eq!(session.project(), &untouched);
+    assert_eq!(render(&session), before);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &edited);
+}
+
+#[test]
+fn found_notes_are_saved_and_edited_again_in_the_opened_project() {
+    let dir = TempDir::new("note-edits-save");
+    let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
+    let source = file(&session);
+    find(&mut session, &[57, 60, 64]);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    run(&mut session, "clip.setNote", with(json!({ "key": 60, "semitones": 1 }))).unwrap();
+    let saved = notes(&session).unwrap();
+    session.save(&dir.join("song.suhina"), false).unwrap();
+
+    // The opened project plays the edited file and knows the notes; no search is behind them,
+    // and the file they were found in is not loaded until an edit needs it.
+    let (mut opened, warnings) = Session::open(&dir.join("song.suhina")).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (audio, missed) = suhina_media::load_project_audio(opened.project(), &dir);
+    assert!(missed.is_empty(), "{missed:?}");
+    opened.set_audio(audio);
+    assert!(!opened.audio().files.contains_key(&source));
+    assert_eq!(notes(&opened).unwrap(), saved);
+    assert!(opened.note_search_view().is_none());
+    let major = render_of(&opened, &[(57, 0.0, 1.0), (60, 1.0, 1.0), (64, 0.0, 1.0)]);
+    assert!(sdr(&major, &render(&opened)) > MOVED_DB, "{} dB", sdr(&major, &render(&opened)));
+
+    run(&mut opened, "clip.setNote", with(json!({ "key": 60, "semitones": 0 }))).unwrap();
+    assert_eq!(file(&opened), source);
+    let minor = render_of(&opened, &[(57, 0.0, 1.0), (60, 0.0, 1.0), (64, 0.0, 1.0)]);
+    assert!(sdr(&minor, &render(&opened)) > 60.0, "the file as it was: {} dB", sdr(&minor, &render(&opened)));
+    run(&mut opened, "clip.setNote", with(json!({ "key": 60, "gain": 0 }))).unwrap();
+    let pair = render_of(&opened, &[(57, 0.0, 1.0), (64, 0.0, 1.0)]);
+    assert!(sdr(&pair, &render(&opened)) > MOVED_DB, "{} dB", sdr(&pair, &render(&opened)));
+}
+
+#[test]
+fn notes_are_found_without_being_told_the_keys() {
+    let dir = TempDir::new("note-edits-found");
+    let mut session = session_with(&dir, &chord_file(&dir, "string.wav", &[57]), true);
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS }))).unwrap();
+    session.sync_note_search();
+    let status = run(&mut session, "clip.noteSearch", json!({})).unwrap();
+    assert_eq!(status["status"].as_str(), Some("ready"), "{status}");
+    let keys = status["keys"].as_array().unwrap();
+    assert!(keys.contains(&json!(57)) && keys.len() <= 16, "{keys:?}");
+    assert_eq!(status["done"], status["total"]);
+}
+
+#[test]
+fn a_cancelled_search_and_a_clip_that_is_gone_take_nothing() {
+    let dir = TempDir::new("note-edits-cancel");
+    let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), true);
+    let untouched = session.project().clone();
+    assert_eq!(run(&mut session, "clip.noteSearch", json!({})).unwrap()["status"].as_str(), Some("none"));
+    assert_eq!(run(&mut session, "clip.cancelNoteSearch", json!({})).unwrap()["cancelled"], json!(false));
+    assert!(session.execute("clip.takeNotes", &clip()).is_err());
+
+    // The worker may have finished before the cancel: either way nothing is left to take.
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": [60, 67] }))).unwrap();
+    assert_eq!(run(&mut session, "clip.cancelNoteSearch", json!({})).unwrap()["cancelled"], json!(true));
+    session.sync_note_search();
+    assert_eq!(session.note_search_view().unwrap().phase, SearchPhase::Cancelled);
+    assert!(session.execute("clip.takeNotes", &clip()).is_err());
+    assert_eq!(session.project(), &untouched);
+
+    // Found notes are not taken by a clip that is gone; back again, it takes them.
+    find(&mut session, &[60, 67]);
+    run(&mut session, "clip.delete", clip()).unwrap();
+    let deleted = session.project().clone();
+    assert!(session.execute("clip.takeNotes", &clip()).is_err());
+    assert_eq!(session.project(), &deleted);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &untouched);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    assert_eq!(notes(&session).map(|found| found.notes.len()), Some(2));
+}
+
+#[test]
+fn what_cannot_be_found_or_edited_is_refused_and_changes_nothing() {
+    let dir = TempDir::new("note-edits-refused");
+    // The project is not saved: notes are found and taken, and no edit has a folder to go to.
+    let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), false);
+    let untouched = session.project().clone();
+    let range = json!({ "start": 0.0, "end": SECONDS });
+    for (id, params) in [
+        ("clip.findNotes", clip()),
+        ("clip.findNotes", with(json!({ "start": 0.0 }))),
+        ("clip.findNotes", with(json!({ "start": "0", "end": 1.0 }))),
+        ("clip.findNotes", with(json!({ "start": -0.5, "end": 1.0 }))),
+        ("clip.findNotes", with(json!({ "start": 1.0, "end": 1.05 }))),
+        ("clip.findNotes", with(json!({ "start": 1.0, "end": 0.5 }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS + 0.5 }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": [] }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": [60, 128] }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": [60.5] }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": [60, 60] }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": (40..57).collect::<Vec<u8>>() }))),
+        ("clip.findNotes", with(json!({ "start": 0.0, "end": SECONDS, "keys": "60" }))),
+        ("clip.findNotes", json!({ "track": 3, "index": 7, "start": 0.0, "end": SECONDS })),
+        ("clip.findNotes", json!({ "start": 0.0, "end": SECONDS })),
+        ("clip.takeNotes", clip()),
+        ("clip.setNote", with(json!({ "key": 60, "gain": 0 }))),
+        ("clip.clearNotes", clip()),
+    ] {
+        assert!(session.execute(id, &params).is_err(), "{id} {params}");
+        assert_eq!(session.project(), &untouched, "{id} {params}");
+        assert!(session.note_search_view().is_none(), "{id} {params}");
+    }
+
+    find(&mut session, &[60, 67]);
+    assert!(session.execute("clip.findNotes", &with(range.clone())).is_ok(), "a finished search makes way");
+    session.sync_note_search();
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    let took = session.project().clone();
+    let unsaved = session.execute("clip.setNote", &with(json!({ "key": 60, "gain": 0 }))).unwrap_err();
+    assert!(String::from(unsaved).contains("save the project first"));
+    for params in [
+        clip(),
+        with(json!({ "key": 60 })),
+        with(json!({ "gain": 0.5 })),
+        with(json!({ "key": 64, "gain": 0.5 })),
+        with(json!({ "key": 128, "gain": 0.5 })),
+        with(json!({ "key": 60.5, "gain": 0.5 })),
+        with(json!({ "key": "60", "gain": 0.5 })),
+        with(json!({ "key": 60, "gain": -0.1 })),
+        with(json!({ "key": 60, "gain": 4.5 })),
+        with(json!({ "key": 60, "gain": "loud" })),
+        with(json!({ "key": 60, "semitones": 24.5 })),
+        with(json!({ "key": 60, "semitones": -25 })),
+        json!({ "track": 3, "index": 7, "key": 60, "gain": 0.5 }),
+    ] {
+        assert!(session.execute("clip.setNote", &params).is_err(), "{params}");
+        assert_eq!(session.project(), &took, "{params}");
+    }
+
+    // A MIDI clip has no notes to find in audio.
+    let mut midi = Session::new(blank_project());
+    run(&mut midi, "clip.create", json!({ "track": 1, "start": 0.0, "length": 4.0 })).unwrap();
+    let before = midi.project().clone();
+    for id in ["clip.findNotes", "clip.takeNotes", "clip.clearNotes"] {
+        let params = json!({ "track": 1, "index": 0, "start": 0.0, "end": 1.0 });
+        assert!(midi.execute(id, &params).is_err(), "{id}");
+        assert_eq!(midi.project(), &before, "{id}");
+    }
+}
+
+#[test]
+fn notes_that_do_not_read_whole_are_no_notes() {
+    let dir = TempDir::new("note-edits-malformed");
+    let session = session_with(&dir, &chord_file(&dir, "chord.wav", &[60, 67]), false);
+    let note = |key: Value| json!([key, 261.6, 0.0003, 0.2, 1.5, 0.0, 1.0]);
+    let whole = |notes: Vec<Value>| json!({ "version": 1, "source": "chord.wav", "absolute": null, "start": 0.0, "end": 1.5, "notes": notes });
+    let without = |field: &str| {
+        let mut value = whole(vec![note(json!(60))]);
+        value.as_object_mut().unwrap().remove(field);
+        value.to_string().into_bytes()
+    };
+    let changed = |index: usize, value: Value| {
+        let mut one = note(json!(60));
+        one[index] = value;
+        whole(vec![one]).to_string().into_bytes()
+    };
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("nothing", Vec::new()),
+        ("not JSON", b"\xff\x00notes".to_vec()),
+        ("cut short", br#"{"version":1,"source":"chord.wav","start":0.0,"end":1.5,"notes":[[60,261.6"#.to_vec()),
+        ("not an object", b"[1, 2, 3]".to_vec()),
+        ("too long", {
+            let mut data = whole(vec![note(json!(60))]).to_string().into_bytes();
+            data.resize(16 * 1024 + 1, b' ');
+            data
+        }),
+        ("no version", without("version")),
+        ("no source", without("source")),
+        ("no start", without("start")),
+        ("no end", without("end")),
+        ("no notes", without("notes")),
+        ("a later version", {
+            let mut value = whole(vec![note(json!(60))]);
+            value["version"] = json!(2);
+            value.to_string().into_bytes()
+        }),
+        ("an end before the start", {
+            let mut value = whole(vec![note(json!(60))]);
+            value["end"] = json!(-1.0);
+            value.to_string().into_bytes()
+        }),
+        ("too many notes", whole((40..57).map(|key| note(json!(key))).collect()).to_string().into_bytes()),
+        ("a key twice", whole(vec![note(json!(60)), note(json!(60))]).to_string().into_bytes()),
+        ("a note cut short", whole(vec![json!([60, 261.6, 0.0003])]).to_string().into_bytes()),
+        ("a note that is no list", whole(vec![json!("C3")]).to_string().into_bytes()),
+    ];
+    for (index, value) in [
+        (0, json!(128)),
+        (0, json!(-1)),
+        (0, json!(60.5)),
+        (0, json!("60")),
+        (1, json!(0.0)),
+        (1, json!(1e9)),
+        (2, json!(-0.1)),
+        (2, json!(0.5)),
+        (3, json!(-1.0)),
+        (4, json!(21.0)),
+        (5, json!(24.5)),
+        (5, json!(-25.0)),
+        (6, json!(-0.1)),
+        (6, json!(4.5)),
+        (6, Value::Null),
+    ] {
+        cases.push(("a value out of range", changed(index, value)));
+    }
+
+    for (what, data) in cases {
+        let mut project = session.project().clone();
+        let content =
+            project.contents.iter_mut().find(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
+        content.unwrap().extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: "note_edits".into(),
+            data: data.clone(),
+        });
+        let mut opened = Session::new(project);
+        let shown = String::from_utf8_lossy(&data).chars().take(120).collect::<String>();
+        assert!(notes(&opened).is_none(), "{what}: {shown}");
+        let before = opened.project().clone();
+        for (id, params) in [("clip.setNote", with(json!({ "key": 60, "gain": 0 }))), ("clip.clearNotes", clip())] {
+            let refused = String::from(opened.execute(id, &params).unwrap_err());
+            assert!(refused.contains("no found notes"), "{what}: {id} said {refused}");
+            assert_eq!(opened.project(), &before, "{what}: {id}");
+        }
+    }
+
+    // The same data, whole, is one note.
+    let mut project = session.project().clone();
+    project
+        .contents
+        .iter_mut()
+        .find(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))))
+        .unwrap()
+        .extensions
+        .0
+        .push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: "note_edits".into(),
+            data: whole(vec![note(json!(60))]).to_string().into_bytes(),
+        });
+    assert_eq!(notes(&Session::new(project)).unwrap().notes.len(), 1);
+}
+
+/// A file to try the notes out with by hand: A2, C3 and E3 struck together and left to ring.
+/// `SUHINA_BLESS=1` writes it anew.
+#[test]
+fn the_chord_file_to_try_it_with_has_its_three_notes_found() {
+    const LENGTH: f64 = 3.0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/struck-chord.wav");
+    if suhina_test_support::blessing() {
+        let strings = [(57, 0.0, 1.0), (60, 0.0, 1.0), (64, 0.0, 1.0)];
+        write_wav(&path, RATE, 1, WavFormat::Int16, &struck_strings(RATE, LENGTH, &strings));
+    }
+    let dir = TempDir::new("note-edits-to-try");
+    let mut session = session_with(&dir, &path, true);
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": LENGTH }))).unwrap();
+    session.sync_note_search();
+    let status = run(&mut session, "clip.noteSearch", json!({})).unwrap();
+    assert_eq!(status["keys"], json!([57, 60, 64]), "{status}");
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    run(&mut session, "clip.setNote", with(json!({ "key": 60, "semitones": 1.0 }))).unwrap();
+    assert_eq!(notes(&session).unwrap().notes.len(), 3);
+}

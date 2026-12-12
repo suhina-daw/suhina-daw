@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use suhina_dsp::{Resampler, pitch::Yin};
 
+pub mod chord_edit;
 pub mod compare;
 pub mod continuation;
 mod key;

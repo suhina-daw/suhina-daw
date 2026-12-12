@@ -263,6 +263,10 @@ pub struct Report {
     pub recording_modes: Vec<ModeEvidence>,
     /// A chord split into one recording per note (version 4); empty for fewer than two notes.
     pub notes: Vec<ModelRecording>,
+    /// Every accepted mode in source units and the notes found among them, for editing a note
+    /// of a chord in place (`crate::chord_edit`, experimental).
+    pub source_modes: Vec<SourceMode>,
+    pub source_notes: Vec<SourceNote>,
     /// Which engine plays this sound best: its resonances, or the recording itself held in
     /// segments (a held tone), with the held part in source frames.
     pub engine: Engine,
@@ -270,6 +274,26 @@ pub struct Report {
     /// Where the recording engine plays the note from (source frames): the fitted range's start,
     /// or past a glide into the note, where its own pitch is reached.
     pub start: usize,
+}
+
+/// One accepted mode as the source holds it: time zero is the first analyzed frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceMode {
+    /// The decaying parts: (frequency Hz, T60 seconds, amplitude at time zero in source units).
+    /// A part with no amplitude or no decay time is not there.
+    pub parts: [(f64, f64, f64); 3],
+    /// Radians at time zero.
+    pub phase: f64,
+    /// A stereo recording's other channel against the fitted one: gain and phase offset.
+    pub other: (f64, f64),
+}
+
+/// One note found among the accepted modes: its fundamental and its string's inharmonicity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceNote {
+    pub key: u8,
+    pub f0_hz: f64,
+    pub inharmonicity: f64,
 }
 
 /// The engine a fitted sound plays best on (`docs/spec/instrument-modal-fitting.md` › Engine).
@@ -362,6 +386,8 @@ fn fit_range(
         recording: None,
         recording_modes: Vec::new(),
         notes: Vec::new(),
+        source_modes: Vec::new(),
+        source_notes: Vec::new(),
         engine: Engine::Resonance,
         hold: None,
         start: range_start,
@@ -703,6 +729,18 @@ fn fit_range(
             });
         }
         let every_mode = accepted;
+        report.source_modes = every_mode
+            .iter()
+            .map(|f| SourceMode {
+                parts: f.parts().map(|(hz, t60, amplitude)| (hz, t60, amplitude * scale)),
+                phase: f.evidence.phase,
+                other: f.other,
+            })
+            .collect();
+        report.source_notes = notes
+            .iter()
+            .map(|note| SourceNote { key: note.key, f0_hz: note.f0, inharmonicity: note.inharmonicity })
+            .collect();
         let accepted = most_energetic(&every_mode);
         work.step()?;
         let sum: f64 = accepted.iter().map(Fitted::magnitude).sum();

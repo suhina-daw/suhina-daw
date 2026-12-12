@@ -32,6 +32,7 @@ fn live(variable: &str) -> egui::Color32 {
 
 mod arrangement;
 mod audio_editor_keys;
+mod audio_notes;
 mod bars;
 mod colors;
 mod colors_native;

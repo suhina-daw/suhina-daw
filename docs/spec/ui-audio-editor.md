@@ -6,6 +6,7 @@ status: draft
 last_verified: 2026-11-23
 covers:
   - crates/ui/src/detail/audio_editor.rs
+  - crates/ui/src/detail/audio_editor_notes.rs
   - crates/ui/src/app/detail_area.rs
   - crates/session/src/clip_audio.rs
   - crates/session/src/commands/clip.rs
@@ -57,9 +58,10 @@ A bar along the top (20 points), over the ruler:
 
 - At its left, the file's name, its sample rate and its channels (`clip.wav  44.1 kHz · 2 Ch`),
   cut at the tabs when long.
-- In its middle, two tabs drawn as the Clip / Devices switch is (`editor-tab`, `[checked]` for
+- In its middle, three tabs drawn as the Clip / Devices switch is (`editor-tab`, `[checked]` for
   the one on show): **Sample**, the warp markers, the time selection and the play start (the rest
-  of this spec), and **Envelopes**, the clip's gain envelope.
+  of this spec), **Envelopes**, the clip's gain envelope, and **Notes**, the notes of a struck
+  chord in the file ([The Notes tab](#the-notes-tab)).
 - At its right, the editor's tools, from the right: the grid's value now (`1/32`, `1/1024`,
   `1 Bar`; *Editor grid* to a screen reader), a click on which opens the grid's entries as the
   right-click menu holds them; **Snap**, lit while marks snap to the grid; **Reset…**, the Reset
@@ -79,6 +81,43 @@ removes it, Shift and a drag of the line moves all of it; each is one `clip.setE
 points are content beats, so the editor's ruler, zoom and grid are the envelope's. On this tab the
 waveform is the envelope's: a drag there edits it instead of painting the time selection, and a
 click there does not move the play start; the marker lane keeps its warp markers.
+
+### The Notes tab
+
+**Experimental.** **Notes** shows the notes found in one struck chord of the clip's file and edits
+them one by one ([chord notes](audio-chord-notes.md) has the method, the commands and the
+limits). In place of the waveform it draws key rows as the piano roll's are (white and black keys,
+a line under every C with its name at the left edge), under the editor's own ruler, with its zoom,
+scroll and grid. The rows fit the area's height: the keys of the found notes with two rows of room
+above and below, at least 13 rows, and C3 to C4 while there are no notes.
+
+- **Find notes**, at the header's right end in place of the Sample tab's tools, searches the
+  painted time selection, else the range of the chord found before, else what the clip plays of
+  its file (`clip.findNotes`, at most 20 seconds). While it searches, the rows say
+  *Finding notes… N %* and the tool is **Cancel** (`clip.cancelNoteSearch`). When the search is
+  done its notes are put on the clip (`clip.takeNotes`, one undo step); one that found nothing
+  says why in the rows. With no notes yet the rows say *Drag over one struck chord, then Find
+  notes*.
+- **A drag across the rows** paints the time selection, as on the Sample tab; a click clears it.
+- **A found note** is a bar in the clip's color from the chord's start for as long as the note
+  sounds, on the row of the key it sounds on now, with that key's name in it when the row is high
+  enough. Two lines mark the chord's range in the file.
+- **A drag of a note up or down** moves it in whole semitones (`clip.setNote` with `semitones`,
+  one undo step when the button is let go), at most 24 from where it was found; with Alt held, in
+  cents. A moved note leaves an outline on the row it was found on. The pointer over a note, or
+  holding it, shows its name beside it, and where it is moved to (`C3 to C#3 (+1 st)`).
+- **A double-click on a note** silences it, and brings a silent one back (`clip.setNote` with
+  `gain`). A silent note is drawn as an outline.
+- **A right-click on a note** offers **Mute** or **Unmute**, **Back to where it was found** (grayed
+  on a note that is not edited) and **No note sounds here**, which searches the chord again without
+  that key, so its sound is shared among the notes left; on the last note it clears the notes.
+- **A double-click on an empty row** says a note sounds on that row's key too: the chord is
+  searched again with it.
+- **Clear**, beside Find notes while the clip has notes, forgets them and plays the file as it was
+  (`clip.clearNotes`).
+
+To a screen reader the rows are *Chord notes*, a note *Chord note C3*, and the tools *Find notes*,
+*Cancel the note search* and *Clear the found notes*.
 
 ### The ruler
 
@@ -344,3 +383,4 @@ clip starts fitted. The zoom and scroll are the view's and are not saved with th
 - A marker dragged near a transient snapping to it, and Alt-drag to move a marker's sound without
   its neighbours stretching.
 - Vertical zoom of the waveform.
+- The Notes tab's rows scrolling and zooming on their own, and a note's start and length edited.
