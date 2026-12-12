@@ -1368,7 +1368,7 @@ curve's limit; values outside the target's range are held at its ends.
 just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
 (at the lane's bottom) while its amount is negative, named `LFO`:
 
-- **A click on the bar** picks it and opens its own panel over the bar: Wave, Rate, Shape, Shift,
+- **A click on the bar** picks it and opens its own panel over the bar, its fields in one row: Wave, Rate, Shape, Shift,
   Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,
   Reseed. Each change is sent at once (`note.setLfo`), so the wave is heard and drawn as it is
   edited, and a field's drag is one undo step. **×** closes it; picking another note lets it go.

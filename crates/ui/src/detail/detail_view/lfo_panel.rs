@@ -17,8 +17,8 @@ use crate::detail::midi_tools::{LFO_RATES, LFO_WAVES};
 use crate::kit::theme;
 use crate::kit::widgets::{self, Action};
 
-/// The panel's width.
-const WIDTH: f32 = 210.0;
+/// The width of each of the panel's fields, which stand in one row.
+const COLUMN: f32 = 72.0;
 /// Its title row's height.
 const TITLE: f32 = 16.0;
 
@@ -65,7 +65,8 @@ fn shown(value: f64, places: usize, unit: &str) -> String {
 /// The panel over `panel.bar`, its edits pushed to `actions`.
 pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions: &mut Vec<Action>) -> PanelResult {
     let id = Id::unique("piano-mpe-lfo-panel");
-    let height = TITLE + 4.0 * (NAME + FIELD + GAP) + 4.0;
+    let height = TITLE + (NAME + FIELD + GAP) + 4.0;
+    let width = columns(&panel.lfo) as f32 * (COLUMN + GAP) - GAP;
     let mut closed = false;
     let area = crate::kit::floating::area(ctx, id, crate::kit::floating::Kind::Popup)
         .order(egui::Order::Foreground)
@@ -73,7 +74,7 @@ pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions
         .fixed_pos(panel.bar.left_top() - Vec2::new(0.0, 6.0))
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDTH, height), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
                 let painter = ui.painter().clone();
                 closed = fields(ui, &painter, rect, panel, actions);
             });
@@ -81,7 +82,13 @@ pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions
     PanelResult { rect: area.response.rect, closed }
 }
 
-/// The panel's title and fields in `rect`; true when its close button was pressed.
+/// How many fields stand in the panel's row: Wave, Rate, Shape, Shift, Amount, Attack and
+/// Decay, and Reseed for the random wave.
+fn columns(lfo: &NoteLfo) -> usize {
+    if lfo.lfo.wave == LfoWave::Random { 8 } else { 7 }
+}
+
+/// The panel's title and its fields in one row in `rect`; true when its close button was pressed.
 fn fields(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -122,17 +129,17 @@ fn fields(
     let ink = if response.hovered() { super::title_ink() } else { super::caption_ink() };
     widgets::text_in(painter, close, Align2::CENTER_CENTER, "×", theme::ui_font(theme::TEXT_SMALL), ink);
     let closed = response.clicked();
-    let half = (rect.width() - GAP) / 2.0;
-    let cell = |row: usize, column: usize| {
-        let top = title.bottom() + 4.0 + row as f32 * (NAME + FIELD + GAP);
-        let left = rect.left() + column as f32 * (half + GAP);
+    let half = COLUMN;
+    let cell = |column: usize| {
+        let top = title.bottom() + 4.0;
+        let left = rect.left() + column as f32 * (COLUMN + GAP);
         (
-            Rect::from_min_size(Pos2::new(left, top), Vec2::new(half, NAME)),
-            Rect::from_min_size(Pos2::new(left, top + NAME), Vec2::new(half, FIELD)),
+            Rect::from_min_size(Pos2::new(left, top), Vec2::new(COLUMN, NAME)),
+            Rect::from_min_size(Pos2::new(left, top + NAME), Vec2::new(COLUMN, FIELD)),
         )
     };
     // Wave and rate.
-    let (name, field) = cell(0, 0);
+    let (name, field) = cell(0);
     name_over(painter, name, "Wave", Align2::LEFT_BOTTOM);
     let waves: Vec<Option<(&str, bool)>> =
         LFO_WAVES.iter().map(|(key, label)| Some((*label, *key == lfo.wave.name()))).collect();
@@ -142,7 +149,7 @@ fn fields(
     {
         send(actions, "wave", json!(key), false);
     }
-    let (name, field) = cell(0, 1);
+    let (name, field) = cell(1);
     name_over(painter, name, "Rate", Align2::LEFT_BOTTOM);
     let rate = rate_of(lfo.period, panel.bar_beats);
     let rates: Vec<Option<(&str, bool)>> =
@@ -160,12 +167,12 @@ fn fields(
     // A number field of the panel: `value` in the units shown, sent as `to_param` of it.
     let number = |ui: &mut egui::Ui,
                   actions: &mut Vec<Action>,
-                  (row, column): (usize, usize),
+                  column: usize,
                   (label, key, value, range): (&str, &str, f64, (f64, f64)),
                   unit: &str,
                   places: usize,
                   to_param: &dyn Fn(f64) -> f64| {
-        let (name, field) = cell(row, column);
+        let (name, field) = cell(column);
         name_over(painter, name, label, Align2::LEFT_BOTTOM);
         let shown_value = |v: f64| shown(v, places, unit);
         let text = Text { shown: &shown_value, parse: &plain_number, places: Some(&value_places) };
@@ -193,30 +200,30 @@ fn fields(
     };
     let percent = |v: f64| v / 100.0;
     // Shape and shift.
-    number(ui, actions, (1, 0), ("Shape", "shape", lfo.shape * 100.0, (-100.0, 100.0)), "%", 0, &percent);
-    number(ui, actions, (1, 1), ("Shift", "shift", lfo.shift * 100.0, (-100.0, 100.0)), "%", 0, &percent);
+    number(ui, actions, 2, ("Shape", "shape", lfo.shape * 100.0, (-100.0, 100.0)), "%", 0, &percent);
+    number(ui, actions, 3, ("Shift", "shift", lfo.shift * 100.0, (-100.0, 100.0)), "%", 0, &percent);
     // Amount, and Reseed for the random wave.
     if pitch {
-        number(ui, actions, (2, 0), ("Amount", "amount", lfo.amount, (-96.0, 96.0)), "st", 2, &|v| v);
+        number(ui, actions, 4, ("Amount", "amount", lfo.amount, (-96.0, 96.0)), "st", 2, &|v| v);
     } else {
-        number(ui, actions, (2, 0), ("Amount", "amount", lfo.amount * 127.0, (-127.0, 127.0)), "", 0, &|v| v / 127.0);
+        number(ui, actions, 4, ("Amount", "amount", lfo.amount * 127.0, (-127.0, 127.0)), "", 0, &|v| v / 127.0);
     }
     if lfo.wave == LfoWave::Random {
-        let (_, field) = cell(2, 1);
+        let (_, field) = cell(7);
         let id = Id::unique("piano-mpe-lfo-reseed");
         if push_button(ui, painter, field, id, ("Reseed", "Reseed the LFO"), true, theme::TEXT_SMALL).clicked() {
             send(actions, "seed", json!(lfo.seed.wrapping_add(1) % (1 << 52)), false);
         }
     }
     // Attack and decay: together at most the whole stretch, so one set takes room from the other.
-    let attack = number(ui, actions, (3, 0), ("Attack", "attack", lfo.attack * 100.0, (0.0, 100.0)), "%", 0, &percent);
+    let attack = number(ui, actions, 5, ("Attack", "attack", lfo.attack * 100.0, (0.0, 100.0)), "%", 0, &percent);
     if let Some(v) = attack
         && lfo.decay * 100.0 > 100.0 - v
         && let Some(last) = actions.last_mut()
     {
         last.params["decay"] = json!((100.0 - v) / 100.0);
     }
-    let decay = number(ui, actions, (3, 1), ("Decay", "decay", lfo.decay * 100.0, (0.0, 100.0)), "%", 0, &percent);
+    let decay = number(ui, actions, 6, ("Decay", "decay", lfo.decay * 100.0, (0.0, 100.0)), "%", 0, &percent);
     if let Some(v) = decay
         && lfo.attack * 100.0 > 100.0 - v
         && let Some(last) = actions.last_mut()
