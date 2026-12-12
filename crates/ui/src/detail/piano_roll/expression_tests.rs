@@ -275,6 +275,35 @@ fn a_wave_too_fast_to_follow_is_drawn_slower_with_its_swing() {
 }
 
 #[test]
+fn a_negative_lfos_bar_is_below_its_curve() {
+    let lfo = |amount: f64| Lfo {
+        wave: suhina_engine::model::LfoWave::Sine,
+        shape: 0.0,
+        period: 0.25,
+        shift: 0.0,
+        amount,
+        base: 0.0,
+        attack: 0.0,
+        decay: 0.0,
+        seed: 0,
+    };
+    let with = |amount: f64| {
+        let mut note = Note::new(0.0, 4.0, 60, 0.8);
+        note.expression_mut().lfos = vec![NoteLfo::new(ExpressionKind::Pitch, (0.0, 4.0), lfo(amount))];
+        note
+    };
+    let clip = crate::detail::piano_roll::tests::clip_with(vec![with(1.0)]);
+    let layout = layout(&clip, &PianoRollState::default());
+    let row = pitch_y(&layout, 60.0).unwrap();
+    // room all around, so the bars are where the curve puts them
+    let area = Rect::from_center_size(Pos2::new(0.0, row), Vec2::splat(1.0e5));
+    let above = kept_bars(&layout, &with(1.0), ExpressionKind::Pitch, area);
+    assert!(above[0].1.bottom() < row, "{above:?} above {row}");
+    let below = kept_bars(&layout, &with(-1.0), ExpressionKind::Pitch, area);
+    assert!(below[0].1.top() > row, "{below:?} below {row}");
+}
+
+#[test]
 fn a_bent_notes_band_stays_thin_on_tall_rows() {
     let clip = crate::detail::piano_roll::tests::clip_with(vec![Note::new(0.0, 1.0, 60, 0.8)]);
     let mut layout = layout(&clip, &PianoRollState::default());

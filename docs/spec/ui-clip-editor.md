@@ -1365,7 +1365,8 @@ Add and Replace give each note points every 1/32 of a cycle (at most every 1/256
 curve's limit; values outside the target's range are held at its ends.
 
 **A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
-just above the curve over the stretch it covers (in a lane, at the lane's top), named `LFO`:
+just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
+(at the lane's bottom) while its amount is negative, named `LFO`:
 
 - **A click on the bar** picks it and opens its own panel over the bar: Wave, Rate, Shape, Shift,
   Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,

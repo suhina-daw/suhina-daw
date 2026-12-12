@@ -183,7 +183,6 @@ fn fields(
             align: Align2::RIGHT_CENTER,
             dim: false,
             semitones: false,
-            typed_over: false,
             reset: None,
         };
         let id = Id::unique(("piano-mpe-lfo-field", key));

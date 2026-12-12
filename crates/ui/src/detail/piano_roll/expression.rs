@@ -243,6 +243,8 @@ pub(crate) struct LfoDrag {
     pub(crate) press: Pos2,
     pub(crate) from: NoteLfo,
     pub(crate) now: NoteLfo,
+    /// Shift held: the depth moves ten times finer, in hundredths of a semitone.
+    pub(crate) fine: bool,
 }
 
 impl Default for MpeState {
@@ -869,8 +871,10 @@ pub(super) fn bend_handles(layout: &Layout, note: &Note, curve: &[ExpressionPoin
         .collect()
 }
 
-/// The bar over each LFO `note` keeps on its `kind` curve, by its index among the note's LFOs:
-/// as long as its stretch, just above the curve there (pitch) or at the lane's top.
+/// The bar of each LFO `note` keeps on its `kind` curve, by its index among the note's LFOs:
+/// as long as its stretch, just above the curve there (pitch) or at the lane's top, or below the
+/// curve (at the lane's bottom) while its amount is negative, so the side it is on is the way the
+/// wave first swings.
 pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area: Rect) -> Vec<(usize, Rect)> {
     let Some(expression) = note.expression() else { return Vec::new() };
     let line = if kind == ExpressionKind::Pitch {
@@ -886,13 +890,16 @@ pub(super) fn kept_bars(layout: &Layout, note: &Note, kind: ExpressionKind, area
         .filter(|(_, l)| l.kind == kind)
         .map(|(i, l)| {
             let (left, right) = (layout.x_of(note.time + l.from), layout.x_of(note.time + l.to));
-            let top = line
-                .iter()
-                .filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0)
-                .map(|p| p.y)
-                .fold(f32::INFINITY, f32::min);
-            let y = if top.is_finite() { top - lift - 12.0 } else { area.top() + 2.0 };
-            let y = y.max(area.top() + 1.0);
+            let under = l.lfo.amount < 0.0;
+            let ys = line.iter().filter(|p| p.x >= left - 1.0 && p.x <= right + 1.0).map(|p| p.y);
+            let edge = if under { ys.fold(f32::NEG_INFINITY, f32::max) } else { ys.fold(f32::INFINITY, f32::min) };
+            let y = match (edge.is_finite(), under) {
+                (true, false) => edge - lift - 12.0,
+                (true, true) => edge + lift + 5.0,
+                (false, false) => area.top() + 2.0,
+                (false, true) => area.bottom() - 9.0,
+            };
+            let y = y.clamp(area.top() + 1.0, (area.bottom() - 8.0).max(area.top() + 1.0));
             (i, Rect::from_min_max(Pos2::new(left, y), Pos2::new(right.max(left + 4.0), y + 7.0)))
         })
         .collect()
@@ -1381,12 +1388,17 @@ fn lfo_bar(
         let pos = cx.ui.ctx().pointer_latest_pos();
         if response.drag_started() {
             let press = cx.ui.input(|i| i.pointer.press_origin()).or(pos).unwrap_or_default();
-            state.mpe.lfo_drag = Some(LfoDrag { note: id, index: lfo, part, press, from: kept, now: kept });
+            state.mpe.lfo_drag =
+                Some(LfoDrag { note: id, index: lfo, part, press, from: kept, now: kept, fine: cx.shift });
         }
         if response.dragged()
             && let Some(pos) = pos
             && let Some(drag) = state.mpe.lfo_drag.as_mut().filter(|d| d.note == id && d.index == lfo && d.part == part)
         {
+            // Shift pressed or let go mid-drag goes on from where the depth is, finer or not.
+            if drag.part == LfoPart::Depth && drag.fine != cx.shift {
+                (drag.press, drag.from, drag.fine) = (pos, drag.now, cx.shift);
+            }
             drag.now = dragged_lfo(cx, (note, kind, area), drag, pos);
         }
         if response.drag_stopped()
@@ -1413,7 +1425,8 @@ fn lfo_bar(
 
 /// A kept LFO as `drag` leaves it with the pointer at `pos`: its stretch moved or an end of it,
 /// on the grid unless Alt is held and kept inside the note; or how far it swings, by rows
-/// (pitch, in steps of a twentieth of a semitone) or by the lane's height.
+/// (pitch, in steps of a twentieth of a semitone) or by the lane's height, ten times finer with
+/// Shift (a hundredth of a semitone).
 fn dragged_lfo(cx: &Cx<'_>, (note, kind, area): (&Note, ExpressionKind, Rect), drag: &LfoDrag, pos: Pos2) -> NoteLfo {
     let was = drag.from;
     let duration = note.duration.max(0.0);
@@ -1427,10 +1440,11 @@ fn dragged_lfo(cx: &Cx<'_>, (note, kind, area): (&Note, ExpressionKind, Rect), d
         LfoPart::Start => fresh((was.from + by).clamp(0.0, was.to - MIN_KEPT), was.to),
         LfoPart::End => fresh(was.from, (was.to + by).clamp(was.from + MIN_KEPT, duration)),
         LfoPart::Depth => {
-            let up = f64::from(drag.press.y - pos.y);
+            let (rate, steps) = if drag.fine { (0.1, 100.0) } else { (1.0, 20.0) };
+            let up = f64::from(drag.press.y - pos.y) * rate;
             let amount = if kind == ExpressionKind::Pitch {
                 let semitones = was.lfo.amount + up / f64::from(cx.layout.key_height.max(1.0));
-                ((semitones * 20.0).round() / 20.0).clamp(-96.0, 96.0)
+                ((semitones * steps).round() / steps).clamp(-96.0, 96.0)
             } else {
                 (was.lfo.amount + up / f64::from(area.height().max(1.0))).clamp(-1.0, 1.0)
             };
@@ -1500,11 +1514,13 @@ fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
     let Some((_, bar)) = kept_bars(cx.layout, &drawn, kept.kind, area).into_iter().find(|(i, _)| *i == lfo) else {
         return false;
     };
+    // What a drag of its bar leaves it, so the fields follow the drag.
+    let shown_lfo = drawn.expression().and_then(|e| e.lfos.get(lfo)).copied().unwrap_or(kept);
     let panel = crate::detail::detail_view::KeptPanel {
         address: &cx.clip.address,
         note: id,
         index: lfo,
-        lfo: kept,
+        lfo: shown_lfo,
         bar,
         bar_beats: cx.clip.bar_beats,
     };
