@@ -37,8 +37,11 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for bin in suhina suhina-cli suhina-plugin-host suhina-lua-runner; do
   mv "$package/$bin" "$app/Contents/MacOS/$bin"
 done
-# The Faust libraries the plug-in host imports (docs/spec/faust-devices.md).
-cp -R "$(dirname "$0")/../third_party/faust-libraries" "$app/Contents/MacOS/faust"
+# The Faust libraries the plug-in host imports (docs/spec/faust-devices.md). They sit in
+# Contents/Resources, not Contents/MacOS: the signature covers them as data, and a folder of text
+# files beside the signed executables is not a place for them.
+rm -rf "$app/Contents/Resources/faust"
+cp -R "$(dirname "$0")/../third_party/faust-libraries" "$app/Contents/Resources/faust"
 
 icon="$(dirname "$0")/../assets/brand/suhina-icon.png"
 iconset=$(mktemp -d)/Suhina.iconset

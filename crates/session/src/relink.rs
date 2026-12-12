@@ -208,14 +208,37 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
     for (channel_index, channel) in session.project.channels.iter().enumerate() {
         for (path, device) in suhina_model::walk_devices(&channel.devices) {
             let suhina_model::DeviceKind::Faust { path: source } = &device.kind else { continue };
-            let Ok(real) = Path::new(source).canonicalize() else { continue };
-            if real.starts_with(&own) || !real.is_file() {
+            let given = Path::new(source);
+            let real = if given.is_absolute() {
+                let Ok(real) = given.canonicalize() else { continue };
+                real
+            } else {
+                // A relative path is resolved against the project folder, as the project file
+                // reader does; one that climbs out of it is refused, not copied.
+                let Ok(real) = folder.join(given).canonicalize() else { continue };
+                if !real.starts_with(&own) {
+                    return Err(format!("{source}: a relative Faust path must stay inside the project folder").into());
+                }
+                real
+            };
+            if !real.is_file() {
                 continue;
             }
+            if !real.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
+                return Err(format!("{source}: a Faust device runs a .dsp file").into());
+            }
+            if real.starts_with(&own) {
+                continue;
+            }
+            let bytes =
+                suhina_fs::read_plain(&real, crate::devices::MAX_FAUST_SOURCE_BYTES).map_err(|error| match error {
+                    suhina_fs::ReadError::TooLarge(_) => "a .dsp source is at most 1 MiB".to_string(),
+                    other => other.message(&real, crate::devices::MAX_FAUST_SOURCE_BYTES),
+                })?;
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
             let copy = copy_name(&into, &real)?;
             if !copy.exists() {
-                std::fs::copy(&real, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+                suhina_fs::write_atomic(&copy, &bytes).map_err(|e| format!("{}: {e}", copy.display()))?;
             }
             wanted.push((channel_index, path.clone(), copy.display().to_string()));
             devices.push(source.clone());
@@ -226,6 +249,11 @@ pub(crate) fn collect(session: &mut Session, params: &Value) -> Result<Value, Co
         if let Some(device) = suhina_model::device_at_mut(&mut session.project.channels[channel_index].devices, &path) {
             device.kind = suhina_model::DeviceKind::Faust { path: copy };
         }
+    }
+    // A running device still names the old source in its launch spec: let it go, and the next
+    // sync starts the device at the copy, rather than a restart loading the outside file.
+    for old in &devices {
+        session.plugins.forget_spec(&format!("faust:{old}"));
     }
     if files.is_empty() && devices.is_empty() {
         return Ok(json!({ "collected": [], "devices": [], "folder": into.display().to_string() }));

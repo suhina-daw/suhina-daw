@@ -18,6 +18,9 @@ covers:
   - crates/plugin-host/tests/data/faust-dattorro.dsp
   - crates/plugin-host/tests/data/faust-hidden.dsp
   - crates/plugin-host/tests/data/faust-rate.dsp
+  - crates/plugin-host/tests/data/faust-ember.dsp
+  - crates/plugin-host/tests/data/faust-groups.dsp
+  - crates/plugin-host/tests/data/faust-soundfile.dsp
 ---
 
 # Faust devices
@@ -59,13 +62,14 @@ when it is added, and the source editor shows the six declarations with whether 
 an instrument or an effect. A metadata declaration may use any whitespace between its words and
 may follow another statement on the same line; a string is never a declaration.
 
-`import(...)` searches a `faust` folder beside the host (the release carries the shipped set from
-`third_party/faust-libraries` there, with its `dx7/` folder), `FAUST_LIB`, and the usual Faust
-install folders (`/opt/homebrew/share/faust`, `/usr/local/share/faust`, `/usr/share/faust` and
-`~/.local/share/faust`). The shipped set is the aggregators' closure and holds files whose
+`import(...)` searches `FAUST_LIB` first, then the shipped set beside the host (on macOS the
+app's `Contents/Resources/faust`; release packages carry `third_party/faust-libraries` there, with
+its `dx7/` folder), and the usual Faust install folders (`/opt/homebrew/share/faust`,
+`/usr/local/share/faust`, `/usr/share/faust` and `~/.local/share/faust`). The shipped set is the
+aggregators' closure and holds files whose
 upstream copy carries an explicit licence grant: `all.lib`, `stdfaust.lib` and `sf.lib` compile
 from it, and the imports of the files that are left out are removed from the files that named
-them. Physical models, tubes and the other leaves without a grant need an installed set or
+them. Tubes and the other leaves without a grant need an installed set or
 `FAUST_LIB`; a function of a shipped library built on one of them needs the program to define that
 environment before the import, for example `aa = library("aanl.lib");` with an installed set
 ([vendored set](../../third_party/faust-libraries/VENDORED.md)). Some licensed files outside the
@@ -78,7 +82,8 @@ An effect compiles one `Dsp`. Its audio inputs and outputs meet the link by the 
 rule (a mono source reaches both sides of a stereo link, and the other way round). Its UI tree
 becomes the device's parameters, with ids from their Faust paths. MIDI notes are ignored; it has
 no editor window of its own. A program with no outputs, or with more than 64 input or output
-channels, is a load error.
+channels, is a load error. A program that calls `soundfile(...)` is refused too: faust-rs has no
+soundfile loader, so the call would read no sound and could take the host down on its first block.
 
 ## Instruments
 
@@ -125,7 +130,9 @@ The UI tree's values cross as atomics: the control thread writes a value and the
 applies every global parameter at the start of a block; automation and a parameter event apply at
 their frame in the block. The voice frequency and gate are written when a note starts or ends. The
 audio thread allocates nothing and takes no lock. A sample-rate change re-initialises every `Dsp`
-on the audio thread at a block boundary and clears the voices.
+on the audio thread at a block boundary and clears the voices. An audio reset (a project tab
+switching away from a retained renderer) clears the effect or every voice, its tail and its host
+note id, and puts the parameter values back; the session starts its host note ids at 1 again.
 
 The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
 parameter count and each value as an `f64`. A state from another source is refused, and a value
@@ -149,8 +156,10 @@ the agent named, so its roots cannot check it. The editor keeps the project it w
 and sends the id it read: saving stays on that project, and a chain changed meanwhile cannot
 write a different device. Saving clears the saved
 state and restarts the device when it runs; the state the host kept for a restart and the
-parameter edits since it are forgotten first, since they belong to the old source. Saving text
-the file already holds changes nothing: no state is cleared and no restart is asked for. The role
+parameter edits since it are forgotten first, since they belong to the old source, and every
+device that names the same file loses its state and restarts. Saving text the file already holds
+changes nothing: no state is cleared and no restart is asked for. Closing the editor, its title
+row's × or Escape with unsaved text asks whether to discard it before the editor goes. The role
 is fixed for the device's life, since an effect turning into an instrument would change where its
 notes go, so a role change is refused and the device is added again. Undo cannot bring back the
 old file text: the `.dsp` is the person's file, not part of the project.
@@ -161,16 +170,18 @@ The project file stores the device as `{"type": "faust", "path": …}` and `inst
 generic device field). A path inside the project folder is saved relative to it and resolved when
 the project opens; a path outside stays absolute. **Collect and save** copies the source into
 `Samples/Collected` beside the audio and points the device at the copy
-([missing files](missing-files.md) › Collect and save). It copies the device's own `.dsp`, not
-files that source imports in its folder; keep those inside the project folder yourself until
-collection follows them. The release puts the shipped Faust
-libraries in `faust/` beside `suhina-plugin-host`, where the host finds them. Backups keep the source absolute, since a
-backup lives in another folder; saving the project writes it relative again.
+([missing files](missing-files.md) › Collect and save). It copies a `.dsp` of at most 1 MiB and
+refuses any other file; a relative source path that climbs out of the project folder is refused
+when the project opens. It copies the device's own `.dsp`, not files that source imports in its
+folder; keep those inside the project folder yourself until collection follows them. The release
+puts the shipped Faust libraries in `faust/` beside `suhina-plugin-host` (on macOS in
+`Suhina.app/Contents/Resources/faust`), where the host finds them. Backups keep the source
+absolute, since a backup lives in another folder; saving the project writes it relative again.
 
 ## Not in the first version
 
-- Some Faust libraries (physical models, tubes and the other files without an upstream licence
-  grant) are not in the shipped set; they need a Faust installation or `FAUST_LIB`. Licensed
+- Some Faust libraries (tubes and the other files without an upstream licence grant) are not in
+  the shipped set; they need a Faust installation or `FAUST_LIB`. Licensed
   files outside the aggregators' closure are not shipped either. The shipped aggregators load
   without them, but a function of a shipped library that was built on one needs the program to
   define that environment first.

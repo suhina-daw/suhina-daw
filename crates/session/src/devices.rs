@@ -1571,13 +1571,44 @@ pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<
     // leaves the old source as it was. A symlinked source keeps its link.
     let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
     suhina_fs::write_atomic(&target, source).map_err(|e| format!("{path}: {e}"))?;
-    device.state = None;
-    // The source changed: the old state and the parameters set since it no longer belong to
-    // the program, so a restart must not put them back.
-    if let Ok(key) = plugin_key(session, params) {
-        let _ = session.plugins.forget_state(key);
+    // Every device that names this source shares the file: all of them lose the state that
+    // belonged to the old text, and every running one restarts, not only the device edited.
+    let same = |candidate: &str| {
+        std::fs::canonicalize(candidate)
+            .map_or_else(|_| std::path::Path::new(candidate) == target, |real| real == target)
+    };
+    for channel in &mut session.project.channels {
+        let paths: Vec<Vec<usize>> = suhina_model::walk_devices(&channel.devices)
+            .into_iter()
+            .filter(|(_, device)| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+            .map(|(path, _)| path)
+            .collect();
+        for path in paths {
+            if let Some(device) = device_at_mut(&mut channel.devices, &path) {
+                device.state = None;
+            }
+        }
     }
-    let restarted = if session.plugins.env().is_some() { restart(session, params).is_ok() } else { false };
+    let keys: Vec<u64> = suhina_engine::plugin_devices(&session.project)
+        .into_iter()
+        .filter(|found| {
+            session
+                .project
+                .channels
+                .iter()
+                .find(|channel| channel.id == found.channel)
+                .and_then(|channel| device_at(&channel.devices, &found.path))
+                .is_some_and(|device| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+        })
+        .map(|found| found.key)
+        .collect();
+    let mut restarted = false;
+    for key in keys {
+        let _ = session.plugins.forget_state(key);
+        if session.plugins.env().is_some() && session.plugins.restart(key).is_ok() {
+            restarted = true;
+        }
+    }
     Ok(json!({
         "id": device_id,
         "path": path,

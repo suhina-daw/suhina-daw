@@ -2274,6 +2274,21 @@ impl Rack {
         Ok(())
     }
 
+    /// Stops the running instances whose launch spec is `spec`, without touching the project:
+    /// the next sync starts the devices that now name another spec (a collected Faust source)
+    /// afresh, with their new path.
+    pub fn forget_spec(&mut self, spec: &str) {
+        let keys: Vec<u64> =
+            self.instances.iter().filter(|(_, instance)| instance.spec == spec).map(|(key, _)| *key).collect();
+        for key in keys {
+            if let Some(instance) = self.instances.remove(&key)
+                && let Some(control) = instance.control
+            {
+                self.stop(key, control);
+            }
+        }
+    }
+
     /// Restarts the plug-in device `key` in a fresh host process with its last state, in the
     /// background; it plays again once it has started.
     pub fn restart(&mut self, key: u64) -> Result<(), CommandError> {

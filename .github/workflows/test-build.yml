@@ -395,6 +395,12 @@ jobs:
           fi
           "$exe" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
           test -s smoke.wav
+          # The Faust libraries travel in the package (the app's Resources on macOS).
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -f "dist/$PACKAGE/Suhina.app/Contents/Resources/faust/stdfaust.lib"
+          else
+            test -f "dist/$PACKAGE/faust/stdfaust.lib"
+          fi
           # A workflow artifact is a zip, which drops the executable bit: on Linux and macOS the
           # package goes in as a .tar.gz that keeps it.
           if [ "$RUNNER_OS" != "Windows" ]; then

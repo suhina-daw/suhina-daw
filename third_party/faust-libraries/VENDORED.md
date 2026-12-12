@@ -9,13 +9,17 @@ file's header; the full LGPL text is `LICENSE-LGPL-2.1.txt`. The `dx7/env.lib`, 
 `quantizers.lib` is released under the Unlicense (`licenses/unlicense.txt`). Functions derived
 from STK keep their `LicenseRef-STK-4.3` declarations and `licenses/stk-4.3.0.md`.
 
+Some functions carry their own licence in the file header: `LICENSES.md` records every
+declaration by file, and `licenses/` carries the text for each (AGPL-3.0-only, GPL-3.0-only,
+GPL-2.0-or-later, LGPL-2.1-only, LGPL-3.0-only, MIT, BSD-3-Clause and ISC).
+
 Suhina ships this set so `import("stdfaust.lib")`, `import("all.lib")` and `import("sf.lib")`
 work without a Faust installation. `dx7/` holds the files the aggregators import by their
 installed names (`dx7.lib`, `env.lib`, `lfo.lib`, `operator.lib`, `pitchenv.lib`); the host
 adds that folder to its import path, as the upstream Makefile does with `-I dx7`.
 
 The files are verbatim except the six changed to leave out files without a file-level licence
-grant:
+grant, and `synths.lib`:
 
 - `all.lib`: the imports of `aanl.lib`, `mi.lib`, `motion.lib` and `pinktrombone.lib` are
   removed.
@@ -23,6 +27,9 @@ grant:
 - `demos.lib`, `reverbs.lib`, `envelopes.lib` and `misceffects.lib`: the `aanl.lib` import is
   removed; `demos.lib` also loses the `motion.lib` and `pinktrombone.lib` imports. A comment where
   each line was says how a program that uses one of their functions restores it.
+- `synths.lib`: `logicEFM1` and its implementation notes are removed. Upstream's own comment says
+  its wavetables were read out of renders by a proprietary product, which the clean-room rules
+  keep out of what Suhina ships (AGENTS.md rule 1); the rest of the file is unchanged.
 
 The following files are not shipped:
 

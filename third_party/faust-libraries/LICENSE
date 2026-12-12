@@ -7,6 +7,11 @@ or later, with the exception below. The full LGPL text is in `LICENSE-LGPL-2.1.t
 ported from STK carry their own `LicenseRef-STK-4.3` declarations; the licence is in
 `licenses/stk-4.3.0.md`.
 
+Some symbols carry a different licence of their own: `LICENSES.md` lists every such function by
+file, with the text for each licence in `licenses/`. They are AGPL-3.0-only, GPL-3.0-only,
+GPL-2.0-or-later, LGPL-2.1-only, LGPL-3.0-only, MIT, BSD-3-Clause and ISC; the Apache-2.0 files
+are `dx7/`, and `quantizers.lib` is the Unlicense.
+
 FAUST library file, GRAME section
 
 Except where noted otherwise, Copyright (C) 2016-2026 by GRAME,

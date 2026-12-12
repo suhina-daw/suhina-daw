@@ -1839,6 +1839,86 @@ fn collect_and_save_copies_a_faust_source_into_the_project() {
 }
 
 #[test]
+fn collect_refuses_a_faust_path_that_is_not_a_dsp() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-ext", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("model.bin");
+    std::fs::write(&source, b"not a dsp").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Not DSP", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains(".dsp"), "{error:?}");
+    assert!(!project_folder.join("Samples").join("Collected").join("model.bin").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_relative_faust_path_that_leaves_the_folder() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-parent", std::process::id()));
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&project_folder).unwrap();
+    std::fs::write(root.join("secret.dsp"), "process = _;\n").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("inside the project folder"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_faust_source_over_one_mib() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-big", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("big.dsp");
+    std::fs::write(&source, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Big", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_source_save_clears_every_device_that_names_the_same_file() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-shared", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut project = project();
+    for _ in 0..2 {
+        project.channels[0].devices.push(Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Gain", DeviceKind::Faust { path: path.display().to_string() })
+        });
+    }
+    let mut session = Session::new(project);
+    run(
+        &mut session,
+        "device.setFaustSource",
+        json!({
+            "track": 1, "device": 0, "source": "process = _ * 0.25;\n"
+        }),
+    )
+    .unwrap();
+    assert!(
+        session.project().channels[0].devices.iter().all(|device| device.state.is_none()),
+        "both devices lose the state of the old text"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "process = _ * 0.25;\n");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
     let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-synth", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));

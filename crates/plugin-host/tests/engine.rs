@@ -283,6 +283,26 @@ fn a_faust_instrument_that_the_session_starts_takes_identified_notes() {
     assert!(live.send_from(LiveSource { port: 1, channel: 1 }, at(NoteInstanceEvent::Off { key: 69, velocity: 0.5 })));
     let (off, _) = play(&mut renderer, 4);
     assert!(off[0].abs() < 1e-5, "the note releases: {}", off[0]);
+
+    // Stop ends the identified notes; the same occurrence id starts again, and must sound
+    // rather than be dropped as a duplicate of the stopped one.
+    let second = NoteInstanceId::from_parts(99, 2).unwrap();
+    let at_second = |event| LiveEvent::Instance { id: second, event };
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at_second(NoteInstanceEvent::On { key: 69, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (held, _) = play(&mut renderer, 2);
+    assert!(held[0].abs() > 1e-5, "the note before Stop sounds: {}", held[0]);
+    session.execute("transport.stop", &json!({})).unwrap();
+    let (stopped, _) = play(&mut renderer, 4);
+    assert!(stopped.iter().all(|sample| sample.abs() < 1e-5), "Stop releases the note: {stopped:?}");
+    assert!(live.send_from(
+        LiveSource { port: 1, channel: 1 },
+        at_second(NoteInstanceEvent::On { key: 67, velocity: 1.0, expression: NoteExpressionState::NEUTRAL })
+    ));
+    let (again, _) = play(&mut renderer, 4);
+    assert!(again.iter().any(|sample| sample.abs() > 1e-5), "a note after Stop sounds: {again:?}");
 }
 
 #[test]

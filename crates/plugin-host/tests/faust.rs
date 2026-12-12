@@ -400,6 +400,41 @@ fn a_faust_source_over_one_mib_is_a_load_error() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+#[test]
+fn a_faust_audio_reset_clears_every_voice_and_its_id() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-synth.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let on = [suhina_ipc::Event::note_on(0, 0, 60, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &on, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|sample| sample.abs() > 1e-6), "the note sounds");
+    audio.reset_audio(PATIENT).unwrap();
+    assert_eq!(audio.process(&[0.0; FRAMES * 2], &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().all(|sample| *sample == 0.0), "the reset leaves no voice or tail: {output:?}");
+    // The session starts its host note ids again at 1: a voice that kept id 1 would meet the
+    // new note as a duplicate, so the id is cleared too.
+    let again = [suhina_ipc::Event::note_on(0, 0, 64, 1.0)];
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &again, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|sample| sample.abs() > 1e-6), "a note after the reset sounds: {output:?}");
+}
+
+#[test]
+fn a_faust_soundfile_call_is_a_load_error() {
+    let error = Plugin::start(launch("faust-soundfile.dsp")).err().expect("a soundfile program loaded");
+    assert!(error.to_string().contains("soundfile"), "{error}");
+}
+
+#[test]
+fn the_ember_sixteen_voice_instrument_plays() {
+    let (_plugin, mut audio) = Plugin::start(launch("faust-ember.dsp")).unwrap();
+    let mut output = [0.0f32; FRAMES * 2];
+    let mut notes = Vec::new();
+    for key in 60..68 {
+        notes.push(suhina_ipc::Event::note_on(0, 0, key, 0.8));
+    }
+    assert_eq!(audio.process_with_events(&[0.0; FRAMES * 2], &notes, &mut output, PATIENT), Outcome::Done);
+    assert!(output.iter().any(|sample| sample.abs() > 1e-5), "the eight notes are silent: {output:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_faust_source_that_is_not_a_plain_file_is_a_load_error() {

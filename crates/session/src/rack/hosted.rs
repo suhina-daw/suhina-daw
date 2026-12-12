@@ -423,6 +423,11 @@ fn expression_code(kind: suhina_device_api::NoteExpressionKind) -> u8 {
 /// several on a key. An occurrence with no free id falls back to an ordinary note.
 fn push_event_with_ids(out: &mut Vec<Event>, ids: &mut NoteIds, frame: u32, event: DeviceEvent, channel: u8) {
     let DeviceEvent::Instance { id, event } = event else {
+        // An all-notes-off ends every identified note too: their host ids are free for the
+        // notes that come after a stop.
+        if matches!(&event, DeviceEvent::AllNotesOff) {
+            ids.release_all();
+        }
         push_event(out, frame, event, channel);
         return;
     };
@@ -948,6 +953,21 @@ mod overflow_tests {
         let buffer = [0.0; 64];
         assert!(hosted.take(&buffer, &[]));
         assert!(hosted.note_ids.slots.iter().all(|slot| slot.released), "all notes off frees every slot");
+    }
+
+    #[test]
+    fn an_ordinary_all_notes_off_releases_every_identified_slot() {
+        let mut out = Vec::with_capacity(8);
+        let mut ids = NoteIds::new();
+        for serial in 1..=4 {
+            let id = suhina_device_api::NoteInstanceId::from_parts(2, serial).unwrap();
+            assert!(ids.open(id).is_some());
+        }
+        push_event_with_ids(&mut out, &mut ids, 0, DeviceEvent::AllNotesOff, 0);
+        assert!(ids.slots.iter().all(|slot| slot.released), "a stop frees the notes it ended");
+        // A new occurrence can take a released slot and keep its own host id.
+        let next = suhina_device_api::NoteInstanceId::from_parts(2, 9).unwrap();
+        assert!(ids.open(next).is_some());
     }
 
     #[test]

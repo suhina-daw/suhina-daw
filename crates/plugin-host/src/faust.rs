@@ -143,10 +143,13 @@ struct Shared {
 
 /// One instance, as the host's loop drives it.
 pub(crate) struct FaustPlugin {
+    /// The host's own instance number, for the audio thread a reset starts again.
+    instance: u32,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     wake_audio: suhina_ipc::ServeWaker,
-    audio: std::thread::JoinHandle<()>,
+    /// `None` while [`FaustPlugin::reset_audio`] holds the block to clear it.
+    audio: Option<std::thread::JoinHandle<(Option<FaustBlock>, Served)>>,
 }
 
 impl FaustPlugin {
@@ -161,6 +164,11 @@ impl FaustPlugin {
                 other => other.message(std::path::Path::new(path), MAX_SOURCE_BYTES),
             })?;
         let source_hash = fnv1a64(&source);
+        if uses_soundfile(&source) {
+            return Err(format!(
+                "{path}: soundfile() is not supported in a Faust device: the host does not load sound files"
+            ));
+        }
         let factory = compile_factory(path, import_dirs()).map_err(|error| error.to_string())?;
         let rate = sample_rate.round() as i32;
         let first = factory.create_dsp_instance(rate).map_err(|error| error.to_string())?;
@@ -244,24 +252,55 @@ impl FaustPlugin {
         let channels = served.channels() as usize;
         let max_frames = served.max_frames() as usize;
         let block = FaustBlock::new(dsps, Arc::clone(&shared), channels, max_frames);
-        let stop = Arc::new(AtomicBool::new(false));
-        let wake_audio = served.waker().map_err(|error| error.to_string())?;
-        let audio_stop = Arc::clone(&stop);
-        let audio = std::thread::Builder::new()
-            .name("faust audio".into())
-            .spawn(move || {
-                let _realtime = crate::real_time_thread();
-                let mut served = served;
-                audio::serve(instance, block, &mut served, &audio_stop);
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(Self { shared, stop, wake_audio, audio })
+        let (stop, wake_audio, audio) = start_audio(instance, block, served)?;
+        Ok(Self { instance, shared, stop, wake_audio, audio: Some(audio) })
     }
+}
+
+/// Runs `block` on a new audio thread for `instance`, serving `served`. The thread hands the
+/// block and the served link back when it stops, so a reset can clear the block and start it
+/// again on the same link.
+fn start_audio(
+    instance: u32,
+    block: FaustBlock,
+    mut served: Served,
+) -> Result<(Arc<AtomicBool>, suhina_ipc::ServeWaker, std::thread::JoinHandle<(Option<FaustBlock>, Served)>), String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let wake_audio = served.waker().map_err(|error| error.to_string())?;
+    let audio_stop = Arc::clone(&stop);
+    let audio = std::thread::Builder::new()
+        .name("faust audio".into())
+        .spawn(move || {
+            let _realtime = crate::real_time_thread();
+            let block = audio::serve(instance, block, &mut served, &audio_stop);
+            (block, served)
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((stop, wake_audio, audio))
 }
 
 impl HostedPlugin for FaustPlugin {
     fn latency(&self) -> u32 {
         0
+    }
+
+    /// Clears the effect or every voice, its tail and its host note id, and starts the audio
+    /// thread again on the same link. The session restarts its host note ids at 1 after a reset,
+    /// so a voice must not keep an old id.
+    fn reset_audio(&mut self) -> Result<u32, String> {
+        let Some(audio) = self.audio.as_ref() else { return Err("it has no audio thread".into()) };
+        if !crate::audio_stopped(&self.stop, Some(&self.wake_audio), Some(audio), crate::UNLOAD_WAIT) {
+            return Err("its audio thread does not stop".into());
+        }
+        let Some(audio) = self.audio.take() else { return Err("it has no audio thread".into()) };
+        let (block, served) = audio.join().map_err(|_| "its audio thread failed".to_string())?;
+        let Some(mut block) = block else { return Err("its audio thread stopped without its audio".into()) };
+        block.reset();
+        let (stop, wake_audio, audio) = start_audio(self.instance, block, served)?;
+        self.stop = stop;
+        self.wake_audio = wake_audio;
+        self.audio = Some(audio);
+        Ok(0)
     }
 
     fn latency_changed(&mut self) -> Option<u32> {
@@ -331,7 +370,9 @@ impl HostedPlugin for FaustPlugin {
 
     fn unload(self: Box<Self>) {
         let Self { stop, wake_audio, audio, .. } = *self;
-        if crate::audio_stopped(&stop, Some(&wake_audio), Some(&audio), crate::UNLOAD_WAIT) {
+        if crate::audio_stopped(&stop, Some(&wake_audio), audio.as_ref(), crate::UNLOAD_WAIT)
+            && let Some(audio) = audio
+        {
             let _ = audio.join();
         }
     }
@@ -468,6 +509,16 @@ impl FaustBlock {
             voice.age = 0;
             voice.pitch = 0.0;
         }
+    }
+
+    /// Clears the effect or all voices, their tails and host note ids, and puts the control values
+    /// back: what an audio reset leaves, as a stopped renderer's retained device.
+    fn reset(&mut self) {
+        if let Some(dsp) = &mut self.effect {
+            dsp.instance_clear();
+        }
+        self.reset_voices();
+        self.apply();
     }
 
     /// Moves every `Dsp` to `rate`: the effect, each voice's current and spare `Dsp`, and one
@@ -891,6 +942,80 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
     slots
 }
 
+/// Whether `source` calls `soundfile(...)` outside its comments and strings. faust-rs has no
+/// soundfile loader, so a program that calls it would read a null sound and can take the host
+/// down on its first block; the host refuses the program instead.
+fn uses_soundfile(source: &[u8]) -> bool {
+    fn ident_start(byte: u8) -> bool {
+        byte.is_ascii_alphabetic() || byte == b'_'
+    }
+    fn ident(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_'
+    }
+    let bytes = source;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at += 2;
+                while bytes.get(at).is_some_and(|&b| b != b'\n') {
+                    at += 1;
+                }
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at += 2;
+                let mut depth = 1usize;
+                while let Some(&b) = bytes.get(at) {
+                    match (b, bytes.get(at + 1)) {
+                        (b'/', Some(b'*')) => {
+                            depth += 1;
+                            at += 2;
+                        }
+                        (b'*', Some(b'/')) => {
+                            depth -= 1;
+                            at += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => at += 1,
+                    }
+                }
+            }
+            b'"' => {
+                at += 1;
+                while let Some(&b) = bytes.get(at) {
+                    match b {
+                        b'\\' => at += 2,
+                        b'"' => {
+                            at += 1;
+                            break;
+                        }
+                        _ => at += 1,
+                    }
+                }
+            }
+            b if ident_start(b) => {
+                let start = at;
+                while bytes.get(at).is_some_and(|&b| ident(b)) {
+                    at += 1;
+                }
+                if &bytes[start..at] == b"soundfile" {
+                    let mut next = at;
+                    while bytes.get(next).is_some_and(|b| b.is_ascii_whitespace()) {
+                        next += 1;
+                    }
+                    if bytes.get(next) == Some(&b'(') {
+                        return true;
+                    }
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    false
+}
+
 /// Compiles `path` with the fastest backend that takes it. The Cranelift JIT runs a polyphonic
 /// instrument several times faster than the interpreter, whose per-voice cost can overrun a block
 /// ([ADR 0043](../../../docs/decisions/0043-faust-devices.md) › Which backend); a program the JIT
@@ -925,6 +1050,13 @@ fn import_dirs() -> Vec<PathBuf> {
         && let Some(folder) = exe.parent()
     {
         for root in [folder.join("faust"), folder.join("share").join("faust")] {
+            dirs.push(root.join("dx7"));
+            dirs.push(root);
+        }
+        // A macOS bundle keeps the libraries in Contents/Resources, beside Contents/MacOS where
+        // the host runs; the set there is signed with the bundle.
+        if let Some(contents) = folder.parent() {
+            let root = contents.join("Resources").join("faust");
             dirs.push(root.join("dx7"));
             dirs.push(root);
         }

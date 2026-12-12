@@ -1399,6 +1399,15 @@ impl App {
         if !requested && self.quit_checks.is_none() {
             return;
         }
+        // The source editor's unsaved text holds the window open too: the next close asks the
+        // editor, which closes (or keeps editing) before the quit goes on.
+        if self.source_editor.as_ref().is_some_and(|editor| editor.text != editor.original) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if let Some(editor) = &mut self.source_editor {
+                editor.confirm_close = true;
+            }
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if !self.unsaved_prompt_open() {
             let mut pending = self.quit_checks.take().unwrap_or_else(|| self.projects.ids());
@@ -2680,6 +2689,7 @@ impl App {
                             editor.reload = restarted.then(|| (editor.track, editor.device.clone()));
                             editor.original.clone_from(&editor.text);
                             editor.error = None;
+                            editor.confirm_close = false;
                         }
                         Err(e) => editor.error = Some(e.message().to_owned()),
                     }
@@ -3385,6 +3395,7 @@ impl App {
                         notice: None,
                         error: None,
                         reload: None,
+                        confirm_close: false,
                     });
                 }
                 Err(e) => self.status = Status::Error(e.message().to_owned()),

@@ -49,6 +49,8 @@ pub(crate) struct SourceEditor {
     pub error: Option<String>,
     /// A save whose reload is still being watched: the track and device path to ask about.
     pub reload: Option<(suhina_engine::model::TrackId, serde_json::Value)>,
+    /// Close, Escape or quitting met unsaved text: the footer asks whether to discard it.
+    pub confirm_close: bool,
 }
 
 /// The device path a command carries (an index, or an index path for a device in a group).
@@ -84,6 +86,19 @@ fn draw(
     let mut closed = None;
     let title = format!("Faust source: {}", state.name);
     let content = project_dialog::panel(ui, style, area, Vec2::new(720.0, 560.0), &title, &mut closed);
+    let dirty = state.text != state.original;
+    if closed.is_some() && dirty {
+        state.confirm_close = true;
+        closed = None;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if dirty {
+            state.confirm_close = true;
+            closed = None;
+        } else {
+            closed = Some(SourceChoice::Close);
+        }
+    }
     let small = theme::ui_font(theme::TEXT_SMALL);
     let path = Rect::from_min_size(content.min, Vec2::new(content.width(), 16.0));
     widgets::text_in(&ui.painter_at(content), path, Align2::LEFT_TOP, &state.path, small.clone(), hint_ink());
@@ -174,7 +189,9 @@ fn draw(
 
     let status =
         Rect::from_min_size(Pos2::new(content.left(), body.bottom() + 2.0), Vec2::new(content.width(), status_height));
-    let (text, ink) = if let Some(error) = &state.error {
+    let (text, ink) = if state.confirm_close {
+        ("Discard unsaved changes?", error_ink())
+    } else if let Some(error) = &state.error {
         (error.as_str(), error_ink())
     } else if let Some(notice) = &state.notice {
         (notice.as_str(), hint_ink())
@@ -198,6 +215,15 @@ fn draw(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(buttons), |ui| {
         ui.horizontal(|ui| {
+            if state.confirm_close {
+                if controls::button(ui, "Discard changes").clicked() {
+                    choice = Some(SourceChoice::Close);
+                }
+                if controls::button(ui, "Keep editing").clicked() {
+                    state.confirm_close = false;
+                }
+                return;
+            }
             if controls::button(ui, "Save and reload").clicked() {
                 choice = Some(SourceChoice::Save);
             }
@@ -205,9 +231,14 @@ fn draw(
                 state.text.clone_from(&state.original);
                 state.notice = None;
                 state.error = None;
+                state.confirm_close = false;
             }
             if controls::button(ui, "Close").clicked() {
-                choice = Some(SourceChoice::Close);
+                if dirty {
+                    state.confirm_close = true;
+                } else {
+                    choice = Some(SourceChoice::Close);
+                }
             }
         });
     });
@@ -436,6 +467,7 @@ mod tests {
             notice: None,
             error: None,
             reload: None,
+            confirm_close: false,
         };
         let mut harness = egui_kittest::Harness::builder().with_size(Vec2::new(900.0, 700.0)).build_ui_state(
             |ui, state: &mut SourceEditor| {
@@ -447,6 +479,52 @@ mod tests {
         harness.run();
         assert!(harness.query_by_label("Save and reload").is_some());
         assert!(harness.query_by_label("Revert").is_some());
+    }
+
+    #[test]
+    fn a_changed_source_asks_before_close_discards_it() {
+        use egui_kittest::kittest::Queryable;
+        let state = SourceEditor {
+            project: suhina_session::ProjectId(1),
+            track: suhina_engine::model::TrackId(1),
+            device: serde_json::json!(0),
+            id: 7,
+            name: "gain".into(),
+            path: "/tmp/gain.dsp".into(),
+            metadata: serde_json::json!({}),
+            text: "process = _ * 0.25;\n".into(),
+            original: "process = _ * 0.5;\n".into(),
+            notice: None,
+            error: None,
+            reload: None,
+            confirm_close: false,
+        };
+        let mut harness = egui_kittest::Harness::builder().with_size(Vec2::new(900.0, 700.0)).build_ui_state(
+            |ui, (state, choice): &mut (SourceEditor, Option<SourceChoice>)| {
+                let area = ui.max_rect();
+                if let Some(made) = show(ui, area, state) {
+                    *choice = Some(made);
+                }
+            },
+            (state, None),
+        );
+        harness.run();
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.state().0.confirm_close, "a changed source asks before it is dropped");
+        assert!(harness.query_by_label("Discard changes").is_some());
+        assert!(harness.query_by_label("Keep editing").is_some());
+        harness.get_by_label("Keep editing").click();
+        harness.run();
+        assert!(!harness.state().0.confirm_close);
+        assert_eq!(harness.state().0.text, "process = _ * 0.25;\n", "the edit is kept");
+        // Escape asks the same question, and the answer closes the editor.
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().0.confirm_close, "Escape does not drop the edit");
+        harness.get_by_label("Discard changes").click();
+        harness.run();
+        assert_eq!(harness.state().1, Some(SourceChoice::Close));
     }
 
     #[test]

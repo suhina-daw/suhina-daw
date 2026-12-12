@@ -1467,6 +1467,7 @@ impl Session {
                     | suhina_model::DeviceKind::Vst2 { .. }
                     | suhina_model::DeviceKind::Au { .. }
                     | suhina_model::DeviceKind::Au3 { .. }
+                    | suhina_model::DeviceKind::Faust { .. }
             )
         });
         let Ok(param) = usize::try_from(id) else { return false };
@@ -1621,7 +1622,8 @@ impl Session {
         let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
             let mut project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            suhina_project_file::resolve_faust(&mut project, path.parent().unwrap_or(Path::new(".")));
+            suhina_project_file::resolve_faust(&mut project, path.parent().unwrap_or(Path::new(".")))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
             let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
