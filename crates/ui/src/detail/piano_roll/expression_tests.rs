@@ -233,8 +233,8 @@ fn a_bent_notes_band_stays_thin_on_tall_rows() {
     let mut layout = layout(&clip, &PianoRollState::default());
     layout.bent = true;
     layout.bent_width = 0.5;
-    layout.key_height = 18.0;
-    assert_eq!(band_width(&layout), 8.0, "on ordinary rows, its share of the row");
+    layout.key_height = 12.0;
+    assert_eq!(band_width(&layout), 5.0, "on short rows, its share of the row");
     layout.key_height = 120.0;
     assert_eq!(band_width(&layout), MAX_BAND, "zoomed in, no wider than the cap");
     layout.bent_width = 1.0;

@@ -1577,7 +1577,7 @@ choice while MPE is on (**Draw bends as lines** / **Draw bends as bent notes**).
 same either way: the two are two ways of working on it.
 
 - **Drawn:** the note is a band along its pitch curve, its thickness's share of a row but
-  no more than 14 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
+  no more than 8 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
   readable on rows zoomed tall, in the
   note's own fill (selected, muted and faded as a note is), with its name at its start. The
   row it starts in stays faint behind it, so the pitch the bend starts from is seen. This holds
