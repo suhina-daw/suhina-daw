@@ -218,10 +218,10 @@ pub fn rebase_faust(project: &mut Project, to: &Path) {
 }
 
 /// Resolves a Faust device's relative source path against `folder` as a project opens; an
-/// absolute path stays as the file has it. A relative path that climbs out of `folder` is
-/// refused: a project file from someone else must not name any file the person can read. The
-/// reverse is [`rebase_faust`].
-pub fn resolve_faust(project: &mut Project, folder: &Path) -> Result<(), ProjectFileError> {
+/// absolute path stays as the file has it. A relative path that climbs out of `folder` stays as
+/// the file wrote it: the project opens, the device reports its source missing, and Collect
+/// refuses to follow it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
     let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
     for channel in &mut project.channels {
         for path in faust_paths(channel) {
@@ -232,16 +232,11 @@ pub fn resolve_faust(project: &mut Project, folder: &Path) -> Result<(), Project
                 continue;
             }
             let joined = normalize(&folder.join(file));
-            if !joined.starts_with(&folder) {
-                return Err(ProjectFileError(format!(
-                    "{}: a Faust source must stay inside the project folder",
-                    source
-                )));
+            if joined.starts_with(&folder) {
+                *source = joined.display().to_string();
             }
-            *source = joined.display().to_string();
         }
     }
-    Ok(())
 }
 
 /// `path` with `.` and `..` resolved without touching the disk.

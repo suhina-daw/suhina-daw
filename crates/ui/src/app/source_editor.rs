@@ -19,6 +19,8 @@ use crate::kit::{controls, widgets};
 pub(crate) enum SourceChoice {
     Save,
     Close,
+    /// The unsaved-text question was answered with "Keep editing".
+    KeepEditing,
 }
 
 impl CloseChoice for SourceChoice {
@@ -221,6 +223,7 @@ fn draw(
                 }
                 if controls::button(ui, "Keep editing").clicked() {
                     state.confirm_close = false;
+                    choice = Some(SourceChoice::KeepEditing);
                 }
                 return;
             }
@@ -517,6 +520,7 @@ mod tests {
         harness.get_by_label("Keep editing").click();
         harness.run();
         assert!(!harness.state().0.confirm_close);
+        assert_eq!(harness.state().1, Some(SourceChoice::KeepEditing));
         assert_eq!(harness.state().0.text, "process = _ * 0.25;\n", "the edit is kept");
         // Escape asks the same question, and the answer closes the editor.
         harness.key_press(egui::Key::Escape);

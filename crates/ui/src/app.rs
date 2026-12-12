@@ -485,6 +485,9 @@ pub struct App {
     quit_now: bool,
     /// Projects whose state checks are still on control workers before the save prompt.
     quit_checks: Option<Vec<ProjectId>>,
+    /// A close request waited for the source editor's unsaved-text question: once the editor
+    /// closes, the close goes on.
+    quit_after_source_editor: bool,
     /// Until when frames keep coming after the last transport command ran.
     actions_settle: Option<std::time::Instant>,
     /// The window is closing: the projects being let go of and since when; it closes once they
@@ -884,6 +887,7 @@ impl App {
             quit_confirmed: false,
             quit_now: false,
             quit_checks: None,
+            quit_after_source_editor: false,
             actions_settle: None,
             quitting: None,
             missing: crate::app::missing_files::MissingFiles::default(),
@@ -1403,6 +1407,7 @@ impl App {
         // editor, which closes (or keeps editing) before the quit goes on.
         if self.source_editor.as_ref().is_some_and(|editor| editor.text != editor.original) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_after_source_editor = true;
             if let Some(editor) = &mut self.source_editor {
                 editor.confirm_close = true;
             }
@@ -1436,6 +1441,7 @@ impl App {
             let _ = worker.handle.join();
         }
         let _finished_in_time = self.finish_backups();
+        self.quit_after_source_editor = false;
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
         self.quitting = Some((std::time::Instant::now(), self.projects.let_go_all()));
@@ -2668,6 +2674,7 @@ impl App {
             }
             match source_editor::show(ui, window, &mut editor) {
                 Some(source_editor::SourceChoice::Save) => {
+                    self.quit_after_source_editor = false;
                     let params = json!({
                         "track": editor.track.0,
                         "device": editor.device,
@@ -2695,7 +2702,16 @@ impl App {
                     }
                     self.source_editor = Some(editor);
                 }
-                Some(source_editor::SourceChoice::Close) => {}
+                Some(source_editor::SourceChoice::Close) => {
+                    if self.quit_after_source_editor {
+                        self.quit_after_source_editor = false;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Some(source_editor::SourceChoice::KeepEditing) => {
+                    self.quit_after_source_editor = false;
+                    self.source_editor = Some(editor);
+                }
                 None => self.source_editor = Some(editor),
             }
         }

@@ -21,6 +21,8 @@ covers:
   - crates/plugin-host/tests/data/faust-ember.dsp
   - crates/plugin-host/tests/data/faust-groups.dsp
   - crates/plugin-host/tests/data/faust-soundfile.dsp
+  - crates/plugin-host/tests/data/faust-soundfile-import.dsp
+  - crates/plugin-host/tests/data/faust-soundfile-helper.lib
 ---
 
 # Faust devices
@@ -84,6 +86,7 @@ becomes the device's parameters, with ids from their Faust paths. MIDI notes are
 no editor window of its own. A program with no outputs, or with more than 64 input or output
 channels, is a load error. A program that calls `soundfile(...)` is refused too: faust-rs has no
 soundfile loader, so the call would read no sound and could take the host down on its first block.
+The compiled UI tree is checked as well, so a call inside a local imported file is caught.
 
 ## Instruments
 
@@ -171,8 +174,9 @@ generic device field). A path inside the project folder is saved relative to it 
 the project opens; a path outside stays absolute. **Collect and save** copies the source into
 `Samples/Collected` beside the audio and points the device at the copy
 ([missing files](missing-files.md) › Collect and save). It copies a `.dsp` of at most 1 MiB and
-refuses any other file; a relative source path that climbs out of the project folder is refused
-when the project opens. It copies the device's own `.dsp`, not files that source imports in its
+refuses any other file. A relative source path that climbs out of the project folder stays as
+written when the project opens; that device reports its source missing, and Collect refuses it. It
+copies the device's own `.dsp`, not files that source imports in its
 folder; keep those inside the project folder yourself until collection follows them. The release
 puts the shipped Faust libraries in `faust/` beside `suhina-plugin-host` (on macOS in
 `Suhina.app/Contents/Resources/faust`), where the host finds them. Backups keep the source

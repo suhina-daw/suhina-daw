@@ -335,8 +335,8 @@ fn two_faust_controls_with_one_label_in_different_groups_keep_their_groups() {
     let groups: Vec<&str> =
         params.iter().filter(|param| param.name == "Gain").map(|param| param.group.as_str()).collect();
     assert_eq!(groups.len(), 2, "{params:?}");
-    assert!(groups.contains(&"Osc_1"), "{params:?}");
-    assert!(groups.contains(&"Osc_2"), "{params:?}");
+    assert!(groups.contains(&"Osc 1"), "{params:?}");
+    assert!(groups.contains(&"Osc 2"), "{params:?}");
     let mix = params.iter().find(|param| param.name == "Mix").expect("the Mix control");
     assert!(mix.group.is_empty(), "a label that is not repeated keeps its name alone: {mix:?}");
 }
@@ -420,6 +420,13 @@ fn a_faust_audio_reset_clears_every_voice_and_its_id() {
 #[test]
 fn a_faust_soundfile_call_is_a_load_error() {
     let error = Plugin::start(launch("faust-soundfile.dsp")).err().expect("a soundfile program loaded");
+    assert!(error.to_string().contains("soundfile"), "{error}");
+}
+
+#[test]
+fn a_faust_soundfile_call_in_a_local_import_is_a_load_error() {
+    let error =
+        Plugin::start(launch("faust-soundfile-import.dsp")).err().expect("an imported soundfile program loaded");
     assert!(error.to_string().contains("soundfile"), "{error}");
 }
 

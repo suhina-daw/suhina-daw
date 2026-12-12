@@ -61,6 +61,7 @@ impl App {
         // A source editor belongs to the project it was opened from: it goes with that project.
         if self.source_editor.as_ref().is_some_and(|editor| self.projects.get(editor.project).is_none()) {
             self.source_editor = None;
+            self.quit_after_source_editor = false;
         }
         let active = self.projects.active();
         if active == self.shown_project {

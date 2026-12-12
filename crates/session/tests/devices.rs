@@ -1871,6 +1871,15 @@ fn collect_refuses_a_relative_faust_path_that_leaves_the_folder() {
 }
 
 #[test]
+fn a_relative_faust_source_reports_the_device_missing() {
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap_err();
+    assert!(error.contains("source path is relative"), "{error}");
+}
+
+#[test]
 fn collect_refuses_a_faust_source_over_one_mib() {
     let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-big", std::process::id()));
     let outside = root.join("outside");

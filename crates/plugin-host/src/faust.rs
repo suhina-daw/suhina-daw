@@ -175,6 +175,13 @@ impl FaustPlugin {
             ));
         }
         let factory = compile_factory(path, import_dirs()).map_err(|error| error.to_string())?;
+        // The compiled UI tree knows every soundfile control, including one an imported local
+        // file declares; the text check above only sees this device's own source.
+        if compiled_uses_soundfile(&factory.get_json()) {
+            return Err(format!(
+                "{path}: soundfile() is not supported in a Faust device: the host does not load sound files"
+            ));
+        }
         let rate = sample_rate.round() as i32;
         let first = factory.create_dsp_instance(rate).map_err(|error| error.to_string())?;
         if first.get_num_outputs() == 0 {
@@ -246,8 +253,9 @@ impl FaustPlugin {
         for _ in 1..count {
             dsps.push(factory.create_dsp_instance(rate).map_err(|error| error.to_string())?);
         }
+        let groups = group_labels(&source);
         let shared = Arc::new(Shared {
-            slots: slots(&dsps[0], voice.as_ref()),
+            slots: slots(&dsps[0], voice.as_ref(), &groups),
             dirty: AtomicBool::new(false),
             sample_rate: AtomicI32::new(rate),
             source_hash,
@@ -880,9 +888,102 @@ impl audio::Block for FaustBlock {
     }
 }
 
+/// The labels of the program's groups as the source wrote them, keyed by the sanitized segment
+/// a Faust path holds (`hgroup("Osc 1")` becomes `Osc_1` in a path). A path keeps only the
+/// sanitized form, so the panel and automation lanes read the label from here.
+fn group_labels(source: &[u8]) -> HashMap<String, String> {
+    fn ident_start(byte: u8) -> bool {
+        byte.is_ascii_alphabetic() || byte == b'_'
+    }
+    fn ident(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_'
+    }
+    fn sanitize(label: &str) -> String {
+        label.chars().map(|c| if c == '/' || " #*,?[]{}()".contains(c) { '_' } else { c }).collect()
+    }
+    let mut labels = HashMap::new();
+    let mut at = 0;
+    while let Some(&byte) = source.get(at) {
+        match byte {
+            b'/' if source.get(at + 1) == Some(&b'/') => {
+                at += 2;
+                while source.get(at).is_some_and(|&b| b != b'\n') {
+                    at += 1;
+                }
+            }
+            b'/' if source.get(at + 1) == Some(&b'*') => {
+                at += 2;
+                let mut depth = 1usize;
+                while let Some(&b) = source.get(at) {
+                    match (b, source.get(at + 1)) {
+                        (b'/', Some(b'*')) => {
+                            depth += 1;
+                            at += 2;
+                        }
+                        (b'*', Some(b'/')) => {
+                            depth -= 1;
+                            at += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => at += 1,
+                    }
+                }
+            }
+            b'"' => {
+                at += 1;
+                while let Some(&b) = source.get(at) {
+                    match b {
+                        b'\\' => at += 2,
+                        b'"' => {
+                            at += 1;
+                            break;
+                        }
+                        _ => at += 1,
+                    }
+                }
+            }
+            b if ident_start(b) => {
+                let start = at;
+                while source.get(at).is_some_and(|&b| ident(b)) {
+                    at += 1;
+                }
+                if matches!(&source[start..at], b"hgroup" | b"vgroup" | b"tgroup") {
+                    while source.get(at).is_some_and(|b| b.is_ascii_whitespace()) {
+                        at += 1;
+                    }
+                    if source.get(at) == Some(&b'(') {
+                        at += 1;
+                        while source.get(at).is_some_and(|b| b.is_ascii_whitespace()) {
+                            at += 1;
+                        }
+                        if source.get(at) == Some(&b'"') {
+                            let start = at + 1;
+                            at += 1;
+                            while let Some(&b) = source.get(at) {
+                                match b {
+                                    b'\\' => at += 2,
+                                    b'"' => break,
+                                    _ => at += 1,
+                                }
+                            }
+                            let label = String::from_utf8_lossy(&source[start..at]);
+                            labels.insert(sanitize(&label), label.into_owned());
+                            at += 1;
+                        }
+                    }
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    labels
+}
+
 /// The parameters a compiled program declares, with ids stable for a given path. The frequency
 /// and gate of an instrument are marked as the notes' own and hidden from the panel.
-fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
+fn slots(dsp: &Dsp, voice: Option<&VoiceParams>, groups: &HashMap<String, String>) -> Vec<Slot> {
     let mut used = HashSet::new();
     let mut slots: Vec<Slot> = dsp
         .params()
@@ -937,6 +1038,7 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 .split('/')
                 .filter(|part| !part.is_empty())
                 .skip(1)
+                .map(|part| groups.get(part).map(String::as_str).unwrap_or(part))
                 .collect::<Vec<_>>()
                 .join(" / ");
             if !group.is_empty() {
@@ -945,6 +1047,13 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
         }
     }
     slots
+}
+
+/// Whether a compiled program's JSON UI tree has a soundfile control, including one an
+/// imported file declares.
+fn compiled_uses_soundfile(json: &str) -> bool {
+    let compact: String = json.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("\"type\":\"soundfile\"")
 }
 
 /// Whether `source` calls `soundfile(...)` outside its comments and strings. faust-rs has no

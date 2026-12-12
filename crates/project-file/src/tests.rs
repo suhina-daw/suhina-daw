@@ -2245,14 +2245,14 @@ fn faust_source_paths_are_relative_inside_the_project_folder() {
     rebase_faust(&mut project, &folder);
     let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
     assert_eq!(path, "Devices/gain.dsp");
-    resolve_faust(&mut project, &folder).unwrap();
+    resolve_faust(&mut project, &folder);
     let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
     assert_eq!(std::path::Path::new(path), source);
     let _ = std::fs::remove_dir_all(folder);
 }
 
 #[test]
-fn a_faust_source_that_climbs_out_of_the_project_folder_is_refused() {
+fn a_faust_source_that_climbs_out_of_the_project_folder_stays_missing() {
     let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-climb", std::process::id()));
     let mut project = Project {
         channels: vec![Channel {
@@ -2261,8 +2261,9 @@ fn a_faust_source_that_climbs_out_of_the_project_folder_is_refused() {
         }],
         ..Project::default()
     };
-    let error = resolve_faust(&mut project, &folder).unwrap_err();
-    assert!(error.to_string().contains("inside the project folder"), "{error}");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "../hidden.dsp", "the project opens with the source still missing");
 }
 
 #[test]
@@ -2285,7 +2286,7 @@ fn a_faust_source_outside_the_project_folder_stays_absolute() {
     rebase_faust(&mut project, &folder);
     let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
     assert_eq!(path, &source.display().to_string(), "an outside source stays absolute");
-    resolve_faust(&mut project, &folder).unwrap();
+    resolve_faust(&mut project, &folder);
     let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
     assert_eq!(std::path::Path::new(path), source);
     let _ = std::fs::remove_dir_all(folder);

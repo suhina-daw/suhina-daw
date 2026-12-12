@@ -1638,6 +1638,19 @@ impl Rack {
             let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
                 // A Faust device has no catalog entry: its source is the spec, and every instance
                 // of one source shares a host process.
+                DeviceKind::Faust { path } if std::path::Path::new(path).is_relative() => {
+                    self.instances.insert(
+                        found.key,
+                        Instance::new(
+                            PluginStatus::Failed(
+                                "the source path is relative; remove the device and add the .dsp again".into(),
+                            ),
+                            None,
+                            0,
+                        ),
+                    );
+                    continue;
+                }
                 DeviceKind::Faust { path } => {
                     let spec = format!("faust:{path}");
                     (

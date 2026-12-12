@@ -1510,6 +1510,9 @@ pub(crate) fn faust_source(session: &mut Session, params: &Value) -> Result<Valu
     let DeviceKind::Faust { path } = &device.kind else {
         return Err("device.faustSource reads Faust devices only".into());
     };
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
     let source = faust_text(std::path::Path::new(path))?;
     let metadata = faust_metadata(&source);
     Ok(json!({
@@ -1551,6 +1554,9 @@ pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<
     }
     let device_id = device.id.0;
     let path = path.clone();
+    if !std::path::Path::new(&path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
     let metadata = faust_metadata(source);
     if metadata.role.unwrap_or(false) != device.instrument {
         return Err("the role changed: remove the device and add the .dsp again".into());
