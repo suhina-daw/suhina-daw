@@ -86,19 +86,21 @@ click there does not move the play start; the marker lane keeps its warp markers
 
 **Experimental.** **Notes** shows the notes found in one struck chord of the clip's file and edits
 them one by one ([chord notes](audio-chord-notes.md) has the method, the commands and the
-limits). In place of the waveform it draws key rows as the piano roll's are (white and black keys,
-a line under every C with its name at the left edge), under the editor's own ruler, with its zoom,
-scroll and grid. The rows fit the area's height: the keys of the found notes with two rows of room
-above and below, at least 13 rows, and C3 to C4 while there are no notes.
+limits). Under the editor's own ruler, with its zoom, scroll and grid, it draws the file's
+waveform in a strip (a quarter of the height, at most 44 points), so a chord is seen where it is
+struck, and under the strip key rows as the piano roll's are (white and black keys, a line under
+every C with its name at the left edge). The rows fit the height left: the keys of the found notes
+with two rows of room above and below, at least 13 rows, and C2 to C3 while there are no notes.
 
 - **Find notes**, at the header's right end in place of the Sample tab's tools, searches the
   painted time selection, else the range of the chord found before, else what the clip plays of
   its file (`clip.findNotes`, at most 20 seconds). While it searches, the rows say
   *Finding notes… N %* and the tool is **Cancel** (`clip.cancelNoteSearch`). When the search is
   done its notes are put on the clip (`clip.takeNotes`, one undo step); one that found nothing
-  says why in the rows. With no notes yet the rows say *Drag over one struck chord, then Find
-  notes*.
-- **A drag across the rows** paints the time selection, as on the Sample tab; a click clears it.
+  says why in the rows. With no notes yet the rows say *Drag across one chord to select it, then
+  click Find notes*.
+- **A drag across the strip or the rows** paints the time selection, as on the Sample tab; a click
+  clears it. A file dropped there adds nothing, as anywhere on the detail area.
 - **A found note** is a bar in the clip's color from the chord's start for as long as the note
   sounds, on the row of the key it sounds on now, with that key's name in it when the row is high
   enough. Two lines mark the chord's range in the file.

@@ -12,12 +12,15 @@ use serde_json::json;
 use suhina_engine::model::ContentId;
 use suhina_session::{AudioNote, NoteEdits, NoteSearchView, SearchPhase};
 
-use super::{AudioClip, AudioEditorState, HEADER_HEIGHT, beat_at, grid_lines, seconds_at, snap, with_address};
+use super::{
+    AudioClip, AudioEditorState, HEADER_HEIGHT, MAX_COLUMNS, beat_at, grid_lines, seconds_at, snap, with_address,
+};
 use crate::arrangement::timeline::AudioView;
 use crate::detail::piano_roll_scale::{RowBase, row_fill};
 use crate::interaction::key_name::key_name;
 use crate::kit::element::{caption_ink, hint_ink, title_ink};
 use crate::kit::theme;
+use crate::kit::waveform;
 use crate::kit::widgets::{self, Action};
 
 /// The fewest key rows on show, and the rows kept free above and below the notes.
@@ -30,6 +33,8 @@ const LONGEST: f64 = 20.0;
 const SHORTEST: f64 = 0.1;
 /// How far a note is moved, in semitones.
 const FURTHEST: f64 = 24.0;
+/// The most the waveform strip over the rows takes of the tab's height, in points.
+pub(super) const WAVE_HEIGHT: f32 = 44.0;
 /// The frames a search asked for is waited for before it is given up as refused.
 const PATIENCE: u8 = 4;
 
@@ -70,7 +75,11 @@ struct Waiting {
 
 /// What the editor's frame hands the tab: where it draws and the editor's time axis.
 pub(super) struct Frame<'a> {
-    /// Under the ruler, to the editor's bottom.
+    /// The strip under the ruler that shows the file's waveform, its color and its samples.
+    pub wave: Rect,
+    pub wave_ink: Color32,
+    pub peaks: &'a waveform::Peaks,
+    /// The key rows, under the strip to the editor's bottom.
     pub rows: Rect,
     pub header: Rect,
     pub tabs_right: f32,
@@ -212,9 +221,24 @@ pub(super) fn show(
     }
     grid_lines(&painter.with_clip_rect(f.rows), f.rows, clip.bar_beats, &f.x_of, f.visible, f.step, f.panel);
 
-    // The rows take a drag, which paints the time selection a search looks in, and a double-click,
-    // which says a note sounds on that row's key as well.
-    let rows = ui.interact(f.rows, egui::Id::unique(("audio-editor-notes", &key)), Sense::click_and_drag());
+    // The file's sound along the top, as the Sample tab draws it: where a chord is struck is seen.
+    let count = (f.wave.width().ceil() as usize).min(MAX_COLUMNS);
+    let columns: Vec<waveform::Column> = (0..count)
+        .map(|i| {
+            let x = f.wave.left() + i as f32;
+            let (a, b) = (seconds_at(&clip.view, (f.beat_at_x)(x)), seconds_at(&clip.view, (f.beat_at_x)(x + 1.0)));
+            waveform::Column { x: x + 0.5, from: a.min(b), to: a.max(b), gain: 1.0 }
+        })
+        .collect();
+    let shape = waveform::geometry(f.peaks, f.wave.shrink2(Vec2::new(0.0, 2.0)), &columns, waveform::scale(ui.ctx()));
+    waveform::paint(&painter.with_clip_rect(f.wave), &shape, waveform::Colors::from(f.wave_ink));
+    painter
+        .line_segment([f.wave.left_bottom(), f.wave.right_bottom()], theme::hairline(hint_ink().gamma_multiply(0.5)));
+
+    // The strip and the rows take a drag, which paints the time selection a search looks in; a
+    // row takes a double-click, which says a note sounds on its key as well.
+    let whole = f.wave.union(f.rows);
+    let rows = ui.interact(whole, egui::Id::unique(("audio-editor-notes", &key)), Sense::click_and_drag());
     rows.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Chord notes"));
     if rows.drag_started_by(egui::PointerButton::Primary)
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
@@ -236,6 +260,7 @@ pub(super) fn show(
     if rows.double_clicked()
         && let (Some(edits), Some(p)) = (edits, rows.interact_pointer_pos())
         && !running
+        && f.rows.contains(p)
     {
         let row = ((f.rows.bottom() - p.y) / height).floor();
         let added = (f32::from(low) + row).clamp(0.0, 127.0) as u8;
@@ -247,7 +272,7 @@ pub(super) fn show(
         }
     }
     if let Some((from, to)) = state.span {
-        let band = Rect::from_x_y_ranges((f.x_of)(from)..=(f.x_of)(to), f.rows.y_range()).intersect(f.rows);
+        let band = Rect::from_x_y_ranges((f.x_of)(from)..=(f.x_of)(to), whole.y_range()).intersect(whole);
         painter.rect_filled(band, 0.0, title_ink().gamma_multiply(0.1));
     }
 
@@ -262,7 +287,11 @@ pub(super) fn show(
         let clipped = painter.with_clip_rect(f.rows);
         for seconds in [edits.start, edits.end] {
             let x = (f.x_of)(beat_of(seconds)).round() + 0.5;
-            clipped.vline(x, f.rows.y_range(), Stroke::new(1.0, caption_ink().gamma_multiply(0.7)));
+            painter.with_clip_rect(whole).vline(
+                x,
+                whole.y_range(),
+                Stroke::new(1.0, caption_ink().gamma_multiply(0.7)),
+            );
         }
         let alt = ui.input(|i| i.modifiers.alt);
         for note in &edits.notes {
@@ -400,7 +429,7 @@ pub(super) fn show(
     let words = match (progress, failed, edits) {
         (Some(progress), _, _) => Some(progress),
         (None, Some(failed), None) => Some(format!("No notes: {failed}")),
-        (None, None, None) => Some("Drag over one struck chord, then Find notes".to_owned()),
+        (None, None, None) => Some("Drag across one chord to select it, then click Find notes".to_owned()),
         (None, _, Some(_)) => None,
     };
     if let Some(words) = words {

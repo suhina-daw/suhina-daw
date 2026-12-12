@@ -1522,8 +1522,14 @@ fn show_one(
     // scroll, and its own rows and tools.
     if state.tab == Tab::Notes {
         let visible = (beat_at_x(area.left()), beat_at_x(area.right()));
-        let rows = Rect::from_min_max(Pos2::new(area.left(), ruler_rect.bottom()), area.max);
+        // The file's waveform in a strip along the top, so a chord is seen where it is struck,
+        // and the key rows under it.
+        let below = Rect::from_min_max(Pos2::new(area.left(), ruler_rect.bottom()), area.max);
+        let (wave, rows) = below.split_top_bottom_at_y(below.top() + (below.height() / 4.0).min(notes::WAVE_HEIGHT));
         let frame = notes::Frame {
+            wave,
+            wave_ink: waveform_ink(env.theme_waveform, clip.color, panel),
+            peaks,
             rows,
             header,
             tabs_right,
