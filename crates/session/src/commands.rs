@@ -753,6 +753,7 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "crossfader": p.crossfader.0,
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
+        "capture_notes": session.capture.notes(),
     }))
 }
 

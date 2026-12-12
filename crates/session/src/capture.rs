@@ -1,0 +1,146 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The rolling note buffer behind `clip.capture`: what the MIDI inputs played since the last
+//! capture ([`docs/spec/midi-capture.md`](../../../docs/spec/midi-capture.md)). The MIDI driver's
+//! thread records every key down and up with its live-clock time; the session drains the buffer
+//! when the command runs. The buffer is bounded and drops its oldest notes, so a long session
+//! cannot grow it without end. It never touches the audio thread.
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard};
+
+use suhina_engine::{LiveEvent, LiveSource};
+
+/// The most completed notes the buffer keeps: far more than eight bars hold.
+const MAX_NOTES: usize = 4096;
+/// The most keys that may be held at once. More than any keyboard sends; past it the oldest
+/// held key is closed so the ones still down stay exact.
+const MAX_HELD: usize = 2048;
+/// How long a note stays capturable: eight bars at the slowest tempo a project plays fit in it.
+pub(crate) const KEEP_US: u64 = 180_000_000;
+
+/// A key played and let go, as the buffer keeps it: its velocity 0 to 1 and the live-clock times
+/// in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CapturedNote {
+    pub key: u8,
+    pub velocity: f32,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// A key still down.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    source: LiveSource,
+    key: u8,
+    velocity: f32,
+    start: u64,
+}
+
+#[derive(Debug)]
+struct State {
+    held: VecDeque<Held>,
+    done: VecDeque<CapturedNote>,
+    /// The newest event time seen, so notes read and taken together keep one span.
+    latest: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { held: VecDeque::with_capacity(MAX_HELD), done: VecDeque::with_capacity(MAX_NOTES), latest: 0 }
+    }
+}
+
+/// What the MIDI inputs played since the last capture, for `clip.capture`. Shared between the
+/// session that reads it and the [`crate::LiveInput`] the MIDI driver writes to.
+#[derive(Debug, Default)]
+pub(crate) struct Capture {
+    state: Mutex<State>,
+}
+
+impl Capture {
+    /// Records one live event at `time` on the live clock (0 for none), keeping the keys a note
+    /// needs and closing one on its release, an all-notes-off or the next press of the key.
+    /// Expression, wheels, pressure and the sustain pedal are not captured yet.
+    pub(crate) fn record(&self, source: LiveSource, event: LiveEvent, time: u64) {
+        let time = if time == 0 { suhina_engine::live_now() } else { time };
+        let mut state = self.lock();
+        match event {
+            LiveEvent::NoteOn { key, velocity } => {
+                close_key(&mut state, source, key, time);
+                let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 1.0 };
+                if state.held.len() >= MAX_HELD
+                    && let Some(old) = state.held.pop_front()
+                {
+                    push_note(&mut state, old, time);
+                }
+                state.held.push_back(Held { source, key, velocity, start: time });
+            }
+            LiveEvent::NoteOff { key } => close_key(&mut state, source, key, time),
+            LiveEvent::AllNotesOff => {
+                while let Some(old) = state.held.pop_front() {
+                    push_note(&mut state, old, time);
+                }
+            }
+            _ => {}
+        }
+        state.latest = state.latest.max(time);
+    }
+
+    /// Takes every note, closing the keys still held at `now` (0 for the live clock), and empties
+    /// the buffer.
+    pub(crate) fn take(&self, now: u64) -> Vec<CapturedNote> {
+        let now = if now == 0 { suhina_engine::live_now() } else { now };
+        let mut state = self.lock();
+        while let Some(old) = state.held.pop_front() {
+            push_note(&mut state, old, now.max(old.start));
+        }
+        state.latest = state.latest.max(now);
+        trim(&mut state, now);
+        state.done.drain(..).collect()
+    }
+
+    /// How many notes wait to be captured: the keys still held, and the notes completed.
+    pub(crate) fn notes(&self) -> usize {
+        let mut state = self.lock();
+        let now = suhina_engine::live_now().max(state.latest);
+        trim(&mut state, now);
+        state.held.len() + state.done.len()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A thread that panicked while recording left the buffer whole, not half written.
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Closes the held key on `source` at `time`, when it is down.
+fn close_key(state: &mut State, source: LiveSource, key: u8, time: u64) {
+    if let Some(index) = state.held.iter().position(|held| held.source == source && held.key == key)
+        && let Some(held) = state.held.remove(index)
+    {
+        push_note(state, held, time.max(held.start));
+    }
+}
+
+/// Adds a completed note, dropping the oldest when the buffer is full.
+fn push_note(state: &mut State, held: Held, end: u64) {
+    if state.done.len() >= MAX_NOTES {
+        state.done.pop_front();
+    }
+    state.done.push_back(CapturedNote { key: held.key, velocity: held.velocity, start: held.start, end });
+}
+
+/// Forgets notes older than [`KEEP_US`] before `now`.
+fn trim(state: &mut State, now: u64) {
+    let cutoff = now.saturating_sub(KEEP_US);
+    while state.done.front().is_some_and(|note| note.end < cutoff) {
+        state.done.pop_front();
+    }
+}
+
+#[cfg(test)]
+#[path = "capture_tests.rs"]
+mod tests;

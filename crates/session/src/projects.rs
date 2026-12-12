@@ -516,6 +516,7 @@ impl Projects {
     /// running programs' business is [`Self::poll_programs`], called ahead of this from the
     /// frame.
     fn poll_midi(&mut self) -> Vec<String> {
+        self.sync_capture();
         if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
             self.devices.midi.input.connect(sender);
         }
@@ -808,6 +809,7 @@ impl Projects {
         // Opening a project is an active-project change like a tab switch: even a reading that
         // matches the previous project's must reach the surface programs again.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(id)
     }
 
@@ -991,6 +993,7 @@ impl Projects {
                 self.activate(next)?;
             }
         }
+        self.sync_capture();
         Ok(closed.session)
     }
 
@@ -1001,6 +1004,7 @@ impl Projects {
         self.devices.idle = None;
         self.preview = None;
         self.tabs.active = None;
+        self.devices.midi.input.set_capture(None);
         self.tabs.open.drain(..).filter_map(|o| Some((o.name, let_go(o.session)?))).collect()
     }
 
@@ -1560,7 +1564,15 @@ impl Projects {
         // A surface program's subscriptions follow the active project: the first look after
         // the switch pushes each reading again, even one that reads the same as before.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(())
+    }
+
+    /// Points the MIDI input's capture buffer at the active project, so `clip.capture` sees what
+    /// was played there since its last capture, and at none while no project is open.
+    fn sync_capture(&mut self) {
+        let capture = self.tabs.active.and_then(|id| self.get(id)).map(Session::capture_sink);
+        self.devices.midi.input.set_capture(capture);
     }
 
     fn suspend_active(&mut self) -> Result<(), CommandError> {

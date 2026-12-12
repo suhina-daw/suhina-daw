@@ -64,7 +64,8 @@ reset and leaves DAW mode.
   start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
   selected track and sounds it through that track's instrument. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
-  with no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
+  selecting a blank slot later leaves it empty, and deleting that clip does not make another.
+  With no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
   is left alone. Play launches that clip and Stop stops its track, while the clip launcher's
   Play and Stop keep their transport meaning. The screen says `Pad Mode` and `Clip` or
   `Sequencer`.
@@ -89,9 +90,11 @@ reset and leaves DAW mode.
   its eighth encoder.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
   sequencer, where Play launches the selected clip and Stop stops its track; Metronome toggles
-  the click; Undo and Shift + Undo run undo and redo. The Play, Stop, Record, Loop, Metronome and
-  Undo lights follow the session; Capture MIDI and Quantise are left dark, as Suhina has no
-  command for them yet.
+  the click; Undo and Shift + Undo run undo and redo. Capture MIDI makes a clip in the selected
+  empty Launcher slot of the selected MIDI track from the notes the keyboard played in the last
+  eight bars, keeping their played timing; its light is on while there are notes to take.
+  Quantise is left dark. The Play, Stop, Record, Loop, Metronome, Undo and Capture lights follow
+  the session.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 

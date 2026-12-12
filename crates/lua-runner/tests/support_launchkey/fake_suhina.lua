@@ -342,11 +342,12 @@ function fake.recording(on)
     return { arrangement = on, takes = {} }
 end
 
-function fake.info(loop_enabled, can_undo, can_redo)
+function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
     return {
         loop = { enabled = loop_enabled, start = 0, ["end"] = 4 },
         can_undo = can_undo,
         can_redo = can_redo,
+        capture_notes = capture_notes or 0,
     }
 end
 

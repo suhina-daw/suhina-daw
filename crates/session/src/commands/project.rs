@@ -28,7 +28,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.info",
-        label: "Summarise the open project: tempo, time signature, counts of tracks, scenes, clips and markers, undo state",
+        label: "Summarise the open project: tempo, time signature, counts of tracks, scenes, clips and markers, undo state, and the notes the MIDI inputs played that are waiting to be captured",
         params: &[],
         kind: CommandKind::READ,
         run: info,

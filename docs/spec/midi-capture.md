@@ -1,0 +1,73 @@
+---
+description: MIDI capture from the Launchkey MK4's Capture button: the rolling buffer of what the MIDI inputs played, the clip.capture command, which slot the clip goes in, how long it is and how the notes keep their timing, what is not captured yet, and the button's light
+read_when: capture, MIDI capture, Capture MIDI, clip.capture, capture_notes, Launchkey Capture, captured clip, play without recording, retroactive recording
+type: spec
+status: current
+last_verified: 2026-12-12
+covers:
+  - crates/session/src/capture.rs
+  - crates/session/src/capture_tests.rs
+  - crates/session/src/midi.rs
+  - crates/session/src/commands/clip.rs
+  - crates/session/tests/capture.rs
+  - packs/launchkey-61-mk4/script.lua
+  - crates/lua-runner/tests/launchkey_61_mk4.rs
+---
+
+# MIDI capture
+
+Suhina keeps what the MIDI inputs just played, so a phrase played without recording can become
+a clip afterwards. The Launchkey 61 MK4's Capture MIDI button runs it.
+
+## The buffer
+
+The MIDI layer hands every open input port's notes to the active project's engine
+([ADR 0017](../decisions/0017-inputs-and-latency.md)); the same path keeps a copy in the active
+project's capture buffer (`crates/session/src/capture.rs`):
+
+- a key down and up become one note, with the velocity and the live-clock times it was played
+  at;
+- the buffer of each project is filled only while that project is active, and a taken buffer is
+  empty again;
+- at most 4096 completed notes and 2048 held keys are kept, and a note older than three minutes
+  is forgotten, so a long session cannot grow it;
+- an MPE input's per-note occurrences are not read by the buffer, and the sustain pedal, pitch
+  bend and aftertouch are not captured: a captured note lasts until its key goes up.
+
+A port a surface program claims is opened raw for that program and does not feed the buffer
+(ADR 0019 › 10): the Launchkey's DAW port and pads are the surface's, while its keyboard plays
+on the performance port, which stays with Suhina.
+
+## `clip.capture`
+
+`clip.capture` takes no parameters. It runs on one project and:
+
+1. requires the selected Launcher slot to be empty and its track to play notes; a filled slot,
+   an audio track or no slot is an error, and the buffer is left as it was;
+2. takes the buffer, and keeps the notes that started in the last **eight bars** at the project's
+   tempo — a note held from before the window is left out;
+3. places the first kept note at beat 0 and keeps every other note's distance from it; the note
+   lengths are kept and a note shorter than a 64th is lengthened to one;
+4. rounds the clip's length up to whole bars of the time signature at the project's start, with
+   at least one bar;
+5. makes the clip in that slot, adds the notes in one edit, and selects the clip. One undo
+   removes the clip and its notes together.
+
+The command's result names the track, the scene, the clip, its length and the note count. A
+failed capture (no slot, a filled slot, a track that is not MIDI, no notes) changes nothing.
+The buffer counts as `capture_notes` in `project.info`; a take empties it.
+
+The notes are not quantized: they sit where they were played. `note.quantize` (Ctrl+U in the
+piano roll, or `pianoRoll.quantize`) snaps them afterward when wanted.
+
+## The Launchkey's button
+
+The Launchkey 61 MK4 reports Capture MIDI as CC 74 on its button channel. The script sends
+`clip.capture` on a press, and lights the button while `project.info` reports notes waiting.
+Quantise is still left dark.
+
+## Not yet
+
+- Sustain-pedal release times, MPE occurrences, pitch bend and aftertouch in the captured notes.
+- A chosen window or a capture longer than eight bars.
+- A window start, quantization or scale chosen at capture time.

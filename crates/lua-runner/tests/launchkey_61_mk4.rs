@@ -375,6 +375,22 @@ fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome(
 }
 
 #[test]
+fn capture_midi_sends_the_command_and_lights_while_notes_wait() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.state("project.info", fake.info(false, true, false, 2))
+        assert(fake.sent_cc(0, 74) == 3, "Capture lights while notes wait")
+        fake.clear()
+        fake.cc(0, 74, 127)
+        assert(fake.last("clip.capture"), "Capture runs the capture command")
+        fake.state("project.info", fake.info(false, true, false, 0))
+        assert(fake.sent_cc(0, 74) == 0, "Capture goes dark after the take")
+        "##,
+    );
+}
+
+#[test]
 fn the_track_buttons_step_the_selection_and_shift_banks_by_eight() {
     let fake = started(40, 4, 8);
     fake.run(
@@ -616,6 +632,55 @@ fn an_empty_selected_slot_gets_a_clip_when_the_sequencer_opens() {
         assert(notes_subscription, "the new clip's notes are followed")
         assert(fake.last("view.clip") ~= nil, "the new clip opens in its editor")
         assert(#fake.commands_of("clip.create") == 1, "the empty slot is made once")
+        "##,
+    );
+}
+
+#[test]
+fn selecting_an_empty_slot_while_the_sequencer_is_open_leaves_it_empty() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+
+        fake.clear()
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, fake.empty_slot(1, 1)))
+        assert(#fake.commands_of("clip.create") == 0, "a blank slot selected later stays empty")
+        assert(#fake.commands_of("clip.select") == 0, "the sequencer does not jump to another clip")
+        "##,
+    );
+}
+
+#[test]
+fn deleting_the_sequencers_clip_leaves_its_slot_empty() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, fake.empty_slot(1, 0)))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        assert(#fake.commands_of("clip.create") == 1, "opening the sequencer makes the clip")
+
+        local slot = fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C"), slot))
+        fake.clear()
+
+        -- clip.delete's answer: the slot is empty again and the selection points at it.
+        slot.clip = suhina.null
+        slot.id = nil
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, fake.empty_slot(1, 0)))
+        assert(#fake.commands_of("clip.create") == 0, "deleting the clip does not make another")
         "##,
     );
 }

@@ -34,6 +34,7 @@ mod automation_fit;
 mod automation_range;
 pub mod backup;
 mod blank;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_color;
@@ -98,6 +99,7 @@ mod zipped;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use suhina_engine::Quantization;
 use suhina_model::{Project, TrackId};
@@ -416,6 +418,9 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
+    /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
+    /// layer's live input (not saved, not an undo step).
+    pub(crate) capture: Arc<capture::Capture>,
     /// Window actions a command asked for (`view.detail`, `view.devices`, `view.clip`), for the
     /// window to run at its next frame: a surface program's buttons reach the detail area this
     /// way. Not saved, not an undo step.
@@ -486,6 +491,7 @@ impl Session {
             live: live_input::LiveInput::default(),
             take_solo: None,
             selection: selection::Selection::default(),
+            capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
             control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
@@ -1114,6 +1120,11 @@ impl Session {
     /// The sending end of the playing engine's live-note queue, the first time it is asked for.
     pub(crate) fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.sync.player.as_mut().and_then(Player::take_live_input)
+    }
+
+    /// The notes the MIDI inputs played since the last `clip.capture`, for the MIDI layer to fill.
+    pub(crate) fn capture_sink(&self) -> Arc<capture::Capture> {
+        Arc::clone(&self.capture)
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked

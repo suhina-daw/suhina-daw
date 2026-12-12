@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// How many bars of what was played `clip.capture` keeps, at the project tempo.
+const CAPTURE_BARS: f64 = 8.0;
+
 /// The note starts of a warped clip's file, found already (the window finds them on a thread of
 /// its own), so a warp marker command places markers on them without analysing the file again.
 const TRANSIENTS: Param = optional(
@@ -938,6 +941,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.capture",
+        label: "Make a clip in the selected empty Launcher slot from the notes the MIDI inputs played since the last capture: the last 8 bars at the project tempo, their played timing kept, with a length rounded up to whole bars",
+        params: &[],
+        kind: CommandKind::EDIT,
+        run: capture,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.scale",
         label: "The scale of a MIDI clip (root and mode, or null for none) and the project's default scale for new clips",
         params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
@@ -965,6 +976,85 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
 
 /// `arrangement.audioOverlaps`: [`Project::audio_overlaps`], each clip named as `clip.move`
 /// addresses it (ADR 0033).
+/// `clip.capture`: the selected Launcher slot gets a clip holding the notes the MIDI inputs
+/// played in the last [`CAPTURE_BARS`] bars, their timing kept relative to the first note, and a
+/// length rounded up to whole bars. The buffer is the active session's ([`crate::capture`]).
+fn capture(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    let (track, scene) = session.selected_slot().ok_or("select an empty clip slot first")?;
+    let name = session.project.track(track).map(|track| track.name.clone()).ok_or("the selected track is missing")?;
+    let is_midi = session.project.track(track).is_some_and(|track| track.content.notes);
+    if !is_midi {
+        return Err(format!("track {name:?} is not a MIDI track").into());
+    }
+    let column = session
+        .project
+        .launcher
+        .columns
+        .iter()
+        .find(|column| column.track == track)
+        .ok_or("the selected track has no clip slots")?;
+    match column.slots.get(scene) {
+        Some(slot) if slot.clip.is_some() => {
+            return Err(format!("scene {} of track {name:?} already has a clip; select an empty slot", scene).into());
+        }
+        Some(_) => {}
+        None => return Err("the selected slot is missing".into()),
+    }
+    let bpm = session.project.transport.tempo_bpm;
+    if !(bpm.is_finite() && bpm > 0.0) {
+        return Err("the project's tempo is not a number".into());
+    }
+    let bar_beats = session.project.transport.meter().start_bar_beats();
+    let window_us = (CAPTURE_BARS * bar_beats * 60_000_000.0 / bpm).round() as u64;
+    let played = session.capture.take(suhina_engine::live_now());
+    let latest = played.iter().map(|note| note.end).max().unwrap_or(0);
+    let cutoff = latest.saturating_sub(window_us);
+    let mut kept: Vec<_> = played.into_iter().filter(|note| note.start >= cutoff).collect();
+    if kept.is_empty() {
+        return Err(format!("no notes were played on the MIDI inputs in the last {CAPTURE_BARS:.0} bars").into());
+    }
+    let first = kept.iter().map(|note| note.start).min().unwrap_or(0);
+    let beats = |micros: u64| {
+        let value = micros as f64 * bpm / 60_000_000.0;
+        (value * 1_000_000.0).round() / 1_000_000.0
+    };
+    let mut notes: Vec<Value> = kept
+        .drain(..)
+        .map(|note| {
+            let time = beats(note.start.saturating_sub(first));
+            let length = beats(note.end.saturating_sub(note.start)).max(1.0 / 64.0);
+            let velocity = (note.velocity * 127.0).round().clamp(1.0, 127.0);
+            json!({ "time": time, "length": length, "key": note.key, "velocity": velocity })
+        })
+        .collect();
+    notes.sort_by(|a, b| {
+        let time = |note: &Value| note["time"].as_f64().unwrap_or(0.0);
+        time(a).total_cmp(&time(b)).then_with(|| a["key"].as_u64().cmp(&b["key"].as_u64()))
+    });
+    let last = notes
+        .iter()
+        .map(|note| note["time"].as_f64().unwrap_or(0.0) + note["length"].as_f64().unwrap_or(0.0))
+        .fold(0.0, f64::max);
+    let length = (last / bar_beats - 1e-9).ceil().max(1.0) * bar_beats;
+    let count = notes.len();
+    let made = crate::files::create_clip(session, &json!({ "track": track.0, "scene": scene, "length": length }))?;
+    let clip = made
+        .get("clip")
+        .and_then(Value::as_u64)
+        .and_then(|id| u32::try_from(id).ok())
+        .map(suhina_model::ClipId)
+        .ok_or("the captured clip was not made")?;
+    crate::notes::add(session, &json!({ "track": track.0, "clip": clip.0, "notes": notes }))?;
+    session.selection.select_clip(&session.project, clip);
+    Ok(json!({
+        "track": track.0,
+        "scene": scene,
+        "clip": clip.0,
+        "length": length,
+        "notes": count,
+    }))
+}
+
 fn audio_overlaps(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let p = session.project();
     let only = match Args::new(params).value("track") {

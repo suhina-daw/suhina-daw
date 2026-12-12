@@ -96,6 +96,7 @@ local seq = {
     slot_key = nil,
     creating = nil,
     create_failed = nil,
+    create_on_open = nil,
     STEPS = 16,
     STEP_BEATS = 0.25,
     DEFAULT_KEY = 60,
@@ -1026,17 +1027,32 @@ function seq.sync()
         end
         return
     end
-    -- An empty Launcher slot is the place to write: make its clip, then select it once the
-    -- launcher update carries its id. Only a notes track gets one.
+    -- An empty Launcher slot is a place to write only when the sequencer was opened on it:
+    -- `set_mode` marked that slot, and its clip is made once, then selected when the launcher
+    -- update carries its id. Selecting a blank slot later leaves it empty (deleting the clip
+    -- leaves it empty too), and only a notes track gets one.
     local slot = seq.slot()
     if slot ~= nil and is_nil(slot.clip) then
         local found = seq.clip_in_slot(slot.track, slot.scene)
         if found ~= nil then
+            seq.create_on_open = nil
             seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
             suhina.command("clip.select", { track = slot.track, clip = found.id })
             return
         end
         local key = tostring(slot.track) .. ":" .. tostring(slot.scene)
+        if seq.create_on_open ~= key then
+            seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+            if seq.token ~= nil then
+                suhina.unsubscribe(seq.token)
+                kinds[seq.token] = nil
+                seq.token = nil
+            end
+            seq.current = nil
+            seq.notes = nil
+            return
+        end
+        seq.create_on_open = nil
         if seq.slot_key ~= key then
             seq.slot_key = key
             seq.creating, seq.create_failed = nil, nil
@@ -1098,6 +1114,16 @@ function seq.set_mode(mode)
     seq.page = 0
     seq.requested = nil
     seq.viewed = nil
+    -- Opening the sequencer on an empty selected slot gives it a clip to write in. A slot
+    -- clicked later stays empty: the sequencer does not fill every blank slot the pointer
+    -- touches, and deleting that clip does not bring it back.
+    seq.create_on_open = nil
+    if mode == "sequencer" then
+        local slot = seq.slot()
+        if slot ~= nil and is_nil(slot.clip) then
+            seq.create_on_open = tostring(slot.track) .. ":" .. tostring(slot.scene)
+        end
+    end
     seq.sync()
     refresh()
     seq.show_mode()
@@ -1540,6 +1566,10 @@ local function button(controller)
         scene_launch_button()
     elseif controller == FUNCTION then
         function_button()
+    elseif controller == CAPTURE then
+        -- The command reports why it could not: no empty slot selected, a track that is not
+        -- MIDI, or no notes in the last eight bars.
+        suhina.command("clip.capture", {})
     end
 end
 
@@ -1670,7 +1700,8 @@ local function refresh_buttons()
     local undo = (not is_nil(info) and not is_nil(info.can_undo) and info.can_undo == true)
         or (shift_down and not is_nil(info) and not is_nil(info.can_redo) and info.can_redo == true)
     button_led(UNDO, undo and WHITE or WHITE_DIM)
-    button_led(CAPTURE, OFF)
+    local capture_notes = (not is_nil(info) and type(info.capture_notes) == "number") and info.capture_notes or 0
+    button_led(CAPTURE, capture_notes > 0 and WHITE or OFF)
     button_led(QUANTISE, OFF)
 
     -- The track bank: previous and next light while another track is there.

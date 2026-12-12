@@ -1,0 +1,119 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The rolling capture buffer's own tests: which keys pair, what a take closes, and what the
+//! buffer forgets.
+
+use super::{Capture, KEEP_US, MAX_NOTES};
+use suhina_engine::{LiveEvent, LiveSource};
+
+fn source(port: u64, channel: u8) -> LiveSource {
+    LiveSource { port, channel }
+}
+
+fn note_on(key: u8, velocity: f32) -> LiveEvent {
+    LiveEvent::NoteOn { key, velocity }
+}
+
+fn note_off(key: u8) -> LiveEvent {
+    LiveEvent::NoteOff { key }
+}
+
+#[test]
+fn a_key_down_and_up_makes_one_note() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, note_off(60), 1_500);
+    let notes = capture.take(2_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].key, notes[0].start, notes[0].end), (60, 1_000, 1_500));
+    assert!((notes[0].velocity - 0.5).abs() < 1e-6);
+    assert!(capture.take(2_000).is_empty(), "a take empties the buffer");
+}
+
+#[test]
+fn taking_closes_a_key_still_held() {
+    let capture = Capture::default();
+    capture.record(source(7, 0), note_on(64, 1.0), 1_000);
+    let notes = capture.take(2_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].start, notes[0].end), (1_000, 2_000), "the held key ends at the take");
+    assert!(capture.take(3_000).is_empty(), "the key was let go by the take");
+}
+
+#[test]
+fn a_second_press_finishes_the_note_before() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, note_on(60, 0.8), 2_000);
+    capture.record(port, note_off(60), 3_000);
+    let notes = capture.take(4_000);
+    assert_eq!(notes.len(), 2);
+    assert_eq!((notes[0].start, notes[0].end), (1_000, 2_000));
+    assert_eq!((notes[1].start, notes[1].end), (2_000, 3_000));
+}
+
+#[test]
+fn all_notes_off_finishes_every_held_key() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, note_on(67, 0.5), 1_100);
+    capture.record(port, LiveEvent::AllNotesOff, 2_000);
+    let notes = capture.take(3_000);
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|note| note.end == 2_000));
+}
+
+#[test]
+fn ports_and_channels_keep_their_own_keys() {
+    let capture = Capture::default();
+    capture.record(source(7, 0), note_on(60, 0.5), 1_000);
+    capture.record(source(7, 1), note_on(60, 0.6), 1_100);
+    capture.record(source(8, 0), note_on(60, 0.7), 1_200);
+    capture.record(source(7, 0), note_off(60), 2_000);
+    let notes = capture.take(3_000);
+    assert_eq!(notes.len(), 3, "one key on three sources is three notes");
+    assert_eq!(notes[0].end, 2_000, "only the released source ends then");
+    assert_eq!((notes[1].start, notes[1].end), (1_100, 3_000));
+    assert_eq!((notes[2].start, notes[2].end), (1_200, 3_000));
+}
+
+#[test]
+fn a_note_released_before_the_keep_window_is_forgotten() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000_000);
+    capture.record(port, note_off(60), 1_500_000);
+    assert!(capture.take(1_500_000 + KEEP_US + 1).is_empty(), "older than the window");
+}
+
+#[test]
+fn the_buffer_drops_its_oldest_notes_past_the_cap() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    for i in 0..=MAX_NOTES {
+        let at = u64::try_from(i).unwrap_or(0) * 2;
+        capture.record(port, note_on(60, 0.5), at);
+        capture.record(port, note_off(60), at + 1);
+    }
+    let notes = capture.take(u64::try_from(MAX_NOTES).unwrap_or(0) * 2 + 10);
+    assert_eq!(notes.len(), MAX_NOTES);
+    assert_eq!(notes[0].start, 2, "the first note went when the buffer filled");
+}
+
+#[test]
+fn notes_counts_held_and_completed_notes_and_none_after_a_take() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    let now = suhina_engine::live_now();
+    assert_eq!(capture.notes(), 0);
+    capture.record(port, note_on(60, 0.5), now);
+    capture.record(port, note_on(64, 0.5), now + 1);
+    capture.record(port, note_off(60), now + 2);
+    assert_eq!(capture.notes(), 2, "one held and one completed");
+    let _ = capture.take(now + 3);
+    assert_eq!(capture.notes(), 0);
+}

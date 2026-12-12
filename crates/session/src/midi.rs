@@ -283,11 +283,13 @@ impl RawSink for ProgramSink {
 }
 
 /// Where the open MIDI ports send what they play: the live-note queue of the active project's
-/// engine, or nowhere while no project plays. Called on the MIDI driver's thread (never the
-/// audio thread), so it may lock.
+/// engine, or nowhere while no project plays, and the active project's capture buffer
+/// (`clip.capture`). Called on the MIDI driver's thread (never the audio thread), so it may lock.
 #[derive(Debug, Default)]
 pub struct LiveInput {
     sender: Mutex<Option<LiveSender>>,
+    /// The notes played since the active project last captured; `None` while no project is open.
+    capture: Mutex<Option<Arc<crate::capture::Capture>>>,
 }
 
 impl LiveInput {
@@ -305,10 +307,19 @@ impl LiveInput {
 
     /// Sends `event` from `source`, played at `time` on the live clock
     /// ([`suhina_engine::live_now`]; 0 for no time), to the engine that plays now: it sounds a
-    /// fixed delay after that time, so notes keep their spacing (#269). Returns false when it
-    /// went nowhere.
+    /// fixed delay after that time, so notes keep their spacing (#269). It also goes to the
+    /// active project's capture buffer. Returns false when it went nowhere.
     pub fn send_at(&self, source: LiveSource, event: LiveEvent, time: u64) -> bool {
+        let capture = self.capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(capture) = capture {
+            capture.record(source, event, time);
+        }
         self.lock().as_mut().is_some_and(|sender| sender.send_at(source, event, time))
+    }
+
+    /// Records the ports' notes into `capture` from now on, or into none.
+    pub(crate) fn set_capture(&self, capture: Option<Arc<crate::capture::Capture>>) {
+        *self.capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = capture;
     }
 
     /// Notes go to `sender` from now on.
