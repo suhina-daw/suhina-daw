@@ -6730,6 +6730,7 @@ dependencies = [
  "suhina-device-api",
  "suhina-device-registry",
  "suhina-engine",
+ "suhina-fs",
  "suhina-ipc",
  "suhina-media",
  "suhina-model",

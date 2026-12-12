@@ -1204,19 +1204,24 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
     }))
 }
 
+/// A Faust source is at most this large: the commands and the host share the limit.
+pub(crate) const MAX_FAUST_SOURCE_BYTES: usize = 1024 * 1024;
+
 /// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
 /// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
 pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
     Ok(faust_instrument_text(&faust_text(path)?))
 }
 
-/// The text of a Faust source, with the size limit the commands and the host share.
+/// The text of a Faust source, with the size limit the commands and the host share. The file is
+/// read through the limit, not checked and then read whole: a file that grows, or is not a plain
+/// file at all, cannot make this wait or read without bound.
 pub(crate) fn faust_text(path: &std::path::Path) -> Result<String, CommandError> {
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-    if size > 1024 * 1024 {
-        return Err("a .dsp source is at most 1 MiB".into());
-    }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()).into())
+    let bytes = suhina_fs::read_plain(path, MAX_FAUST_SOURCE_BYTES).map_err(|error| match error {
+        suhina_fs::ReadError::TooLarge(_) => "a .dsp source is at most 1 MiB".to_string(),
+        other => other.message(path, MAX_FAUST_SOURCE_BYTES),
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: the source is not UTF-8 text", path.display()).into())
 }
 
 /// The metadata a Faust source declares: the standard `declare` lines, when present.
@@ -1521,7 +1526,7 @@ pub(crate) fn faust_source(session: &mut Session, params: &Value) -> Result<Valu
 /// notes go, so the editor asks for the device to be added again instead.
 pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let source = Args::new(params).raw_str("source").ok_or("source must be the .dsp text")?;
-    if source.len() > 1024 * 1024 {
+    if source.len() > MAX_FAUST_SOURCE_BYTES {
         return Err("a .dsp source is at most 1 MiB".into());
     }
     let id = match Args::new(params).value("id") {

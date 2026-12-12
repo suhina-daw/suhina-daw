@@ -23,6 +23,41 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
+/// chain, and a chain of only Faust devices has no editor for the key to toggle.
+#[test]
+fn the_plugin_key_passes_over_a_faust_device() {
+    use plugin_host::first_plugin_editor;
+    use suhina_session::PluginStatus::{Loading, Running};
+    assert_eq!(
+        first_plugin_editor(&[true, false], |index| Some((Running, index == 1))),
+        Some((1, true)),
+        "the plug-in after the Faust device, with its editor's state"
+    );
+    assert_eq!(first_plugin_editor(&[true], |_| Some((Running, false))), None, "a Faust device alone");
+    assert_eq!(first_plugin_editor(&[false], |_| Some((Loading, false))), None, "a plug-in that does not run");
+}
+
+/// The `view.plugin` key does not open a Faust device's source: its panel button does that, and
+/// the key goes on to a plug-in (or says there is none).
+#[test]
+fn the_plugin_key_does_not_open_a_faust_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-key", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.do_action("view.plugin", &mut Vec::new());
+    assert!(app.source_editor.is_none(), "the key leaves the source editor closed");
+    assert_eq!(app.status, Status::Hint("The selected track has no running plug-in".into()));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     use egui_kittest::kittest::Queryable;

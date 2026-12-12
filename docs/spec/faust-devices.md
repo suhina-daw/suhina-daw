@@ -117,13 +117,15 @@ not play while it is the instrument.
 
 ## Parameters, state and the host
 
-Each parameter is listed by its own label, not by its full Faust path. A control the program marks
-`[hidden:1]` (a design control such as a flute's bend or sustain) is reported hidden too, like the
-voice parameters, so the generated panel leaves it out. The UI tree's values
-cross as atomics: the control thread writes a value and the audio thread
+Each parameter is listed by its own label, not by its full Faust path. When two controls share a
+label, each shows its group with the label, so they stay apart in the panel and its automation
+lanes. A control the program marks `[hidden:1]` (a design control such as a flute's bend or
+sustain) is reported hidden too, like the voice parameters, so the generated panel leaves it out.
+The UI tree's values cross as atomics: the control thread writes a value and the audio thread
 applies every global parameter at the start of a block; automation and a parameter event apply at
-their frame in the block. The voice frequency and gate are written when a note starts or ends. The audio thread allocates nothing and takes no lock. A sample-rate
-change re-initialises every `Dsp` on the audio thread at a block boundary and clears the voices.
+their frame in the block. The voice frequency and gate are written when a note starts or ends. The
+audio thread allocates nothing and takes no lock. A sample-rate change re-initialises every `Dsp`
+on the audio thread at a block boundary and clears the voices.
 
 The state is a versioned envelope: a format version, the `.dsp` source's 64-bit FNV hash, the
 parameter count and each value as an `f64`. A state from another source is refused, and a value

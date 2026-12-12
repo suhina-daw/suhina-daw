@@ -37,7 +37,7 @@ use crate::hosted::HostedPlugin;
 /// The version of the state envelope this module writes.
 const STATE_VERSION: u8 = 1;
 /// A `.dsp` source is at most this large: the session commands share the limit.
-const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 /// The MIDI all-notes-off controller: it releases every voice on its channel.
 const ALL_NOTES_OFF: u8 = 123;
 /// Voices an instrument gets when it declares none.
@@ -153,11 +153,13 @@ impl FaustPlugin {
     /// Loads and compiles the program `spec` names (`faust:<path>`), then starts its audio thread.
     pub(crate) fn load(spec: &str, instance: u32, served: Served, sample_rate: f64) -> Result<Self, String> {
         let path = spec.strip_prefix("faust:").ok_or_else(|| format!("not a Faust device: {spec:?}"))?;
-        let size = std::fs::metadata(path).map_err(|error| format!("{path}: {error}"))?.len();
-        if size > MAX_SOURCE_BYTES {
-            return Err(format!("{path}: a .dsp source is at most 1 MiB"));
-        }
-        let source = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+        // Read through the limit, not checked and then read whole: a file that grows, or is not
+        // a plain file at all, cannot make the host wait or read without bound.
+        let source =
+            suhina_fs::read_plain(std::path::Path::new(path), MAX_SOURCE_BYTES).map_err(|error| match error {
+                suhina_fs::ReadError::TooLarge(_) => format!("{path}: a .dsp source is at most 1 MiB"),
+                other => other.message(std::path::Path::new(path), MAX_SOURCE_BYTES),
+            })?;
         let source_hash = fnv1a64(&source);
         let factory = compile_factory(path, import_dirs()).map_err(|error| error.to_string())?;
         let rate = sample_rate.round() as i32;
@@ -826,7 +828,8 @@ impl audio::Block for FaustBlock {
 /// and gate of an instrument are marked as the notes' own and hidden from the panel.
 fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
     let mut used = HashSet::new();
-    dsp.params()
+    let mut slots: Vec<Slot> = dsp
+        .params()
         .map(|param| {
             let mut id = fnv1a32(param.path.as_bytes());
             while !used.insert(id) {
@@ -848,7 +851,8 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 id,
                 path: param.path.clone(),
                 name: if param.label.is_empty() { name.to_owned() } else { param.label.clone() },
-                // The panel shows the parameter's own name, not its whole Faust path.
+                // The panel shows the parameter's own name; a repeated one, further down, also
+                // shows its group so two controls of one label stay apart.
                 group: String::new(),
                 min: param.min,
                 max: param.max,
@@ -860,7 +864,31 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
                 value: AtomicU64::new(param.init.to_bits()),
             }
         })
-        .collect()
+        .collect();
+    let mut repeated: HashMap<String, usize> = HashMap::new();
+    for slot in &slots {
+        *repeated.entry(slot.name.clone()).or_default() += 1;
+    }
+    for slot in &mut slots {
+        if repeated.get(&slot.name).copied().unwrap_or(0) > 1 {
+            // The path starts with the program's own root, which is the file's name; the group
+            // is what follows it, up to the label.
+            let group = slot
+                .path
+                .rsplit_once('/')
+                .map(|(group, _)| group)
+                .unwrap_or("")
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            if !group.is_empty() {
+                slot.group = group;
+            }
+        }
+    }
+    slots
 }
 
 /// Compiles `path` with the fastest backend that takes it. The Cranelift JIT runs a polyphonic

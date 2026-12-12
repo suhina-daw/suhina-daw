@@ -329,6 +329,19 @@ fn a_faust_control_marked_hidden_stays_out_of_the_panel() {
 }
 
 #[test]
+fn two_faust_controls_with_one_label_in_different_groups_keep_their_groups() {
+    let (mut plugin, _audio) = Plugin::start(launch("faust-groups.dsp")).unwrap();
+    let params = plugin.params().unwrap();
+    let groups: Vec<&str> =
+        params.iter().filter(|param| param.name == "Gain").map(|param| param.group.as_str()).collect();
+    assert_eq!(groups.len(), 2, "{params:?}");
+    assert!(groups.contains(&"Osc_1"), "{params:?}");
+    assert!(groups.contains(&"Osc_2"), "{params:?}");
+    let mix = params.iter().find(|param| param.name == "Mix").expect("the Mix control");
+    assert!(mix.group.is_empty(), "a label that is not repeated keeps its name alone: {mix:?}");
+}
+
+#[test]
 fn a_faust_state_is_brought_into_its_parameters_range() {
     let (mut plugin, _audio) = Plugin::start(launch("faust-gain.dsp")).unwrap();
     let mut state = plugin.save_state().unwrap();
@@ -384,5 +397,19 @@ fn a_faust_source_over_one_mib_is_a_load_error() {
     std::fs::write(&path, format!("{}process = _;\n", " ".repeat(1024 * 1024))).unwrap();
     let error = Plugin::start(launch_file(&path)).err().expect("a source over 1 MiB loaded");
     assert!(error.to_string().contains("1 MiB"), "{error}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_faust_source_that_is_not_a_plain_file_is_a_load_error() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-pipe", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("source.dsp");
+    let made = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
+    assert!(made.success());
+    // The read is bounded: a named pipe with no writer is refused at once, not waited on.
+    let error = Plugin::start(launch_file(&path)).err().expect("a named pipe loaded");
+    assert!(error.to_string().contains("not a file"), "{error}");
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -345,6 +345,33 @@ fn faust_metadata_reads_the_standard_declarations() {
     assert_eq!(effect.json()["role"], serde_json::json!("effect"));
 }
 
+#[test]
+fn a_faust_source_over_one_mib_is_refused() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-big", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("big.dsp");
+    std::fs::write(&path, vec![b' '; MAX_FAUST_SOURCE_BYTES + 1]).unwrap();
+    let error = faust_text(&path).unwrap_err();
+    assert!(error.message().contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_faust_source_that_is_not_a_plain_file_is_refused_at_once() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-pipe", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let pipe = folder.join("source.dsp");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // The read is bounded: a named pipe with no writer is refused at once, not waited on.
+    let error = faust_text(&pipe).unwrap_err();
+    assert!(error.message().contains("not a file"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_source_save_leaves_the_old_text() {
