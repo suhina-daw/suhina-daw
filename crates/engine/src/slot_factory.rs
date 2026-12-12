@@ -60,6 +60,7 @@ impl SlotFactory<'_> {
                 | DeviceKind::Vst2 { .. }
                 | DeviceKind::Au { .. }
                 | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
         ) {
             let hosted = self.plugin(stored, path);
             if hosted.is_some() || !stored.is_external_instrument() {
@@ -120,7 +121,8 @@ impl SlotFactory<'_> {
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Vst3 { .. }
             | DeviceKind::Au { .. }
-            | DeviceKind::Au3 { .. } => self
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. } => self
                 .keys
                 .iter()
                 .find(|d| d.channel == self.channel && d.path == path)
@@ -140,6 +142,7 @@ impl SlotFactory<'_> {
             key,
             processor: self.plugins.processors.remove(&key),
             instrument: info.instrument,
+            note_instances: info.note_instances,
             latency: info.latency,
             enabled: stored.enabled,
             missed: 0,

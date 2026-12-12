@@ -3,7 +3,7 @@ description: How the engine runs devices on tracks - chains, instruments and the
 read_when: device chain, chain, instrument notes, note events, MIDI effect, process_events, group bus, bus, sends into returns, device group in the engine, main channel chain, latency compensation, graph swap keeps devices, chain order, Slot::Group
 type: spec
 status: current
-last_verified: 2026-12-02
+last_verified: 2026-12-11
 covers:
   - crates/engine/src/chain.rs
   - crates/engine/src/slot_factory.rs
@@ -106,8 +106,10 @@ EQ, the expanded panel open or not.
 `NoteEvent` (key on and off with velocity 0..1, a MIDI controller 0..1, pitch bend -1..1,
 pressure, all notes off) at the frame where the next `process` starts: the host splits a
 block where an event falls, exactly as for automation, so one mechanism times both and the
-trait needs no event list. Values are plain and in range from a well-behaved host, but a
-device accepts anything without misbehaving. Effects ignore events. The track's notes end at
+trait needs no event list. An identified note arrives as `NoteEvent::Instance` with its
+occurrence id and expression when every device on its way to the instrument preserves it;
+otherwise the chain sends the same occurrence as ordinary notes. Values are plain and in range
+from a well-behaved host, but a device accepts anything without misbehaving. Effects ignore events. The track's notes end at
 its instrument: a plug-in effect after it (one with a MIDI input, such as a compressor MIDI
 notes can trigger) gets none, as an effect on a mixer channel gets none of the notes its
 instrument plays, while another instrument after it still plays them, in a chain and in a

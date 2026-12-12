@@ -45,7 +45,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 24;
+pub const VERSION: u64 = 25;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -182,6 +182,60 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
                 region.file = slashes(&relative);
             }
             region.absolute_file = Some(absolute.unwrap_or_else(|| file.display().to_string()));
+        }
+    }
+}
+
+/// The paths of the Faust devices in `channel`, depth-first, for [`rebase_faust`] and
+/// [`resolve_faust`].
+fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
+    suhina_model::walk_devices(&channel.devices)
+        .into_iter()
+        .filter(|(_, device)| matches!(device.kind, DeviceKind::Faust { .. }))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Writes a Faust device's source path as the project is saved into `to`: an absolute path under
+/// that folder becomes relative to it, so a moved or shared folder still finds it; a source
+/// outside the folder stays absolute. The reverse is [`resolve_faust`].
+pub fn rebase_faust(project: &mut Project, to: &Path) {
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = normalize(Path::new(source));
+            if !file.is_absolute() {
+                continue;
+            }
+            if file.starts_with(&to)
+                && let Some(relative) = relative_to(&file, &to)
+            {
+                *source = slashes(&relative);
+            }
+        }
+    }
+}
+
+/// Resolves a Faust device's relative source path against `folder` as a project opens; an
+/// absolute path stays as the file has it. A relative path that climbs out of `folder` stays as
+/// the file wrote it: the project opens, the device reports its source missing, and Collect
+/// refuses to follow it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
+    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if file.is_absolute() {
+                continue;
+            }
+            let joined = normalize(&folder.join(file));
+            if joined.starts_with(&folder) {
+                *source = joined.display().to_string();
+            }
         }
     }
 }
@@ -328,7 +382,7 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
-    // From version 24; left out while every device's panel shows its first page.
+    // From version 25; left out while every device's panel shows its first page.
     if !p.panel_pages.is_empty() {
         let pages: Vec<Value> =
             p.panel_pages.iter().map(|page| json!({ "device": page.device.0, "page": page.page })).collect();
@@ -530,6 +584,7 @@ fn device_value(d: &Device) -> Value {
     let kind = match &d.kind {
         DeviceKind::Builtin(id) => json!({ "type": "builtin", "id": id }),
         DeviceKind::Sd => json!({ "type": "sd" }),
+        DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
@@ -1345,7 +1400,7 @@ fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
 }
 
-/// The project's `panel_pages` (version 24 on): `{device, page}` each, a page from 1 to 15, a
+/// The project's `panel_pages` (version 25 on): `{device, page}` each, a page from 1 to 15, a
 /// device once.
 fn read_panel_pages(p: &Obj) -> Result<Vec<PanelPage>, ProjectFileError> {
     let listed = list(p, "panel_pages", "project")?;
@@ -1704,6 +1759,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let kind = match k.get("type").and_then(Value::as_str) {
         Some("builtin") => DeviceKind::Builtin(required_text(k, "id", &kind_at)?),
         Some("sd") => DeviceKind::Sd,
+        Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },

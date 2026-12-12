@@ -277,7 +277,7 @@ fn a_completed_chain_is_returned_before_the_next_job_runs() {
     let mut plugins = crate::Plugins::new();
     plugins.insert(
         crate::plugin_devices(&project)[0].key,
-        crate::PluginSlotInfo { instrument: false, latency: 0 },
+        crate::PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
         Box::new(CheckReply { replies: Some(replies_rx), shared: Arc::clone(&shared) }),
     );
     let next = Chain::build(
@@ -407,7 +407,11 @@ fn render_plug_ins(threads: usize, blocks: usize) -> (Vec<f32>, u64) {
             key: [0.0; BLOCK * 2],
             heard_key: Arc::clone(&heard_key),
         };
-        plugins.insert(found.key, crate::PluginSlotInfo { instrument: false, latency: 0 }, Box::new(processor));
+        plugins.insert(
+            found.key,
+            crate::PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
+            Box::new(processor),
+        );
     }
     let mut renderer = Renderer::build(
         &p,

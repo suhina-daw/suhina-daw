@@ -560,7 +560,7 @@ bar scrolls the chain, and does not pick the device panel under it.
 ## Shortcuts (to observe and list)
 
 Tab (Launcher/Arrangement), Ctrl+D (duplicate), Ctrl+T / Ctrl+Shift+T / Ctrl+Alt+T (insert audio /
-MIDI / return track), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
+MIDI / return track), Ctrl+Shift+F (add a Faust device), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
 (play/stop), Enter (launch selected), arrow keys (move selection), 0 (deactivate) **(to observe:
 full list)**.
 

@@ -1635,16 +1635,53 @@ impl Rack {
                 continue;
             };
             changed = true;
-            let Some((matched, instrument)) = find(&env.catalog, device) else {
-                missing.push(device.name.clone());
-                self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
-                continue;
+            let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
+                // A Faust device has no catalog entry: its source is the spec, and every instance
+                // of one source shares a host process.
+                DeviceKind::Faust { path } if std::path::Path::new(path).is_relative() => {
+                    self.instances.insert(
+                        found.key,
+                        Instance::new(
+                            PluginStatus::Failed(
+                                "the source path is relative; remove the device and add the .dsp again".into(),
+                            ),
+                            None,
+                            0,
+                        ),
+                    );
+                    continue;
+                }
+                DeviceKind::Faust { path } => {
+                    let spec = format!("faust:{path}");
+                    (
+                        spec.clone(),
+                        device.instrument,
+                        Some(spec),
+                        (device.name.clone(), "Faust".to_string(), "own process"),
+                        true,
+                        Vec::new(),
+                    )
+                }
+                _ => {
+                    let Some((matched, instrument)) = find(&env.catalog, device) else {
+                        missing.push(device.name.clone());
+                        self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
+                        continue;
+                    };
+                    (
+                        matched.plugin.spec(),
+                        instrument,
+                        env.launch_group(&matched),
+                        (matched.plugin.name.clone(), matched.plugin.vendor.clone(), matched.how.name()),
+                        parameter_identity_matches(device, matched.plugin),
+                        imported_parameters(device, matched.plugin),
+                    )
+                }
             };
             let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
             // A clip host, or a device bound to its clips before (its state holds their edits),
             // gets its track's audio clips; any other plug-in is an insert, whatever it supports
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
-            let spec = matched.plugin.spec();
             let edits_clips = crate::ara::binds_clips(device, state.as_ref());
             let layout = found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
@@ -1654,21 +1691,20 @@ impl Rack {
             let (ara, ara_sources) = ara.map_or((None, Vec::new()), |(document, sources)| (Some(document), sources));
             let launch = Launch {
                 host: env.host.clone(),
-                plugin: matched.plugin.spec(),
+                plugin: spec.clone(),
                 channels: 4,
                 max_frames: MAX_BLOCK_FRAMES as u32,
                 sample_rate: f64::from(sample_rate),
                 timeout: START_TIMEOUT,
-                group: env.launch_group(&matched),
+                group,
                 ara,
             };
             self.next_generation += 1;
             let generation = self.next_generation;
-            let plugin = Some((matched.plugin.name.clone(), matched.plugin.vendor.clone(), matched.how.name()));
-            let mut instance = Instance::new(PluginStatus::Loading, plugin, generation);
+            let mut instance = Instance::new(PluginStatus::Loading, Some(shown), generation);
             instance.spec = spec;
-            instance.parameter_identity_matches = parameter_identity_matches(device, matched.plugin);
-            instance.imported = imported_parameters(device, matched.plugin);
+            instance.parameter_identity_matches = parameter_identity;
+            instance.imported = imported;
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
                     "{}: imported automation is not played because the replacement has a different parameter identity.",
@@ -1676,7 +1712,11 @@ impl Rack {
                 ));
             }
             instance.track = found.track.filter(|_| edits_clips);
-            instance.info = PluginSlotInfo { instrument, latency: 0 };
+            instance.info = PluginSlotInfo {
+                instrument,
+                note_instances: instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                latency: 0,
+            };
             instance.ara_layout = layout;
             instance.ara_sources = ara_sources;
             self.instances.insert(found.key, instance);
@@ -2235,6 +2275,30 @@ impl Rack {
         // Kept by the control half for a restart; read where waiting does not matter.
         for key in to_save {
             let _busy_then_next_time = self.lend(key, read_state);
+        }
+    }
+
+    /// Forgets the state kept for a plug-in restart, as a Faust source change makes it stale.
+    pub fn forget_state(&mut self, key: u64) -> Result<(), CommandError> {
+        let instance = self.instances.get_mut(&key).ok_or("the device has no plug-in running")?;
+        if let Some(control) = instance.control.as_mut() {
+            control.forget_state();
+        }
+        Ok(())
+    }
+
+    /// Stops the running instances whose launch spec is `spec`, without touching the project:
+    /// the next sync starts the devices that now name another spec (a collected Faust source)
+    /// afresh, with their new path.
+    pub fn forget_spec(&mut self, spec: &str) {
+        let keys: Vec<u64> =
+            self.instances.iter().filter(|(_, instance)| instance.spec == spec).map(|(key, _)| *key).collect();
+        for key in keys {
+            if let Some(instance) = self.instances.remove(&key)
+                && let Some(control) = instance.control
+            {
+                self.stop(key, control);
+            }
         }
     }
 
