@@ -54,7 +54,16 @@ pub struct NotesState {
     drag: Option<Drag>,
     /// A search this view asked for, whose notes it takes when they are ready.
     waiting: Option<Waiting>,
+    /// The search whose notes this view asked to have put on the clip in the frame before.
+    taken: Option<u64>,
+    /// Why the tab's last step on a clip's content did nothing, until its next one.
+    said: Option<(Option<ContentId>, &'static str)>,
 }
+
+/// What the tab says where a step of its own did nothing.
+const TOO_SHORT: &str = "Nothing to search: select at least a tenth of a second";
+const NOT_STARTED: &str = "The search did not start: the status bar says why";
+const NOT_TAKEN: &str = "The found notes were not put on the clip: the status bar says why";
 
 /// A note being dragged: its key in the file, the semitones it was at and is at now, and where
 /// the pointer took it.
@@ -68,6 +77,8 @@ struct Drag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Waiting {
+    /// The content the search was asked for.
+    content: Option<ContentId>,
     /// The search on show when this one was asked for: not the one waited for.
     after: Option<u64>,
     frames: u8,
@@ -180,19 +191,34 @@ pub(super) fn show(
     let address = &clip.address;
     let key = address.to_string();
     let edits = clip.notes.edits.as_ref();
-    let search = f.search.filter(|s| Some(s.content) == clip.notes.content);
+    let content = clip.notes.content;
+    let search = f.search.filter(|s| Some(s.content) == content);
     let running = search.is_some_and(|s| s.phase == SearchPhase::Running);
 
+    // Notes asked for in the frame before that are still not on the clip were refused.
+    if let Some(job) = state.notes.taken.take()
+        && edits.is_none()
+        && search.is_some_and(|s| s.job == job && s.phase == SearchPhase::Ready)
+    {
+        state.notes.said = Some((content, NOT_TAKEN));
+    }
+    // Another clip came on show: what was waited for and said belongs to the one before.
+    state.notes.waiting = state.notes.waiting.filter(|waiting| waiting.content == content);
+    state.notes.said = state.notes.said.filter(|said| said.0 == content);
     // A search this view asked for: taken when ready, forgotten when it failed or never began.
     if let Some(waiting) = state.notes.waiting {
         match search.filter(|s| Some(s.job) != waiting.after) {
             Some(s) if s.phase == SearchPhase::Ready => {
                 actions.push(Action::new("clip.takeNotes", address.clone()));
                 state.notes.waiting = None;
+                state.notes.taken = Some(s.job);
             }
             Some(s) if s.phase == SearchPhase::Running => {}
             Some(_) => state.notes.waiting = None,
-            None if waiting.frames >= PATIENCE => state.notes.waiting = None,
+            None if waiting.frames >= PATIENCE => {
+                state.notes.waiting = None;
+                state.notes.said = Some((content, NOT_STARTED));
+            }
             None => {
                 state.notes.waiting = Some(Waiting { frames: waiting.frames + 1, ..waiting });
                 ui.ctx().request_repaint();
@@ -268,7 +294,8 @@ pub(super) fn show(
         if !keys.contains(&added) && keys.len() < suhina_session::MAX_CHORD_NOTES {
             keys.push(added);
             keys.sort_unstable();
-            state.notes.waiting = Some(find(actions, address, after, (edits.start, edits.end), Some(keys)));
+            state.notes.waiting = Some(find(actions, address, (content, after), (edits.start, edits.end), Some(keys)));
+            state.notes.said = None;
         }
     }
     if let Some((from, to)) = state.span {
@@ -351,8 +378,9 @@ pub(super) fn show(
                 .layout(egui::Layout::top_down_justified(egui::Align::Min))
                 .style(egui::containers::menu::menu_style)
                 .show(|ui| {
-                    if let Some(waiting) = note_menu(ui, note, edits, address, (running, after), actions) {
+                    if let Some(waiting) = note_menu(ui, note, edits, address, (running, content, after), actions) {
                         state.notes.waiting = Some(waiting);
+                        state.notes.said = None;
                     }
                 });
 
@@ -420,28 +448,37 @@ pub(super) fn show(
         }
     }
 
-    // What the search is doing, or what there is to do, where no notes are yet.
+    // What the search is doing, how it ended where it gave no notes, why a step did nothing, or
+    // what there is to do where no notes are yet.
     let progress = search.filter(|_| running).map(|s| match s.total {
         0 => "Finding notes…".to_owned(),
         total => format!("Finding notes… {} %", (s.done * 100 / total).min(100)),
     });
-    let failed = search.filter(|s| s.phase == SearchPhase::Failed).and_then(|s| s.message.clone());
-    let words = match (progress, failed, edits) {
-        (Some(progress), _, _) => Some(progress),
-        (None, Some(failed), None) => Some(format!("No notes: {failed}")),
-        (None, None, None) => Some("Drag across one chord to select it, then click Find notes".to_owned()),
-        (None, _, Some(_)) => None,
-    };
+    let ended = search.and_then(|s| match (s.phase, &s.message) {
+        (SearchPhase::Failed, Some(message)) => Some(format!("No notes: {message}")),
+        (SearchPhase::Cancelled, Some(message)) => Some(format!("The search stopped: {message}")),
+        _ => None,
+    });
+    let empty = edits.is_none() && !running;
+    let words = progress
+        .or_else(|| state.notes.said.map(|said| said.1.to_owned()))
+        .or(ended)
+        .or_else(|| empty.then(|| "Drag across one chord to select it, then click Find notes".to_owned()));
+    let chip_center = Pos2::new(f.rows.center().x, f.rows.top() + 16.0);
     if let Some(words) = words {
         let font = theme::ui_font(theme::TEXT_TINY + 2.0);
         let width = widgets::text_width(ui, &words, font.clone()) + 16.0;
-        let chip = Rect::from_center_size(Pos2::new(f.rows.center().x, f.rows.top() + 16.0), Vec2::new(width, 18.0));
+        let chip = Rect::from_center_size(chip_center, Vec2::new(width, 18.0));
         painter.rect_filled(chip, 3.0, crate::detail::detail_fill("control"));
         widgets::text_in(painter, chip, Align2::CENTER_CENTER, &words, font, title_ink());
+        // Read out, and found by a test, as the words it shows.
+        ui.interact(chip, egui::Id::unique(("audio-editor-notes-said", &key)), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
     }
 
     // The tab's tools at the header's right end: Find notes (Cancel while a search runs) and,
-    // with notes on the clip, Clear.
+    // with notes on the clip, Clear. A clip without notes has Find notes under its hint as well,
+    // where it is looked for first.
     let font = theme::ui_font(theme::TEXT_SMALL);
     let cell_height = HEADER_HEIGHT - 4.0;
     let mut right = f.header.right() - 4.0;
@@ -453,6 +490,7 @@ pub(super) fn show(
             Rect::from_min_size(Pos2::new(left, f.header.center().y - cell_height / 2.0), Vec2::new(width, cell_height))
         })
     };
+    let mut asked = false;
     if running {
         if let Some(rect) = cell(ui, "Cancel")
             && tool(ui, painter, rect, 0, "Cancel", "Cancel the note search").clicked()
@@ -460,11 +498,24 @@ pub(super) fn show(
             actions.push(Action::new("clip.cancelNoteSearch", json!({})));
             state.notes.waiting = None;
         }
-    } else if let Some(rect) = cell(ui, "Find notes")
-        && tool(ui, painter, rect, 0, "Find notes", "Find notes").clicked()
-        && let Some(range) = search_range(&f, state.span)
-    {
-        state.notes.waiting = Some(find(actions, address, after, range, None));
+    } else if let Some(rect) = cell(ui, "Find notes") {
+        asked = tool(ui, painter, rect, 0, "Find notes", "Find notes").clicked();
+    }
+    if empty {
+        let size = Vec2::new(widgets::text_width(ui, "Find notes", font.clone()) + 28.0, cell_height + 4.0);
+        let rect = Rect::from_center_size(chip_center + Vec2::new(0.0, 28.0), size);
+        if f.rows.contains_rect(rect) {
+            asked |= tool(ui, painter, rect, 2, "Find notes", "Find the notes of this clip").clicked();
+        }
+    }
+    if asked {
+        match search_range(&f, state.span) {
+            Some(range) => {
+                state.notes.waiting = Some(find(actions, address, (content, after), range, None));
+                state.notes.said = None;
+            }
+            None => state.notes.said = Some((content, TOO_SHORT)),
+        }
     }
     if edits.is_some()
         && let Some(rect) = cell(ui, "Clear")
@@ -479,7 +530,7 @@ pub(super) fn show(
 fn find(
     actions: &mut Vec<Action>,
     address: &serde_json::Value,
-    after: Option<u64>,
+    (content, after): (Option<ContentId>, Option<u64>),
     range: (f64, f64),
     keys: Option<Vec<u8>>,
 ) -> Waiting {
@@ -488,7 +539,7 @@ fn find(
         params["keys"] = json!(keys);
     }
     actions.push(Action::new("clip.findNotes", with_address(address, params)));
-    Waiting { after, frames: 0 }
+    Waiting { content, after, frames: 0 }
 }
 
 /// A found note's right-click menu. A search it asked for, to wait for.
@@ -497,7 +548,7 @@ fn note_menu(
     note: &AudioNote,
     edits: &NoteEdits,
     address: &serde_json::Value,
-    (running, after): (bool, Option<u64>),
+    (running, content, after): (bool, Option<ContentId>, Option<u64>),
     actions: &mut Vec<Action>,
 ) -> Option<Waiting> {
     use crate::kit::menu;
@@ -526,7 +577,7 @@ fn note_menu(
         if left.is_empty() {
             actions.push(Action::new("clip.clearNotes", address.clone()));
         } else {
-            return Some(find(actions, address, after, (edits.start, edits.end), Some(left)));
+            return Some(find(actions, address, (content, after), (edits.start, edits.end), Some(left)));
         }
     }
     None

@@ -96,9 +96,16 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
   painted time selection, else the range of the chord found before, else what the clip plays of
   its file (`clip.findNotes`, at most 20 seconds). While it searches, the rows say
   *Finding notes… N %* and the tool is **Cancel** (`clip.cancelNoteSearch`). When the search is
-  done its notes are put on the clip (`clip.takeNotes`, one undo step); one that found nothing
-  says why in the rows. With no notes yet the rows say *Drag across one chord to select it, then
-  click Find notes*.
+  done its notes are put on the clip (`clip.takeNotes`, one undo step). With no notes yet the
+  rows say *Drag across one chord to select it, then click Find notes*, and have **Find notes**
+  under those words as well, where it is looked for first.
+- **A step that gives no notes says so in the rows**, in the place of those words: a search that
+  found nothing (*No notes:* and the reason), one stopped because the clip or its audio changed
+  under it (*The search stopped:* and the reason), Find notes on a selection shorter than a tenth
+  of a second (*Nothing to search: select at least a tenth of a second*), and a search or its
+  notes that the session refused (*The search did not start: the status bar says why*, *The
+  found notes were not put on the clip: the status bar says why*; the status bar has the
+  command's answer). The words stay until the next search of that clip.
 - **A drag across the strip or the rows** paints the time selection, as on the Sample tab; a click
   clears it. A file dropped there adds nothing, as anywhere on the detail area.
 - **A found note** is a bar in the clip's color from the chord's start for as long as the note
@@ -118,8 +125,9 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
 - **Clear**, beside Find notes while the clip has notes, forgets them and plays the file as it was
   (`clip.clearNotes`).
 
-To a screen reader the rows are *Chord notes*, a note *Chord note C3*, and the tools *Find notes*,
-*Cancel the note search* and *Clear the found notes*.
+To a screen reader the rows are *Chord notes*, a note *Chord note C3*, the tools *Find notes*,
+*Cancel the note search* and *Clear the found notes*, the button under the hint *Find the notes of
+this clip*, and what the rows say is read as its words.
 
 ### The ruler
 

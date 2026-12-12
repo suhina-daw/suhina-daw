@@ -142,6 +142,88 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
     assert!(harness.query_by_label("Chord note E3").is_none());
 }
 
+/// A clip without notes has Find notes under its hint, where it is looked for first; it is gone
+/// once the clip has notes.
+#[test]
+fn a_clip_without_notes_has_find_notes_under_its_hint() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-empty");
+    let mut harness = opened_notes(&dir, &[57]);
+    assert!(harness.query_by_label("Drag across one chord to select it, then click Find notes").is_some());
+    harness.get_by_label("Find the notes of this clip").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    let found = notes(&harness).unwrap_or_else(|| panic!("no notes were taken"));
+    assert!(found.notes.iter().any(|note| note.key == 57), "{found:?}");
+    assert!(harness.query_by_label("Find the notes of this clip").is_none());
+    assert!(harness.query_by_label("Drag across one chord to select it, then click Find notes").is_none());
+}
+
+/// Find notes on a selection too short to search starts nothing, and the tab says so.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_selection_too_short_to_search_says_so() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-short");
+    let mut harness = opened_notes(&dir, &[57]);
+    // Alt held: the selection's ends lie where the pointer is, ten points apart.
+    let rows = harness.get_by_label("Chord notes").rect();
+    let from = egui::pos2(rows.center().x, rows.bottom() - 20.0);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    drag_from_to(&mut harness, from, from + egui::vec2(10.0, 0.0));
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.get_by_label("Find notes").click();
+    harness.run();
+    assert!(harness.query_by_label("Nothing to search: select at least a tenth of a second").is_some());
+    let session = harness.state_mut().projects_mut().session_mut(None).unwrap();
+    assert!(session.note_search_view().is_none(), "no search was started");
+
+    // A click on the rows drops the selection, and the whole clip is searched.
+    let beside = from - egui::vec2(60.0, 0.0);
+    drag_from_to(&mut harness, beside, beside);
+    harness.get_by_label("Find notes").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    assert!(notes(&harness).is_some());
+    assert!(harness.query_by_label("Nothing to search: select at least a tenth of a second").is_none());
+}
+
+/// A search that is refused says where its reason is: the status bar has the command's answer.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_refused_search_says_where_its_reason_is() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-refused");
+    let mut harness = opened_notes(&dir, &[57]);
+    // The file is gone from the disk and from the session's audio: there is nothing to search.
+    std::fs::remove_file(dir.join("chord.wav")).unwrap();
+    harness.state_mut().projects_mut().session_mut(None).unwrap().set_audio(suhina_engine::AudioPool::new());
+    harness.get_by_label("Find notes").click();
+    harness.run();
+    assert!(harness.query_by_label("The search did not start: the status bar says why").is_some());
+    assert!(matches!(harness.state().status(), Status::Error(_)), "{:?}", harness.state().status());
+    assert!(notes(&harness).is_none());
+}
+
+/// A search whose audio changed under it is stopped, and the tab says so.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_search_stopped_by_changed_audio_says_so() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-changed");
+    let mut harness = opened_notes(&dir, &[57]);
+    let mut params = clip_address(&harness);
+    (params["start"], params["end"]) = (json!(0.0), json!(SECONDS));
+    harness.state_mut().run(&Action::new("clip.findNotes", params));
+    // The same samples decoded anew, before a frame looks at the search: it is stopped whether
+    // its worker has finished or not.
+    let session = harness.state_mut().projects_mut().session_mut(None).unwrap();
+    let mut pool = session.audio().clone();
+    for data in pool.files.values_mut() {
+        *data = std::sync::Arc::new(suhina_engine::AudioData::clone(data));
+    }
+    session.set_audio(pool);
+    harness.run();
+    assert!(harness.query_by_label("The search stopped: the clip or its audio changed").is_some());
+    assert!(notes(&harness).is_none());
+}
+
 /// Renders the Notes tab with a triad's notes, one moved and one silenced, to
 /// `target/ui-snapshots/audio-notes.png`, to look it over. Needs a GPU adapter, so it runs only
 /// when asked: `cargo test -p suhina-ui --test main -- --ignored render_the_notes_tab`.
