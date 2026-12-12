@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Suhina
+GenericName=Digital Audio Workstation
+Comment=Make music with clips, scenes and an arrangement
+Exec=suhina %f
+Icon=io.github.suhina_daw.Suhina
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;
+Keywords=daw;music;audio;midi;sequencer;
+MimeType=application/x-suhina-project;
+StartupWMClass=io.github.suhina_daw.Suhina

@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -489,7 +489,7 @@ its state, and stops its audio thread while the watch the block uses is replaced
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
 
-Faust devices are a development tier of their own (ADR 0042, proposed): the host loads a `.dsp`
+Faust devices are a development tier of their own (ADR 0043, proposed): the host loads a `.dsp`
 named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
 interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
 in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
@@ -584,7 +584,9 @@ factory and VST3's `moduleinfo.json` are read without instantiating plug-ins whe
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
 folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
 exception: macOS's registry is their source, and the standard Component folders are listed only
-to switch that registry scan on and off (ADR 0041). Implemented in
+to switch that registry scan on and off (ADR 0041). Inside the Flatpak the system's folders
+(`/usr/lib/clap`, `/usr/lib/vst3` and the others) are the runtime's, so the computer's own are
+read under `/run/host`, which the Flatpak opens read only (ADR 0042 › 5). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,

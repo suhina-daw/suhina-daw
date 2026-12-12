@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Faust devices in the plug-in host (ADR 0042): a `.dsp` loads in a sandboxed process, runs
+//! Faust devices in the plug-in host (ADR 0043): a `.dsp` loads in a sandboxed process, runs
 //! audio, exposes its UI tree as parameters and carries them in its state.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // test helpers outside #[test] functions

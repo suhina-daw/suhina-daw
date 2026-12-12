@@ -27,8 +27,9 @@ describe a file. Read only the ones that match your task.
    `unreachable!`, `todo!`, `unimplemented!`): return the crate's error type, and treat
    input-derived numbers as hostile (`get()`, `checked_*`, allocations capped). No `unsafe`, except
    small, tested blocks with a `// SAFETY:` comment behind a safe API in `crates/ipc`,
-   `crates/plugin-host` ([ADR 0006](docs/decisions/0006-plug-in-hosting.md)) and `crates/mp3`
-   ([ADR 0029](docs/decisions/0029-mp3-encoder.md)).
+   `crates/plugin-host` ([ADR 0006](docs/decisions/0006-plug-in-hosting.md)), `crates/mp3`
+   ([ADR 0029](docs/decisions/0029-mp3-encoder.md)) and `crates/mac-open`
+   ([ADR 0042](docs/decisions/0042-installers.md)).
 3. **Real-time safety.** Code reachable from the audio callback never allocates, frees, locks,
    logs or does I/O, and blocks only to wait for a plug-in host's answer within the block's
    deadline (ADR 0006 › 4). Hand it data through lock-free queues (`rtrb`) and swap whole graphs.

@@ -13,7 +13,10 @@
 # whose parts are signed together opens after the usual warning about an unidentified developer
 # instead of being called damaged. Real signing and notarisation come with M8 (ROADMAP).
 #
-# The app's icon is made from assets/brand/suhina-icon.png at each size macOS asks for.
+# The app's icon is made from assets/brand/suhina-icon.png at each size macOS asks for. The same
+# icon marks `.suhina` files, a type the bundle declares (UTExportedTypeDeclarations) and opens
+# (CFBundleDocumentTypes): Finder hands a double-clicked project to Suhina as an Apple event,
+# which crates/mac-open receives (docs/decisions/0042-installers.md).
 #
 # Usage: scripts/macos_app.sh <package-folder> <version>
 set -euo pipefail
@@ -62,6 +65,23 @@ cat > "$app/Contents/Info.plist" <<EOF
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Suhina Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>Suhina</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.github.suhina-daw.suhina.project</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Suhina</string>
 	<key>CFBundleExecutable</key>
@@ -90,6 +110,29 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>© 2026 The Suhina contributors. GPL-3.0-or-later, free software.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Suhina records and monitors the audio inputs of its tracks.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.suhina-daw.suhina.project</string>
+			<key>UTTypeDescription</key>
+			<string>Suhina Project</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>Suhina</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>suhina</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
 EOF

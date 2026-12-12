@@ -13,7 +13,7 @@ primary platform; Windows and macOS are supported.
 | M5 | **Audio playback:** imported audio clips with gain, transpose, warping and time-stretching | done (verified by ear on a heavily warped set) |
 | M6 | **Plug-ins:** CLAP and VST3 hosting, sandboxed out of process (AGENTS.md rule 5, ADR 0006), and projects with VST2 plug-ins opened through their VST3 versions | in progress: CLAP and VST3 plug-ins load, play in the app and in renders with latency compensation, keep their state and survive crashes in their own process; editors on Windows, Linux X11 and macOS (there in a window of their own); their parameters automated from lanes in the Arrangement view; still to do: Wayland editors ([#30](https://github.com/suhina-daw/suhina-daw/issues/30)) |
 | M7 | **More formats:** DAWproject import and export | import and export work: tracks, channels, clips, notes, audio with warps, scenes, markers, automation and plug-in state; the format's generic devices come in as placeholders ([spec](docs/spec/dawproject-format.md)) |
-| M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, MSI) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes and a nightly build work; installers and signed builds to come ([#180](https://github.com/suhina-daw/suhina-daw/issues/180)) |
+| M8 | **UI:** Launcher and Arrangement views on top of the commands; familiar workflow, Suhina's own look; installers (AppImage, deb, Flatpak, a Windows setup, a macOS disk image) and signed macOS and Windows builds | in progress: Launcher and Arrangement views, browser, sample map, settings, themes, a nightly build and installers (a Windows setup, a macOS disk image, a deb, an AppImage and a Flatpak) work; signed builds and Suhina on Flathub to come ([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS) |
 
 What Suhina aims at, what it leaves out and the order the missing parts are built in:
 [ADR 0016](docs/decisions/0016-scope.md) (proposed). The README's status figure shows how much of
@@ -1441,4 +1441,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   the same block, a muted track sends no new notes, and a stop or a change ends every note it
   held (`track.setMidiOutput`, `docs/spec/midi-output.md`). MIDI clock
   and CC automation out are still to come.
+
+- **Installers** beside each package (ADR 0042, `docs/releasing.md` › Installers): a Windows
+  setup that installs for the user alone into `%LOCALAPPDATA%\Programs\Suhina`, or for all users
+  into Program Files, or into a folder of your choice, with a start menu entry and an
+  uninstaller (where Suhina cannot write, an update runs the new setup at the restart), a macOS disk image to drag `Suhina.app` to Applications, and for
+  Linux a deb, an AppImage and a Flatpak. Each but the AppImage registers the `.suhina` type:
+  projects show Suhina's icon and open in Suhina, from Finder too. `suhina.exe` has Suhina's icon.
+  A newer deb or Flatpak is installed by hand, the same way; an AppImage updates itself from inside
+  Suhina.
 

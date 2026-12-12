@@ -24,7 +24,7 @@ covers:
 
 A **Faust device** is a `.dsp` text file a project holds, compiled by the pinned faust-rs (its
 Cranelift JIT first, the interpreter as a fallback) and run by `suhina-plugin-host` in the sandbox
-(ADR 0042, #1850, › Context).
+(ADR 0043, #1850, › Context).
 The engine never loads the compiler or the DSP: it sends the usual `faust:<path>` spec, audio
 blocks and note events, and the host answers like any other hosted device.
 
@@ -131,7 +131,7 @@ that is not a finite number or is outside its parameter's range is brought to th
 range when the state loads. The compiler runs on the control thread when the device loads. It
 starts with the Cranelift JIT, whose per-sample cost keeps a polyphonic instrument's voices
 inside the block, and falls back to the interpreter when the JIT refuses a program
-([ADR 0042](../decisions/0042-faust-devices.md) › Which backend). A compile error is a
+([ADR 0043](../decisions/0043-faust-devices.md) › Which backend). A compile error is a
 load error, not a crash.
 
 ## Editing the source

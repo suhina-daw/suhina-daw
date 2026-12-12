@@ -1712,7 +1712,7 @@ fn a_file_of_every_version_reads() {
             expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
         }
         if version < 24 {
-            // Faust devices came with version 24 (ADR 0042).
+            // Faust devices came with version 24 (ADR 0043).
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "Faust Gain");
             }

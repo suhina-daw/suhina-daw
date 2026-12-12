@@ -201,3 +201,58 @@ fn replacing_puts_each_file_in_place_and_cleaning_up_removes_what_was_moved_asid
     expected.sort();
     assert_eq!(left, expected);
 }
+
+#[test]
+fn a_system_package_says_what_kind_it_is_and_a_package_folder_says_nothing() {
+    let dir = folder("package-manager");
+    assert_eq!(package_manager(&dir), None, "a package folder or an installer's has no such file");
+    std::fs::write(dir.join(PACKAGE_MANAGER), "deb\n").unwrap();
+    assert_eq!(package_manager(&dir).as_deref(), Some("deb"));
+    std::fs::write(dir.join(PACKAGE_MANAGER), "  Flatpak  \nmore lines are not read\n").unwrap();
+    assert_eq!(package_manager(&dir).as_deref(), Some("Flatpak"));
+    std::fs::write(dir.join(PACKAGE_MANAGER), "\n").unwrap();
+    assert_eq!(package_manager(&dir), None, "an empty name is no package");
+    let _removed = std::fs::remove_dir_all(&dir);
+}
+
+/// The start of an AppImage of type 2: an ELF header with "AI", 2 at byte 8.
+fn appimage_bytes(rest: &[u8]) -> Vec<u8> {
+    let mut bytes = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+    bytes.extend_from_slice(rest);
+    bytes
+}
+
+#[test]
+fn a_downloaded_appimage_takes_the_running_ones_place_whole_and_executable() {
+    let dir = folder("appimage");
+    let image = dir.join("Suhina.AppImage");
+    std::fs::write(&image, appimage_bytes(b"old")).unwrap();
+    let staging = staging_folder(&dir);
+    std::fs::create_dir_all(&staging).unwrap();
+    let download = staging.join("download");
+    std::fs::write(&download, appimage_bytes(b"new")).unwrap();
+
+    replace_appimage(&download, &image).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(std::fs::read(&image).unwrap(), appimage_bytes(b"new"));
+    assert!(!download.exists(), "the download was moved, not copied");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&image).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+    let _removed = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_download_that_is_not_an_appimage_leaves_the_running_one_alone() {
+    let dir = folder("not-appimage");
+    let image = dir.join("Suhina.AppImage");
+    std::fs::write(&image, appimage_bytes(b"old")).unwrap();
+    for bytes in [b"PK\x03\x04 a zip".to_vec(), b"\x7fELF\x02\x01\x01\x00\x00\x00\x00 plain".to_vec(), b"AI".to_vec()] {
+        let download = dir.join("download");
+        std::fs::write(&download, &bytes).unwrap();
+        assert!(replace_appimage(&download, &image).is_err(), "{bytes:?}");
+        assert_eq!(std::fs::read(&image).unwrap(), appimage_bytes(b"old"));
+    }
+    let _removed = std::fs::remove_dir_all(&dir);
+}

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Faust devices in the plug-in host (ADR 0042): a `.dsp` is compiled with the pinned faust-rs
+//! Faust devices in the plug-in host (ADR 0043): a `.dsp` is compiled with the pinned faust-rs
 //! when the instance loads, its UI tree becomes the instance's parameters, and its DSP runs on
 //! the instance's audio thread. The compiler takes the Cranelift JIT when it accepts the program
 //! and the interpreter when it does not. The engine never sees faust-rs: it sends a `faust:<path>`
@@ -865,7 +865,7 @@ fn slots(dsp: &Dsp, voice: Option<&VoiceParams>) -> Vec<Slot> {
 
 /// Compiles `path` with the fastest backend that takes it. The Cranelift JIT runs a polyphonic
 /// instrument several times faster than the interpreter, whose per-voice cost can overrun a block
-/// ([ADR 0042](../../../docs/decisions/0042-faust-devices.md) › Which backend); a program the JIT
+/// ([ADR 0043](../../../docs/decisions/0043-faust-devices.md) › Which backend); a program the JIT
 /// refuses, its lowering still moving, falls back to the interpreter.
 fn compile_factory(path: &str, import_dirs: Vec<PathBuf>) -> Result<Factory, String> {
     let options = |backend| {

@@ -11,7 +11,7 @@ covers:
   - crates/device-sdk
 ---
 
-# 0042: Faust devices
+# 0043: Faust devices
 
 - **Date:** 2026-12-10
 - **Task:** Job 2 of the Faust exploration: a text device language, after the reference-render

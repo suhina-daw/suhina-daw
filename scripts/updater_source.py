@@ -32,13 +32,17 @@ import sys
 SOURCE = "crates/update/src/github.rs"
 
 # Exact lines of SOURCE: the repository, the two addresses asked for builds, the release's page, and
-# the names that pick a package out of what GitHub lists.
+# the names that pick a package (or the AppImage, or the Windows setup) out of what GitHub lists.
 PINNED = (
     'pub const REPOSITORY: &str = "suhina-daw/suhina-daw";',
     'pub const NIGHTLY_URL: &str = "https://api.github.com/repos/suhina-daw/suhina-daw/releases/tags/nightly";',
     'pub const NIGHTLY_PAGE: &str = "https://github.com/suhina-daw/suhina-daw/releases/tag/nightly";',
     'pub const ARTIFACTS_URL: &str = "https://api.github.com/repos/suhina-daw/suhina-daw/actions/artifacts?per_page=100";',
-    'let wanted = format!("suhina-nightly-{platform}.");',
+    'Source::AppImage => "Suhina-nightly-x86_64.AppImage".to_string(),',
+    'Source::Setup => format!("suhina-nightly-{platform}-setup.exe"),',
+    'Source::Package if platform.starts_with("windows") => format!("suhina-nightly-{platform}.zip"),',
+    'Source::Package => format!("suhina-nightly-{platform}.tar.gz"),',
+    '.find(|a| a["name"].as_str() == Some(file))',
     'let suffix = format!("-{platform}");',
     '.strip_prefix("suhina-pr")',
     # What makes a test build trusted: a run of a branch here, or the marker test-build-links.yml
