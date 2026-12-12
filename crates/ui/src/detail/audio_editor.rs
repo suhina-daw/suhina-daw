@@ -900,10 +900,16 @@ impl AudioEditorState {
     }
 
     /// What Select all (Ctrl+A, the piano roll's key) does while the editor has the keyboard: the
-    /// time selection becomes the whole file, its warp markers all picked with it. Nothing when
-    /// the editor shows another clip or has not drawn it yet.
+    /// time selection becomes the whole file, its warp markers all picked with it; on the Notes
+    /// tab every note is picked instead. Nothing when the editor shows another clip or has not
+    /// drawn it yet.
     pub fn select_all(&mut self, clip: &AudioClip) {
         if self.shown.as_ref() != Some(&clip.address) {
+            return;
+        }
+        // On the Notes tab the key picks every note.
+        if self.tab == Tab::Notes {
+            self.notes.select_all(clip);
             return;
         }
         if let Some(span) = self.file_span {
@@ -930,9 +936,14 @@ impl AudioEditorState {
     /// What Delete does while the editor has the keyboard: removes the warp markers picked (one
     /// command for them all), or the one under the pointer, as a double-click on it does. `None`
     /// when there is none, or when removing them would leave `clip` fewer than the two a warped
-    /// clip needs: the key then does nothing, and never acts on the clip behind the editor.
+    /// clip needs: the key then does nothing, and never acts on the clip behind the editor. On the
+    /// Notes tab it silences the found notes picked and removes the added ones instead.
     pub fn delete_key(&self, clip: &AudioClip) -> Option<Action> {
         let markers = &clip.view.markers;
+        // On the Notes tab the key silences the found notes picked and removes the added ones.
+        if self.tab == Tab::Notes {
+            return self.notes.delete_key(clip).filter(|_| self.shown.as_ref() == Some(&clip.address));
+        }
         if self.shown.as_ref() != Some(&clip.address) || markers.len() <= 2 {
             return None;
         }
@@ -949,6 +960,12 @@ impl AudioEditorState {
         }
         let beat = picked.first().copied().or(self.hovered).filter(exists)?;
         Some(Action::new("clip.removeWarpMarker", with_address(&clip.address, json!({ "beat": beat }))))
+    }
+
+    /// The notes picked on the Notes tab, for tests: each its chord, and a found note's key or an
+    /// added note's index.
+    pub fn picked_notes(&self) -> Vec<(usize, Result<u8, usize>)> {
+        self.notes.selected()
     }
 
     /// The warp markers picked, for tests.

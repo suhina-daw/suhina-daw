@@ -69,16 +69,43 @@ const MAX_SECONDS: f64 = 20.0;
 
 /// A note let go early fades out over this long before it is silent, at most over its length.
 const RELEASE_SECONDS: f64 = 0.15;
+/// A note made longer keeps its first moments as they were measured: this long, at most half of
+/// the time it was found to sound.
+const ONSET_SECONDS: f64 = 0.1;
 
 /// One change to the note on `key`: `semitones` up or down, a linear `gain` (0 mutes), and with
 /// a `length` the seconds from the strike after which it is silent (it sounds on as measured
-/// without one).
+/// without one). A length under the time the note was found to sound lets it go early; a longer
+/// one slows its decay, so it reaches there what it was found to reach at its end, and may ring
+/// past the end of what was measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edit {
     pub key: u8,
     pub semitones: f64,
     pub gain: f64,
     pub length: Option<f64>,
+}
+
+/// A note added to the chord: the note found on `from` played once more, `semitones` from where
+/// it was found, at a linear `gain`, starting `at` seconds after the strike, for `length`
+/// seconds (as long as the note was found without one). The note it is made from stays as it
+/// is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Added {
+    pub from: u8,
+    pub semitones: f64,
+    pub gain: f64,
+    pub at: f64,
+    pub length: Option<f64>,
+}
+
+/// How one note is put into the sound: which note, how much higher and louder, and how long it
+/// sounds, if that is not as long as it was measured.
+struct Put {
+    note: usize,
+    ratio: f64,
+    gain: f64,
+    seconds: Option<f64>,
 }
 
 /// One note of the chord: how many carriers it owns, alone or with another note, how loud it
@@ -986,6 +1013,103 @@ impl Analysis {
         output
     }
 
+    /// One channel of a note played from the strike as `put` says, for as many frames as it
+    /// sounds: the frames [`Self::sum`] adds up, read at a moment that runs slower than the
+    /// output when the note is made longer. Its first moments run as measured; after them the
+    /// time the note was found to sound is spread over the rest of its new length, each carrier
+    /// turning at its own frequency all the while. Played as long as it was measured, this is
+    /// what `sum` gives for the note. The note is silent at its end: let go over
+    /// [`RELEASE_SECONDS`] with a length, over [`FADE_SECONDS`] without.
+    fn put(&self, channel: usize, put: &Put) -> Vec<f64> {
+        let rate = f64::from(self.sample_rate);
+        let found = self.envelope(put.note).1 * rate;
+        let measured = self.length as f64;
+        // The frames it sounds for, and the frame of the measurement each is read at.
+        let wanted = put.seconds.map(|seconds| seconds * rate);
+        let longer = wanted.filter(|frames| *frames > found && found >= 1.0);
+        let onset = (ONSET_SECONDS * rate).min(found / 2.0);
+        let slower = longer.map_or(1.0, |frames| (found - onset) / (frames - onset).max(1.0));
+        let read = |n: f64| if n <= onset { n } else { onset + (n - onset) * slower };
+        let length = match (wanted, longer) {
+            (Some(frames), None) => frames.min(measured),
+            (Some(frames), Some(_)) => frames.min(MAX_SECONDS * rate),
+            (None, _) => measured,
+        };
+        let frames_out = length.ceil().max(0.0) as usize;
+        let release = match wanted {
+            Some(frames) => frames.min(RELEASE_SECONDS * rate),
+            None => (FADE_SECONDS * rate).min(measured / 2.0),
+        }
+        .max(1.0);
+        let held = |n: usize| {
+            let left = ((length - n as f64) / release).clamp(0.0, 1.0);
+            if wanted.is_some() { 0.5 - 0.5 * (PI * left).cos() } else { left }
+        };
+        let mut output = vec![0.0; frames_out];
+        for band in &self.bands {
+            let (size, hop) = (band.size, band.hop.max(1));
+            let half = size as f64 / 2.0;
+            let windows = [window(size, rate, true), window(size, rate, false)];
+            // A window's value between two of its samples.
+            let window_at = |f: usize, at: f64| -> f64 {
+                let table = windows.get(usize::from(f > 0)).map_or(&[][..], Vec::as_slice);
+                let (low, part) = (at.floor().max(0.0) as usize, at - at.floor());
+                let value = |i: usize| table.get(i).copied().unwrap_or(0.0);
+                value(low) * (1.0 - part) + value(low + 1) * part
+            };
+            let count = band.carriers.first().and_then(|c| c.frames.get(channel)).map_or(0, Vec::len);
+            if count == 0 {
+                continue;
+            }
+            // For each output frame, the measured frames that cover the moment it is read at:
+            // the first of them, and each one's share of the cover and how far the moment lies
+            // from its centre.
+            let reach = size.div_ceil(hop);
+            let mut cover: Vec<(usize, Vec<(f64, f64)>)> = Vec::with_capacity(frames_out);
+            for n in 0..frames_out {
+                let at = read(n as f64);
+                let last = ((at / hop as f64).floor().max(0.0) as usize).min(count - 1);
+                let first = last.saturating_sub(reach);
+                let mut parts: Vec<(f64, f64)> = (first..=last)
+                    .map(|f| (window_at(f, at - (f * hop) as f64), at - ((f * hop) as f64 + half)))
+                    .collect();
+                let whole: f64 = parts.iter().map(|(weight, _)| weight).sum();
+                for (weight, _) in &mut parts {
+                    *weight = if whole > 1e-6 { *weight / whole } else { 0.0 };
+                }
+                cover.push((first, parts));
+            }
+            for carrier in &band.carriers {
+                let share: f64 = carrier.owners.iter().filter(|(n, _)| *n == put.note).map(|(_, s)| *s).sum();
+                let amount = share * put.gain;
+                let (turn, played) = (TAU * carrier.hz / rate, TAU * carrier.hz * put.ratio / rate);
+                let Some(frames) = carrier.frames.get(channel) else { continue };
+                if amount == 0.0 || !(played > 0.0 && played < PI) {
+                    continue;
+                }
+                // Each frame's carrier keeps the phase it had at the strike.
+                let centres: Vec<(f64, f64)> =
+                    (0..frames.len()).map(|f| (turn * ((f * hop) as f64 + half)).sin_cos()).collect();
+                for ((n, slot), (first, parts)) in output.iter_mut().enumerate().zip(&cover) {
+                    let (sin, cos) = (played * n as f64).sin_cos();
+                    let mut value = 0.0;
+                    for (f, (weight, from_centre)) in (*first..).zip(parts) {
+                        let (Some([p, q, ps, qs]), Some((centre_sin, centre_cos))) = (frames.get(f), centres.get(f))
+                        else {
+                            continue;
+                        };
+                        let slope = (from_centre / half).clamp(-1.0, 1.0);
+                        let (along, across) =
+                            (cos * centre_cos + sin * centre_sin, sin * centre_cos - cos * centre_sin);
+                        value += weight * ((p + slope * ps) * along + (q + slope * qs) * across);
+                    }
+                    *slot += amount * value * held(n);
+                }
+            }
+        }
+        output
+    }
+
     fn index(&self, key: u8) -> Result<usize, Error> {
         self.notes.iter().position(|note| note.key == key).ok_or(Error::InvalidSettings)
     }
@@ -1003,22 +1127,48 @@ impl Analysis {
     /// `samples` (the analyzed recording) with `edits` applied. An edit naming a key that is not
     /// among the notes is refused.
     pub fn apply(&self, samples: &[f32], edits: &[Edit]) -> Result<Vec<f32>, Error> {
+        self.apply_with(samples, edits, &[])
+    }
+
+    /// [`Self::apply`], and `added` notes played into the sound as well. A note made longer, and
+    /// an added one, may sound past the end of what was measured, to the end of `samples` at
+    /// most.
+    pub fn apply_with(&self, samples: &[f32], edits: &[Edit], added: &[Added]) -> Result<Vec<f32>, Error> {
         if samples.len() / self.channels < self.start + self.length || !samples.len().is_multiple_of(self.channels) {
             return Err(Error::InvalidRange);
         }
         let mut output = samples.to_vec();
         let rate = f64::from(self.sample_rate);
+        let fits = |semitones: f64, gain: f64, length: Option<f64>| {
+            let length_fits = length.is_none_or(|seconds| seconds.is_finite() && seconds > 0.0);
+            semitones.is_finite() && gain.is_finite() && gain >= 0.0 && length_fits
+        };
+        // `values` added to one channel from `delay` frames after the strike.
+        let add = |output: &mut [f32], channel: usize, delay: usize, values: &[f64]| {
+            let slots = output.iter_mut().skip((self.start + delay) * self.channels + channel).step_by(self.channels);
+            for (slot, value) in slots.zip(values) {
+                *slot = (f64::from(*slot) + value) as f32;
+            }
+        };
+        let fade = ((FADE_SECONDS * rate) as usize).clamp(1, (self.length / 2).max(1));
+        // What is taken away or changed in place fades out before the end of what was measured.
+        let ended = |values: &mut [f64]| {
+            for (n, value) in values.iter_mut().enumerate() {
+                *value *= ((self.length - n.min(self.length)) as f64 / fade as f64).min(1.0);
+            }
+        };
         for edit in edits {
-            let length_fits = edit.length.is_none_or(|seconds| seconds.is_finite() && seconds > 0.0);
-            if !(edit.semitones.is_finite() && edit.gain.is_finite() && edit.gain >= 0.0 && length_fits) {
+            if !fits(edit.semitones, edit.gain, edit.length) {
                 return Err(Error::InvalidSettings);
             }
             let index = self.index(edit.key)?;
             let ratio = 2.0_f64.powf(edit.semitones / 12.0);
             let share =
                 |owners: &[(usize, f64)]| -> f64 { owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum() };
+            let found = self.envelope(index).1;
+            let longer = edit.length.filter(|seconds| *seconds > found && found * rate >= 1.0);
             // How much of the note is left at each frame: all of it until it is let go.
-            let held = edit.length.map(|seconds| {
+            let held = edit.length.filter(|_| longer.is_none()).map(|seconds| {
                 let (end, release) = (seconds * rate, seconds.min(RELEASE_SECONDS) * rate);
                 move |n: usize| {
                     let left = ((end - n as f64) / release.max(1.0)).clamp(0.0, 1.0);
@@ -1026,10 +1176,10 @@ impl Analysis {
                 }
             });
             for channel in 0..self.channels {
-                let change = match &held {
-                    None => self.sum(channel, ratio, |owners| (-share(owners), share(owners) * edit.gain)),
+                let mut change = match (&held, longer) {
+                    (None, None) => self.sum(channel, ratio, |owners| (-share(owners), share(owners) * edit.gain)),
                     // The note as it is taken away, and as it is put back, which alone fades.
-                    Some(held) => {
+                    (Some(held), _) => {
                         let mut change = self.sum(channel, 1.0, |owners| (-share(owners), 0.0));
                         let back = self.sum(channel, ratio, |owners| (0.0, share(owners) * edit.gain));
                         for (n, (slot, value)) in change.iter_mut().zip(&back).enumerate() {
@@ -1037,13 +1187,30 @@ impl Analysis {
                         }
                         change
                     }
+                    // Made longer, it is put back apart, past the end of what was measured.
+                    (None, Some(_)) => self.sum(channel, 1.0, |owners| (-share(owners), 0.0)),
                 };
-                let fade = ((FADE_SECONDS * f64::from(self.sample_rate)) as usize).clamp(1, (self.length / 2).max(1));
-                let slots = output.iter_mut().skip(self.start * self.channels + channel).step_by(self.channels);
-                for (n, (slot, value)) in slots.zip(&change).enumerate() {
-                    let left = (self.length - n.min(self.length)) as f64 / fade as f64;
-                    *slot = (f64::from(*slot) + value * left.min(1.0)) as f32;
+                ended(&mut change);
+                add(&mut output, channel, 0, &change);
+                if longer.is_some() && edit.gain > 0.0 {
+                    let put = Put { note: index, ratio, gain: edit.gain, seconds: longer };
+                    add(&mut output, channel, 0, &self.put(channel, &put));
                 }
+            }
+        }
+        for note in added {
+            if !(fits(note.semitones, note.gain, note.length) && note.at.is_finite() && note.at >= 0.0) {
+                return Err(Error::InvalidSettings);
+            }
+            let index = self.index(note.from)?;
+            let put =
+                Put { note: index, ratio: 2.0_f64.powf(note.semitones / 12.0), gain: note.gain, seconds: note.length };
+            let delay = (note.at * rate).round() as usize;
+            if note.gain == 0.0 {
+                continue;
+            }
+            for channel in 0..self.channels {
+                add(&mut output, channel, delay, &self.put(channel, &put));
             }
         }
         Ok(output)

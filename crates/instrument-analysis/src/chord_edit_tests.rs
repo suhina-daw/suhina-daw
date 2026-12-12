@@ -40,6 +40,34 @@ fn string(key: u8, ratio: f64) -> Vec<f64> {
     out
 }
 
+/// [`string`] damped: silent from `cut` seconds on, after a fade of 50 ms (so the cut is no
+/// strike of its own), and played so that the output's moment `t` holds what the string does
+/// at `read(t)` while every partial turns at its own frequency.
+fn damped(key: u8, ratio: f64, cut: f64, read: impl Fn(f64) -> f64) -> Vec<f64> {
+    let rate = f64::from(RATE);
+    let f0 = 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0);
+    let b = stiffness(key);
+    let mut out = vec![0.0; (SECONDS * rate) as usize];
+    for k in 1..=40_usize {
+        let kf = k as f64;
+        let hz = kf * f0 * ((1.0 + b * kf * kf) / (1.0 + b)).sqrt();
+        if hz * ratio > 9_000.0 {
+            break;
+        }
+        let amplitude = 0.2 * (PI * kf / 7.3).sin().abs().max(0.05) / kf.powf(1.1);
+        let t60 = 0.3 + 5.0 / (1.0 + (hz / 3000.0).powi(2));
+        let phase = 1.7 * kf + f64::from(key);
+        for (n, slot) in out.iter_mut().enumerate() {
+            let t = n as f64 / rate;
+            let at = read(t);
+            let rise = if at < 0.003 { 0.5 - 0.5 * (PI * at / 0.003).cos() } else { 1.0 };
+            let level = rise * (-1000.0_f64.ln() * at / t60).exp() * ((cut - at) / 0.05).clamp(0.0, 1.0);
+            *slot += level * amplitude * (TAU * hz * ratio * t + phase).sin();
+        }
+    }
+    out
+}
+
 fn chord(keys: &[u8]) -> Vec<f64> {
     let mut mix = vec![0.0; (SECONDS * f64::from(RATE)) as usize];
     for key in keys {
@@ -148,6 +176,155 @@ fn a_note_let_go_early_fades_out_and_leaves_the_others() {
         let broken = Edit { length: Some(length), ..edit };
         assert_eq!(analysis.apply(&to_f32(&mix), &[broken]).unwrap_err(), Error::InvalidSettings);
     }
+}
+
+#[test]
+fn a_note_played_as_measured_is_the_note_that_is_taken_away() {
+    let keys = [57, 60, 64];
+    let analysis = analysis(&chord(&keys), &keys);
+    let index = analysis.index(60).unwrap();
+    let share = |owners: &[(usize, f64)]| owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum::<f64>();
+    for ratio in [1.0, 2.0_f64.powf(1.0 / 12.0)] {
+        let summed = analysis.sum(0, ratio, |owners| (0.0, share(owners)));
+        let put = analysis.put(0, &Put { note: index, ratio, gain: 1.0, seconds: None });
+        assert_eq!(put.len(), summed.len());
+        // All but the last 10 ms, over which the note that is put fades out.
+        let whole = summed.len() - RATE as usize / 100;
+        let loudest = summed.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        let apart = summed[..whole].iter().zip(&put).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(apart < loudest * 1e-9, "{apart} of {loudest}");
+        assert!(put[put.len() - 1].abs() < loudest * 1e-3, "it ends silent");
+    }
+}
+
+#[test]
+fn a_note_made_longer_decays_slower_and_leaves_the_others() {
+    // The middle string is damped after half a second; the others ring on.
+    let keys = [57, 60, 64];
+    let rate = f64::from(RATE);
+    let note = damped(60, 1.0, 0.5, |t| t);
+    let mix: Vec<f64> = chord(&[57, 64]).iter().zip(&note).map(|(m, x)| m + x).collect();
+    let analysis = analysis(&mix, &keys);
+    let found = analysis.notes().iter().find(|n| n.note.key == 60).unwrap().seconds;
+    assert!((0.3..0.7).contains(&found), "damped at half a second: {found:.2} s");
+
+    // Made to sound for 1.2 seconds: its first tenth of a second as it was, the rest spread out.
+    let length = 1.2;
+    let read = |t: f64| if t <= 0.1 { t } else { 0.1 + (t - 0.1) * (found - 0.1) / (length - 0.1) };
+    let edit = Edit { key: 60, semitones: 0.0, gain: 1.0, length: Some(length) };
+    let output = analysis.apply(&to_f32(&mix), &[edit]).unwrap();
+    let longer = damped(60, 1.0, 0.5, read);
+    let expected: Vec<f64> = mix.iter().zip(&note).zip(&longer).map(|((m, x), y)| m - x + y).collect();
+    let (made, left) = (sdr(&expected, &output), sdr(&expected, &to_f32(&mix)));
+    assert!(made > left + 6.0 && made > 15.0, "made longer {made:.1} dB, left as it was {left:.1} dB");
+    // Where the note was silent it now sounds, and its start is as it was.
+    let between = (0.7 * rate) as usize..(1.0 * rate) as usize;
+    let power = |samples: &[f32], other: &[f64]| -> f64 {
+        samples.iter().zip(other).map(|(a, b)| (f64::from(*a) - b).powi(2)).sum::<f64>()
+    };
+    let added = power(&output[between.clone()], &mix[between.clone()]);
+    let wanted: f64 = longer[between].iter().map(|x| x * x).sum();
+    assert!((0.5..2.0).contains(&(added / wanted)), "the note between 0.7 and 1 s: {:.2} of it", added / wanted);
+    let early = (0.08 * rate) as usize;
+    assert!(sdr(&mix[..early], &output[..early]) > 35.0, "{:.1} dB", sdr(&mix[..early], &output[..early]));
+    // After its new length it is silent: the chord is as with the note muted.
+    let muted = analysis.apply(&to_f32(&mix), &[Edit { gain: 0.0, length: None, ..edit }]).unwrap();
+    let late = (length * rate) as usize + 1;
+    assert_eq!(output[late..], muted[late..]);
+
+    // Moved as well, it is made longer where it is moved to.
+    let ratio = 2.0_f64.powf(1.0 / 12.0);
+    let moved = analysis.apply(&to_f32(&mix), &[Edit { semitones: 1.0, ..edit }]).unwrap();
+    let higher = damped(60, ratio, 0.5, read);
+    let expected: Vec<f64> = mix.iter().zip(&note).zip(&higher).map(|((m, x), y)| m - x + y).collect();
+    assert!(sdr(&expected, &moved) > 12.0, "{:.1} dB", sdr(&expected, &moved));
+}
+
+#[test]
+fn a_note_made_longer_rings_past_the_end_of_what_was_measured() {
+    // The first second of two is the chord; the damped string is made to ring into the second.
+    let keys = [57, 60, 64];
+    let rate = f64::from(RATE);
+    let note = damped(60, 1.0, 0.5, |t| t);
+    let mix: Vec<f64> = chord(&[57, 64]).iter().zip(&note).map(|(m, x)| m + x).collect();
+    let pcm = to_f32(&mix);
+    let half = pcm.len() / 2;
+    let report = fit(&pcm, RATE, 1, 0..half, 60, |_, _| true).unwrap();
+    let analysis = analyze(&pcm, RATE, 1, &report, &notes_from_keys(&report, &keys)).unwrap();
+    let output = analysis.apply(&pcm, &[Edit { key: 60, semitones: 0.0, gain: 1.0, length: Some(1.5) }]).unwrap();
+    assert_eq!(output.len(), pcm.len());
+    let changed = |from: f64, to: f64| -> f64 {
+        let range = (from * rate) as usize..(to * rate) as usize;
+        output[range.clone()].iter().zip(&pcm[range]).map(|(a, b)| f64::from(a - b).powi(2)).sum()
+    };
+    assert!(changed(1.05, 1.3) > 1e-4, "the note sounds past the measured second: {}", changed(1.05, 1.3));
+    assert_eq!(changed(1.5, 2.0), 0.0, "and is silent after its length");
+    // A length past the end of the file is cut there.
+    let long = analysis.apply(&pcm, &[Edit { key: 60, semitones: 0.0, gain: 1.0, length: Some(15.0) }]).unwrap();
+    assert_eq!(long.len(), pcm.len());
+}
+
+#[test]
+fn an_added_note_plays_a_found_one_once_more_and_leaves_it() {
+    let keys = [57, 60, 64];
+    let mix = chord(&keys);
+    let rate = f64::from(RATE);
+    let analysis = analysis(&mix, &keys);
+    // The C a fifth higher, from the strike: the chord with a G string as well.
+    let ratio = 2.0_f64.powf(7.0 / 12.0);
+    let fifth = Added { from: 60, semitones: 7.0, gain: 1.0, at: 0.0, length: None };
+    let output = analysis.apply_with(&to_f32(&mix), &[], &[fifth]).unwrap();
+    let expected: Vec<f64> = mix.iter().zip(string(60, ratio)).map(|(m, x)| m + x).collect();
+    let (made, left) = (sdr(&expected, &output), sdr(&expected, &to_f32(&mix)));
+    assert!(made > left + 6.0 && made > 15.0, "added {made:.1} dB, without it {left:.1} dB");
+
+    // Half a second later and half as loud: nothing before it, and the same note from there.
+    let later = Added { at: 0.5, gain: 0.5, ..fifth };
+    let output = analysis.apply_with(&to_f32(&mix), &[], &[later]).unwrap();
+    let at = (0.5 * rate) as usize;
+    assert_eq!(output[..at], to_f32(&mix)[..at]);
+    let delayed: Vec<f64> = std::iter::repeat_n(0.0, at).chain(string(60, ratio)).collect();
+    let expected: Vec<f64> = mix.iter().zip(&delayed).map(|(m, x)| m + 0.5 * x).collect();
+    // It is cut where the file ends, 10 ms after a fade of its own would start.
+    let whole = mix.len() - RATE as usize / 50;
+    assert!(
+        sdr(&expected[at..whole], &output[at..whole]) > 15.0,
+        "{:.1} dB",
+        sdr(&expected[at..whole], &output[at..whole])
+    );
+
+    // With a length it is let go as a found note is, and an edit of the note it is made from
+    // does not move it.
+    let short = Added { length: Some(0.4), ..fifth };
+    let output = analysis.apply_with(&to_f32(&mix), &[], &[short]).unwrap();
+    let after = (0.4 * rate) as usize + 1;
+    assert_eq!(output[after..], to_f32(&mix)[after..]);
+    let muted = Edit { key: 60, semitones: 0.0, gain: 0.0, length: None };
+    let both = analysis.apply_with(&to_f32(&mix), &[muted], &[fifth]).unwrap();
+    let expected: Vec<f64> =
+        mix.iter().zip(string(60, 1.0)).zip(string(60, ratio)).map(|((m, x), y)| m - x + y).collect();
+    assert!(sdr(&expected, &both) > 12.0, "{:.1} dB", sdr(&expected, &both));
+
+    // A silent one adds nothing; what makes no sense is refused.
+    let silent = analysis.apply_with(&to_f32(&mix), &[], &[Added { gain: 0.0, ..fifth }]).unwrap();
+    assert_eq!(silent, to_f32(&mix));
+    for broken in [
+        Added { from: 61, ..fifth },
+        Added { at: -0.1, ..fifth },
+        Added { at: f64::NAN, ..fifth },
+        Added { semitones: f64::INFINITY, ..fifth },
+        Added { gain: -1.0, ..fifth },
+        Added { length: Some(0.0), ..fifth },
+    ] {
+        assert_eq!(
+            analysis.apply_with(&to_f32(&mix), &[], &[broken]).unwrap_err(),
+            Error::InvalidSettings,
+            "{broken:?}"
+        );
+    }
+    // One that starts after the end of the file adds nothing.
+    let past = analysis.apply_with(&to_f32(&mix), &[], &[Added { at: 60.0, ..fifth }]).unwrap();
+    assert_eq!(past, to_f32(&mix));
 }
 
 #[test]

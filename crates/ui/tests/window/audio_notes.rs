@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Experimental: the audio editor's Notes tab, where the notes found in the struck chords of an
-//! audio clip lie on the piano roll's rows and are moved, made shorter, silenced and cleared.
+//! audio clip lie on the piano roll's rows and are moved, made shorter or longer, silenced and
+//! cleared, where notes are added, and where several are picked and changed together.
 
 use super::*;
 use suhina_session::NoteEdits;
@@ -25,6 +26,23 @@ fn two_chords() -> Vec<f32> {
         *slot += x;
     }
     mix
+}
+
+/// A2 and E3 left to ring and the C3 between them damped at half a second: a note with room to
+/// be made longer.
+fn damped_chord() -> Vec<f32> {
+    let held = |n: usize| ((0.5 - n as f64 / f64::from(RATE)) / 0.05).clamp(0.0, 1.0) as f32;
+    chord(&[57, 64]).iter().zip(chord(&[60])).enumerate().map(|(n, (mix, x))| mix + x * held(n)).collect()
+}
+
+/// The notes picked on the tab: each its chord, and a found note's key or an added note's index.
+fn picked(harness: &Harness<'static, App>) -> Vec<(usize, Result<u8, usize>)> {
+    harness.state().audio_editor().picked_notes()
+}
+
+fn undo(harness: &mut Harness<'static, App>) {
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
 }
 
 /// A saved project whose track 3 has one clip, `chord.wav` of the strings on `keys` struck
@@ -238,6 +256,245 @@ fn a_notes_end_dragged_makes_it_shorter() {
     assert_eq!(third(&harness).length, None);
 }
 
+/// A note's right end dragged to the right makes the note longer than it was found, in one undo
+/// step, and its menu makes it as long as it was found again.
+#[test]
+fn a_notes_end_dragged_makes_it_longer() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-longer");
+    let mut harness = opened(saved(&dir, &damped_chord()));
+    take_notes(&mut harness, &[57, 60, 64]);
+    let middle = |harness: &Harness<'static, App>| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.notes().find(|note| note.key == 60).cloned().unwrap_or_else(|| panic!("no C3 in {found:?}"))
+    };
+    let found = middle(&harness);
+    assert!(found.length.is_none() && (0.3..0.7).contains(&found.seconds), "damped at half a second: {found:?}");
+    let bar = harness.get_by_label("Chord note C3").rect();
+    let end = harness.get_by_label("End of chord note C3").rect();
+
+    // Alt held: the end lies where the pointer is, the note's width further to the right.
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    drag_from_to(&mut harness, end.center(), end.center() + egui::vec2(bar.width(), 0.0));
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    let longer = middle(&harness);
+    let length = longer.length.unwrap_or_else(|| panic!("the note is as long as it was: {longer:?}"));
+    assert!((length - found.seconds * 2.0).abs() < found.seconds * 0.1, "{length} of {}", found.seconds);
+    assert_eq!((longer.semitones, longer.gain, longer.sounds()), (0.0, 1.0, length));
+    let now = harness.get_by_label("Chord note C3").rect();
+    assert!((now.width() - bar.width() * 2.0).abs() < 4.0, "the note is drawn as long as it sounds: {now:?}");
+
+    // No further than the file's end, however far the pointer goes.
+    let end = harness.get_by_label("End of chord note C3").rect();
+    let rows = harness.get_by_label("Chord notes").rect();
+    drag_from_to(&mut harness, end.center(), egui::pos2(rows.right() - 2.0, end.center().y));
+    let longest = middle(&harness).length.unwrap_or_else(|| panic!("the note has no length"));
+    assert!(longest > length && longest <= SECONDS + 1e-9, "{longest}");
+
+    undo(&mut harness);
+    assert_eq!(middle(&harness).length, Some(length));
+    harness.get_by_label("Chord note C3").click_secondary();
+    harness.run();
+    harness.get_by_label("As long as it was found").click();
+    harness.run();
+    assert_eq!(middle(&harness).length, None);
+}
+
+/// A double-click on an empty row adds a note there, made from the chord's found note nearest
+/// in pitch; it is dragged as a found note is, and along the time; a double-click on it removes
+/// it.
+#[test]
+fn a_double_click_on_an_empty_row_adds_a_note() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-add");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let added = |harness: &Harness<'static, App>| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.chords[0].added.clone()
+    };
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    let rows = harness.get_by_label("Chord notes").rect();
+
+    // Two rows above the fifth, a third of the way along: an A3 made from the G3.
+    let at = egui::pos2(rows.left() + rows.width() / 3.0, fifth.center().y - 2.0 * row);
+    double_click_at(&mut harness, at);
+    let now = added(&harness);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!((now[0].from, now[0].semitones, now[0].gain, now[0].length), (67, 2.0, 1.0, None));
+    assert!(now[0].at > 0.2 && now[0].at < 1.0, "it starts where it was drawn: {:?}", now[0]);
+    let bar = harness.get_by_label("Added note A3").rect();
+    assert!(bar.left() <= at.x + 1.0 && bar.left() > at.x - rows.width() / 4.0, "on the grid line before: {bar:?}");
+    // The rows make room for it: it lies two rows above the fifth, which is three above the third.
+    let (third, fifth) = (harness.get_by_label("Chord note E3").rect(), harness.get_by_label("Chord note G3").rect());
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    assert!((fifth.center().y - bar.center().y - 2.0 * row).abs() < 1.0, "on the row of A3: {bar:?}");
+    assert_eq!(picked(&harness), [(0, Err(0))], "the new note is picked");
+    assert!(harness.query_by_label("End of added note A3").is_some());
+
+    // Dragged a row down and to the right, it sounds a semitone lower and later.
+    let from = egui::pos2(bar.left() + 10.0, bar.center().y);
+    drag_from_to(&mut harness, from, from + egui::vec2(40.0, row));
+    let moved = added(&harness);
+    assert_eq!((moved[0].from, moved[0].semitones), (67, 1.0));
+    assert!(moved[0].at > now[0].at, "{} after {}", moved[0].at, now[0].at);
+    assert!(harness.query_by_label("Added note G#3").is_some());
+    let found = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    assert!(found.notes().all(|note| !note.edited()), "the found notes stay as they are");
+
+    // Each is one undo step; a double-click on the note removes it.
+    undo(&mut harness);
+    assert_eq!(added(&harness), now);
+    let at = harness.get_by_label("Added note A3").rect().center();
+    double_click_at(&mut harness, at);
+    assert!(added(&harness).is_empty());
+    assert!(harness.query_by_label("Added note A3").is_none());
+    assert!(picked(&harness).is_empty());
+    undo(&mut harness);
+    assert_eq!(added(&harness), now);
+}
+
+/// Notes are picked with a click, more with Shift, and with a rectangle dragged from an empty
+/// row; a drag of one of them moves them all as one step, and so do Delete and the menu.
+#[test]
+fn several_notes_are_picked_and_changed_together() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-pick");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let values = |harness: &Harness<'static, App>| -> Vec<(f64, f64)> {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.notes().map(|note| (note.semitones, note.gain)).collect()
+    };
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    assert!(picked(&harness).is_empty());
+
+    // A click picks one note; with Shift another is picked as well, and let go again.
+    let on = |rect: egui::Rect| egui::pos2(rect.left() + 20.0, rect.center().y);
+    drag_from_to(&mut harness, on(third), on(third));
+    assert_eq!(picked(&harness), [(0, Ok(64))]);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    drag_from_to(&mut harness, on(fifth), on(fifth));
+    assert_eq!(picked(&harness), [(0, Ok(64)), (0, Ok(67))]);
+    drag_from_to(&mut harness, on(fifth), on(fifth));
+    assert_eq!(picked(&harness), [(0, Ok(64))]);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    assert_eq!(values(&harness), [(0.0, 1.0); 3], "picking changes no note");
+
+    // A click on an empty row picks nothing; a rectangle from one, over the two upper notes'
+    // rows, picks them both.
+    let empty = egui::pos2(third.left() + 60.0, fifth.center().y - 2.0 * row);
+    drag_from_to(&mut harness, empty, empty);
+    assert!(picked(&harness).is_empty());
+    drag_from_to(&mut harness, empty, egui::pos2(empty.x + 80.0, third.center().y + row));
+    assert_eq!(picked(&harness), [(0, Ok(64)), (0, Ok(67))]);
+
+    // One of them dragged a row down takes the other along: one step for both.
+    drag_from_to(&mut harness, on(third), on(third) + egui::vec2(0.0, row));
+    assert_eq!(values(&harness), [(0.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)]);
+    assert_eq!(picked(&harness), [(0, Ok(64)), (0, Ok(67))], "they stay picked");
+    undo(&mut harness);
+    assert_eq!(values(&harness), [(0.0, 1.0); 3]);
+
+    // Their ends dragged together: both are made shorter by as much.
+    let end = harness.get_by_label("End of chord note G3").rect();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    drag_from_to(&mut harness, end.center(), end.center() - egui::vec2(fifth.width() / 2.0, 0.0));
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    let found = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    let lengths: Vec<Option<f64>> = found.notes().map(|note| note.length).collect();
+    let cut = |index: usize| found.chords[0].notes[index].seconds - lengths[index].unwrap_or(f64::NAN);
+    assert!(lengths[0].is_none() && lengths[1].is_some() && lengths[2].is_some(), "{lengths:?}");
+    assert!((cut(1) - cut(2)).abs() < 1e-6 && cut(1) > 0.5, "{} and {}", cut(1), cut(2));
+    undo(&mut harness);
+
+    // Delete silences the found notes picked; Select all picks every note.
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(values(&harness), [(0.0, 1.0), (0.0, 0.0), (0.0, 0.0)]);
+    undo(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    assert_eq!(picked(&harness), [(0, Ok(60)), (0, Ok(64)), (0, Ok(67))]);
+
+    // The menu of a picked note says how many it changes, and silences them all.
+    harness.get_by_label("Chord note E3").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("3 notes").is_some());
+    harness.get_by_label("Mute").click();
+    harness.run();
+    assert_eq!(values(&harness), [(0.0, 0.0); 3]);
+    undo(&mut harness);
+    assert_eq!(values(&harness), [(0.0, 1.0); 3]);
+
+    // The menu of a note that is not picked picks it, and changes it alone.
+    let empty = egui::pos2(third.left() + 60.0, fifth.center().y - 2.0 * row);
+    drag_from_to(&mut harness, empty, empty);
+    harness.get_by_label("Chord note G3").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("1 notes").is_none() && harness.query_by_label("3 notes").is_none());
+    harness.get_by_label("Mute").click();
+    harness.run();
+    assert_eq!(values(&harness), [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0)]);
+    assert_eq!(picked(&harness), [(0, Ok(67))]);
+}
+
+/// The rows' right-click menu adds a note where it was opened, or searches the chord again for a
+/// found note on that row's key; an added note's menu removes it.
+#[test]
+fn the_rows_menu_adds_a_note_and_finds_one() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-rows-menu");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    // The row of A3, two above the fifth.
+    let at = egui::pos2(third.left() + 60.0, fifth.center().y - 2.0 * row);
+    let open_menu = |harness: &mut Harness<'static, App>| {
+        harness.hover_at(at);
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    };
+
+    open_menu(&mut harness);
+    harness.get_by_label("Add a note here").click();
+    harness.run();
+    let found = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    let added = &found.chords[0].added;
+    assert_eq!(added.iter().map(|note| (note.from, note.semitones)).collect::<Vec<_>>(), [(67, 2.0)]);
+
+    // The added note's own menu removes it.
+    harness.get_by_label("Added note A3").click_secondary();
+    harness.run();
+    harness.get_by_label("Remove").click();
+    harness.run();
+    let found = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    assert!(found.chords[0].added.is_empty());
+
+    // The chord searched again with that row's key has a found note there.
+    open_menu(&mut harness);
+    harness.get_by_label("Find a note on A3 in this chord").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    let found = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    assert_eq!(found.notes().map(|note| note.key).collect::<Vec<_>>(), [60, 64, 67, 69]);
+    assert!(harness.query_by_label("Chord note A3").is_some());
+}
+
 /// The tab shows where playback starts next and, while the transport runs, where it is; a click
 /// on the rows moves the play start there.
 #[test]
@@ -369,8 +626,8 @@ fn a_search_stopped_by_changed_audio_says_so() {
     assert!(notes(&harness).is_none());
 }
 
-/// Renders the Notes tab with a loop's two chords, a note moved, one made shorter and one
-/// silenced, to `target/ui-snapshots/audio-notes.png`, to look it over. Needs a GPU adapter, so
+/// Renders the Notes tab with a loop's two chords, a note moved, one made shorter, one silenced,
+/// one added and two picked, to `target/ui-snapshots/audio-notes.png`, to look it over. Needs a GPU adapter, so
 /// it runs only when asked: `cargo test -p suhina-ui --test main -- --ignored render_the_notes_tab`.
 #[test]
 #[ignore = "needs a GPU adapter; run with --ignored"]
@@ -392,7 +649,18 @@ fn render_the_notes_tab() {
         harness.state_mut().run(&Action::new("clip.setNote", params));
         harness.run();
     }
-    // The pointer on the shortened note, which then says how long it sounds.
+    let mut params = clip_address(&harness);
+    (params["chord"], params["from"], params["semitones"], params["at"]) = (json!(0), json!(64), json!(5), json!(0.25));
+    harness.state_mut().run(&Action::new("clip.addNote", params));
+    harness.run();
+    // Two notes picked with Shift, then the pointer on the shortened note, which says how long
+    // it sounds.
+    let first = harness.get_by_label("Added note A3").rect().center();
+    let second = harness.get_by_label("Chord note D3, chord 2").rect().center();
+    drag_from_to(&mut harness, first, first);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    drag_from_to(&mut harness, second, second);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     let at = harness.get_by_label("Chord note B2, chord 2").rect().center();
     harness.hover_at(at);
     harness.run();

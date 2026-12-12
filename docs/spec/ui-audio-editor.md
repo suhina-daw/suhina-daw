@@ -84,8 +84,8 @@ click there does not move the play start; the marker lane keeps its warp markers
 
 ### The Notes tab
 
-**Experimental.** **Notes** shows the notes found in the struck chords of the clip's file and
-edits them one by one ([chord notes](audio-chord-notes.md) has the method, the commands and the
+**Experimental.** **Notes** shows the notes found in the struck chords of the clip's file,
+edits them one by one or several together, and adds notes to a chord ([chord notes](audio-chord-notes.md) has the method, the commands and the
 limits). Under the editor's own ruler, with its zoom, scroll and grid, it draws the file's
 waveform in a strip (a quarter of the height, at most 44 points), so a chord is seen where it is
 struck, and under the strip key rows as the piano roll's are (white and black keys, a line under
@@ -107,41 +107,67 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
   notes that the session refused (*The search did not start: the status bar says why*, *The
   found notes were not put on the clip: the status bar says why*; the status bar has the
   command's answer). The words stay until the next search of that clip.
-- **A drag across the strip or the rows** paints the time selection, as on the Sample tab; a click
-  clears it and, for an arrangement clip, moves the play start there on the grid
-  (`transport.setStart`), as a click on the Sample tab's waveform does. A file dropped there adds
-  nothing, as anywhere on the detail area.
+- **A drag across the strip** paints the time selection, as on the Sample tab; while the clip has
+  no notes a drag across the rows paints it too. A click on the strip or on an empty row clears
+  it and, for an arrangement clip, moves the play start there on the grid (`transport.setStart`),
+  as a click on the Sample tab's waveform does. A file dropped there adds nothing, as anywhere on
+  the detail area.
 - **The play start and the playhead** are drawn as on the Sample tab, down the strip and the rows:
   the line where playback starts next, and while the transport runs the line where it is, so a
   note is seen as it is heard.
 - **A found note** is a bar in the clip's color from its chord's strike for as long as the note
   sounds, on the row of the key it sounds on now, with that key's name in it when the row is high
   enough. A line marks every chord's strike, and one the end of the last chord.
-- **A drag of a note up or down** moves it in whole semitones (`clip.setNote` with `semitones`,
+- **Notes are picked as in the piano roll.** A click on a note picks it alone; with Shift held it
+  is picked as well, or let go when it was picked. A drag from an empty row draws a rectangle
+  that picks every note it reaches (with Shift held, as well as those picked before). A click on
+  an empty row picks nothing. A picked note is lit as a selected note of the piano roll is. A
+  search, an undo and anything else that gives a chord other notes picks nothing.
+- **A drag of a note up or down** moves it in whole semitones (`clip.setNotes` with `semitones`,
   one undo step when the button is let go), at most 24 from where it was found; with Alt held, in
-  cents. A moved note leaves an outline on the row it was found on. The pointer over a note, or
-  holding it, shows its name beside it, where it is moved to (`C3 to C#3 (+1 st)`) and, for a
-  note made shorter, how long it sounds (`0.40 s of 1.00`).
+  cents. A note that is not picked is picked alone by the press; the drag moves every note
+  picked by as much, as far as all of them can go. A moved note leaves an outline on the row it
+  was found on. The pointer over a note, or holding it, shows its name beside it, where it is
+  moved to (`C3 to C#3 (+1 st)`) and, for a note made shorter or longer, how long it sounds
+  (`0.40 s of 1.00`).
 - **A drag of a note's right end** (its last 6 points, where the pointer turns into the resize
-  arrows) lets the note go earlier: the end follows the pointer on the grid, with Alt held
-  freely, no shorter than 0.02 seconds and no longer than the note was found (`clip.setNote` with
-  `length`, one undo step when the button is let go). The note fades out before its new end and
-  the other notes ring on. A note made shorter leaves an outline as long as it was found.
-- **A double-click on a note** silences it, and brings a silent one back (`clip.setNote` with
-  `gain`). A silent note is drawn as an outline.
-- **A right-click on a note** offers **Mute** or **Unmute**, **As long as it was found** (grayed on
-  a note that is not made shorter), **Back to where it was found** (grayed on a note that is not
-  edited; it gives back the pitch, the level and the length) and **No note sounds here**, which
-  searches that chord again without that key, so its sound is shared among the notes left; on a
-  chord's last note it forgets the chord.
-- **A double-click on an empty row** says a note sounds on that row's key too, in the chord struck
-  last before the pointer: that chord is searched again with it.
+  arrows) makes the note shorter or longer: the end follows the pointer on the grid, with Alt
+  held freely, no shorter than 0.02 seconds and no longer than 20 seconds or to the file's end
+  (`clip.setNotes` with `length`, one undo step when the button is let go). Every note picked is
+  made shorter or longer by as much. A note made shorter fades out before its new end; one made
+  longer decays more slowly and may ring past its chord's end; the other notes ring on as they
+  were. A note whose length is changed leaves an outline as long as it was found.
+- **A double-click on an empty row** adds a note there (`clip.addNote`, one undo step), in the
+  chord struck last before the pointer: the chord's found note nearest in pitch is played once
+  more on that row's key, from the grid line before the pointer (off the grid: from the pointer),
+  for as long as that note was found. The new note is picked. A row more than 24 semitones from
+  every found note of the chord takes none, nor does a chord that has 16 added notes, and the
+  rows say so. An added note is drawn as a found one, with a plus before its key's name; it is
+  dragged up and down and by its end as a found note is, and a drag along the time moves where
+  it starts, on the grid (Alt: freely).
+- **A double-click on a note** silences a found note, and brings a silent one back
+  (`clip.setNotes` with `gain`); a silent note is drawn as an outline. On an added note it takes
+  the note away (`clip.removeNote`).
+- **A right-click on a note** offers **Mute** or **Unmute**, **As long as it was found** (grayed
+  where no length is changed), **Back to where it was found** (grayed where no found note is
+  edited; it gives back the pitch, the level and the length) and, on one found note, **No note
+  sounds here**, which searches that chord again without that key, so its sound is shared among
+  the notes left; on a chord's last note it forgets the chord. On an added note the last entry is
+  **Remove**. A note that is not picked is picked alone by the click. With several notes picked
+  the menu says how many (*3 notes*), its entries change them all as one undo step, and with an
+  added note among them the last entry is **Remove the added notes**.
+- **A right-click on an empty row** offers **Add a note here**, as the double-click does, and
+  **Find a note on** that row's key **in this chord**, which says a note of the file sounds on
+  that key too: the chord struck last before the pointer is searched again with it.
+- **Delete**, while the editor has the keyboard, silences the found notes picked and takes the
+  added ones away, as one undo step; **Ctrl+A** picks every note.
 - **Clear**, beside Find notes while the clip has notes, forgets them and plays the file as it was
   (`clip.clearNotes`).
 
 To a screen reader the rows are *Chord notes*, a note of the first chord *Chord note C3* and its
 right end *End of chord note C3*, a note of a later chord *Chord note C3, chord 2* and *End of
-chord note C3, chord 2*, the lines *Play start at beat 1.000* and *Playhead at beat 1.000*, the
+chord note C3, chord 2*, an added note by the key it sounds on, *Added note G3* and *End of
+added note G3*, the lines *Play start at beat 1.000* and *Playhead at beat 1.000*, the
 tools *Find notes*, *Cancel the note search* and *Clear the found notes*, the button under the
 hint *Find the notes of this clip*, and what the rows say is read as its words.
 
@@ -267,7 +293,7 @@ command and one undo step, and the clip is heard with it at once.
 | Double-click a marker | Takes it away; the audio between its neighbours then runs evenly. A warped clip keeps two | `clip.removeWarpMarker` |
 | Click a marker | Picks it alone (lit while picked); with **Ctrl** or **Shift** held, adds it to the markers picked, or takes it out when it is one. Painting a time selection picks the markers inside it; a click on the waveform away from the markers picks none | |
 | Drag a picked marker while others are picked | Moves them all by as much, each with its sound; none passes a marker that is not picked. One undo step | `clip.moveWarpMarkers` |
-| **Delete** | Takes away the markers picked (one undo step), or the one under the pointer when none is; nothing when that would leave fewer than the two a warped clip keeps | `clip.removeWarpMarker`, `clip.removeWarpMarkers` |
+| **Delete** | Takes away the markers picked (one undo step), or the one under the pointer when none is; nothing when that would leave fewer than the two a warped clip keeps. On the Notes tab: silences the found notes picked and takes the added ones away | `clip.removeWarpMarker`, `clip.removeWarpMarkers`, `clip.setNotes` |
 | **Transients** in the header | Pins a marker on every note start of the file (the transients the marker lane suggests), each where its sound plays, so nothing moves yet; a transient near a marker keeps that marker. One undo step | `clip.addWarpMarkersAtTransients` |
 
 A marker never passes its neighbours (it stops a 64th of a beat short of them). A marker dragged
@@ -342,7 +368,7 @@ own sound.
 | A click on the waveform or the marker lane (not on a marker) | An arrangement clip: the play start marker moves there, on the grid (Alt: free), as a click in a clip's body in the Arrangement does: the next start begins there, and while playing, playback goes on where it is (`transport.setStart`, #657). At once, as there: a double-click's first click moves it too. The time selection goes |
 | A drag on the waveform or the marker lane (not on a marker) | Paints the time selection, on the grid (Alt: free) |
 | Shift and a click | Carries the time selection's nearer end to the point |
-| **Ctrl+A** | Select all, the piano roll's key: the time selection becomes the whole file, every warp marker picked with it |
+| **Ctrl+A** | Select all, the piano roll's key: the time selection becomes the whole file, every warp marker picked with it; on the Notes tab every note is picked instead |
 | **Ctrl+U** | Quantise, the piano roll's key: each transient in the time selection (none: the part of the file the clip plays, from its start marker to its end or loop end) gets a warp marker where it plays, then every marker there moves towards the nearest line of the quantise grid by the quantise amount, its sound with it (`clip.quantizeWarpMarkers`, one undo step). Two that would land on one line: a new one is left out, one the clip had stays, and every marker that would move onto or past one that stays (outside the selection, or kept) goes back to its own beat, while the moves that still fit are made. The grid (the piano roll's quantise grids, 1/16 to start) and the amount (100 % to start; 75, 50 and 25 %) are set in the right-click menu's *Quantize settings* |
 | **Ctrl+L** | Loops the clip over the time selection and starts it there, so the clip plays that stretch round and round over its whole length (`clip.setLoop` with `start` and `end`, then `clip.setStart` at the loop's start: two undo steps); a selection that begins before the clip's first beat (a warp marker can put the file's start there) loops from beat 0. Pressed again over the same loop, turns it off. With no time selection it turns the clip's loop on or off (`clip.setLoop`); a selection too short to be a loop (under a thousandth of a beat, or wholly before beat 0) leaves the loop as it is, and *Loop selection* in the right-click menu is grayed for it |
 
@@ -409,5 +435,5 @@ clip starts fitted. The zoom and scroll are the view's and are not saved with th
 - A marker dragged near a transient snapping to it, and Alt-drag to move a marker's sound without
   its neighbours stretching.
 - Vertical zoom of the waveform.
-- The Notes tab's rows scrolling and zooming on their own, a note's start edited and a note made
-  longer than it was found.
+- The Notes tab's rows scrolling and zooming on their own, a found note's start edited, and
+  copying and pasting notes there.

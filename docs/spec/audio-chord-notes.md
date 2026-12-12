@@ -1,6 +1,6 @@
 ---
-description: Experimental. The notes of the struck chords in an audio clip found, each strike a chord of its own, shown on key rows in the audio editor and moved, made shorter or silenced one by one in place; the method, its commands, what the project keeps and its limits
-read_when: chord notes, notes in audio, edit a note of a chord, move one note of a recorded chord, mute a note in audio, shorten a note in audio, the chords of a loop, strikes, clip.findNotes, clip.takeNotes, clip.setNote, clip.clearNotes, note search, Notes tab, note_edits, Note edits folder, quasi-harmonic model
+description: Experimental. The notes of the struck chords in an audio clip found, each strike a chord of its own, shown on key rows in the audio editor and moved, made shorter or longer or silenced in place, one by one or several together, and notes added to a chord; the method, its commands, what the project keeps and its limits
+read_when: chord notes, notes in audio, edit a note of a chord, move one note of a recorded chord, mute a note in audio, shorten a note in audio, lengthen a note in audio, add a note to a chord in audio, draw a note in audio, the chords of a loop, strikes, clip.findNotes, clip.takeNotes, clip.setNote, clip.setNotes, clip.addNote, clip.removeNote, clip.clearNotes, note search, Notes tab, note_edits, Note edits folder, quasi-harmonic model
 type: spec
 status: planned
 last_verified: 2026-12-12
@@ -15,8 +15,10 @@ covers:
 
 **Experimental.** An audio clip that holds struck chords (a piano or a guitar chord left to ring,
 or a loop of several) can have the notes of each chord found and each of them moved to another
-pitch, made louder or quieter, let go earlier, or silenced, while the rest of the recording stays
-as it is. Every strike is a chord of its own, from where it is struck to the next strike. The
+pitch, made louder or quieter, let go earlier, made to ring longer, or silenced, while the rest
+of the recording stays as it is. A note can be added to a chord as well: one of its found notes
+played once more, at another pitch or a later time. Every strike is a chord of its own, from
+where it is struck to the next strike. The
 clip plays the changed sound from a file of its own; the file the notes were found in is never
 changed, and every edit starts from it again.
 
@@ -72,9 +74,25 @@ note's partials.
    silent after it: its carriers, moved or not, are multiplied by a half cosine that falls from
    one to nothing over the last 0.15 s before the length's end (over the whole length when that
    is shorter).
+9. **A note made longer.** A note given a length above the time it was found to sound (the time
+   until it is 40 dB under its level at the strike) decays more slowly. Its carriers are taken
+   out as measured, and put back read at a moment that runs slower than the output: the first
+   0.1 s (at most half of the time it was found to sound) as measured, so the strike keeps its
+   shape, and the rest of the time it was found to sound spread evenly over the rest of the new
+   length. Every carrier turns at its own frequency all the while, so the pitch stays; only the
+   amplitudes and their slopes are read slower. The note may then sound past the end of what was
+   measured, into the next chord, to the end of the file at most, and is let go at its new
+   length as in step 8.
+10. **An added note.** A note added to a chord is one of its found notes put into the sound once
+    more as step 9 puts a note back: at its own frequencies times a ratio (`semitones`), at a
+    gain, from a moment after the strike (`at`), as long as that note was found or for a length
+    of its own. The note it is made from stays as it is, and a later edit of that note does not
+    change the added one.
 
 At most 20 seconds from a strike are measured, mono or stereo; both channels of a stereo file
-are edited alike. The chords of a clip are edited one after the other, each in its own stretch.
+are edited alike. The chords of a clip are edited one after the other, each in its own stretch;
+what a note made longer or an added note sounds past its chord's end is added over the chords
+after it.
 
 ## Commands
 
@@ -85,8 +103,11 @@ All take the clip's address as the other `clip.*` commands do.
 | `clip.findNotes { start, end, keys? }` | Starts a search of the range (seconds in the clip's file, at least 0.1 apart) on a worker. Without `keys` the range (at most 120 seconds of it) is split into chords at its strikes, at most 32, and the notes of each are found. `keys` (0 to 127, at most 16, none twice) says which notes sound in the range, which is then one chord (at most 20 seconds of it). It changes nothing. One search runs at a time. |
 | `clip.noteSearch` | Reads how the search stands (`none`, `running`, `ready`, `failed`, `cancelled`), its progress and, when ready, the `chords` it found: each its `start` and `end` in seconds and its `keys`. |
 | `clip.cancelNoteSearch` | Stops the search, or drops what it found and nobody took. |
-| `clip.takeNotes` | Puts the found chords on the clip, one undo step. The clip's chords in the searched range give way to them; a note on the same key of a chord with the same start keeps its edit. A clip holds at most 32 chords. |
-| `clip.setNote { chord?, key, semitones?, gain?, length? }` | Edits the note found on `key` in the clip's chord number `chord` (from 0 in the order they are struck; 0 when left out): moves it by `semitones` (−24 to 24, fractions allowed) from where it sounds in the file, sets its `gain` (0 to 4; 0 is silent, 1 as in the file), or lets it go after `length` seconds from the strike (at least 0.02; the length it was found with, or more, gives it back whole). One undo step. |
+| `clip.takeNotes` | Puts the found chords on the clip, one undo step. The clip's chords in the searched range give way to them; a note on the same key of a chord with the same start keeps its edit, and that chord's added notes stay while the note each is made from is still found. A clip holds at most 32 chords. |
+| `clip.setNote { chord?, key \| added, semitones?, gain?, length?, at? }` | Edits one note of the clip's chord number `chord` (from 0 in the order they are struck; 0 when left out): the note found on `key`, or the added note with the index `added` (from 0 in the order they were added). Moves it by `semitones` (−24 to 24, fractions allowed) from where it sounds in the file, sets its `gain` (0 to 4; 0 is silent, 1 as in the file), or sets the `length` in seconds it sounds for (0.02 to 20; the length it was found with gives it back whole). `at` (0 to 20) moves an added note to that many seconds after the strike. One undo step. |
+| `clip.setNotes { notes }` | Changes several notes as one undo step and one new file. `notes` is a list of changes, each `{ chord?, key \| added, semitones?, gain?, length?, at?, remove? }` as `clip.setNote` takes them; `remove: true` takes an added note away. Each change names its note as it is before the command, and no note is named twice. |
+| `clip.addNote { chord?, from, semitones?, at?, gain?, length? }` | Adds a note to the chord: the note found on the key `from` played once more, `semitones` from it (0 when left out), from `at` seconds after the strike (0), at `gain` (1), for `length` seconds (as long as that note was found). Returns its index as `added`. A chord takes at most 16 added notes. One undo step. |
+| `clip.removeNote { chord?, added }` | Takes the added note with that index away; those after it move down by one. One undo step. |
 | `clip.clearNotes { chord? }` | Forgets the clip's notes and plays its file as it was; with `chord`, forgets that chord alone. One undo step. |
 
 A search ends as cancelled when the clip's content or its audio is gone. A clip that plays one
@@ -98,11 +119,13 @@ stream of a file with several is refused, as is a clip without audio.
   (as the audio region named it, and its absolute path) and its chords in the order they are
   struck: each chord's range in the file in seconds, and for each of its notes its key, its `f0`
   and inharmonicity, how loud it starts, how long it sounds, and its edit (semitones, gain and
-  the length it is let go after, when it has one). Clips that play the same content share the
-  notes. A project file holds it from version 26 ([format](suhina-format.md) › Versions). Data
-  that does not read whole (another version, no chord or more than 32, chords that overlap or
-  are out of order, more than 16 notes in one, a key twice, a value out of range, more than
-  64 KiB) is treated as no notes.
+  the length it sounds for, when it has one); and for each note added to the chord the key of
+  the note it is made from, its semitones from it, its gain, when it starts and its length, when
+  it has one. Clips that play the same content share the notes. A project file holds it from
+  version 26 ([format](suhina-format.md) › Versions). Data that does not read whole (another
+  version, no chord or more than 32, chords that overlap or are out of order, more than 16 notes
+  or 16 added notes in one, a key twice, an added note made from a key the chord has no note on,
+  a value out of range, more than 256 KiB) is treated as no notes.
 - **The edited sound** is a 32-bit float stereo WAV file in the folder `Note edits` next to the
   project file, named after the clip's content (`<name> notes.wav`), and the content's audio region names that file.
   With no note edited the region names the file the notes were found in. Every edit writes a new
@@ -123,16 +146,23 @@ The Notes tab of the audio editor shows the notes and edits them
   unedited from there.
 - A note struck again while it still rings as loud can be missed among the next chord's notes
   (its new sound may meet the old in opposite phase), and two ringing partials close enough to
-  beat can pass for a note that is not there. A double-click on a row adds the missing note, and
-  a note's menu takes one away.
+  beat can pass for a note that is not there. The rows' menu searches the chord again with the
+  missing note, and a note's menu takes one away.
 - A note an octave or a fifth from another shares many partials with it, and moving or silencing
   it leaves more of it behind, or takes more of the other, than for a third.
 - The strike's noise is not part of any note: it stays where it was, at the pitch it had.
 - Finding the notes without `keys` is a guess: a low note is sometimes missed and an octave above
   a note is sometimes found with it.
-- A note's start cannot be changed, and a note cannot be made longer than it was found.
+- A found note's start cannot be changed.
 - A note let go early is faded, not damped: what the room and the other strings took of it
   before rings on.
+- A note made longer is its measured decay slowed down, not a string left to ring: a beat or a
+  tremolo in it slows down with it, and where it was found to sound for a short time only, little
+  is left to spread out. Made longer past its chord's end, it sounds over the same note where
+  that still rings in the file after the next strike.
+- An added note is a copy of a found one. It has that note's tone at every pitch (moved far, it
+  sounds less like the instrument), no strike noise of its own, and where it starts after the
+  strike it still begins with the found note's attack.
 - After a project is opened again, the first edit measures the chord again inside the command.
 - The path of the file the notes were found in is not rewritten when the project is saved to
   another folder: the edited file still plays, and a further edit needs the file where it was.
@@ -149,6 +179,11 @@ taken from another project.
 - A. Klapuri, "Multiple fundamental frequency estimation based on harmonicity and spectral
   smoothness", IEEE Transactions on Speech and Audio Processing 11 (6), 2003: sharing a partial
   between notes by the levels of each note's neighbouring partials.
+- T. F. Quatieri and R. J. McAulay, "Speech transformations based on a sinusoidal representation",
+  IEEE Transactions on Acoustics, Speech, and Signal Processing 34 (6), 1986: changing a sound's
+  length by reading the measured amplitudes of its sinusoids at a slower moment while each keeps
+  turning at its own frequency. Keeping the first moments unstretched and the times here are
+  Suhina's own.
 - H. Fletcher, "Normal vibration frequencies of a stiff piano string", Journal of the Acoustical
   Society of America 36 (1), 1964: the stiff string's partial frequencies.
 - J. P. Bello, L. Daudet, S. Abdallah, C. Duxbury, M. Davies and M. B. Sandler, "A tutorial on

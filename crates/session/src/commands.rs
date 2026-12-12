@@ -132,6 +132,7 @@ impl ParamType {
             Self::Items => "indices or ids",
             Self::MappingTarget => "mapping target",
             Self::ModalProfile => "modal profile",
+            Self::ChordNotes => "chord notes",
             Self::Path(PathKind::File) => "file",
             Self::Path(PathKind::Files) => "files",
             Self::Path(PathKind::Folder) => "folder",
@@ -170,6 +171,7 @@ impl ParamType {
             Self::Items => "a list of indices, from 0, or {\"id\": n}",
             Self::MappingTarget => "a target, {\"command\", \"track\", \"scene\"}",
             Self::ModalProfile => "a profile, {referenceKey, referenceHz, modes}",
+            Self::ChordNotes => "a list of chord notes, each {chord, key or added, …}",
             Self::Path(_) => "a path",
         }
     }
@@ -196,6 +198,7 @@ impl ParamType {
             | Self::Path(PathKind::File | PathKind::Folder | PathKind::WriteFile)
             | Self::Path(PathKind::WriteFolder | PathKind::LibraryItem | PathKind::Place) => value.is_string(),
             Self::Tracks | Self::Texts | Self::Integers | Self::Notes | Self::Numbers | Self::Clips => value.is_array(),
+            Self::ChordNotes => value.is_array(),
             Self::Curves => value.is_array(),
             Self::Items => value.is_array(),
             Self::Path(PathKind::Files) => value.is_array(),
@@ -280,6 +283,9 @@ pub enum ParamType {
     MappingTarget,
     /// A bounded modal profile, `{referenceKey, referenceHz, modes}`.
     ModalProfile,
+    /// A list of changes to the notes of an audio clip's chords, each `{chord?, key | added,
+    /// semitones?, gain?, length?, at?, remove?}` (`clip.setNotes`).
+    ChordNotes,
     /// A place on disk the command reads or writes, as text (a list of them for
     /// [`PathKind::Files`]). An agent's is checked against its roots before the command runs
     /// (`suhina-automation`'s `confine`), by this kind.
@@ -573,6 +579,7 @@ impl<T> CommandSpec<T> {
                     | ParamType::Notes
                     | ParamType::Numbers
                     | ParamType::Clips
+                    | ParamType::ChordNotes
                     | ParamType::Path(PathKind::Files)
             ) {
                 let items = match p.ty {
@@ -590,6 +597,20 @@ impl<T> CommandSpec<T> {
                         "additionalProperties": false,
                     }),
                     ParamType::Numbers => json!({ "type": "number" }),
+                    ParamType::ChordNotes => json!({
+                        "type": "object",
+                        "properties": {
+                            "chord": { "type": "integer", "description": "which chord, from 0; the first when left out" },
+                            "key": { "type": "integer", "description": "a found note, by its key in the file" },
+                            "added": { "type": "integer", "description": "an added note, by its index in the chord, from 0" },
+                            "semitones": { "type": "number", "description": "how far it is moved, -24 to 24" },
+                            "gain": { "type": "number", "description": "its level, 0 to 4" },
+                            "length": { "type": "number", "description": "the seconds it sounds, 0.02 to 20" },
+                            "at": { "type": "number", "description": "an added note: the seconds after the strike it starts at" },
+                            "remove": { "type": "boolean", "description": "an added note: take it away" },
+                        },
+                        "additionalProperties": false,
+                    }),
                     ParamType::Clips => json!({
                         "type": "object",
                         "properties": {
@@ -613,6 +634,7 @@ impl<T> CommandSpec<T> {
                 | ParamType::Clips
                 | ParamType::Items
                 | ParamType::Curves
+                | ParamType::ChordNotes
                 | ParamType::Path(PathKind::Files) => json!("array"),
                 ParamType::Number => json!("number"),
                 ParamType::Integer => json!("integer"),

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Experimental: the notes of the struck chords in an audio clip, found on a worker and edited
-//! in place (`clip.findNotes`, `clip.takeNotes`, `clip.setNote`, `clip.clearNotes`).
+//! in place (`clip.findNotes`, `clip.takeNotes`, `clip.setNote`, `clip.setNotes`, `clip.addNote`,
+//! `clip.removeNote`, `clip.clearNotes`).
 //!
 //! The notes and their edits are kept on the clip's content as the `suhina/note_edits`
 //! extension, so undo and the project file carry them. The edited sound is a file of its own in
@@ -20,7 +21,7 @@ use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
 use suhina_engine::AudioData;
-use suhina_instrument_analysis::chord_edit::{self, Analysis, Edit};
+use suhina_instrument_analysis::chord_edit::{self, Added, Analysis, Edit};
 use suhina_instrument_analysis::modal::{self, Report, SourceNote};
 use suhina_model::{AudioRegion, ClipContent, ContentId, Extension, LaneData};
 
@@ -35,7 +36,9 @@ const VERSION: u64 = 1;
 /// extension may hold.
 pub const MAX_NOTES: usize = 16;
 pub const MAX_CHORDS: usize = 32;
-const MAX_BYTES: usize = 64 * 1024;
+const MAX_BYTES: usize = 256 * 1024;
+/// The most notes added to one chord.
+pub const MAX_ADDED: usize = 16;
 /// A chord's range in its file: at least and at most this long, in seconds.
 const MIN_SECONDS: f64 = 0.1;
 const MAX_SECONDS: f64 = 20.0;
@@ -44,8 +47,11 @@ pub const MAX_RANGE_SECONDS: f64 = 120.0;
 /// How far a note may be moved, in semitones, and how much louder it may be made.
 pub const MAX_SEMITONES: f64 = 24.0;
 pub const MAX_GAIN: f64 = 4.0;
-/// The shortest a note may be made, in seconds.
+/// The shortest a note may be made, in seconds; the longest is a chord's longest, [`MAX_LENGTH`].
 pub const MIN_LENGTH: f64 = 0.02;
+pub const MAX_LENGTH: f64 = MAX_SECONDS;
+/// Two lengths this close, in seconds, are the same length.
+const SAME_LENGTH: f64 = 1e-6;
 /// The key the fit starts looking from; a chord's notes are found around any key.
 const REFERENCE_KEY: u8 = 60;
 /// Two strikes are told apart when they are at least this far from each other, in seconds.
@@ -66,7 +72,8 @@ pub struct AudioNote {
     /// How long it sounds from the chord's start.
     pub seconds: f64,
     /// The edit: semitones up or down, a linear gain (0 mutes), and the seconds from the chord's
-    /// start after which it is silent (as long as it was found without one).
+    /// start it sounds for: shorter than it was found lets it go early, longer slows its decay
+    /// (as long as it was found without one).
     pub semitones: f64,
     pub gain: f64,
     pub length: Option<f64>,
@@ -77,9 +84,28 @@ impl AudioNote {
         self.semitones != 0.0 || self.gain != 1.0 || self.length.is_some()
     }
 
-    /// How long it sounds now: as long as it was found, or as short as it was made.
+    /// How long it sounds now: as long as it was found, or as it was made.
     pub fn sounds(&self) -> f64 {
-        self.length.map_or(self.seconds, |length| length.min(self.seconds))
+        self.length.unwrap_or(self.seconds)
+    }
+}
+
+/// A note added to a chord: the found note on `from` played once more, `semitones` from where it
+/// was found, at a linear `gain`, from `at` seconds after the chord's strike, for `length`
+/// seconds (as long as the note it is made from was found, without one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AddedNote {
+    pub from: u8,
+    pub semitones: f64,
+    pub gain: f64,
+    pub at: f64,
+    pub length: Option<f64>,
+}
+
+impl AddedNote {
+    /// The pitch it sounds at, as a key with a fraction.
+    pub fn pitch(&self) -> f64 {
+        f64::from(self.from) + self.semitones
     }
 }
 
@@ -90,6 +116,8 @@ pub struct Chord {
     pub start: f64,
     pub end: f64,
     pub notes: Vec<AudioNote>,
+    /// The notes added to it, in the order they were added.
+    pub added: Vec<AddedNote>,
 }
 
 impl Chord {
@@ -106,6 +134,22 @@ impl Chord {
             .collect()
     }
 
+    fn added(&self) -> Vec<Added> {
+        let added =
+            |n: &AddedNote| Added { from: n.from, semitones: n.semitones, gain: n.gain, at: n.at, length: n.length };
+        self.added.iter().map(added).collect()
+    }
+
+    /// The found note an added one is made from.
+    pub fn source(&self, added: &AddedNote) -> Option<&AudioNote> {
+        self.notes.iter().find(|note| note.key == added.from)
+    }
+
+    /// How long an added note sounds: as it was made, else as long as its source was found.
+    pub fn sounds(&self, added: &AddedNote) -> f64 {
+        added.length.unwrap_or_else(|| self.source(added).map_or(0.0, |note| note.seconds))
+    }
+
     fn json(&self) -> Value {
         let notes: Vec<Value> = self
             .notes
@@ -117,7 +161,17 @@ impl Chord {
                 })
             })
             .collect();
-        json!({ "start": self.start, "end": self.end, "notes": notes })
+        let added: Vec<Value> = self
+            .added
+            .iter()
+            .map(|n| {
+                json!({
+                    "from": n.from, "pitch": n.pitch(), "semitones": n.semitones, "gain": n.gain,
+                    "at": n.at, "length": n.length, "seconds": self.sounds(n),
+                })
+            })
+            .collect();
+        json!({ "start": self.start, "end": self.end, "notes": notes, "added": added })
     }
 }
 
@@ -172,7 +226,31 @@ impl NoteEdits {
                     length,
                 });
             }
-            chords.push(Chord { start, end, notes });
+            // Added notes are left out of a file written before there were any.
+            let list = match item.get("added") {
+                None | Some(Value::Null) => &[][..],
+                Some(list) => list.as_array().filter(|list| list.len() <= MAX_ADDED)?.as_slice(),
+            };
+            let mut added = Vec::with_capacity(list.len());
+            for item in list {
+                let field = |index: usize, low: f64, high: f64| number(item.get(index)?, low, high);
+                let from = field(0, 0.0, 127.0).filter(|key| key.fract() == 0.0)? as u8;
+                if !notes.iter().any(|note| note.key == from) {
+                    return None;
+                }
+                let length = match item.get(4) {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(field(4, MIN_LENGTH, MAX_SECONDS)?),
+                };
+                added.push(AddedNote {
+                    from,
+                    semitones: field(1, -MAX_SEMITONES, MAX_SEMITONES)?,
+                    gain: field(2, 0.0, MAX_GAIN)?,
+                    at: field(3, 0.0, MAX_SECONDS)?,
+                    length,
+                });
+            }
+            chords.push(Chord { start, end, notes, added });
         }
         Some(Self {
             source: value.get("source")?.as_str()?.to_owned(),
@@ -181,7 +259,8 @@ impl NoteEdits {
         })
     }
 
-    fn write(&self, content: &mut ClipContent) {
+    /// As the extension keeps them; refused when they take more room than is read back.
+    fn encoded(&self) -> Result<Vec<u8>, CommandError> {
         let chords: Vec<Value> = self
             .chords
             .iter()
@@ -193,7 +272,12 @@ impl NoteEdits {
                         json!([n.key, n.f0_hz, n.inharmonicity, n.level, n.seconds, n.semitones, n.gain, n.length])
                     })
                     .collect();
-                json!({ "start": chord.start, "end": chord.end, "notes": notes })
+                let mut value = json!({ "start": chord.start, "end": chord.end, "notes": notes });
+                if !chord.added.is_empty() {
+                    let added = |n: &AddedNote| json!([n.from, n.semitones, n.gain, n.at, n.length]);
+                    value["added"] = chord.added.iter().map(added).collect();
+                }
+                value
             })
             .collect();
         let value = json!({
@@ -202,12 +286,11 @@ impl NoteEdits {
             "absolute": self.source_absolute,
             "chords": chords,
         });
-        clear(content);
-        content.extensions.0.push(Extension {
-            format: "suhina".into(),
-            key: EXTENSION.into(),
-            data: value.to_string().into_bytes(),
-        });
+        let data = value.to_string().into_bytes();
+        if data.len() > MAX_BYTES {
+            return Err("the clip's chords hold more notes than a clip keeps".into());
+        }
+        Ok(data)
     }
 
     fn json(&self) -> Value {
@@ -690,7 +773,7 @@ pub(crate) fn take(session: &mut Session, params: &Value) -> Result<Value, Comma
         let (start, end) = seconds(&measured.frames);
         let same = before.iter().find(|chord| chord.start == start);
         let kept = |key: u8| same.and_then(|chord| chord.notes.iter().find(|n| n.key == key)).copied();
-        let notes = measured
+        let notes: Vec<AudioNote> = measured
             .analysis
             .notes()
             .iter()
@@ -702,12 +785,18 @@ pub(crate) fn take(session: &mut Session, params: &Value) -> Result<Value, Comma
                 seconds: n.seconds,
                 semitones: kept(n.note.key).map_or(0.0, |k| k.semitones),
                 gain: kept(n.note.key).map_or(1.0, |k| k.gain),
-                length: kept(n.note.key).and_then(|k| k.length).filter(|length| *length < n.seconds),
+                length: kept(n.note.key)
+                    .and_then(|k| k.length)
+                    .filter(|length| (length - n.seconds).abs() > SAME_LENGTH),
             })
             .collect();
+        // The notes added to it stay while the note each is made from is still found.
+        let added = same.map_or_else(Vec::new, |chord| {
+            chord.added.iter().filter(|a| notes.iter().any(|n| n.key == a.from)).copied().collect()
+        });
         // A chord kept from before that this one reaches into gives way as well.
         chords.retain(|chord| chord.end <= start || chord.start >= end);
-        chords.push(Chord { start, end, notes });
+        chords.push(Chord { start, end, notes, added });
     }
     chords.sort_by(|a, b| a.start.total_cmp(&b.start));
     if chords.len() > MAX_CHORDS {
@@ -727,34 +816,195 @@ fn chord_index(args: &Args, edits: &NoteEdits) -> Result<usize, CommandError> {
     }
 }
 
-/// `clip.setNote`: moves one found note by semitones, sets its gain or how long it sounds.
+/// Which note of a chord a change names: a found one by its key, an added one by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Found(u8),
+    Added(usize),
+}
+
+/// One change to a note: of `clip.setNote`, or one of `clip.setNotes`' list.
+struct Change {
+    chord: usize,
+    which: Which,
+    semitones: Option<f64>,
+    gain: Option<f64>,
+    length: Option<f64>,
+    at: Option<f64>,
+    remove: bool,
+}
+
+fn within(name: &str, value: Option<f64>, low: f64, high: f64) -> Result<Option<f64>, CommandError> {
+    match value.filter(|x| !(low..=high).contains(x)) {
+        Some(value) => Err(format!("{name} must be from {low} to {high}, got {value}").into()),
+        None => Ok(value),
+    }
+}
+
+/// The settings a note takes, each within what a note may be.
+fn settings(args: &Args) -> Result<[Option<f64>; 4], CommandError> {
+    Ok([
+        within("semitones", args.opt_f64("semitones")?, -MAX_SEMITONES, MAX_SEMITONES)?,
+        within("gain", args.opt_f64("gain")?, 0.0, MAX_GAIN)?,
+        within("length", args.opt_f64("length")?, MIN_LENGTH, MAX_LENGTH)?,
+        within("at", args.opt_f64("at")?, 0.0, MAX_SECONDS)?,
+    ])
+}
+
+/// The change `args` asks for on a note of `edits`.
+fn change(args: &Args, edits: &NoteEdits) -> Result<Change, CommandError> {
+    let chord = chord_index(args, edits)?;
+    let which = match (args.has("key"), args.opt_index("added", "from 0")?) {
+        (true, None) => Which::Found(keys(&[args.f64("key")?])?.first().copied().ok_or("key is missing")?),
+        (false, Some(index)) => Which::Added(index),
+        _ => return Err("name the note by key, or an added note by added, not both".into()),
+    };
+    let [semitones, gain, length, at] = settings(args)?;
+    let remove = args.flag("remove")?;
+    if matches!(which, Which::Found(_)) && (at.is_some() || remove) {
+        return Err("only an added note is moved in time or removed".into());
+    }
+    if semitones.is_none() && gain.is_none() && length.is_none() && at.is_none() && !remove {
+        return Err("give semitones, gain, length, at, remove or several of them".into());
+    }
+    Ok(Change { chord, which, semitones, gain, length, at, remove })
+}
+
+/// Makes `changes` on `edits`: the settings first, then the removals, so that every change names
+/// the notes as they were before the command.
+fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<(), CommandError> {
+    for (index, change) in changes.iter().enumerate() {
+        let twice = |other: &Change| other.chord == change.chord && other.which == change.which;
+        if changes.iter().take(index).any(twice) {
+            return Err("a note is named twice".into());
+        }
+        let chord = edits.chords.get_mut(change.chord).ok_or("the chord is missing")?;
+        match change.which {
+            Which::Found(key) => {
+                let note = chord
+                    .notes
+                    .iter_mut()
+                    .find(|n| n.key == key)
+                    .ok_or_else(|| format!("no found note is on key {key}"))?;
+                note.semitones = change.semitones.unwrap_or(note.semitones);
+                note.gain = change.gain.unwrap_or(note.gain);
+                // As long as it was found is the note as it is in the file.
+                if let Some(length) = change.length {
+                    note.length = Some(length).filter(|length| (length - note.seconds).abs() > SAME_LENGTH);
+                }
+            }
+            Which::Added(index) => {
+                let count = chord.added.len();
+                // An added note as long as the one it is made from has no length of its own.
+                let found = chord.added.get(index).and_then(|n| chord.source(n)).map(|n| n.seconds);
+                let note = chord
+                    .added
+                    .get_mut(index)
+                    .ok_or_else(|| format!("the chord has {count} added notes, there is no added note {index}"))?;
+                note.semitones = change.semitones.unwrap_or(note.semitones);
+                note.gain = change.gain.unwrap_or(note.gain);
+                note.at = change.at.unwrap_or(note.at);
+                if let Some(length) = change.length {
+                    note.length = Some(length).filter(|length| found.is_none_or(|f| (length - f).abs() > SAME_LENGTH));
+                }
+            }
+        }
+    }
+    let mut removed: Vec<(usize, usize)> = changes
+        .iter()
+        .filter(|change| change.remove)
+        .filter_map(|change| match change.which {
+            Which::Added(index) => Some((change.chord, index)),
+            Which::Found(_) => None,
+        })
+        .collect();
+    // From the last, so that an index still names the note it named.
+    removed.sort_unstable_by(|a, b| b.cmp(a));
+    for (chord, index) in removed {
+        if let Some(chord) = edits.chords.get_mut(chord).filter(|chord| index < chord.added.len()) {
+            chord.added.remove(index);
+        }
+    }
+    Ok(())
+}
+
+fn found_notes(session: &Session, content: ContentId) -> Result<NoteEdits, CommandError> {
+    session.note_edits(content).ok_or_else(|| "the clip has no found notes: run clip.findNotes first".into())
+}
+
+/// `clip.setNote`: moves one note of a chord by semitones, sets its gain or how long it sounds;
+/// an added note is moved in time as well.
 pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let content = content_of(session, params)?;
+    let mut edits = found_notes(session, content)?;
+    let change = change(&Args::new(params), &edits)?;
+    make(&mut edits, &[change])?;
+    apply(session, content, &edits)
+}
+
+/// `clip.setNotes`: several notes changed as one step, and one new file.
+pub(crate) fn set_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let content = content_of(session, params)?;
+    let mut edits = found_notes(session, content)?;
+    let most = MAX_CHORDS * (MAX_NOTES + MAX_ADDED);
+    let list = params.get("notes").and_then(Value::as_array).filter(|list| (1..=most).contains(&list.len()));
+    let list = list.ok_or_else(|| format!("notes must be a list of 1 to {most} changes"))?;
+    let mut changes = Vec::with_capacity(list.len());
+    for item in list {
+        const FIELDS: [&str; 8] = ["chord", "key", "added", "semitones", "gain", "length", "at", "remove"];
+        let Some(fields) = item.as_object() else {
+            return Err("notes must be a list of changes, each {chord, key or added, …}".into());
+        };
+        if let Some(unknown) = fields.keys().find(|name| !FIELDS.contains(&name.as_str())) {
+            return Err(format!("a change of notes has no {unknown}; it has {}", FIELDS.join(", ")).into());
+        }
+        changes.push(change(&Args::new(item), &edits)?);
+    }
+    make(&mut edits, &changes)?;
+    apply(session, content, &edits)
+}
+
+/// `clip.addNote`: plays a found note of a chord once more, at another pitch or time.
+pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let content = content_of(session, params)?;
+    let mut edits = found_notes(session, content)?;
     let args = Args::new(params);
-    let key = keys(&[args.f64("key")?])?.first().copied().ok_or("key is missing")?;
-    let (semitones, gain, length) = (args.opt_f64("semitones")?, args.opt_f64("gain")?, args.opt_f64("length")?);
-    if semitones.is_none() && gain.is_none() && length.is_none() {
-        return Err("give semitones, gain, length or several of them".into());
-    }
-    if let Some(semitones) = semitones.filter(|s| !(-MAX_SEMITONES..=MAX_SEMITONES).contains(s)) {
-        return Err(format!("semitones must be from -{MAX_SEMITONES} to {MAX_SEMITONES}, got {semitones}").into());
-    }
-    if let Some(gain) = gain.filter(|g| !(0.0..=MAX_GAIN).contains(g)) {
-        return Err(format!("gain must be from 0 to {MAX_GAIN}, got {gain}").into());
-    }
-    if let Some(length) = length.filter(|l| l.is_nan() || *l < MIN_LENGTH) {
-        return Err(format!("length must be at least {MIN_LENGTH} seconds, got {length}").into());
-    }
-    let mut edits = session.note_edits(content).ok_or("the clip has no found notes: run clip.findNotes first")?;
     let index = chord_index(&args, &edits)?;
+    let from = keys(&[args.f64("from")?])?.first().copied().ok_or("from is missing")?;
+    let [semitones, gain, length, at] = settings(&args)?;
     let chord = edits.chords.get_mut(index).ok_or("the chord is missing")?;
-    let note = chord.notes.iter_mut().find(|n| n.key == key).ok_or_else(|| format!("no found note is on key {key}"))?;
-    note.semitones = semitones.unwrap_or(note.semitones);
-    note.gain = gain.unwrap_or(note.gain);
-    // As long as it was found, or longer, is the note as it is in the file.
-    if let Some(length) = length {
-        note.length = Some(length).filter(|length| *length < note.seconds);
+    let found = chord.notes.iter().find(|n| n.key == from).ok_or_else(|| format!("no found note is on key {from}"))?;
+    if chord.added.len() >= MAX_ADDED {
+        return Err(format!("a chord takes at most {MAX_ADDED} added notes").into());
     }
+    let length = length.filter(|length| (length - found.seconds).abs() > SAME_LENGTH);
+    let added = chord.added.len();
+    chord.added.push(AddedNote {
+        from,
+        semitones: semitones.unwrap_or(0.0),
+        gain: gain.unwrap_or(1.0),
+        at: at.unwrap_or(0.0),
+        length,
+    });
+    let mut result = apply(session, content, &edits)?;
+    (result["chord"], result["added"]) = (json!(index), json!(added));
+    Ok(result)
+}
+
+/// `clip.removeNote`: takes an added note away.
+pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let content = content_of(session, params)?;
+    let mut edits = found_notes(session, content)?;
+    let args = Args::new(params);
+    let chord = chord_index(&args, &edits)?;
+    let index = args.index("added", "from 0")?;
+    let count = edits.chords.get(chord).map_or(0, |chord| chord.added.len());
+    if index >= count {
+        return Err(format!("the chord has {count} added notes, there is no added note {index}").into());
+    }
+    let change =
+        Change { chord, which: Which::Added(index), semitones: None, gain: None, length: None, at: None, remove: true };
+    make(&mut edits, &[change])?;
     apply(session, content, &edits)
 }
 
@@ -781,9 +1031,11 @@ pub(crate) fn clear_notes(session: &mut Session, params: &Value) -> Result<Value
 
 /// Writes `edits` on the content and points its audio at the sound they make.
 fn apply(session: &mut Session, id: ContentId, edits: &NoteEdits) -> Result<Value, CommandError> {
+    let data = edits.encoded()?;
     let region = render(session, id, edits)?;
     let content = session.project.contents.iter_mut().find(|c| c.id == id).ok_or("the clip is missing")?;
-    edits.write(content);
+    clear(content);
+    content.extensions.0.push(Extension { format: "suhina".into(), key: EXTENSION.into(), data });
     point(content, region.clone());
     let mut result = edits.json();
     result["file"] = json!(region.file);
@@ -804,8 +1056,12 @@ fn point(content: &mut ClipContent, region: AudioRegion) {
 fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Result<AudioRegion, CommandError> {
     let pcm = source_audio(session, &edits.source, edits.source_absolute.as_deref())?;
     let seconds = pcm.frames() as f64 / f64::from(pcm.sample_rate.max(1));
-    let edited: Vec<(&Chord, Vec<Edit>)> =
-        edits.chords.iter().map(|chord| (chord, chord.edits())).filter(|(_, list)| !list.is_empty()).collect();
+    let edited: Vec<(&Chord, Vec<Edit>, Vec<Added>)> = edits
+        .chords
+        .iter()
+        .map(|chord| (chord, chord.edits(), chord.added()))
+        .filter(|(_, list, added)| !(list.is_empty() && added.is_empty()))
+        .collect();
     if edited.is_empty() {
         return Ok(AudioRegion {
             file: edits.source.clone(),
@@ -821,11 +1077,12 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
         .and_then(std::path::Path::parent)
         .map(|folder| folder.join(FOLDER))
         .ok_or("save the project first: edited notes are written to a folder next to the project file")?;
-    // Each chord's edits change its own stretch of the file: one after the other.
+    // Each chord's edits change its own stretch of the file, one after the other; a note made
+    // longer, and an added one, may sound on into the next.
     let mut sound = pcm.samples.clone();
-    for (chord, list) in edited {
+    for (chord, list, added) in edited {
         let analysis = analysis(session, chord, &pcm)?;
-        sound = analysis.apply(&sound, &list).map_err(|e| e.to_string())?;
+        sound = analysis.apply_with(&sound, &list, &added).map_err(|e| e.to_string())?;
     }
     // The writer takes stereo.
     let samples: Vec<f32> = match pcm.channels {

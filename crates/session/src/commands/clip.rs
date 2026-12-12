@@ -13,6 +13,13 @@ const TRANSIENTS: Param = optional(
     "the seconds in the clip's audio file where notes start, as found before (at most 100000, each 0 or more); given, the file is not analysed again",
 );
 
+/// Which chord of an audio clip a note command means.
+const CHORD: Param = optional(
+    "chord",
+    ParamType::Integer,
+    "which chord, counted from 0 in the order they are struck; the first when left out",
+);
+
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "arrangement.audioOverlaps",
@@ -462,29 +469,84 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.setNote",
-        label: "Experimental: move one found note of an audio clip's chord by semitones, set its gain or how long it sounds; the changed sound is written to a new file next to the project",
+        label: "Experimental: move one note of an audio clip's chord by semitones, set its gain or how long it sounds, or move an added note in time; the changed sound is written to a new file next to the project",
         params: &[
             CLIP_TRACK,
             CLIP,
             CLIP_INDEX,
             CLIP_SCENE,
-            optional(
-                "chord",
-                ParamType::Integer,
-                "which chord, counted from 0 in the order they are struck; the first when left out",
-            ),
-            param("key", ParamType::Integer, "the found note's key, as it sounds in the file (0 to 127)"),
+            CHORD,
+            optional("key", ParamType::Integer, "a found note, by its key as it sounds in the file (0 to 127)"),
+            optional("added", ParamType::Integer, "an added note instead, by its index in the chord, from 0"),
             optional("semitones", ParamType::Number, "how far it is moved from where it sounds in the file, -24 to 24"),
             optional("gain", ParamType::Number, "its level, 0 (silent) to 4; 1 is as in the file"),
             optional(
                 "length",
                 ParamType::Number,
-                "the seconds from the chord's strike after which it is silent, at least 0.02; as long as it was found or longer lets it sound as in the file",
+                "the seconds it sounds for, 0.02 to 20: shorter than it was found lets it go early, longer slows its decay",
             ),
+            optional("at", ParamType::Number, "an added note: the seconds after the chord's strike it starts at"),
             GESTURE,
         ],
         kind: CommandKind::EDIT,
         run: crate::note_edits::set,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.setNotes",
+        label: "Experimental: change several notes of an audio clip's chords as one step, each as clip.setNote does, or with remove take an added note away",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            param(
+                "notes",
+                ParamType::ChordNotes,
+                "the changes, each {chord, key or added, semitones, gain, length, at, remove}; each note is named once, as it is before the command",
+            ),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::note_edits::set_many,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.addNote",
+        label: "Experimental: add a note to an audio clip's chord: a found note of the chord played once more, at another pitch or time; returns its index as added",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            CHORD,
+            param("from", ParamType::Integer, "the key of the found note it is made from (0 to 127)"),
+            optional("semitones", ParamType::Number, "how far from that note it sounds, -24 to 24 (0 when left out)"),
+            optional("at", ParamType::Number, "the seconds after the chord's strike it starts at (0 when left out)"),
+            optional("gain", ParamType::Number, "its level, 0 to 4; 1 is as loud as the note it is made from"),
+            optional(
+                "length",
+                ParamType::Number,
+                "the seconds it sounds for, 0.02 to 20; as long as the note it is made from when left out",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::note_edits::add,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.removeNote",
+        label: "Experimental: take an added note of an audio clip's chord away",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            CHORD,
+            param("added", ParamType::Integer, "the added note's index in the chord, from 0"),
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::note_edits::remove,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

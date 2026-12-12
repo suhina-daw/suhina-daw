@@ -134,7 +134,8 @@ pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
 pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_edits::{
-    AudioNote, Chord as AudioChord, MAX_NOTES as MAX_CHORD_NOTES, MAX_RANGE_SECONDS as MAX_NOTE_SEARCH_SECONDS,
+    AddedNote, AudioNote, Chord as AudioChord, MAX_ADDED as MAX_ADDED_NOTES, MAX_LENGTH as MAX_NOTE_LENGTH,
+    MAX_NOTES as MAX_CHORD_NOTES, MAX_RANGE_SECONDS as MAX_NOTE_SEARCH_SECONDS, MAX_SEMITONES as MAX_NOTE_SEMITONES,
     MIN_LENGTH as MIN_NOTE_LENGTH, NoteEdits, NoteSearchView, SearchPhase,
 };
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
