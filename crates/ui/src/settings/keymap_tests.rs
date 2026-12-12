@@ -77,6 +77,7 @@ fn every_default_is_an_action_and_there_are_no_conflicts() {
     for id in ["view.zoomIn", "view.zoomOut", "view.zoomReset"] {
         assert!(!Keymap::default().keys(id).is_empty(), "{id} has a key");
     }
+    assert_eq!(Keymap::default().binding_text("track.addFaust").as_deref(), Some("Ctrl+Shift+F"));
     assert!(known.iter().any(|a| a.id == "transport.play"), "commands without parameters are actions");
     assert!(!known.iter().any(|a| a.id == "track.setVolume"), "commands that need parameters are not");
     // The piano roll's tools have their number keys and their own labels.

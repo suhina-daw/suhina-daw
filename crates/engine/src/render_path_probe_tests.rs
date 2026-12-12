@@ -256,7 +256,7 @@ fn delayed_renderer() -> Renderer {
         let latency = if device.channel == ChannelId(1) { 17 } else { 43 };
         plugins.insert(
             device.key,
-            PluginSlotInfo { instrument: false, latency },
+            PluginSlotInfo { instrument: false, note_instances: false, latency },
             Box::new(Delay { samples: vec![0.0; latency as usize * 2], at: 0 }),
         );
     }

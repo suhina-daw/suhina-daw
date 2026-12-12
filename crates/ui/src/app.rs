@@ -33,6 +33,7 @@ mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
 mod running_copies;
+mod source_editor;
 pub mod splash;
 pub mod start_panel;
 mod tabs;
@@ -484,6 +485,9 @@ pub struct App {
     quit_now: bool,
     /// Projects whose state checks are still on control workers before the save prompt.
     quit_checks: Option<Vec<ProjectId>>,
+    /// A close request waited for the source editor's unsaved-text question: once the editor
+    /// closes, the close goes on.
+    quit_after_source_editor: bool,
     /// Until when frames keep coming after the last transport command ran.
     actions_settle: Option<std::time::Instant>,
     /// The window is closing: the projects being let go of and since when; it closes once they
@@ -706,6 +710,10 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
+    /// A Faust device's source editor while it shows.
+    source_editor: Option<source_editor::SourceEditor>,
+    /// The track a Faust device is being added to while the file picker is open.
+    faust_pick_track: Option<TrackId>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
     /// lands here, and the dialog stays up showing Exporting… until it does.
     export: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
@@ -879,6 +887,7 @@ impl App {
             quit_confirmed: false,
             quit_now: false,
             quit_checks: None,
+            quit_after_source_editor: false,
             actions_settle: None,
             quitting: None,
             missing: crate::app::missing_files::MissingFiles::default(),
@@ -978,6 +987,8 @@ impl App {
             pick_request: None,
             save_prompt: None,
             export_dialog: None,
+            source_editor: None,
+            faust_pick_track: None,
             export: None,
             export_project: None,
             export_gather: None,
@@ -1392,6 +1403,16 @@ impl App {
         if !requested && self.quit_checks.is_none() {
             return;
         }
+        // The source editor's unsaved text holds the window open too: the next close asks the
+        // editor, which closes (or keeps editing) before the quit goes on.
+        if self.source_editor.as_ref().is_some_and(|editor| editor.text != editor.original) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_after_source_editor = true;
+            if let Some(editor) = &mut self.source_editor {
+                editor.confirm_close = true;
+            }
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if !self.unsaved_prompt_open() {
             let mut pending = self.quit_checks.take().unwrap_or_else(|| self.projects.ids());
@@ -1420,6 +1441,7 @@ impl App {
             let _ = worker.handle.join();
         }
         let _finished_in_time = self.finish_backups();
+        self.quit_after_source_editor = false;
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
         self.quitting = Some((std::time::Instant::now(), self.projects.let_go_all()));
@@ -2243,6 +2265,7 @@ impl App {
                 folder => PathBuf::from(folder),
             }),
             PickField::IrFolder => Some(self.ir_folder()),
+            PickField::FaustFile => Some(self.projects_folder()),
             PickField::TemplatesFolder | PickField::StartTemplate => Some(self.templates_folder()),
             PickField::SaveFolder => self.save_prompt.as_ref().and_then(|p| folder_of(&p.folder)),
             // The export dialog's file, opening in the folder its text names.
@@ -2272,6 +2295,16 @@ impl App {
 
     /// Puts a path chosen in the system's dialog where it was asked for: a setting, the save
     /// prompt's folder, a project to open, a folder for the browser, or a plug-in folder.
+    /// Asks for the `.dsp` of a Faust device for `track`, or the selected track.
+    pub(super) fn ask_faust_device(&mut self, track: Option<TrackId>) {
+        let Some(track) = track.or_else(|| self.selected_track()) else {
+            self.status = Status::Hint("Select a track before adding a Faust device".into());
+            return;
+        };
+        self.faust_pick_track = Some(track);
+        self.ask_pick(PickField::FaustFile);
+    }
+
     pub fn set_picked(&mut self, field: PickField, path: PathBuf) {
         let text = path.display().to_string();
         match field {
@@ -2319,6 +2352,25 @@ impl App {
             PickField::ExportFile => {
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.accept_pick(&path);
+                }
+                return;
+            }
+            PickField::FaustFile => {
+                let Some(track) = self.faust_pick_track.take().or_else(|| self.selected_track()) else {
+                    self.status = Status::Hint("Select a track before adding a Faust device".into());
+                    return;
+                };
+                match self.projects.execute("device.addFaust", &json!({ "track": track.0, "path": text })) {
+                    Ok(result) => {
+                        self.show_devices_of(track);
+                        let name = result["name"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                            .unwrap_or_else(|| text.clone());
+                        self.status = Status::Done(format!("Added the Faust device {name}"));
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 return;
             }
@@ -2598,6 +2650,71 @@ impl App {
                 None => self.save_prompt = Some(prompt),
             }
         }
+        if let Some(mut editor) = self.source_editor.take() {
+            if let Some((track, device)) = editor.reload.clone() {
+                let report = source_editor::device_path(&device).and_then(|path| {
+                    self.projects.session_mut(Some(editor.project)).ok().and_then(|s| s.plugin_report_at(track, &path))
+                });
+                match report.map(|report| report.status) {
+                    Some(PluginStatus::Running) => {
+                        editor.reload = None;
+                        editor.notice = Some("Saved; the device reloaded.".to_owned());
+                        editor.error = None;
+                    }
+                    Some(PluginStatus::Crashed(why)) | Some(PluginStatus::Failed(why)) => {
+                        editor.reload = None;
+                        editor.error = Some(format!("The device did not start: {why}"));
+                    }
+                    Some(PluginStatus::Missing) => {
+                        editor.reload = None;
+                        editor.error = Some("The device's plug-in is missing.".to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            match source_editor::show(ui, window, &mut editor) {
+                Some(source_editor::SourceChoice::Save) => {
+                    self.quit_after_source_editor = false;
+                    let params = json!({
+                        "track": editor.track.0,
+                        "device": editor.device,
+                        "id": editor.id,
+                        "source": editor.text,
+                    });
+                    match self.projects.execute_in(Some(editor.project), "device.setFaustSource", &params) {
+                        Ok(result) => {
+                            let unchanged = result["unchanged"].as_bool() == Some(true);
+                            let restarted = result["restarted"].as_bool() == Some(true);
+                            editor.notice = Some(if unchanged {
+                                "No change to save.".to_owned()
+                            } else if restarted {
+                                "Saved; the device is reloading…".to_owned()
+                            } else {
+                                "Saved; the device reloads when the project opens.".to_owned()
+                            });
+                            editor.metadata = result["metadata"].clone();
+                            editor.reload = restarted.then(|| (editor.track, editor.device.clone()));
+                            editor.original.clone_from(&editor.text);
+                            editor.error = None;
+                            editor.confirm_close = false;
+                        }
+                        Err(e) => editor.error = Some(e.message().to_owned()),
+                    }
+                    self.source_editor = Some(editor);
+                }
+                Some(source_editor::SourceChoice::Close) => {
+                    if self.quit_after_source_editor {
+                        self.quit_after_source_editor = false;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Some(source_editor::SourceChoice::KeepEditing) => {
+                    self.quit_after_source_editor = false;
+                    self.source_editor = Some(editor);
+                }
+                None => self.source_editor = Some(editor),
+            }
+        }
         if let Some(mut state) = self.export_dialog.take() {
             match export_dialog::show_export(ui, window, &mut state) {
                 // The dialog stays up while the export runs on its worker (Exporting…), and a
@@ -2621,6 +2738,7 @@ impl App {
         let other_dialog = self.unsaved_prompt.is_some()
             || self.save_prompt.is_some()
             || self.project_dialog.is_some()
+            || self.source_editor.is_some()
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()
             || self.group_removal.is_some()
@@ -3257,6 +3375,48 @@ impl App {
         if matches!(action.id, "edit.undo" | "edit.redo") {
             self.carry = None;
             self.color_history_changed();
+        }
+        if action.id == "ui.addFaust" {
+            let track =
+                action.params.get("track").and_then(serde_json::Value::as_u64).map(|track| TrackId(track as u32));
+            self.ask_faust_device(track);
+            return;
+        }
+        if action.id == "ui.editFaustSource" {
+            match self.projects.execute("device.faustSource", &action.params) {
+                Ok(read) => {
+                    let Some(track) = action.params.get("track").and_then(serde_json::Value::as_u64) else {
+                        self.status = Status::Error("the source editor has no track".into());
+                        return;
+                    };
+                    let Some(project) = self.projects.active() else {
+                        self.status = Status::Error("the source editor needs an open project".into());
+                        return;
+                    };
+                    let device = action.params.get("device").cloned().unwrap_or(serde_json::Value::Null);
+                    let name = read["name"].as_str().unwrap_or("Faust").to_owned();
+                    let path = read["path"].as_str().unwrap_or_default().to_owned();
+                    let source = read["source"].as_str().unwrap_or_default().to_owned();
+                    let id = read["id"].as_u64().and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
+                    self.source_editor = Some(source_editor::SourceEditor {
+                        project,
+                        track: TrackId(track as u32),
+                        device,
+                        id,
+                        name,
+                        path,
+                        metadata: read["metadata"].clone(),
+                        text: source.clone(),
+                        original: source,
+                        notice: None,
+                        error: None,
+                        reload: None,
+                        confirm_close: false,
+                    });
+                }
+                Err(e) => self.status = Status::Error(e.message().to_owned()),
+            }
+            return;
         }
         if action.id == "ui.renameClip" {
             let mut target = action.params.clone();

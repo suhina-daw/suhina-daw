@@ -22,7 +22,11 @@ vst2 = []
 device-exports = ["dep:suhina-device-api", "dep:suhina-device-registry", "clack-extensions/note-ports"]
 
 [dependencies]
+# Faust devices (ADR 0043): the compiler and interpreter, pinned to the revision the ADR
+# measured, out of process in this host and never in the engine.
+faust = { git = "https://github.com/grame-cncm/faust-rs", rev = "10e58b71237de279d195ed77ab36e51dece8c669" }  # LGPL-2.1-or-later
 suhina-ipc.workspace = true
+suhina-fs.workspace = true
 suhina-plugins.workspace = true
 interprocess = "2.4"  # 0BSD OR Apache-2.0
 clack-host = { version = "0.2", features = ["clack-plugin"] }  # MIT OR Apache-2.0
@@ -53,7 +57,8 @@ libc = "0.2"  # MIT OR Apache-2.0
 winresource.workspace = true
 
 [dev-dependencies]
-# Plug-ins in the engine's track chains, run through a session (tests/engine.rs).
+# Notes and expression for the engine's track chains, run through a session (tests/engine.rs).
+suhina-device-api.workspace = true
 suhina-engine.workspace = true
 suhina-media.workspace = true
 suhina-model.workspace = true

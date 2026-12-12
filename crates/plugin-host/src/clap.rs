@@ -1123,7 +1123,8 @@ fn push_event(buffer: &mut EventBuffer, event: &Event) {
         | EventKind::Beat { .. }
         | EventKind::Bar { .. }
         | EventKind::Cycle { .. }
-        | EventKind::CycleSeconds { .. } => {}
+        | EventKind::CycleSeconds { .. }
+        | EventKind::Expression { .. } => {}
     }
 }
 

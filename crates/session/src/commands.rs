@@ -519,10 +519,10 @@ pub enum After {
 pub enum Recent {
     /// The files of `paths` that were placed: samples, Stems and MIDI files.
     Files,
-    /// The built-in device, plug-in, `.sd` file or preset the command added (`id`, `device`,
-    /// `sd`, `preset`).
+    /// The built-in device, plug-in, `.sd` or `.dsp` file, or preset the command added (`id`,
+    /// `device`, `sd`, `faust`, `preset`).
     Device,
-    /// The `.sd` file at `path`.
+    /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.
     Plugin,

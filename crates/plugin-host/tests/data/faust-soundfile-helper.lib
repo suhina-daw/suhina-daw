@@ -1,0 +1,3 @@
+// A local import that calls soundfile: the host checks the compiled UI tree, not only the
+// device's own text.
+helper = soundfile("sound[url:{'missing.wav'}]", 1);

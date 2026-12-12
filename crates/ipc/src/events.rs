@@ -3,9 +3,10 @@
 
 //! Events that go with a block: notes, controllers and parameter values, each at a frame of the
 //! block. They are stored in shared memory as fixed 16-byte records, so neither side allocates
-//! to pass them: frame (u32), kind (u8), channel (u8), key or controller number (u8), a zero
-//! byte, value (f32: velocity, controller value, bend or parameter value), note id (i32, -1 for
-//! none; a parameter event's parameter id); little-endian.
+//! to pass them: frame (u32), kind (u8), channel (u8), key, controller or expression kind (u8),
+//! a zero byte, value (f32: velocity, controller value, bend, expression value or parameter
+//! value), note id (i32, -1 for none; an expression's occurrence id or a parameter event's
+//! parameter id); little-endian.
 
 /// Most events one block carries; more are dropped (the latest ones).
 pub const MAX_EVENTS: usize = 1024;
@@ -37,6 +38,9 @@ pub enum EventKind {
     /// The song's place as the block starts in beats (quarter notes), through the tempo map,
     /// beside [`EventKind::Transport`]: what tempo-synced plug-ins lock to.
     Beat { beat: f64 },
+    /// One identified note's expression: `kind` 0 is pitch in semitones, 1 pressure 0..1,
+    /// 2 timbre 0..1. The event's `note` id names the occurrence; `channel` is 0.
+    Expression { kind: u8, value: f32 },
     /// The bar the block starts in: its number (from 0), the beat it starts at and its time
     /// signature, beside [`EventKind::Transport`].
     Bar { number: u32, start: f64, numerator: u8, denominator: u8 },
@@ -48,8 +52,8 @@ pub enum EventKind {
     CycleSeconds { start: f32, end: f32 },
 }
 
-/// One event at `frame` of the block (0 is its first frame). `note` ties a note's start and end
-/// together when several notes share a key; -1 for none.
+/// One event at `frame` of the block (0 is its first frame). `note` ties a note's start, its
+/// expression and its end together when several notes share a key; -1 for none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Event {
     pub frame: u32,
@@ -69,6 +73,12 @@ impl Event {
     /// A parameter value at `frame`.
     pub fn param(frame: u32, id: u32, value: f32) -> Self {
         Self { frame, note: -1, kind: EventKind::Param { id, value } }
+    }
+
+    /// One dimension (`kind`: 0 pitch semitones, 1 pressure, 2 timbre) of the identified note
+    /// `note`, at `frame`.
+    pub fn expression(frame: u32, note: i32, kind: u8, value: f32) -> Self {
+        Self { frame, note, kind: EventKind::Expression { kind, value } }
     }
 
     /// The transport at the start of a block ([`EventKind::Transport`]).
@@ -116,6 +126,8 @@ impl Event {
             EventKind::Controller { channel, number, value } => (3, channel, number, value),
             EventKind::PitchBend { channel, value } => (4, channel, 0, value),
             EventKind::Pressure { channel, value } => (12, channel, 0, value),
+            // The note id rides in the event's note field, set by the caller.
+            EventKind::Expression { kind, value } => (13, 0, kind, value),
             EventKind::Param { id, value } => {
                 note = i32::from_le_bytes(id.to_le_bytes());
                 (5, 0, 0, value)
@@ -178,6 +190,16 @@ impl Event {
             3 => EventKind::Controller { channel, number, value: unit },
             4 => EventKind::PitchBend { channel, value: value.clamp(-1.0, 1.0) },
             12 => EventKind::Pressure { channel, value: unit },
+            13 => {
+                let value = if value.is_nan() { 0.0 } else { value };
+                let value = match number {
+                    0 => value.clamp(-256.0, 256.0),
+                    _ => value.clamp(0.0, 1.0),
+                };
+                let note = i32::from_le_bytes([n0, n1, n2, n3]);
+                let kind = EventKind::Expression { kind: number.min(2), value };
+                return Some(Event { frame: u32::from_le_bytes([f0, f1, f2, f3]), note, kind });
+            }
             6 => {
                 let position = u64::from_le_bytes([v0, v1, v2, v3, n0, n1, n2, n3]);
                 let kind = EventKind::Transport { playing: channel != 0, position };
@@ -238,6 +260,9 @@ mod tests {
             Event { frame: 3, note: -1, kind: EventKind::Controller { channel: 2, number: 64, value: 1.0 } },
             Event { frame: 4, note: -1, kind: EventKind::PitchBend { channel: 1, value: -0.5 } },
             Event { frame: 5, note: -1, kind: EventKind::Pressure { channel: 3, value: 0.75 } },
+            Event::expression(6, 42, 0, 12.5),
+            Event::expression(7, 43, 1, 0.75),
+            Event::expression(8, 44, 2, 0.25),
             Event::param(7, 0, 0.25),
             Event::param(8, u32::MAX, -440.0),
             Event::transport(true, 0),
@@ -261,7 +286,7 @@ mod tests {
         assert_eq!(Event::decode(&wild), Some(Event::note_on(1, 15, 127, 0.0)));
         wild[8..12].copy_from_slice(&9.0f32.to_le_bytes());
         assert_eq!(Event::decode(&wild), Some(Event::note_on(1, 15, 127, 1.0)));
-        wild[4] = 13;
+        wild[4] = 14;
         assert_eq!(Event::decode(&wild), None);
         assert_eq!(Event::decode(&Event::cycle(true, 8.0, 4.0).encode()), Some(Event::cycle(false, 0.0, 0.0)));
         assert_eq!(Event::decode(&Event::cycle_seconds(6.0, 2.0).encode()), Some(Event::cycle_seconds(0.0, 0.0)));

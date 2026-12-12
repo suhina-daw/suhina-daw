@@ -909,6 +909,14 @@ pub fn text_input(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
     response
 }
 
+/// A multiline text edit, styled like [`text_input`] without the single line's underline.
+pub fn text_area(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
+    let el = TEXT_INPUT.enter();
+    let mut styled_ui = el.ui(ui);
+    let ui = &mut *styled_ui;
+    ui.add(edit.frame(input_frame()))
+}
+
 /// The fixed-rectangle counterpart used by browser rows and project dialogs.
 pub fn text_input_at(ui: &mut Ui, rect: Rect, edit: egui::TextEdit<'_>) -> Response {
     let el = TEXT_INPUT.enter();

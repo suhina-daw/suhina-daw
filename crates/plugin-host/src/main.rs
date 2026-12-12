@@ -72,6 +72,7 @@ mod au3;
 mod audio;
 mod clap;
 mod denormals;
+mod faust;
 mod hosted;
 mod param_notes;
 mod planar;
@@ -393,6 +394,12 @@ fn start(
             return Err("only a VST3 plug-in can be bound to an ARA document".into());
         }
         return vst2::host::Vst2Plugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
+    }
+    if plugin.starts_with("faust:") {
+        if ara.is_some() {
+            return Err("only a VST3 plug-in can be bound to an ARA document".into());
+        }
+        return faust::FaustPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
     if ara.is_some() {
         return Err("only a VST3 plug-in can be bound to an ARA document".into());

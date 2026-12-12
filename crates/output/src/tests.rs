@@ -110,7 +110,7 @@ fn exchanged_renderers_keep_distinct_plugin_instances_with_equal_device_ids() {
         let mut plugins = Plugins::new();
         plugins.insert(
             key,
-            suhina_engine::PluginSlotInfo { instrument: false, latency: 0 },
+            suhina_engine::PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
             Box::new(Processor { calls: Arc::clone(calls), drops: Arc::clone(drops) }),
         );
         Box::new(

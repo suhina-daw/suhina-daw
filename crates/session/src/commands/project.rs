@@ -132,7 +132,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.collect",
-        label: "Copy the audio the project plays from outside its folder into Samples/Collected there and point the clips at the copies, as one undo step; save afterwards to keep it (Collect and save)",
+        label: "Copy the audio the project plays and the Faust .dsp sources from outside its folder into Samples/Collected there and point the clips and devices at the copies, as one undo step; save afterwards to keep it (Collect and save)",
         params: &[optional(
             "folder",
             ParamType::Path(PathKind::WriteFolder),

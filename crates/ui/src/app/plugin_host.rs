@@ -91,6 +91,19 @@ pub(super) struct PendingEditor {
     pub(super) until: Instant,
 }
 
+/// The device `view.plugin` toggles: the first plug-in in the chain that runs, with whether its
+/// editor is open. A Faust device is not a plug-in: its source editor has its own button, so the
+/// key passes over it to a plug-in further in the chain.
+pub(super) fn first_plugin_editor(
+    faust: &[bool],
+    mut report: impl FnMut(usize) -> Option<(PluginStatus, bool)>,
+) -> Option<(usize, bool)> {
+    (0..faust.len()).filter(|&index| !faust[index]).find_map(|index| {
+        let (status, editor_open) = report(index)?;
+        (status == PluginStatus::Running).then_some((index, editor_open))
+    })
+}
+
 impl App {
     /// The shown track's plug-in: the panel's pick when it is one of the track's plug-ins, else
     /// the first running plug-in in the chain. Its editor opens or closes, whichever state it
@@ -104,16 +117,26 @@ impl App {
             self.status = Status::Hint("Click a track first".into());
             return;
         };
-        // The first running plug-in in the chain is the one the key toggles. (Now that the
-        // device panel selects a device, the panel's pick can stand in its place; that comes
-        // with the device selection (#554).)
+        // The first running plug-in in the chain is the one the key toggles, with a Faust device
+        // passed over since its source has its own button. (Now that the device panel selects a
+        // device, the panel's pick can stand in its place; that comes with the device selection
+        // (#554).)
         let target = {
             let Ok(session) = self.projects.session_mut(None) else { return };
-            let chain = session.project().channel_of_track(track).map_or(0, |c| c.devices.len());
-            (0..chain)
-                .filter_map(|index| Some((index, session.plugin_report(track, index)?)))
-                .find(|(_, report)| report.status == PluginStatus::Running)
-                .map(|(index, report)| (index, report.editor_open))
+            let faust: Vec<bool> = session
+                .project()
+                .channel_of_track(track)
+                .map(|channel| {
+                    channel
+                        .devices
+                        .iter()
+                        .map(|device| matches!(device.kind, suhina_engine::model::DeviceKind::Faust { .. }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            first_plugin_editor(&faust, |index| {
+                session.plugin_report(track, index).map(|report| (report.status, report.editor_open))
+            })
         };
         let Some((index, open)) = target else {
             self.status = Status::Hint("The selected track has no running plug-in".into());

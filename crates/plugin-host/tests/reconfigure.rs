@@ -131,7 +131,11 @@ fn retained_processors_update_the_graph_latency_without_reloading() {
             ara: None,
         })
         .unwrap();
-        processors.insert(key, PluginSlotInfo { instrument: false, latency: 12345 }, Box::new(Hosted::new(audio)));
+        processors.insert(
+            key,
+            PluginSlotInfo { instrument: false, note_instances: false, latency: 12345 },
+            Box::new(Hosted::new(audio)),
+        );
         controls.push(plugin);
     }
     let pid = controls[0].process_id();

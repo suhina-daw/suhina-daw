@@ -421,6 +421,11 @@ pub enum DeviceKind {
     Builtin(String),
     /// A data-only effect graph, stored as `.sd` JSON in `Device::state`.
     Sd,
+    /// A user-authored Faust device (`ADR 0043`), run by the plug-in host: the `.dsp` source's
+    /// path as the project stores it.
+    Faust {
+        path: String,
+    },
     Clap {
         id: String,
     },
@@ -579,6 +584,7 @@ impl Device {
                 | DeviceKind::Vst3 { .. }
                 | DeviceKind::Au { .. }
                 | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
         ) && self.instrument
     }
 
@@ -591,6 +597,7 @@ impl Device {
                 | DeviceKind::Vst3 { .. }
                 | DeviceKind::Au { .. }
                 | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
         ) {
             self.instrument = true;
         }
