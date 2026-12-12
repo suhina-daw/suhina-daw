@@ -740,7 +740,7 @@ pub enum Tab {
     Sample,
     /// The clip's gain envelope, edited on the waveform as on the clip in the Arrangement.
     Envelopes,
-    /// Experimental: the notes found in one struck chord of the file, on the piano roll's rows.
+    /// Experimental: the notes found in the struck chords of the file, on the piano roll's rows.
     Notes,
 }
 
@@ -1536,6 +1536,8 @@ fn show_one(
             clip,
             inverse: &inverse,
             duration,
+            start_marker: env.start_marker.and_then(|at| clip.content_beat(at)),
+            playhead: env.playhead.and_then(|at| clip.content_beat(at)),
             visible,
             step,
             free,

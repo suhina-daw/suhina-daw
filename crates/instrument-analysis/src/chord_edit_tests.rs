@@ -75,7 +75,8 @@ fn moved(keys: &[u8], edited: u8, semitones: f64) -> (f64, f64) {
         .zip(string(edited, 2.0_f64.powf(semitones / 12.0)))
         .map(|((m, old), new)| m - old + new)
         .collect();
-    let output = analysis(&mix, keys).apply(&to_f32(&mix), &[Edit { key: edited, semitones, gain: 1.0 }]).unwrap();
+    let output =
+        analysis(&mix, keys).apply(&to_f32(&mix), &[Edit { key: edited, semitones, gain: 1.0, length: None }]).unwrap();
     (sdr(&ideal, &output), sdr(&ideal, &to_f32(&mix)))
 }
 
@@ -108,10 +109,45 @@ fn a_muted_note_leaves_the_others_and_stands_alone() {
     let note = string(60, 1.0);
     let without: Vec<f64> = mix.iter().zip(&note).map(|(m, x)| m - x).collect();
     let analysis = analysis(&mix, &keys);
-    let muted = analysis.apply(&to_f32(&mix), &[Edit { key: 60, semitones: 0.0, gain: 0.0 }]).unwrap();
+    let muted = analysis.apply(&to_f32(&mix), &[Edit { key: 60, semitones: 0.0, gain: 0.0, length: None }]).unwrap();
     assert!(sdr(&without, &muted) > MUTED_DB, "{:.1} dB", sdr(&without, &muted));
     let alone = analysis.solo(60).unwrap();
     assert!(sdr(&note, &alone) > MUTED_DB, "{:.1} dB", sdr(&note, &alone));
+}
+
+#[test]
+fn a_note_let_go_early_fades_out_and_leaves_the_others() {
+    let keys = [57, 60, 64];
+    let mix = chord(&keys);
+    let note = string(60, 1.0);
+    let rate = f64::from(RATE);
+    // The string as it would sound let go at half a second: gone over the 0.15 seconds before.
+    let held = |n: usize| {
+        let left = ((0.5 * rate - n as f64) / (0.15 * rate)).clamp(0.0, 1.0);
+        0.5 - 0.5 * (std::f64::consts::PI * left).cos()
+    };
+    let expected: Vec<f64> = mix.iter().zip(&note).enumerate().map(|(n, (m, x))| m - x + x * held(n)).collect();
+    let analysis = analysis(&mix, &keys);
+    let edit = Edit { key: 60, semitones: 0.0, gain: 1.0, length: Some(0.5) };
+    let output = analysis.apply(&to_f32(&mix), &[edit]).unwrap();
+    assert!(sdr(&expected, &output) > MUTED_DB, "{:.1} dB", sdr(&expected, &output));
+    // Before it is let go nothing is changed, and after it the chord is as with the note muted.
+    let early = (0.3 * rate) as usize;
+    assert!(sdr(&mix[..early], &output[..early]) > 40.0, "{:.1} dB", sdr(&mix[..early], &output[..early]));
+    let muted = analysis.apply(&to_f32(&mix), &[Edit { gain: 0.0, length: None, ..edit }]).unwrap();
+    let late = (0.5 * rate) as usize;
+    assert_eq!(output[late..], muted[late..]);
+
+    // Moved as well, it fades where it is moved to.
+    let moved = analysis.apply(&to_f32(&mix), &[Edit { semitones: 1.0, ..edit }]).unwrap();
+    let higher = string(60, 2.0_f64.powf(1.0 / 12.0));
+    let expected: Vec<f64> =
+        mix.iter().zip(&note).zip(&higher).enumerate().map(|(n, ((m, x), y))| m - x + y * held(n)).collect();
+    assert!(sdr(&expected, &moved) > MOVED_TRIAD_DB, "{:.1} dB", sdr(&expected, &moved));
+    for length in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let broken = Edit { length: Some(length), ..edit };
+        assert_eq!(analysis.apply(&to_f32(&mix), &[broken]).unwrap_err(), Error::InvalidSettings);
+    }
 }
 
 #[test]
@@ -168,7 +204,7 @@ fn an_edit_stays_inside_the_fitted_range_and_ends_without_a_step() {
     assert_eq!(strike(&pcm, RATE, 1, 100..200), 100, "silence has no strike");
     let report = fit(&pcm, RATE, 1, start..second, 60, |_, _| true).unwrap();
     let analysis = analyze(&pcm, RATE, 1, &report, &notes_from_keys(&report, &keys)).unwrap();
-    let output = analysis.apply(&pcm, &[Edit { key: 64, semitones: -1.0, gain: 1.0 }]).unwrap();
+    let output = analysis.apply(&pcm, &[Edit { key: 64, semitones: -1.0, gain: 1.0, length: None }]).unwrap();
     assert_eq!(output[..start], pcm[..start], "nothing before the strike");
     assert_eq!(output[second..], pcm[second..], "nothing after the range");
     let changed = |from: usize, to: usize| {
@@ -187,7 +223,7 @@ fn both_channels_are_edited_alike() {
     let stereo: Vec<f32> = mix.iter().flat_map(|x| [*x as f32, (*x * 0.5) as f32]).collect();
     let report = fit(&stereo, RATE, 2, 0..mix.len(), 60, |_, _| true).unwrap();
     let analysis = analyze(&stereo, RATE, 2, &report, &notes_from_keys(&report, &keys)).unwrap();
-    let output = analysis.apply(&stereo, &[Edit { key: 64, semitones: -1.0, gain: 1.0 }]).unwrap();
+    let output = analysis.apply(&stereo, &[Edit { key: 64, semitones: -1.0, gain: 1.0, length: None }]).unwrap();
     assert_eq!(output.len(), stereo.len());
     let changed = output.iter().zip(&stereo).filter(|(a, b)| (**a - **b).abs() > 1e-4).count();
     assert!(changed > stereo.len() / 4, "{changed} samples changed");
@@ -215,7 +251,7 @@ fn what_cannot_be_edited_is_refused() {
     );
 
     let analysis = analyze(&pcm, RATE, 1, &report, &notes).unwrap();
-    let edit = Edit { key: 64, semitones: -1.0, gain: 1.0 };
+    let edit = Edit { key: 64, semitones: -1.0, gain: 1.0, length: None };
     assert_eq!(analysis.apply(&pcm, &[Edit { key: 10, ..edit }]).unwrap_err(), Error::InvalidSettings);
     assert_eq!(analysis.apply(&pcm, &[Edit { semitones: f64::NAN, ..edit }]).unwrap_err(), Error::InvalidSettings);
     assert_eq!(analysis.apply(&pcm, &[Edit { gain: -1.0, ..edit }]).unwrap_err(), Error::InvalidSettings);
@@ -243,3 +279,119 @@ fn fit_report() -> Report {
 const MOVED_TRIAD_DB: f64 = 22.0;
 const MOVED_VOICING_DB: f64 = 15.0;
 const MUTED_DB: f64 = 20.0;
+
+/// `chords` struck `apart` seconds after each other, each ringing on under the next, mono.
+fn struck_apart(chords: &[&[u8]], apart: f64) -> Vec<f32> {
+    let step = (apart * f64::from(RATE)) as usize;
+    let mut mix = vec![0.0_f32; step * (chords.len() - 1) + (SECONDS * f64::from(RATE)) as usize];
+    for (index, keys) in chords.iter().enumerate() {
+        for key in *keys {
+            for (slot, x) in mix.iter_mut().skip(index * step).zip(string(*key, 1.0)) {
+                *slot += x as f32;
+            }
+        }
+    }
+    mix
+}
+
+fn keys_of(notes: &[SourceNote]) -> Vec<u8> {
+    notes.iter().map(|note| note.key).collect()
+}
+
+#[test]
+fn the_notes_struck_are_found_however_short_the_chord() {
+    let chord = struck_apart(&[&[57, 60, 64]], 0.0);
+    for seconds in [0.2, 0.3, 0.6, 1.0, 2.0] {
+        let frames = (seconds * f64::from(RATE)) as usize;
+        let notes = struck_notes(&chord, RATE, 1, 0..frames).unwrap();
+        assert_eq!(keys_of(&notes), [57, 60, 64], "{seconds} s");
+        for note in &notes {
+            let hz = 440.0 * 2.0_f64.powf((f64::from(note.key) - 69.0) / 12.0);
+            assert!((note.f0_hz / hz - 1.0).abs() < 0.005, "{note:?}");
+        }
+    }
+    // The same on both channels of a stereo file.
+    let stereo: Vec<f32> = chord.iter().flat_map(|x| [*x, *x]).collect();
+    assert_eq!(keys_of(&struck_notes(&stereo, RATE, 2, 0..RATE as usize).unwrap()), [57, 60, 64]);
+}
+
+#[test]
+fn a_note_that_rings_on_is_no_note_of_the_next_strike() {
+    // The second chord is struck while the first rings: what is struck there is its notes, and
+    // no note of the first is. (Two ringing partials that beat can add a note of their own.)
+    for apart in [0.5, 0.8, 1.2] {
+        let mix = struck_apart(&[&[57, 60, 64], &[55, 59, 62]], apart);
+        let second = (apart * f64::from(RATE)) as usize;
+        assert_eq!(keys_of(&struck_notes(&mix, RATE, 1, 0..second).unwrap()), [57, 60, 64], "{apart} s apart");
+        let found = keys_of(&struck_notes(&mix, RATE, 1, second..mix.len()).unwrap());
+        assert!([55, 59, 62].iter().all(|key| found.contains(key)), "{apart} s apart: {found:?}");
+        assert!([57, 60, 64].iter().all(|key| !found.contains(key)), "{apart} s apart: {found:?}");
+        assert!(found.len() <= 4, "{apart} s apart: {found:?}");
+    }
+    // Where nothing is struck, nothing is found: inside the ringing chord, and in silence.
+    let chord = struck_apart(&[&[57, 60, 64]], 0.0);
+    assert!(struck_notes(&chord, RATE, 1, RATE as usize / 2..chord.len()).unwrap().is_empty());
+    assert!(struck_notes(&vec![0.0; RATE as usize], RATE, 1, 0..RATE as usize).unwrap().is_empty());
+}
+
+#[test]
+fn struck_notes_take_any_range_and_refuse_a_format_that_is_none() {
+    let chord = struck_apart(&[&[57, 60, 64]], 0.0);
+    // A range that is empty, too short to tell anything in, backwards or past the end.
+    #[allow(clippy::reversed_empty_ranges)]
+    for range in [0..0, 0..32, 500..100, chord.len()..chord.len() + 9, usize::MAX - 1..usize::MAX] {
+        assert!(struck_notes(&chord, RATE, 1, range.clone()).unwrap().is_empty(), "{range:?}");
+    }
+    // A range that ends past the end is heard to the end.
+    assert_eq!(keys_of(&struck_notes(&chord, RATE, 1, 0..usize::MAX).unwrap()), [57, 60, 64]);
+    // A sample that is no number is silence, not a failure.
+    let mut broken = chord.clone();
+    (broken[10], broken[200], broken[3000]) = (f32::NAN, f32::INFINITY, f32::NEG_INFINITY);
+    assert_eq!(keys_of(&struck_notes(&broken, RATE, 1, 0..RATE as usize).unwrap()), [57, 60, 64]);
+    assert!(struck_notes(&[], RATE, 1, 0..10).unwrap().is_empty());
+    for (channels, rate, samples) in
+        [(0, RATE, &chord[..]), (3, RATE, &chord[..]), (1, 0, &chord[..]), (2, RATE, &chord[..3])]
+    {
+        assert_eq!(struck_notes(samples, rate, channels, 0..2), Err(Error::InvalidFormat));
+    }
+}
+
+#[test]
+fn strikes_over_ringing_sound_are_found_where_they_are() {
+    let apart = 0.6;
+    let mix = struck_apart(&[&[57, 60, 64], &[55, 59, 62], &[53, 58, 63]], apart);
+    let step = (apart * f64::from(RATE)) as usize;
+    let gap = RATE as usize / 10;
+    let found = strikes(&mix, RATE, 1, 0..mix.len(), gap);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (at, strike) in found.iter().zip([step, 2 * step]) {
+        assert!(at.abs_diff(strike) <= RATE as usize / 100, "{at} for the strike at {strike}");
+    }
+    // The same in a stereo file, and in a range that starts later: frames of the file.
+    let stereo: Vec<f32> = mix.iter().flat_map(|x| [*x, *x]).collect();
+    assert_eq!(strikes(&stereo, RATE, 2, 0..mix.len(), gap), found);
+    let later = strikes(&mix, RATE, 1, step + gap..mix.len(), gap);
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert!(later[0].abs_diff(2 * step) <= RATE as usize / 100, "{later:?}");
+    // Strikes closer than `apart` count as one.
+    assert_eq!(strikes(&mix, RATE, 1, 0..mix.len(), step * 3 / 2).len(), 1);
+}
+
+#[test]
+fn a_chord_that_only_rings_has_no_strikes() {
+    let chord = struck_apart(&[&[57, 60, 64]], 0.0);
+    let gap = RATE as usize / 10;
+    assert!(strikes(&chord, RATE, 1, 0..chord.len(), gap).is_empty());
+    assert!(strikes(&vec![0.0; RATE as usize], RATE, 1, 0..RATE as usize, gap).is_empty());
+    // Ranges that are empty, backwards or past the end, no channels, no rate, samples that are
+    // no numbers: nothing is found and nothing fails.
+    #[allow(clippy::reversed_empty_ranges)]
+    for range in [0..0, 500..100, chord.len()..chord.len() + 9, 0..usize::MAX, usize::MAX - 1..usize::MAX] {
+        assert!(strikes(&chord, RATE, 1, range.clone(), gap).is_empty(), "{range:?}");
+    }
+    assert!(strikes(&chord, RATE, 0, 0..chord.len(), gap).is_empty());
+    assert!(strikes(&chord, 0, 1, 0..chord.len(), 0).is_empty());
+    let mut broken = chord.clone();
+    (broken[5000], broken[9000]) = (f32::NAN, f32::INFINITY);
+    assert!(strikes(&broken, RATE, 1, 0..broken.len(), gap).is_empty());
+}

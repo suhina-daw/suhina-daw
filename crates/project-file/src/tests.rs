@@ -1635,11 +1635,12 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
-    // Version 25: the notes found in a chord of an audio content's file, one of them moved.
+    // Version 26: the notes found in two chords of an audio content's file, one of them moved
+    // and one let go early.
     project.contents[1].extensions.0.push(Extension {
         format: "suhina".into(),
         key: "note_edits".into(),
-        data: br#"{"version":1,"source":"Samples/loop.wav","absolute":null,"start":0.0,"end":1.5,"notes":[[60,261.6,0.0003,0.2,1.5,0.0,1.0],[64,329.7,0.0003,0.15,1.2,-1.0,1.0]]}"#
+        data: br#"{"version":1,"source":"Samples/loop.wav","absolute":null,"chords":[{"start":0.0,"end":1.5,"notes":[[60,261.6,0.0003,0.2,1.5,0.0,1.0,null],[64,329.7,0.0003,0.15,1.2,-1.0,1.0,null]]},{"start":1.5,"end":3.0,"notes":[[57,220.0,0.0002,0.2,1.5,0.0,1.0,0.5]]}]}"#
             .to_vec(),
     });
     let mut project = renumbered(project);

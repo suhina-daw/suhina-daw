@@ -410,7 +410,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.findNotes",
-        label: "Experimental: start a search for the notes of one struck chord in a range of an audio clip's file; it changes nothing until clip.takeNotes",
+        label: "Experimental: start a search for the notes of the struck chords in a range of an audio clip's file, each strike a chord of its own; it changes nothing until clip.takeNotes",
         params: &[
             CLIP_TRACK,
             CLIP,
@@ -419,12 +419,12 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             param(
                 "start",
                 ParamType::Number,
-                "where the chord starts in the clip's audio file, in seconds, at least 0",
+                "where the range starts in the clip's audio file, in seconds, at least 0",
             ),
             param(
                 "end",
                 ParamType::Number,
-                "where it ends, in seconds, at least 0.1 after start; at most 20 seconds are searched",
+                "where it ends, in seconds, at least 0.1 after start; at most 120 seconds are searched, 20 with keys",
             ),
             optional(
                 "keys",
@@ -438,7 +438,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.noteSearch",
-        label: "Experimental: read how the note search stands, and the keys it found",
+        label: "Experimental: read how the note search stands, and the chords it found with their keys",
         params: &[],
         kind: CommandKind::READ,
         run: crate::note_edits::status,
@@ -454,7 +454,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.takeNotes",
-        label: "Experimental: put the notes the search found on the audio clip, so each can be moved or silenced; edits made to the same notes before are kept",
+        label: "Experimental: put the chords the search found on the audio clip in place of those it had in the searched range, so each note can be moved, silenced or shortened; edits made to the same notes before are kept",
         params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
         kind: CommandKind::EDIT,
         run: crate::note_edits::take,
@@ -462,15 +462,25 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.setNote",
-        label: "Experimental: move one found note of an audio clip's chord by semitones or set its gain; the changed sound is written to a new file next to the project",
+        label: "Experimental: move one found note of an audio clip's chord by semitones, set its gain or how long it sounds; the changed sound is written to a new file next to the project",
         params: &[
             CLIP_TRACK,
             CLIP,
             CLIP_INDEX,
             CLIP_SCENE,
+            optional(
+                "chord",
+                ParamType::Integer,
+                "which chord, counted from 0 in the order they are struck; the first when left out",
+            ),
             param("key", ParamType::Integer, "the found note's key, as it sounds in the file (0 to 127)"),
             optional("semitones", ParamType::Number, "how far it is moved from where it sounds in the file, -24 to 24"),
             optional("gain", ParamType::Number, "its level, 0 (silent) to 4; 1 is as in the file"),
+            optional(
+                "length",
+                ParamType::Number,
+                "the seconds from the chord's strike after which it is silent, at least 0.02; as long as it was found or longer lets it sound as in the file",
+            ),
             GESTURE,
         ],
         kind: CommandKind::EDIT,
@@ -479,8 +489,18 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.clearNotes",
-        label: "Experimental: forget an audio clip's found notes and play its file as it was",
-        params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
+        label: "Experimental: forget an audio clip's found notes and play its file as it was; with chord, that chord's notes alone",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            optional(
+                "chord",
+                ParamType::Integer,
+                "the one chord to forget, counted from 0 in the order they are struck",
+            ),
+        ],
         kind: CommandKind::EDIT,
         run: crate::note_edits::clear_notes,
         policy: Policy::DEFAULT,

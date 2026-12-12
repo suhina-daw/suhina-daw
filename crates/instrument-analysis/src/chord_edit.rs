@@ -17,12 +17,15 @@
 //! partials lead one to expect of it (spectral smoothness, Klapuri 2003).
 //!
 //! Limits of this first version: one strike at the start of the fitted range, and only partials
-//! the fit found. The notes can be given by key, since finding them is a problem of its own.
+//! the fit found. The notes can be given by key, since finding them is a problem of its own;
+//! [`struck_notes`] finds those struck at a strike, and [`strikes`] the strikes of a stretch with
+//! several, so each is a chord of its own.
 
 use crate::{
     Error,
     modal::{Report, SourceNote},
 };
+use rustfft::{FftPlanner, num_complex::Complex64};
 use std::f64::consts::{PI, TAU};
 
 /// A mode no note predicts goes to the nearest series, lower partial numbers first.
@@ -64,12 +67,18 @@ const FADE_SECONDS: f64 = 0.01;
 /// Sound after this long from the strike is left as it is.
 const MAX_SECONDS: f64 = 20.0;
 
-/// One change to the note on `key`: `semitones` up or down and a linear `gain` (0 mutes).
+/// A note let go early fades out over this long before it is silent, at most over its length.
+const RELEASE_SECONDS: f64 = 0.15;
+
+/// One change to the note on `key`: `semitones` up or down, a linear `gain` (0 mutes), and with
+/// a `length` the seconds from the strike after which it is silent (it sounds on as measured
+/// without one).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edit {
     pub key: u8,
     pub semitones: f64,
     pub gain: f64,
+    pub length: Option<f64>,
 }
 
 /// One note of the chord: how many carriers it owns, alone or with another note, how loud it
@@ -308,6 +317,162 @@ pub fn strike(samples: &[f32], sample_rate: u32, channels: u16, range: std::ops:
     let peak = frames().map(|(_, frame)| loudest(frame)).fold(0.0_f32, f32::max);
     let first = frames().find(|(_, frame)| loudest(frame) > peak * 0.05).map_or(range.start, |(index, _)| index);
     first.saturating_sub(sample_rate as usize / 500).max(range.start)
+}
+
+/// What the strikes in a range are found with: the hop the sound's change is measured over, in
+/// seconds, the hops after and before a point that are compared, how many times the sound must
+/// rise from one to the other, and how much of the range's loudest rise a strike must reach.
+const STRIKE_HOP: f64 = 0.005;
+const STRIKE_AFTER: usize = 4;
+const STRIKE_BEFORE: usize = 12;
+const STRIKE_RISE: f64 = 4.0;
+const STRIKE_FLOOR: f64 = 0.01;
+
+/// The frames in `range` where something is struck over sound that still rings, in order, each
+/// at least `apart` frames after the one before and after the start of the range. A strike is
+/// where the energy of the sound's change from sample to sample (which a ringing string has
+/// little of and an attack much) is [`STRIKE_RISE`] times over the next 20 milliseconds what it
+/// was over the 60 before, and at least a hundredth of the loudest such stretch in the range.
+pub fn strikes(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    range: std::ops::Range<usize>,
+    apart: usize,
+) -> Vec<usize> {
+    if channels == 0 || sample_rate == 0 {
+        return Vec::new();
+    }
+    let channels = usize::from(channels);
+    let hop = ((STRIKE_HOP * f64::from(sample_rate)) as usize).max(8);
+    let part = samples.get(range.start * channels..range.end.saturating_mul(channels)).unwrap_or_default();
+    // Each hop's energy of change, averaged over the channels; a sample that is not finite counts
+    // as silence.
+    let energy: Vec<f64> = part
+        .chunks_exact(hop * channels)
+        .map(|chunk| {
+            let pairs = chunk.iter().zip(chunk.iter().skip(channels));
+            let sum: f64 = pairs.map(|(a, b)| f64::from(b - a).powi(2)).filter(|e| e.is_finite()).sum();
+            sum / (hop * channels) as f64
+        })
+        .collect();
+    let mean = |from: usize, to: usize| {
+        let hops = energy.get(from..to.min(energy.len())).unwrap_or_default();
+        hops.iter().sum::<f64>() / hops.len().max(1) as f64
+    };
+    let loudest = (0..energy.len()).map(|h| mean(h, h + STRIKE_AFTER)).fold(0.0, f64::max);
+    let apart = apart.div_ceil(hop).max(STRIKE_AFTER);
+    let mut found = Vec::new();
+    let mut last = 0;
+    for h in STRIKE_BEFORE..energy.len() {
+        let (before, after) = (mean(h - STRIKE_BEFORE, h), mean(h, h + STRIKE_AFTER));
+        // Silence has no strike: nothing is over nothing.
+        let risen = after > 0.0 && after >= loudest * STRIKE_FLOOR && after >= before * STRIKE_RISE;
+        if h < last + apart || !risen {
+            continue;
+        }
+        // The attack lies in the hops compared: at the first of them that is a quarter of their
+        // loudest.
+        let peak =
+            energy.get(h..(h + STRIKE_AFTER).min(energy.len())).unwrap_or_default().iter().copied().fold(0.0, f64::max);
+        let at = (h..h + STRIKE_AFTER).find(|i| energy.get(*i).is_some_and(|e| *e >= peak * 0.25)).unwrap_or(h);
+        found.push(range.start + at * hop);
+        last = at;
+    }
+    found
+}
+
+/// How long a stretch from a strike its notes are looked for in, and the same before it for
+/// what was ringing already, in seconds: long enough to tell the lowest notes' partials apart.
+const STRUCK_SECONDS: f64 = 0.37;
+/// A partial counts when at least this share of its level after the strike is new, and it
+/// stands at least this share of the strongest such partial (-40 dB).
+const STRUCK_RISE: f64 = 0.15;
+const STRUCK_FLOOR: f64 = 0.01;
+/// The lowest and highest partial looked at, in Hz.
+const STRUCK_LOW_HZ: f64 = 27.0;
+const STRUCK_HIGH_HZ: f64 = 10_000.0;
+/// The strongest partials the notes are looked for among, and the longest transform.
+const STRUCK_PARTIALS: usize = 200;
+const STRUCK_SIZE: usize = 1 << 18;
+
+/// The notes struck at the start of `range`: those whose partials rise there. The spectrum of
+/// the first [`STRUCK_SECONDS`] of the range (less in a shorter range) is compared with that of
+/// the same stretch before it; a partial that rose by [`STRUCK_RISE`] of its level counts, at
+/// its level after the strike, and those partials are split into notes as a fit's modes are. A
+/// note that only rings on from an earlier strike has no partial that rises, so it is no note
+/// of this one. A note struck again while it rings as loud can be missed: its new sound may
+/// meet the old in opposite phase. Two ringing partials close enough to beat can rise between
+/// the two stretches and pass for a note that is not there.
+pub fn struck_notes(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    range: std::ops::Range<usize>,
+) -> Result<Vec<SourceNote>, Error> {
+    let channels = usize::from(channels);
+    if !(1..=2).contains(&channels) || sample_rate == 0 || !samples.len().is_multiple_of(channels) {
+        return Err(Error::InvalidFormat);
+    }
+    let rate = f64::from(sample_rate);
+    let total = samples.len() / channels;
+    let (start, end) = (range.start.min(total), range.end.min(total));
+    let longest = ((STRUCK_SECONDS * rate) as usize).min(STRUCK_SIZE / 2);
+    let length = end.saturating_sub(start).min(longest);
+    if length < 64 {
+        return Ok(Vec::new());
+    }
+    let size = (length * 2).next_power_of_two();
+    let fft = FftPlanner::<f64>::new().plan_fft_forward(size);
+    let mut scratch = vec![Complex64::default(); fft.get_inplace_scratch_len()];
+    // A four-term window: its side lobes lie 92 dB down, so none passes for a partial.
+    let window = |i: usize| {
+        let x = TAU * i as f64 / length as f64;
+        0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()
+    };
+    // The level in each bin of the `length` frames from `from`; before the file starts there
+    // is silence, and a sample that is no number counts as silence.
+    let mut spectrum = |from: isize| -> Vec<f64> {
+        let mut bins = vec![Complex64::default(); size];
+        for (i, bin) in bins.iter_mut().take(length).enumerate() {
+            let frame = from.checked_add_unsigned(i).and_then(|at| usize::try_from(at).ok());
+            let heard = frame.and_then(|at| samples.get(at * channels..(at + 1) * channels));
+            let sum: f64 = heard.into_iter().flatten().map(|x| f64::from(*x)).filter(|x| x.is_finite()).sum();
+            *bin = Complex64::new(sum / channels as f64 * window(i), 0.0);
+        }
+        fft.process_with_scratch(&mut bins, &mut scratch);
+        bins.iter().take(size / 2).map(|x| x.norm()).collect()
+    };
+    let after = spectrum(start as isize);
+    let before = spectrum(start as isize - length as isize);
+    let bin_hz = rate / size as f64;
+    // A partial's level after the strike when enough of it is new, else nothing.
+    let risen = |bin: usize| -> f64 {
+        let (now, was) = (after.get(bin).copied().unwrap_or(0.0), before.get(bin).copied().unwrap_or(0.0));
+        if now - was >= STRUCK_RISE * now { now } else { 0.0 }
+    };
+    let mut partials: Vec<(f64, f64)> = Vec::new();
+    for (bin, triple) in after.windows(3).enumerate().map(|(i, w)| (i + 1, w)) {
+        let &[low, here, high] = triple else { continue };
+        let hz = bin as f64 * bin_hz;
+        if !(hz >= STRUCK_LOW_HZ && hz <= STRUCK_HIGH_HZ.min(rate * 0.45)) || here <= low || here < high {
+            continue;
+        }
+        let level = risen(bin);
+        if level > 0.0 {
+            // The peak's place between the bins, from the three levels around it.
+            let (a, b, c) = (low.max(1e-300).ln(), here.max(1e-300).ln(), high.max(1e-300).ln());
+            let bend = a - 2.0 * b + c;
+            let offset = if bend < 0.0 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
+            partials.push(((bin as f64 + offset) * bin_hz, level));
+        }
+    }
+    let strongest = partials.iter().map(|(_, level)| *level).fold(0.0_f64, f64::max);
+    partials.retain(|(_, level)| *level >= strongest * STRUCK_FLOOR);
+    partials.sort_by(|a, b| b.1.total_cmp(&a.1));
+    partials.truncate(STRUCK_PARTIALS);
+    partials.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(crate::modal::notes_among(&partials))
 }
 
 /// Measures the chord `report` was fitted on, from its strike (`report.range.start`) to the end
@@ -842,17 +1007,37 @@ impl Analysis {
             return Err(Error::InvalidRange);
         }
         let mut output = samples.to_vec();
+        let rate = f64::from(self.sample_rate);
         for edit in edits {
-            if !(edit.semitones.is_finite() && edit.gain.is_finite() && edit.gain >= 0.0) {
+            let length_fits = edit.length.is_none_or(|seconds| seconds.is_finite() && seconds > 0.0);
+            if !(edit.semitones.is_finite() && edit.gain.is_finite() && edit.gain >= 0.0 && length_fits) {
                 return Err(Error::InvalidSettings);
             }
             let index = self.index(edit.key)?;
             let ratio = 2.0_f64.powf(edit.semitones / 12.0);
+            let share =
+                |owners: &[(usize, f64)]| -> f64 { owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum() };
+            // How much of the note is left at each frame: all of it until it is let go.
+            let held = edit.length.map(|seconds| {
+                let (end, release) = (seconds * rate, seconds.min(RELEASE_SECONDS) * rate);
+                move |n: usize| {
+                    let left = ((end - n as f64) / release.max(1.0)).clamp(0.0, 1.0);
+                    0.5 - 0.5 * (PI * left).cos()
+                }
+            });
             for channel in 0..self.channels {
-                let change = self.sum(channel, ratio, |owners| {
-                    let share: f64 = owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum();
-                    (-share, share * edit.gain)
-                });
+                let change = match &held {
+                    None => self.sum(channel, ratio, |owners| (-share(owners), share(owners) * edit.gain)),
+                    // The note as it is taken away, and as it is put back, which alone fades.
+                    Some(held) => {
+                        let mut change = self.sum(channel, 1.0, |owners| (-share(owners), 0.0));
+                        let back = self.sum(channel, ratio, |owners| (0.0, share(owners) * edit.gain));
+                        for (n, (slot, value)) in change.iter_mut().zip(&back).enumerate() {
+                            *slot += value * held(n);
+                        }
+                        change
+                    }
+                };
                 let fade = ((FADE_SECONDS * f64::from(self.sample_rate)) as usize).clamp(1, (self.length / 2).max(1));
                 let slots = output.iter_mut().skip(self.start * self.channels + channel).step_by(self.channels);
                 for (n, (slot, value)) in slots.zip(&change).enumerate() {

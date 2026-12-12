@@ -1,8 +1,8 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Experimental: the audio editor's Notes tab, where the notes found in one struck chord of an
-//! audio clip lie on the piano roll's rows and are moved, silenced and cleared.
+//! Experimental: the audio editor's Notes tab, where the notes found in the struck chords of an
+//! audio clip lie on the piano roll's rows and are moved, made shorter, silenced and cleared.
 
 use super::*;
 use suhina_session::NoteEdits;
@@ -12,17 +12,41 @@ use suhina_test_support::{WavFormat, struck_strings, write_wav};
 const RATE: u32 = 22_050;
 const SECONDS: f64 = 2.0;
 
+/// The strings on `keys` struck together, for the file's length.
+fn chord(keys: &[u8]) -> Vec<f32> {
+    let strings: Vec<_> = keys.iter().map(|key| (*key, 0.0, 1.0)).collect();
+    struck_strings(RATE, SECONDS, &strings)
+}
+
+/// Two chords, the second struck a second after the first, which rings on under it.
+fn two_chords() -> Vec<f32> {
+    let mut mix = chord(&[57, 60, 64]);
+    for (slot, x) in mix.iter_mut().skip(RATE as usize).zip(chord(&[55, 59, 62])) {
+        *slot += x;
+    }
+    mix
+}
+
 /// A saved project whose track 3 has one clip, `chord.wav` of the strings on `keys` struck
 /// together, open in the audio editor on its Notes tab.
-#[allow(clippy::unwrap_used)]
 fn opened_notes(dir: &std::path::Path, keys: &[u8]) -> Harness<'static, App> {
+    opened(saved(dir, &chord(keys)))
+}
+
+/// A saved project whose track 3 has one clip, `chord.wav` of `samples`.
+#[allow(clippy::unwrap_used)]
+fn saved(dir: &std::path::Path, samples: &[f32]) -> Session {
     let file = dir.join("chord.wav");
-    let strings: Vec<_> = keys.iter().map(|key| (*key, 0.0, 1.0)).collect();
-    write_wav(&file, RATE, 1, WavFormat::Float32, &struck_strings(RATE, SECONDS, &strings));
+    write_wav(&file, RATE, 1, WavFormat::Float32, samples);
     let mut session = Session::new(suhina_session::blank_project());
     let added = json!({ "paths": [file.display().to_string()], "track": 3, "start": 0.0 });
     session.execute("clip.addFiles", &added).unwrap();
     session.save(&dir.join("song.suhina"), false).unwrap();
+    session
+}
+
+/// The session's one clip open in the audio editor on its Notes tab.
+fn opened(session: Session) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
     app.set_session(session, &[]);
@@ -94,7 +118,7 @@ fn find_notes_puts_the_found_notes_on_the_clip() {
     harness.run_steps(2);
     finish_search(&mut harness);
     let found = notes(&harness).unwrap_or_else(|| panic!("no notes were taken"));
-    assert!(found.notes.iter().any(|note| note.key == 57), "{found:?}");
+    assert!(found.notes().any(|note| note.key == 57), "{found:?}");
     assert!(harness.query_by_label("Chord note A2").is_some());
     assert!(harness.query_by_label("Clear the found notes").is_some());
 
@@ -121,7 +145,7 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
     let from = egui::pos2(third.left() + 20.0, third.center().y);
     drag_from_to(&mut harness, from, from + egui::vec2(0.0, row));
     let moved = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
-    let semitones: Vec<f64> = moved.notes.iter().map(|note| note.semitones).collect();
+    let semitones: Vec<f64> = moved.notes().map(|note| note.semitones).collect();
     assert_eq!(semitones, [0.0, -1.0, 0.0]);
     let now = harness.get_by_label("Chord note E3").rect();
     assert!((now.center().y - third.center().y - row).abs() < 1.0, "the note lies a row lower");
@@ -129,8 +153,8 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
     let at = egui::pos2(now.left() + 20.0, now.center().y);
     double_click_at(&mut harness, at);
     let silent = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
-    assert_eq!(silent.notes.iter().map(|note| note.gain).collect::<Vec<_>>(), [1.0, 0.0, 1.0]);
-    assert_eq!(silent.notes[1].semitones, -1.0, "it stays where it was moved to");
+    assert_eq!(silent.notes().map(|note| note.gain).collect::<Vec<_>>(), [1.0, 0.0, 1.0]);
+    assert_eq!(silent.notes().nth(1).map(|note| note.semitones), Some(-1.0), "it stays where it was moved to");
 
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();
@@ -142,20 +166,141 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
     assert!(harness.query_by_label("Chord note E3").is_none());
 }
 
+/// A loop's strikes are chords of their own: each is found where it is struck, and its notes
+/// lie from its strike on.
+#[test]
+fn a_loops_strikes_are_shown_as_chords_of_their_own() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-loop");
+    let mut harness = opened(saved(&dir, &two_chords()));
+    harness.get_by_label("Find notes").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    let found = notes(&harness).unwrap_or_else(|| panic!("no notes were taken"));
+    assert_eq!(found.chords.len(), 2, "{found:?}");
+    let starts: Vec<f64> = found.chords.iter().map(|chord| chord.start).collect();
+    assert!(starts[0].abs() < 0.01 && (starts[1] - 1.0).abs() < 0.01, "{starts:?}");
+    // The first chord's notes are named as they are; the second's say which chord they are of.
+    let first = harness.get_by_label("Chord note A2").rect();
+    let second = harness.get_by_label("Chord note G2, chord 2").rect();
+    assert!(second.left() > first.left() + 40.0, "the second chord starts at its own strike: {second:?}");
+
+    // A note of the second chord moved leaves the first chord's alone.
+    let from = egui::pos2(second.left() + 20.0, second.center().y);
+    let row = harness.get_by_label("Chord note A2").rect().height() + 1.0;
+    drag_from_to(&mut harness, from, from - egui::vec2(0.0, row));
+    let moved = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    let of = |chord: usize| -> Vec<(u8, f64)> {
+        moved.chords[chord].notes.iter().filter(|note| note.semitones != 0.0).map(|n| (n.key, n.semitones)).collect()
+    };
+    assert_eq!((of(0), of(1)), (Vec::new(), vec![(55, 1.0)]));
+}
+
+/// A note's right end dragged to the left makes the note shorter, in one undo step, and its menu
+/// makes it as long as it was found again.
+#[test]
+fn a_notes_end_dragged_makes_it_shorter() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-end");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let third = |harness: &Harness<'static, App>| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.notes().find(|note| note.key == 64).cloned().unwrap_or_else(|| panic!("no E3 in {found:?}"))
+    };
+    let found = third(&harness);
+    assert_eq!(found.length, None);
+    let bar = harness.get_by_label("Chord note E3").rect();
+    let end = harness.get_by_label("End of chord note E3").rect();
+    assert!((end.right() - bar.right()).abs() < 1.0 && end.width() < bar.width() / 4.0, "{end:?} of {bar:?}");
+
+    // Alt held: the end lies where the pointer is, half the note's width to the left.
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    drag_from_to(&mut harness, end.center(), end.center() - egui::vec2(bar.width() / 2.0, 0.0));
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    let shorter = third(&harness);
+    let length = shorter.length.unwrap_or_else(|| panic!("the note is as long as it was: {shorter:?}"));
+    assert!((length - found.seconds / 2.0).abs() < found.seconds * 0.05, "{length} of {}", found.seconds);
+    assert_eq!((shorter.semitones, shorter.gain), (0.0, 1.0), "nothing else of it changed");
+    let now = harness.get_by_label("Chord note E3").rect();
+    assert!((now.width() - bar.width() / 2.0).abs() < 3.0, "the note is drawn as long as it sounds: {now:?}");
+
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert_eq!(third(&harness).length, None);
+    harness.state_mut().run(&Action::new("edit.redo", json!({})));
+    harness.run();
+    assert_eq!(third(&harness).length, Some(length));
+
+    // Its menu gives the length back.
+    harness.get_by_label("Chord note E3").click_secondary();
+    harness.run();
+    harness.get_by_label("As long as it was found").click();
+    harness.run();
+    assert_eq!(third(&harness).length, None);
+}
+
+/// The tab shows where playback starts next and, while the transport runs, where it is; a click
+/// on the rows moves the play start there.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn the_notes_tab_shows_the_play_start_and_the_playhead() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-playhead");
+    let mut session = saved(&dir, &chord(&[57]));
+    let mut renderer =
+        suhina_engine::Renderer::stopped(session.project(), session.audio(), 48_000, suhina_session::devices())
+            .unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let monitor = renderer.monitor();
+    let mut harness = opened(session);
+    let mut block = [0.0_f32; 2 * 256];
+    assert!(harness.query_by_label_contains("Playhead at beat").is_none(), "nothing plays yet");
+
+    // A click a third of the way along the rows: the play start moves into the clip.
+    let rows = harness.get_by_label("Chord notes").rect();
+    let at = egui::pos2(rows.left() + rows.width() / 3.0, rows.bottom() - 20.0);
+    drag_from_to(&mut harness, at, at);
+    renderer.process(&mut block);
+    let start = monitor.start_beat();
+    assert!(start > 0.0 && start < 4.0, "the play start is inside the clip: {start}");
+    harness.run_steps(2);
+    let mark = harness.query_by_label_contains("Play start at beat").unwrap_or_else(|| panic!("no play start line"));
+    assert!((mark.rect().center().x - at.x).abs() < rows.width() / 8.0, "the line is where the click was");
+
+    // Playing, the playhead is drawn; stopped, it is gone.
+    harness.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    for _ in 0..8 {
+        renderer.process(&mut block);
+    }
+    harness.run_steps(2);
+    let head = harness.query_by_label_contains("Playhead at beat").unwrap_or_else(|| panic!("no playhead"));
+    assert!(rows.x_range().contains(head.rect().center().x), "the playhead is over the rows");
+    harness.state_mut().projects_mut().execute("transport.stop", &json!({})).unwrap();
+    renderer.process(&mut block);
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Playhead at beat").is_none(), "no playhead while stopped");
+}
+
 /// A clip without notes has Find notes under its hint, where it is looked for first; it is gone
 /// once the clip has notes.
 #[test]
 fn a_clip_without_notes_has_find_notes_under_its_hint() {
     let dir = crate::temp_dir::TempDir::new("ui-notes-empty");
     let mut harness = opened_notes(&dir, &[57]);
-    assert!(harness.query_by_label("Drag across one chord to select it, then click Find notes").is_some());
+    assert!(
+        harness
+            .query_by_label("Click Find notes to find the notes of the clip, or drag across a part of it first")
+            .is_some()
+    );
     harness.get_by_label("Find the notes of this clip").click();
     harness.run_steps(2);
     finish_search(&mut harness);
     let found = notes(&harness).unwrap_or_else(|| panic!("no notes were taken"));
-    assert!(found.notes.iter().any(|note| note.key == 57), "{found:?}");
+    assert!(found.notes().any(|note| note.key == 57), "{found:?}");
     assert!(harness.query_by_label("Find the notes of this clip").is_none());
-    assert!(harness.query_by_label("Drag across one chord to select it, then click Find notes").is_none());
+    assert!(
+        harness
+            .query_by_label("Click Find notes to find the notes of the clip, or drag across a part of it first")
+            .is_none()
+    );
 }
 
 /// Find notes on a selection too short to search starts nothing, and the tab says so.
@@ -224,16 +369,22 @@ fn a_search_stopped_by_changed_audio_says_so() {
     assert!(notes(&harness).is_none());
 }
 
-/// Renders the Notes tab with a triad's notes, one moved and one silenced, to
-/// `target/ui-snapshots/audio-notes.png`, to look it over. Needs a GPU adapter, so it runs only
-/// when asked: `cargo test -p suhina-ui --test main -- --ignored render_the_notes_tab`.
+/// Renders the Notes tab with a loop's two chords, a note moved, one made shorter and one
+/// silenced, to `target/ui-snapshots/audio-notes.png`, to look it over. Needs a GPU adapter, so
+/// it runs only when asked: `cargo test -p suhina-ui --test main -- --ignored render_the_notes_tab`.
 #[test]
 #[ignore = "needs a GPU adapter; run with --ignored"]
 fn render_the_notes_tab() {
     let dir = crate::temp_dir::TempDir::new("ui-notes-render");
-    let mut harness = opened_notes(&dir, &[57, 60, 64]);
-    take_notes(&mut harness, &[57, 60, 64]);
-    for own in [json!({ "key": 60, "semitones": 1.0 }), json!({ "key": 57, "gain": 0.0 })] {
+    let mut harness = opened(saved(&dir, &two_chords()));
+    harness.get_by_label("Find notes").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    for own in [
+        json!({ "chord": 0, "key": 60, "semitones": 1.0 }),
+        json!({ "chord": 0, "key": 57, "gain": 0.0 }),
+        json!({ "chord": 1, "key": 59, "length": 0.4 }),
+    ] {
         let mut params = clip_address(&harness);
         for (name, value) in own.as_object().into_iter().flatten() {
             params[name] = value.clone();
@@ -241,8 +392,8 @@ fn render_the_notes_tab() {
         harness.state_mut().run(&Action::new("clip.setNote", params));
         harness.run();
     }
-    // The pointer on the moved note, which then says where it was found and where it is.
-    let at = harness.get_by_label("Chord note C3").rect().center();
+    // The pointer on the shortened note, which then says how long it sounds.
+    let at = harness.get_by_label("Chord note B2, chord 2").rect().center();
     harness.hover_at(at);
     harness.run();
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");

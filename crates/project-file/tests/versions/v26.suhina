@@ -808,7 +808,7 @@
       {
         "extensions": [
           {
-            "data": "eyJ2ZXJzaW9uIjoxLCJzb3VyY2UiOiJTYW1wbGVzL2xvb3Aud2F2IiwiYWJzb2x1dGUiOm51bGwsInN0YXJ0IjowLjAsImVuZCI6MS41LCJub3RlcyI6W1s2MCwyNjEuNiwwLjAwMDMsMC4yLDEuNSwwLjAsMS4wXSxbNjQsMzI5LjcsMC4wMDAzLDAuMTUsMS4yLC0xLjAsMS4wXV19",
+            "data": "eyJ2ZXJzaW9uIjoxLCJzb3VyY2UiOiJTYW1wbGVzL2xvb3Aud2F2IiwiYWJzb2x1dGUiOm51bGwsImNob3JkcyI6W3sic3RhcnQiOjAuMCwiZW5kIjoxLjUsIm5vdGVzIjpbWzYwLDI2MS42LDAuMDAwMywwLjIsMS41LDAuMCwxLjAsbnVsbF0sWzY0LDMyOS43LDAuMDAwMywwLjE1LDEuMiwtMS4wLDEuMCxudWxsXV19LHsic3RhcnQiOjEuNSwiZW5kIjozLjAsIm5vdGVzIjpbWzU3LDIyMC4wLDAuMDAwMiwwLjIsMS41LDAuMCwxLjAsMC41XV19XX0=",
             "format": "suhina",
             "key": "note_edits"
           }

@@ -1,19 +1,21 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Experimental: the audio editor's Notes tab. The notes found in one struck chord of the clip's
-//! file lie on the piano roll's key rows, over the editor's own ruler: a note dragged up or down
-//! is moved by semitones (Alt: freely), a double-click silences it or brings it back, and a
-//! double-click on an empty row says a note sounds on that key too. The view only pushes
-//! commands (`clip.findNotes`, `clip.takeNotes`, `clip.setNote`, `clip.clearNotes`).
+//! Experimental: the audio editor's Notes tab. The notes found in the struck chords of the clip's
+//! file lie on the piano roll's key rows, over the editor's own ruler, each chord from its own
+//! strike: a note dragged up or down is moved by semitones (Alt: freely), its right end dragged
+//! makes it shorter, a double-click silences it or brings it back, and a double-click on an
+//! empty row says a note sounds on that key too. The view only pushes commands
+//! (`clip.findNotes`, `clip.takeNotes`, `clip.setNote`, `clip.clearNotes`).
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::ContentId;
-use suhina_session::{AudioNote, NoteEdits, NoteSearchView, SearchPhase};
+use suhina_session::{AudioChord, AudioNote, NoteEdits, NoteSearchView, SearchPhase};
 
 use super::{
-    AudioClip, AudioEditorState, HEADER_HEIGHT, MAX_COLUMNS, beat_at, grid_lines, seconds_at, snap, with_address,
+    AudioClip, AudioEditorState, HEADER_HEIGHT, MAX_COLUMNS, beat_at, grid_lines, presses, round_beat, seconds_at,
+    snap, with_address,
 };
 use crate::arrangement::timeline::AudioView;
 use crate::detail::piano_roll_scale::{RowBase, row_fill};
@@ -29,8 +31,10 @@ const ROOM: u8 = 2;
 /// The rows shown while the clip has no notes: C2 to C3.
 const EMPTY_ROWS: (u8, u8) = (48, 60);
 /// The longest range a search is asked for, in seconds, and the shortest.
-const LONGEST: f64 = 20.0;
+const LONGEST: f64 = suhina_session::MAX_NOTE_SEARCH_SECONDS;
 const SHORTEST: f64 = 0.1;
+/// How wide the part of a note's right end is that a drag makes it shorter by, in points.
+const END_GRIP: f32 = 6.0;
 /// How far a note is moved, in semitones.
 const FURTHEST: f64 = 24.0;
 /// The most the waveform strip over the rows takes of the tab's height, in points.
@@ -65,14 +69,17 @@ const TOO_SHORT: &str = "Nothing to search: select at least a tenth of a second"
 const NOT_STARTED: &str = "The search did not start: the status bar says why";
 const NOT_TAKEN: &str = "The found notes were not put on the clip: the status bar says why";
 
-/// A note being dragged: its key in the file, the semitones it was at and is at now, and where
-/// the pointer took it.
+/// A note being dragged: its chord and its key in the file, what it was at and is at now
+/// (semitones, or for its end the seconds it sounds), and where the pointer took it (down the
+/// rows, or for its end along the time).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
+    chord: usize,
     key: u8,
+    end: bool,
     from: f64,
     to: f64,
-    press_y: f32,
+    press: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +106,9 @@ pub(super) struct Frame<'a> {
     pub inverse: &'a AudioView,
     /// The file's length in seconds.
     pub duration: f64,
+    /// Where playback starts next and where it is, in content beats.
+    pub start_marker: Option<f64>,
+    pub playhead: Option<f64>,
     pub visible: (f64, f64),
     pub step: f64,
     pub free: bool,
@@ -116,10 +126,13 @@ fn black(key: u8) -> bool {
 /// The key rows on show, lowest and highest: the notes where they are found and where they are
 /// moved to, with room around them.
 fn shown_keys(edits: Option<&NoteEdits>, drag: Option<Drag>) -> (u8, u8) {
-    let pitches = edits.into_iter().flat_map(|edits| &edits.notes).flat_map(|note| {
-        let moved = drag.filter(|d| d.key == note.key).map_or(note.semitones, |d| d.to);
-        [f64::from(note.key), f64::from(note.key) + moved]
-    });
+    let chords = edits.into_iter().flat_map(|edits| edits.chords.iter().enumerate());
+    let pitches = chords.flat_map(|(index, chord)| chord.notes.iter().map(move |note| (index, note))).flat_map(
+        |(index, note)| {
+            let held = drag.filter(|d| !d.end && d.chord == index && d.key == note.key);
+            [f64::from(note.key), f64::from(note.key) + held.map_or(note.semitones, |d| d.to)]
+        },
+    );
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     for pitch in pitches {
         (low, high) = (low.min(pitch), high.max(pitch));
@@ -143,18 +156,12 @@ fn pitch_name(pitch: f64) -> String {
     if cents == 0 { name } else { format!("{name} {cents:+}") }
 }
 
-/// The range a search without notes behind it looks in, in file seconds: the time selection, else
-/// the chord found before, else what the clip plays of its file.
+/// The range Find notes looks in, in file seconds: the time selection, else what the clip plays
+/// of its file.
 fn search_range(f: &Frame<'_>, span: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let view = &f.clip.view;
-    let (start, end) = match (span, f.clip.notes.edits.as_ref()) {
-        (Some((from, to)), _) => (seconds_at(view, from), seconds_at(view, to)),
-        (None, Some(edits)) => (edits.start, edits.end),
-        (None, None) => {
-            let (from, to) = super::played(view, f.clip.length);
-            (seconds_at(view, from), seconds_at(view, to))
-        }
-    };
+    let (from, to) = span.unwrap_or_else(|| super::played(view, f.clip.length));
+    let (start, end) = (seconds_at(view, from), seconds_at(view, to));
     let start = start.max(0.0);
     let end = end.min(f.duration).min(start + LONGEST);
     (start.is_finite() && end - start >= SHORTEST).then_some((start, end))
@@ -282,20 +289,33 @@ pub(super) fn show(
     }
     if rows.clicked() && !rows.double_clicked() {
         state.span = None;
+        // As on the Sample tab, an arrangement clip's play start moves to the click, on the grid
+        // (Alt: free); a double-click's second press moves nothing again.
+        let start = rows
+            .interact_pointer_pos()
+            .filter(|_| !clip.endless && presses(&rows) == 1)
+            .and_then(|p| clip.arrangement_beat(snap((f.beat_at_x)(p.x), f.step, f.free)))
+            .map(|at| Action::new("transport.setStart", json!({ "beats": round_beat(at) })));
+        actions.extend(start);
     }
     if rows.double_clicked()
         && let (Some(edits), Some(p)) = (edits, rows.interact_pointer_pos())
         && !running
         && f.rows.contains(p)
     {
+        // The chord struck last before the pointer takes the note.
+        let at = seconds_at(&clip.view, (f.beat_at_x)(p.x));
         let row = ((f.rows.bottom() - p.y) / height).floor();
         let added = (f32::from(low) + row).clamp(0.0, 127.0) as u8;
-        let mut keys: Vec<u8> = edits.notes.iter().map(|n| n.key).collect();
-        if !keys.contains(&added) && keys.len() < suhina_session::MAX_CHORD_NOTES {
-            keys.push(added);
-            keys.sort_unstable();
-            state.notes.waiting = Some(find(actions, address, (content, after), (edits.start, edits.end), Some(keys)));
-            state.notes.said = None;
+        if let Some(chord) = edits.chords.iter().rfind(|chord| chord.start <= at).or(edits.chords.first()) {
+            let mut keys: Vec<u8> = chord.notes.iter().map(|n| n.key).collect();
+            if !keys.contains(&added) && keys.len() < suhina_session::MAX_CHORD_NOTES {
+                keys.push(added);
+                keys.sort_unstable();
+                let range = (chord.start, chord.end);
+                state.notes.waiting = Some(find(actions, address, (content, after), range, Some(keys)));
+                state.notes.said = None;
+            }
         }
     }
     if let Some((from, to)) = state.span {
@@ -303,93 +323,142 @@ pub(super) fn show(
         painter.rect_filled(band, 0.0, title_ink().gamma_multiply(0.1));
     }
 
-    // The chord's range in the file, and its notes: each from the strike for as long as it
-    // sounds, on the row of the key it is moved to; where it was found stays as an outline.
+    // Each chord's notes from its strike for as long as they sound, on the row of the key they
+    // are moved to; where a note was found, and how long, stays as an outline. A line marks
+    // each strike and the end of the last chord.
     let beat_of = |seconds: f64| beat_at(f.inverse, seconds);
     let mut bars: Vec<Rect> = Vec::new();
     // The note under the pointer or held, said in words beside it: its rows are often too low
     // for its name.
     let mut said: Option<(Pos2, String)> = None;
-    if let Some(edits) = edits {
-        let clipped = painter.with_clip_rect(f.rows);
-        for seconds in [edits.start, edits.end] {
+    let chords = edits.map_or(&[][..], |edits| edits.chords.as_slice());
+    let clipped = painter.with_clip_rect(f.rows);
+    let alt = ui.input(|i| i.modifiers.alt);
+    for (index, chord) in chords.iter().enumerate() {
+        let ends = chords.len() == index + 1;
+        for seconds in [Some(chord.start), ends.then_some(chord.end)].into_iter().flatten() {
             let x = (f.x_of)(beat_of(seconds)).round() + 0.5;
-            painter.with_clip_rect(whole).vline(
-                x,
-                whole.y_range(),
-                Stroke::new(1.0, caption_ink().gamma_multiply(0.7)),
-            );
+            let line = Stroke::new(1.0, caption_ink().gamma_multiply(0.7));
+            painter.with_clip_rect(whole).vline(x, whole.y_range(), line);
         }
-        let alt = ui.input(|i| i.modifiers.alt);
-        for note in &edits.notes {
-            let left = (f.x_of)(beat_of(edits.start));
-            let right = (f.x_of)(beat_of(edits.start + note.seconds.max(0.05))).max(left + 8.0);
-            let bar_at = |pitch: f64| {
-                Rect::from_min_max(Pos2::new(left, top_of(pitch) + 0.5), Pos2::new(right, top_of(pitch) + height - 0.5))
+        // What a screen reader and a test call a note of this chord.
+        let said_chord = if index == 0 { String::new() } else { format!(", chord {}", index + 1) };
+        for note in &chord.notes {
+            let held = state.notes.drag.filter(|d| d.chord == index && d.key == note.key);
+            let (moving, ending) = (held.filter(|d| !d.end), held.filter(|d| d.end));
+            let left = (f.x_of)(beat_of(chord.start));
+            let right_at = |seconds: f64| (f.x_of)(beat_of(chord.start + seconds.max(0.05))).max(left + 8.0);
+            let sounds = ending.map_or(note.sounds(), |d| d.to);
+            let bar_at = |pitch: f64, seconds: f64| {
+                let (top, right) = (top_of(pitch), right_at(seconds));
+                Rect::from_min_max(Pos2::new(left, top + 0.5), Pos2::new(right, top + height - 0.5))
             };
-            let found = bar_at(f64::from(note.key));
-            // It is taken where it lay in the frame before; drawn where the drag has it now.
-            let held = state.notes.drag.filter(|d| d.key == note.key);
+            let found = bar_at(f64::from(note.key), note.seconds);
             let name = key_name(note.key);
+            // It is taken where it lay in the frame before; drawn where the drag has it now.
+            let lay = bar_at(f64::from(note.key) + moving.map_or(note.semitones, |d| d.to), sounds);
             let response = ui.interact(
-                bar_at(f64::from(note.key) + held.map_or(note.semitones, |d| d.to)).intersect(f.rows),
-                egui::Id::unique(("audio-editor-note", &key, note.key)),
+                lay.intersect(f.rows),
+                egui::Id::unique(("audio-editor-note", &key, index, note.key)),
                 Sense::click_and_drag(),
             );
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("Chord note {name}")));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("Chord note {name}{said_chord}"))
+            });
+            // Its right end, over the note: a drag along the time makes it shorter.
+            let grip = Rect::from_min_max(Pos2::new((lay.right() - END_GRIP).max(lay.left()), lay.top()), lay.max);
+            let end = ui.interact(
+                grip.intersect(f.rows),
+                egui::Id::unique(("audio-editor-note-end", &key, index, note.key)),
+                Sense::drag(),
+            );
+            end.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("End of chord note {name}{said_chord}"))
+            });
             let set = |own: serde_json::Value| {
                 let mut params = with_address(address, own);
-                params["key"] = json!(note.key);
+                (params["chord"], params["key"]) = (json!(index), json!(note.key));
                 Action::new("clip.setNote", params)
             };
+            let taken =
+                |end: bool, from: f64, press: f32| Drag { chord: index, key: note.key, end, from, to: from, press };
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = ui.input(|i| i.pointer.press_origin())
             {
-                state.notes.drag = Some(Drag { key: note.key, from: note.semitones, to: note.semitones, press_y: p.y });
+                state.notes.drag = Some(taken(false, note.semitones, p.y));
+            }
+            if end.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                state.notes.drag = Some(taken(true, note.sounds(), p.x));
             }
             // The frame the button is let go on moves it too: a quick drag has no other.
-            if let Some(mut drag) = state.notes.drag.filter(|d| d.key == note.key)
+            if let Some(mut drag) = moving
                 && (response.dragged_by(egui::PointerButton::Primary) || response.drag_stopped())
                 && let Some(p) = response.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))
             {
-                let moved = drag.from - f64::from((p.y - drag.press_y) / height);
+                let moved = drag.from - f64::from((p.y - drag.press) / height);
                 let moved = if alt { (moved * 100.0).round() / 100.0 } else { moved.round() };
                 let (lowest, highest) = (-f64::from(note.key), 127.0 - f64::from(note.key));
                 drag.to = moved.clamp(-FURTHEST, FURTHEST).clamp(lowest, highest);
                 state.notes.drag = Some(drag);
             }
-            let dragged = state.notes.drag.filter(|d| d.key == note.key);
-            let semitones = dragged.map_or(note.semitones, |d| d.to);
-            let bar = bar_at(f64::from(note.key) + semitones);
+            if let Some(mut drag) = ending
+                && (end.dragged_by(egui::PointerButton::Primary) || end.drag_stopped())
+                && let Some(p) = end.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
+                // The end follows the pointer from where it was taken, on the grid (Alt: free),
+                // no shorter than a note may be and no longer than it was found.
+                let was = (f.x_of)(beat_of(chord.start + drag.from));
+                let beat = snap((f.beat_at_x)(was + p.x - drag.press), f.step, f.free || alt);
+                let seconds = seconds_at(&clip.view, beat) - chord.start;
+                drag.to = seconds.clamp(suhina_session::MIN_NOTE_LENGTH.min(note.seconds), note.seconds);
+                state.notes.drag = Some(drag);
+            }
+            let dragged = state.notes.drag.filter(|d| d.chord == index && d.key == note.key);
+            let semitones = dragged.filter(|d| !d.end).map_or(note.semitones, |d| d.to);
+            let sounds = dragged.filter(|d| d.end).map_or(note.sounds(), |d| d.to);
+            let bar = bar_at(f64::from(note.key) + semitones, sounds);
             bars.push(bar);
-            if response.drag_stopped()
-                && let Some(drag) = state.notes.drag.take().filter(|d| d.key == note.key)
+            if (response.drag_stopped() || end.drag_stopped())
+                && let Some(drag) = state.notes.drag.take().filter(|d| d.chord == index && d.key == note.key)
                 && drag.to != drag.from
             {
-                actions.push(set(json!({ "semitones": drag.to })));
+                actions.push(set(if drag.end {
+                    json!({ "length": drag.to })
+                } else {
+                    json!({ "semitones": drag.to })
+                }));
             }
             if response.double_clicked() {
                 actions.push(set(json!({ "gain": if note.gain == 0.0 { 1.0 } else { 0.0 } })));
             }
-            if response.hovered() || dragged.is_some() {
+            let at_end = end.hovered() || dragged.is_some_and(|d| d.end);
+            if at_end {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            } else if response.hovered() || dragged.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             egui::Popup::context_menu(&response)
                 .layout(egui::Layout::top_down_justified(egui::Align::Min))
                 .style(egui::containers::menu::menu_style)
                 .show(|ui| {
-                    if let Some(waiting) = note_menu(ui, note, edits, address, (running, content, after), actions) {
+                    let at = Menu { address, index, chord, running, content, after };
+                    if let Some(waiting) = note_menu(ui, note, &at, actions) {
                         state.notes.waiting = Some(waiting);
                         state.notes.said = None;
                     }
                 });
 
-            let lit = response.hovered() || dragged.is_some();
+            let lit = response.hovered() || end.hovered() || dragged.is_some();
             let ink = if lit { title_ink() } else { clip.color };
             if lit {
                 let mut words = name.clone();
                 if semitones != 0.0 {
                     words = format!("{words} to {} ({semitones:+} st)", pitch_name(f64::from(note.key) + semitones));
+                }
+                if sounds < note.seconds {
+                    words = format!("{words}, {sounds:.2} s of {:.2}", note.seconds);
                 }
                 if note.gain == 0.0 {
                     words.push_str(", silent");
@@ -404,6 +473,9 @@ pub(super) fn show(
                     [Pos2::new(x, found.center().y), Pos2::new(x, bar.center().y)],
                     Stroke::new(1.0, hint_ink()),
                 );
+            } else if sounds < note.seconds {
+                // As long as it was found, behind the note as it is now.
+                clipped.rect_stroke(found, 2.0, Stroke::new(1.0, hint_ink()), egui::StrokeKind::Inside);
             }
             // A silent note is its outline alone; a quieter one is paler.
             let fill = clip.color.gamma_multiply((0.45 + 0.55 * note.gain.min(1.0)) as f32);
@@ -419,6 +491,30 @@ pub(super) fn show(
                 widgets::text_in(&clipped, room, Align2::LEFT_CENTER, &label, font, words);
             }
         }
+    }
+
+    // Where playback starts next, then where it is while the transport runs: a line down the
+    // strip and the rows, as on the Sample tab.
+    for (beat, playing) in [(f.start_marker, false), (f.playhead, true)] {
+        let Some(beat) = beat else { continue };
+        let x = (f.x_of)(beat).round() + 0.5;
+        if !(whole.left()..=whole.right()).contains(&x) {
+            continue;
+        }
+        let ink = if playing {
+            crate::kit::element::PLAYHEAD.attribute("kind", "piano").look().color()
+        } else {
+            crate::kit::element::START_MARKER.attribute("kind", "piano").look().color()
+        };
+        painter.vline(x, whole.y_range(), Stroke::new(1.0, if playing { ink } else { ink.gamma_multiply(0.6) }));
+        let zone = Rect::from_center_size(Pos2::new(x, whole.center().y), Vec2::new(3.0, whole.height()));
+        let (name, label) = if playing {
+            ("audio-editor-notes-playhead", format!("Playhead at beat {beat:.3}"))
+        } else {
+            ("audio-editor-notes-start-marker", format!("Play start at beat {beat:.3}"))
+        };
+        ui.interact(zone, egui::Id::unique((name, &key)), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
     }
 
     if let Some((at, words)) = said {
@@ -460,10 +556,9 @@ pub(super) fn show(
         _ => None,
     });
     let empty = edits.is_none() && !running;
-    let words = progress
-        .or_else(|| state.notes.said.map(|said| said.1.to_owned()))
-        .or(ended)
-        .or_else(|| empty.then(|| "Drag across one chord to select it, then click Find notes".to_owned()));
+    let words = progress.or_else(|| state.notes.said.map(|said| said.1.to_owned())).or(ended).or_else(|| {
+        empty.then(|| "Click Find notes to find the notes of the clip, or drag across a part of it first".to_owned())
+    });
     let chip_center = Pos2::new(f.rows.center().x, f.rows.top() + 16.0);
     if let Some(words) = words {
         let font = theme::ui_font(theme::TEXT_TINY + 2.0);
@@ -542,15 +637,18 @@ fn find(
     Waiting { content, after, frames: 0 }
 }
 
+/// What a note's right-click menu is opened on: the clip, the note's chord and the search.
+struct Menu<'a> {
+    address: &'a serde_json::Value,
+    index: usize,
+    chord: &'a AudioChord,
+    running: bool,
+    content: Option<ContentId>,
+    after: Option<u64>,
+}
+
 /// A found note's right-click menu. A search it asked for, to wait for.
-fn note_menu(
-    ui: &mut Ui,
-    note: &AudioNote,
-    edits: &NoteEdits,
-    address: &serde_json::Value,
-    (running, content, after): (bool, Option<ContentId>, Option<u64>),
-    actions: &mut Vec<Action>,
-) -> Option<Waiting> {
+fn note_menu(ui: &mut Ui, note: &AudioNote, at: &Menu<'_>, actions: &mut Vec<Action>) -> Option<Waiting> {
     use crate::kit::menu;
     let pick = |ui: &mut Ui, text: &str, enabled: bool| {
         let clicked = menu::action(ui, text, None, enabled).clicked();
@@ -560,24 +658,28 @@ fn note_menu(
         clicked
     };
     let set = |own: serde_json::Value| {
-        let mut params = with_address(address, own);
-        params["key"] = json!(note.key);
+        let mut params = with_address(at.address, own);
+        (params["chord"], params["key"]) = (json!(at.index), json!(note.key));
         Action::new("clip.setNote", params)
     };
     if pick(ui, if note.gain == 0.0 { "Unmute" } else { "Mute" }, true) {
         actions.push(set(json!({ "gain": if note.gain == 0.0 { 1.0 } else { 0.0 } })));
     }
+    if pick(ui, "As long as it was found", note.length.is_some()) {
+        actions.push(set(json!({ "length": note.seconds })));
+    }
     if pick(ui, "Back to where it was found", note.edited()) {
-        actions.push(set(json!({ "semitones": 0.0, "gain": 1.0 })));
+        actions.push(set(json!({ "semitones": 0.0, "gain": 1.0, "length": note.seconds })));
     }
     menu::separator(ui);
     // Without it the chord is shared out among the notes left, so it is searched again.
-    let left: Vec<u8> = edits.notes.iter().map(|n| n.key).filter(|key| *key != note.key).collect();
-    if pick(ui, "No note sounds here", !running) {
+    let left: Vec<u8> = at.chord.notes.iter().map(|n| n.key).filter(|key| *key != note.key).collect();
+    if pick(ui, "No note sounds here", !at.running) {
         if left.is_empty() {
-            actions.push(Action::new("clip.clearNotes", address.clone()));
+            actions.push(Action::new("clip.clearNotes", with_address(at.address, json!({ "chord": at.index }))));
         } else {
-            return Some(find(actions, address, (content, after), (edits.start, edits.end), Some(left)));
+            let range = (at.chord.start, at.chord.end);
+            return Some(find(actions, at.address, (at.content, at.after), range, Some(left)));
         }
     }
     None

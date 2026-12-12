@@ -168,7 +168,7 @@ fn synth(out_dir: &Path) -> Fallible<()> {
             continue;
         };
         describe(note);
-        let edit = Edit { key: case.edited, semitones: case.semitones, gain: 1.0 };
+        let edit = Edit { key: case.edited, semitones: case.semitones, gain: 1.0, length: None };
         let edited = to_f64(&analysis.apply(&pcm, &[edit])?);
         let muted = to_f64(&analysis.apply(&pcm, &[Edit { gain: 0.0, semitones: 0.0, ..edit }])?);
         let alone = to_f64(&analysis.solo(case.edited)?);
@@ -247,7 +247,7 @@ fn stems(out_dir: &Path, index: usize, semitones: f64, paths: &[&str]) -> Fallib
     );
     let note = split.iter().find(|n| n.note.key == key).ok_or("the edited note was not found in the chord")?;
     describe(note);
-    let edit = Edit { key, semitones, gain: 1.0 };
+    let edit = Edit { key, semitones, gain: 1.0, length: None };
     let edited = to_f64(&analysis.apply(&pcm, &[edit])?);
     let muted = to_f64(&analysis.apply(&pcm, &[Edit { gain: 0.0, semitones: 0.0, ..edit }])?);
     let alone = to_f64(&analysis.solo(key)?);
@@ -300,7 +300,7 @@ fn edit(input: &Path, key: u8, semitones: f64, output: &Path, gain: f64, keys: O
     );
     let note = notes.iter().find(|n| n.note.key == key).ok_or("that key is not among the notes found")?;
     describe(note);
-    let edited = analysis.apply(&samples, &[Edit { key, semitones, gain }])?;
+    let edited = analysis.apply(&samples, &[Edit { key, semitones, gain, length: None }])?;
     write_wav(output, rate, channels, &to_f64(&edited))?;
     Ok(())
 }

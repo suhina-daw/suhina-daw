@@ -1536,8 +1536,39 @@ fn partial_match(f0: f64, b: f64, hz: f64) -> Option<(usize, f64)> {
 /// The notes of a chord among the accepted modes (`Splitting a chord into notes` in the spec);
 /// fewer than two when it is one note.
 fn chord_notes(modes: &[Fitted]) -> Vec<Note> {
+    let partials: Vec<Partial> = modes.iter().map(|mode| Partial { hz: mode.hz, level: mode.magnitude() }).collect();
+    split_into_notes(&partials)
+}
+
+/// A partial the notes of a chord are looked for among: its frequency and its level.
+struct Partial {
+    hz: f64,
+    level: f64,
+}
+
+impl Partial {
+    fn magnitude(&self) -> f64 {
+        self.level
+    }
+}
+
+/// The notes among partials given as (frequency, level), split as a fit's modes are
+/// (`Splitting a chord into notes` in the spec); one note is a chord of one here.
+pub(crate) fn notes_among(partials: &[(f64, f64)]) -> Vec<SourceNote> {
+    let partials: Vec<Partial> = partials
+        .iter()
+        .filter(|(hz, level)| hz.is_finite() && level.is_finite() && *hz > 0.0 && *level > 0.0)
+        .map(|&(hz, level)| Partial { hz, level })
+        .collect();
+    split_into_notes(&partials)
+        .iter()
+        .map(|note| SourceNote { key: note.key, f0_hz: note.f0, inharmonicity: note.inharmonicity })
+        .collect()
+}
+
+fn split_into_notes(modes: &[Partial]) -> Vec<Note> {
     // What each mode has left once the notes found so far took their share.
-    let mut remaining: Vec<f64> = modes.iter().map(Fitted::magnitude).collect();
+    let mut remaining: Vec<f64> = modes.iter().map(Partial::magnitude).collect();
     let mut notes: Vec<Note> = Vec::new();
     let mut first_score = None;
     while notes.len() < MAX_NOTES {
@@ -1548,7 +1579,7 @@ fn chord_notes(modes: &[Fitted]) -> Vec<Note> {
             }
             // A partial counts at most twice the candidate's own fundamental: a weak note an
             // octave or two below cannot claim the chord's strong partials as its own.
-            let root = modes.iter().filter(|m| (m.hz / f0 - 1.0).abs() <= NOTE_TOLERANCE).map(Fitted::magnitude);
+            let root = modes.iter().filter(|m| (m.hz / f0 - 1.0).abs() <= NOTE_TOLERANCE).map(Partial::magnitude);
             let cap = NOTE_SMOOTHNESS * root.fold(0.0_f64, f64::max);
             for b in NOTE_INHARMONICITY {
                 let (mut score, mut partials, mut fundamental) = (0.0, 0, false);
