@@ -441,3 +441,24 @@ fn notes_that_do_not_read_whole_are_no_notes() {
         });
     assert_eq!(notes(&Session::new(project)).unwrap().notes.len(), 1);
 }
+
+/// A file to try the notes out with by hand: A2, C3 and E3 struck together and left to ring.
+/// `SUHINA_BLESS=1` writes it anew.
+#[test]
+fn the_chord_file_to_try_it_with_has_its_three_notes_found() {
+    const LENGTH: f64 = 3.0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/struck-chord.wav");
+    if suhina_test_support::blessing() {
+        let strings = [(57, 0.0, 1.0), (60, 0.0, 1.0), (64, 0.0, 1.0)];
+        write_wav(&path, RATE, 1, WavFormat::Int16, &struck_strings(RATE, LENGTH, &strings));
+    }
+    let dir = TempDir::new("note-edits-to-try");
+    let mut session = session_with(&dir, &path, true);
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": LENGTH }))).unwrap();
+    session.sync_note_search();
+    let status = run(&mut session, "clip.noteSearch", json!({})).unwrap();
+    assert_eq!(status["keys"], json!([57, 60, 64]), "{status}");
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    run(&mut session, "clip.setNote", with(json!({ "key": 60, "semitones": 1.0 }))).unwrap();
+    assert_eq!(notes(&session).unwrap().notes.len(), 3);
+}

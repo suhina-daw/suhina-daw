@@ -110,7 +110,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 22 | The Audio Unit device kind: a device's `kind` may be `{ "type": "au", "id": "aufx/lpas/appl" }` ([ADR 0041](../decisions/0041-audio-unit-hosting.md)); an earlier file has none | #1806 |
 | 23 | The AUv3 device kind: a device's `kind` may be `{ "type": "au3", "id": "au3:aufx/lpas/appl" }`; an earlier file has none | #1806 |
 | 24 | The project's `panel_pages`: the page each device's panel was left on, for the devices not on their first page | #1656 |
-| 25 | An audio content's found chord notes: the `suhina/note_edits` content extension ([chord notes](audio-chord-notes.md) › What is kept); an earlier file has none | this change |
+| 25 | An audio content's found chord notes: the `suhina/note_edits` content extension ([chord notes](audio-chord-notes.md) › What is kept); an earlier file has none | #1862 |
 
 ## Parts
 
