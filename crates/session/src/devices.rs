@@ -1226,6 +1226,7 @@ pub(crate) struct FaustMetadata {
     pub author: String,
     pub version: String,
     pub license: String,
+    pub copyright: String,
     pub description: String,
     /// Whether a `declare role` says the program is an instrument; `None` with no role.
     pub role: Option<bool>,
@@ -1240,6 +1241,7 @@ impl FaustMetadata {
             "author": value(&self.author),
             "version": value(&self.version),
             "license": value(&self.license),
+            "copyright": value(&self.copyright),
             "description": value(&self.description),
             "role": if self.role.unwrap_or(false) { "instrument" } else { "effect" },
         })
@@ -1251,6 +1253,7 @@ impl FaustMetadata {
             "author" => self.author = value,
             "version" => self.version = value,
             "license" => self.license = value,
+            "copyright" => self.copyright = value,
             "description" => self.description = value,
             "role" => self.role = Some(value.eq_ignore_ascii_case("instrument")),
             _ => {}

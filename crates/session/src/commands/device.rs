@@ -93,7 +93,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.faustSource",
-        label: "Read a Faust device's .dsp source, declared name, author, version, license and description",
+        label: "Read a Faust device's .dsp source, declared name, author, version, license, copyright and description",
         params: &[DEVICE_TRACK, DEVICE],
         kind: CommandKind::READ,
         run: devices::faust_source,

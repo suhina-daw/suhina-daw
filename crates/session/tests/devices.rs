@@ -1924,6 +1924,7 @@ fn a_faust_source_declares_its_name_author_version_license_and_description() {
          declare\tauthor \"A person\";\n\
          declare version \"1.0.0\";\n\
          declare license \"MIT\";\n\
+         declare copyright \"(c) A person\";\n\
          declare description \"A two-oscillator polysynth.\";\n\
          declare  role \"instrument\";\n\
          freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
@@ -1941,6 +1942,7 @@ fn a_faust_source_declares_its_name_author_version_license_and_description() {
     assert_eq!(read["metadata"]["author"], "A person");
     assert_eq!(read["metadata"]["version"], "1.0.0");
     assert_eq!(read["metadata"]["license"], "MIT");
+    assert_eq!(read["metadata"]["copyright"], "(c) A person");
     assert_eq!(read["metadata"]["description"], "A two-oscillator polysynth.");
     assert_eq!(read["metadata"]["role"], "instrument");
     let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();

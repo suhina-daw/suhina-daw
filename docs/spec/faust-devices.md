@@ -53,9 +53,9 @@ the reason. The frequency parameter is optional: an instrument without one is un
 note only opens and closes its gate. Both are hidden from the panel and not automatable: the
 notes own them. Everything else the UI tree declares is a global control, applied to every voice.
 
-The standard metadata — `declare name "Ember Poly";`, `author`, `version`, `license` and
-`description` — is read from the source too, when present. A declared `name` names the device
-when it is added, and the source editor shows the five declarations with whether the source is
+The standard metadata — `declare name "Ember Poly";`, `author`, `version`, `license`, `copyright`
+and `description` — is read from the source too, when present. A declared `name` names the device
+when it is added, and the source editor shows the six declarations with whether the source is
 an instrument or an effect. A metadata declaration may use any whitespace between its words and
 may follow another statement on the same line; a string is never a declaration.
 
@@ -138,9 +138,9 @@ load error, not a crash.
 
 A Faust device's menu has **Edit Faust source…**, and its panel button says **Edit source**
 (the **Open editor** button is for a plug-in with a native editor): its `.dsp` text in a dialog,
-with the declared name, author, version, license and description above it, and a small highlighter
-(comments, strings, numbers, keywords, the key after `declare`, and operators), **Save and
-reload** and **Revert**. `device.faustSource` reads the file with the device's id and declared
+with the declared name, author, version, license, copyright and description above it, and a small
+highlighter (comments, strings, numbers, keywords, the key after `declare`, and operators), **Save
+and reload** and **Revert**. `device.faustSource` reads the file with the device's id and declared
 metadata and `device.setFaustSource` writes it, so the CLI edits the same text as the app; an MCP
 agent cannot run either command, because the `.dsp` path comes from the project, not from a path
 the agent named, so its roots cannot check it. The editor keeps the project it was opened from

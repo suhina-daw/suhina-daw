@@ -50,8 +50,8 @@ second in-process runtime.
 1. **A Faust device is a `.dsp` source, not a compiled blob.** The project stores the source and
    the parameter values; the compiled program is derived, cached and disposable. Editing the
    source is editing the device, the same way a code view edits it. The source's standard
-   metadata (`name`, `author`, `version`, `license`, `description`) names the device and is shown
-   in its source editor, together with whether it is an instrument or an effect.
+   metadata (`name`, `author`, `version`, `license`, `copyright`, `description`) names the device
+   and is shown in its source editor, together with whether it is an instrument or an effect.
 2. **faust-rs is pinned in the workspace and runs in the existing sandboxed plug-in host.**
    `suhina-plugin-host` gains a `faust:<path>` instance kind and speaks the protocol it already
    speaks: audio blocks, parameter and note events, the transport, the deadline, and a restart

@@ -326,6 +326,7 @@ fn faust_metadata_reads_the_standard_declarations() {
         declare\tauthor \"A person\";\n\
         declare version \"1.0.0\";\n\
         declare license \"MIT\";\n\
+        declare copyright \"(c) A person\";\n\
         declare description \"A two-oscillator synth.\";\n\
         declare role \"instrument\";\n\
         process = _;\n";
@@ -334,6 +335,7 @@ fn faust_metadata_reads_the_standard_declarations() {
     assert_eq!(metadata.author, "A person");
     assert_eq!(metadata.version, "1.0.0");
     assert_eq!(metadata.license, "MIT");
+    assert_eq!(metadata.copyright, "(c) A person");
     assert_eq!(metadata.description, "A two-oscillator synth.");
     assert_eq!(metadata.role, Some(true));
     assert_eq!(metadata.json()["role"], serde_json::json!("instrument"), "the editor can show the role");

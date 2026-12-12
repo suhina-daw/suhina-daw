@@ -88,6 +88,13 @@ fn draw(
     let path = Rect::from_min_size(content.min, Vec2::new(content.width(), 16.0));
     widgets::text_in(&ui.painter_at(content), path, Align2::LEFT_TOP, &state.path, small.clone(), hint_ink());
     let metadata_line = metadata_line(&state.metadata);
+    let copyright = state
+        .metadata
+        .get("copyright")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("");
     let description = state
         .metadata
         .get("description")
@@ -96,6 +103,7 @@ fn draw(
         .filter(|text| !text.is_empty())
         .unwrap_or("");
     let metadata_height = if metadata_line.is_empty() { 0.0 } else { 16.0 };
+    let copyright_height = if copyright.is_empty() { 0.0 } else { 16.0 };
     let description_height = if description.is_empty() { 0.0 } else { 30.0 };
     let metadata_top = path.bottom() + 2.0;
     if !metadata_line.is_empty() {
@@ -110,9 +118,23 @@ fn draw(
             crate::kit::element::caption_ink(),
         );
     }
+    if !copyright.is_empty() {
+        let line = Rect::from_min_size(
+            Pos2::new(content.left(), metadata_top + metadata_height),
+            Vec2::new(content.width(), copyright_height),
+        );
+        widgets::text_in(
+            &ui.painter_at(content),
+            line,
+            Align2::LEFT_TOP,
+            copyright,
+            small.clone(),
+            crate::kit::element::caption_ink(),
+        );
+    }
     if !description.is_empty() {
         let text = Rect::from_min_size(
-            Pos2::new(content.left(), metadata_top + metadata_height),
+            Pos2::new(content.left(), metadata_top + metadata_height + copyright_height),
             Vec2::new(content.width(), description_height),
         );
         paint_paragraph(&ui.painter_at(content).with_clip_rect(text), text, description, small.clone(), hint_ink());
@@ -120,8 +142,8 @@ fn draw(
 
     let status_height = 18.0;
     let buttons_height = 22.0;
-    let body_top = if metadata_height + description_height > 0.0 {
-        metadata_top + metadata_height + description_height + PAD / 2.0
+    let body_top = if metadata_height + copyright_height + description_height > 0.0 {
+        metadata_top + metadata_height + copyright_height + description_height + PAD / 2.0
     } else {
         path.bottom() + PAD / 2.0
     };
@@ -406,6 +428,7 @@ mod tests {
                 "author": "A person",
                 "version": "1.0",
                 "license": "MIT",
+                "copyright": "(c) A person",
                 "description": "A gain.",
             }),
             text: "process = _ * 0.5;\n".into(),
