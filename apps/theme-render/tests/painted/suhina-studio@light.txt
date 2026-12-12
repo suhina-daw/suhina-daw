@@ -9,10 +9,10 @@ browser-plug-ins suhina-studio@light 262333ac989edc59
 browser-search suhina-studio@light 3daffe70e7544c95
 clip-audio suhina-studio@light a3646d22fe91f624
 clip-midi suhina-studio@light 3e58805692d07227
-color-menu-saved suhina-studio@light b1d2e5b15aafa7d5
+color-menu-saved suhina-studio@light bd6a57919da3eb94
 color-picker suhina-studio@light 7a95abba0ea6f226
 color-picker-field suhina-studio@light 65c348c6dcd05797
-context-menu suhina-studio@light 88868e46325ff007
+context-menu suhina-studio@light 09e49127082c75ac
 control-bar-toggles suhina-studio@light ff4799511d766c4c
 count-in-menu suhina-studio@light 700f394e4c668e07
 cpu suhina-studio@light 4c3016d4095d5777
@@ -38,7 +38,7 @@ launcher-hover suhina-studio@light 2aa15ad23fe7922e
 launcher-scrolled suhina-studio@light 2df4d475045ea647
 launcher-selected suhina-studio@light 9e8b49477b596355
 launcher-toggles suhina-studio@light 560b75b31b79850b
-menu suhina-studio@light 24872a2139ebaf16
+menu suhina-studio@light dd5a70f30237c7ba
 missing-files suhina-studio@light e948d8c2efcc5b90
 new-theme-dialog suhina-studio@light 0e27440cbb8cb77c
 piano-roll suhina-studio@light 88e969c94ab28eaf
@@ -53,7 +53,7 @@ settings-appearance suhina-studio@light ca7b8bfd64f427bc
 settings-audio suhina-studio@light 10d85a65fd491b09
 settings-browser suhina-studio@light fd32069c663aeac3
 settings-devices suhina-studio@light e3d558199141ede0
-settings-keys suhina-studio@light c60ca9ca764f10d9
+settings-keys suhina-studio@light 4c1886953a45a96b
 settings-launcher suhina-studio@light 5b9507d95bf7a68b
 settings-menu suhina-studio@light 17ff51365d05f4e2
 settings-midi suhina-studio@light cd1651feeecd9434
