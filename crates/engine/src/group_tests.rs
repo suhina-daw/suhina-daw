@@ -813,3 +813,26 @@ fn a_note_in_a_later_bank_reaches_its_pad() {
     let later = play_kit(&pool, vec![note(0.0, 1.0, 100)], 1.0, pads);
     assert!(max_diff(&later, &plain) < 1e-6, "{}", max_diff(&later, &plain));
 }
+
+#[test]
+fn a_pad_on_the_first_drum_key_plays_that_note() {
+    let pool = noise_pool();
+    let plain = {
+        let p = project(vec![note(0.0, 1.0, 36)], 1.0, vec![sampler()]);
+        crate::render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("plain render: {e:?}"))
+    };
+    let pads = kit_pads(|i, pad| {
+        if i == 36 {
+            pad.devices.push(sampler());
+        }
+    });
+    let first = play_kit(&pool, vec![note(0.0, 1.0, 36)], 1.0, pads);
+    assert!(max_diff(&first, &plain) < 1e-6, "{}", max_diff(&first, &plain));
+}
