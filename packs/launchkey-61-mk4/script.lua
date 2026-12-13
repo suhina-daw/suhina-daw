@@ -2354,7 +2354,8 @@ local function refresh_buttons()
             button_led(controller, (strip ~= nil and strip.armed == true) and RED or DIM_RED)
         else
             local selected = not is_nil(selection) and selection.track == id
-            button_led(controller, selected and WHITE or DIM)
+            local strip = strip_of(track)
+            button_led(controller, selected and WHITE or nearest_color(strip ~= nil and strip.color or nil))
         end
     end
     button_led(FADER_BUTTON_MAIN, fader_mode_buttons == "arm" and RED or WHITE)

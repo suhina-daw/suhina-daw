@@ -91,8 +91,8 @@ reset and leaves DAW mode.
   grid.
 - **Faders**: the first eight set the eight tracks' volume, the ninth the main output. The fader
   buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
-  switches them to Select mode, where they select tracks and light the selected one white. Each
-  move is one undo step.
+  switches them to Select mode, where they select tracks and light each in its track's color,
+  the selected one white. Each move is one undo step.
 - **Track buttons**: previous and next select tracks; Shift + Track moves the eight-track bank
   by eight. The pad window and the mixer bank follow the selected track.
 - **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
@@ -131,8 +131,6 @@ reset and leaves DAW mode.
   through its Channel 7 report; Custom modes are left to the user.
 
 Not yet: the faders' own temporary displays (a fader's raw control name), the Custom encoder and
-pad modes, and aftertouch. The fader
-buttons' Select page uses the selected white and a dim gray because the track reading carries no
-track color; Scene Launch is green while its scene plays and white
-when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on
-the beat; a queued clip flashes at the device's own rate.
+pad modes, and aftertouch. Scene Launch is green while its scene plays and white when it has
+clips, rather than the scene's own color. The pad pages do not blink queued clips on the beat; a
+queued clip flashes at the device's own rate.

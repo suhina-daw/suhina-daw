@@ -44,8 +44,8 @@ covers:
   selected-track and per-encoder screens, the 16-step sequencer Shift + the DAW pad opens on the
   selected clip, its steps taking the keyboard's last chord and its Shift + step note editor
   (velocity, length, fine length and nudge, with the selected step moving), Function's clip
-  doubling and step grid, the Launcher's slot record, and the reset. Each whole script's run
-  through the
+  doubling and step grid, the Launcher's slot record, the track colors of the Select page, and
+  the reset. Each whole script's run through the
   real supervisor — the APC40's mode message, clip stop, activator, solo and record arm, and
   their LEDs; the Launchkey's DAW mode, mode messages, transport, screen and reset — is covered
   in `crates/lua-runner/tests/programs.rs`.

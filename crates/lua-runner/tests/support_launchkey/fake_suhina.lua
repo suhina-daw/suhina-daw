@@ -270,11 +270,13 @@ function fake.set_notes(clip, notes)
 end
 
 function fake.tracks(n)
+    local colors = { "#FF9A3C", "#F2D541", "#4FC3F7", "#B38BFF" }
     local strips = {}
     for track = 1, n do
         strips[#strips + 1] = {
             id = track,
             name = "Track " .. track,
+            color = colors[(track - 1) % #colors + 1],
             role = "regular",
             volume_db = 0,
             pan = 0,

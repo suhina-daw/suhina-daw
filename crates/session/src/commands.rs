@@ -788,6 +788,7 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "id": t.id.0,
                     "name": p.shown_track_name(t.id),
                     "written_name": t.name,
+                    "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.0, c.1, c.2)),
                     "plays": if t.content.notes { "notes" } else if t.content.audio { "audio" } else { "none" },
                     "role": channel.map(|c| match c.role {
                         ChannelRole::Regular => "regular",

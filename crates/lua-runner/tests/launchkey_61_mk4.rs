@@ -294,6 +294,7 @@ fn the_fader_buttons_arm_then_select_and_light_their_track() {
         assert(fake.last("track.select").params.track == 1, "in Select mode the button selects")
         fake.state("project.selection", fake.selection(1, 8, "Utility"))
         assert(fake.sent_cc(0, 37) == 3, "the selected button is white")
+        assert(fake.sent_cc(0, 38) == 13, "another button takes its track's color")
         assert(fake.sent_cc(0, 45) == 3, "the ninth button shows Select mode")
         "##,
     );

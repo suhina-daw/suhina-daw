@@ -151,6 +151,7 @@ fn reads_project_tracks_and_clips() {
     let tracks = run(&mut session, "project.tracks", json!({})).unwrap();
     assert_eq!(tracks[0]["name"], "Bass");
     assert_eq!(tracks[0]["volume_db"], 0.0);
+    assert_eq!(tracks[0]["color"], "#FF9A3C", "a track saved without a color shows its legacy one");
 
     let clips = run(&mut session, "project.clips", json!({ "track": "bass" })).unwrap();
     assert_eq!(clips.as_array().unwrap().len(), 2);
