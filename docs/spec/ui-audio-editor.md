@@ -117,7 +117,9 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
   note is seen as it is heard.
 - **A found note** is a bar in the clip's color from its chord's strike for as long as the note
   sounds, on the row of the key it sounds on now, with that key's name in it when the row is high
-  enough. A line marks every chord's strike, and one the end of the last chord.
+  enough. A note that rings on past the next strike is drawn on over the chords it rings in, and
+  an edit changes it there too. A line marks every chord's strike, and one the end of the last
+  chord.
 - **Notes are picked as in the piano roll.** A click on a note picks it alone; with Shift held it
   is picked as well, or let go when it was picked. A drag from an empty row draws a rectangle
   that picks every note it reaches (with Shift held, as well as those picked before). A click on

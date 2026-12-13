@@ -15,6 +15,7 @@
 //! A search without keys splits its range at the strikes in it, and each stretch from a strike
 //! to the next is a chord of its own, measured and edited apart from the others.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -56,6 +57,13 @@ const SAME_LENGTH: f64 = 1e-6;
 const REFERENCE_KEY: u8 = 60;
 /// Two strikes are told apart when they are at least this far from each other, in seconds.
 const STRIKE_GAP: f64 = 0.12;
+/// A note that rings on into the next chord sounds at least this long in it, in seconds, so
+/// that how long it sounds says which chords it reaches.
+const RUNG_LEAST: f64 = 0.02;
+/// A note rings on into the next chord when it still sounds this close to its chord's end, and
+/// two chords follow each other when the gap between them is at most [`JOINED`], in seconds.
+const RUNG_CLOSE: f64 = 0.03;
+const JOINED: f64 = 0.05;
 /// What a search's progress counts each chord as.
 const PROGRESS_STEPS: usize = 1000;
 
@@ -69,7 +77,8 @@ pub struct AudioNote {
     pub inharmonicity: f64,
     /// How loud it starts, in the file's sample units.
     pub level: f64,
-    /// How long it sounds from the chord's start.
+    /// How long it sounds from the chord's start: past the chord's end when it rings on under
+    /// the chords struck after it.
     pub seconds: f64,
     /// The edit: semitones up or down, a linear gain (0 mutes), and the seconds from the chord's
     /// start it sounds for: shorter than it was found lets it go early, longer slows its decay
@@ -126,17 +135,17 @@ impl Chord {
         at(self.start)..at(self.end)
     }
 
-    fn edits(&self) -> Vec<Edit> {
-        self.notes
-            .iter()
-            .filter(|n| n.edited())
-            .map(|n| Edit { key: n.key, semitones: n.semitones, gain: n.gain, length: n.length })
-            .collect()
+    fn seconds(&self) -> f64 {
+        self.end - self.start
     }
 
+    /// The notes added to it, as they are played: one as long as the note it is made from,
+    /// which rings on past the chord, is told how long that is.
     fn added(&self) -> Vec<Added> {
-        let added =
-            |n: &AddedNote| Added { from: n.from, semitones: n.semitones, gain: n.gain, at: n.at, length: n.length };
+        let added = |n: &AddedNote| {
+            let found = self.source(n).map(|note| note.seconds).filter(|found| *found > self.seconds());
+            Added { from: n.from, semitones: n.semitones, gain: n.gain, at: n.at, length: n.length.or(found) }
+        };
         self.added.iter().map(added).collect()
     }
 
@@ -303,6 +312,73 @@ impl NoteEdits {
     }
 }
 
+/// A note that rings on into a chord from an earlier one: the chord it was struck in, the note,
+/// the seconds from its strike to the chord's start, and how long it sounds on from there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rung {
+    chord: usize,
+    note: AudioNote,
+    since: f64,
+    sounds: f64,
+}
+
+/// The notes of earlier chords that ring on into chord `index` of `chords`, latest struck
+/// first: those that still sound where the chord before it ends ([`RUNG_CLOSE`]), through
+/// chords that follow each other without a gap, and that no chord since struck again on the
+/// same key. As many as the chord has room for beside its own notes.
+fn rings_into(chords: &[Chord], index: usize) -> Vec<Rung> {
+    let (Some(chord), Some(before)) = (chords.get(index), index.checked_sub(1).and_then(|i| chords.get(i))) else {
+        return Vec::new();
+    };
+    let room = MAX_NOTES.saturating_sub(chord.notes.len());
+    let mut rung: Vec<Rung> = Vec::new();
+    // Keys struck since: in the chord itself, and in each chord passed on the way back.
+    let mut struck: Vec<u8> = chord.notes.iter().map(|n| n.key).collect();
+    let mut next = chord;
+    for (from, earlier) in chords.iter().enumerate().take(index).rev() {
+        if next.start - earlier.end > JOINED {
+            break;
+        }
+        for note in &earlier.notes {
+            let sounds = earlier.start + note.seconds;
+            if rung.len() < room && sounds >= before.end - RUNG_CLOSE && !struck.contains(&note.key) {
+                let since = chord.start - earlier.start;
+                let here = (sounds - chord.start).min(chord.seconds()).max(0.0);
+                rung.push(Rung { chord: from, note: *note, since, sounds: here });
+            }
+        }
+        struck.extend(earlier.notes.iter().map(|n| n.key));
+        next = earlier;
+    }
+    rung
+}
+
+/// The change `note` asks for in a chord that starts `since` seconds after its strike (0 in its
+/// own chord), where it sounds for `here` seconds and rings on into the next chord (`through`)
+/// or ends: `None` when nothing of it changes there. A length is counted from the note's
+/// strike: where the note is let go early, the chords after that have it silent; where it is
+/// made longer, the last chord it reaches slows its decay.
+fn edit_in(note: &AudioNote, since: f64, here: f64, through: bool) -> Option<Edit> {
+    if !note.edited() {
+        return None;
+    }
+    let plain = Edit { key: note.key, semitones: note.semitones, gain: note.gain, length: None };
+    let edit = match note.length {
+        None => plain,
+        Some(length) if length > note.seconds => match through {
+            true => plain,
+            false => Edit { length: Some(length - since).filter(|left| *left > 0.0), ..plain },
+        },
+        Some(length) => match length - since {
+            left if left <= 0.0 => Edit { gain: 0.0, ..plain },
+            // Let go later than it sounds here: in a chord after this one, or past the last.
+            left if left >= here - SAME_LENGTH => plain,
+            left => Edit { length: Some(left), ..plain },
+        },
+    };
+    (edit.semitones != 0.0 || edit.gain != 1.0 || edit.length.is_some()).then_some(edit)
+}
+
 fn clear(content: &mut ClipContent) {
     content.extensions.0.retain(|e| !(e.format == "suhina" && e.key == EXTENSION));
 }
@@ -346,10 +422,11 @@ struct Changed {
     sound: Arc<Vec<f32>>,
 }
 
-/// One change to a chord: to a note found in it, or a note added to it.
+/// One change to a chord: to a note found in it or ringing on into it (and whether the note
+/// rings on into the next chord, where its change goes on), or a note added to it.
 #[derive(Clone, Copy, PartialEq)]
 enum What {
-    Edit(Edit),
+    Edit(Edit, bool),
     Added(Added),
 }
 
@@ -391,7 +468,10 @@ impl Search {
             return Ok(sound);
         }
         let change = match what {
-            What::Edit(edit) => analysis.change(frames, &[edit], &[]),
+            What::Edit(edit, through) => {
+                let through = if through { vec![edit.key] } else { Vec::new() };
+                analysis.change_through(frames, &[edit], &[], &through)
+            }
             What::Added(added) => analysis.change(frames, &[], &[added]),
         };
         let sound = Arc::new(change.map_err(|e| e.to_string())?.iter().map(|x| *x as f32).collect::<Vec<f32>>());
@@ -431,8 +511,25 @@ struct Measured {
 }
 
 impl Measured {
+    /// The keys of the notes struck in it.
     fn keys(&self) -> Vec<u8> {
-        self.analysis.notes().iter().map(|n| n.note.key).collect()
+        self.analysis.notes().iter().filter(|n| n.since.is_none()).map(|n| n.note.key).collect()
+    }
+
+    /// The notes that ring on into it: each one's key, the seconds since its strike and how
+    /// long it sounds on.
+    fn rung(&self) -> Vec<(u8, f64, f64)> {
+        let rung = |n: &chord_edit::NoteSummary| n.since.map(|since| (n.note.key, since, n.seconds));
+        self.analysis.notes().iter().filter_map(rung).collect()
+    }
+
+    /// Whether it was measured with these notes: those struck in it, and those ringing on.
+    fn holds(&self, keys: &[u8], rung: &[Rung]) -> bool {
+        let same = |(a, b): (&(u8, f64, f64), &Rung)| {
+            a.0 == b.note.key && (a.1 - b.since).abs() < 1e-9 && (a.2 - b.sounds).abs() < 1e-9
+        };
+        let measured = self.rung();
+        self.keys() == keys && measured.len() == rung.len() && measured.iter().zip(rung).all(same)
     }
 }
 
@@ -443,46 +540,68 @@ struct Found {
     source: String,
     pcm: Arc<AudioData>,
     asked: Range<usize>,
-    chords: Vec<Measured>,
+    /// The chords found, each with its notes as found.
+    chords: Vec<(Measured, Vec<AudioNote>)>,
+    /// Chords after the range, measured again to follow the notes that ring on into them.
+    after: Vec<Measured>,
 }
 
-/// The chord in `frames` of `pcm` measured: fitted (unless `known` is the fit of that range),
-/// its notes taken from `notes`, else those struck where it starts.
-fn measure(
+/// The fit of `frames` of `pcm`: `known` when that is the fit of the same frames.
+fn fitted(
     pcm: &AudioData,
-    frames: Range<usize>,
-    notes: Option<Notes>,
+    frames: &Range<usize>,
     known: Option<Arc<Report>>,
     progress: &mut dyn FnMut(usize, usize) -> bool,
-) -> Result<Measured, String> {
-    let report = match known.filter(|report| report.range == frames) {
-        Some(report) => report,
-        None => Arc::new(
-            modal::fit(&pcm.samples, pcm.sample_rate, pcm.channels, frames.clone(), REFERENCE_KEY, &mut *progress)
-                .map_err(|e| e.to_string())?,
-        ),
-    };
+) -> Result<Arc<Report>, String> {
+    match known.filter(|report| report.range == *frames) {
+        Some(report) => Ok(report),
+        None => modal::fit(&pcm.samples, pcm.sample_rate, pcm.channels, frames.clone(), REFERENCE_KEY, &mut *progress)
+            .map(Arc::new)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// The notes the chord `report` is the fit of is split into: those of `notes`, else those
+/// struck where it starts.
+fn struck(pcm: &AudioData, report: &Report, notes: Option<Notes>) -> Result<Vec<SourceNote>, String> {
     let notes = match notes {
-        Some(Notes::Keys(keys)) => chord_edit::notes_from_keys(&report, &keys),
+        Some(Notes::Keys(keys)) => chord_edit::notes_from_keys(report, &keys),
         Some(Notes::Fitted(notes)) => notes,
         None => {
             // The notes struck where the chord starts; in a stretch nothing is struck in (a
             // selection inside a ringing chord), the notes the fit tells apart.
-            let struck = chord_edit::struck_notes(&pcm.samples, pcm.sample_rate, pcm.channels, frames.clone())
+            let struck = chord_edit::struck_notes(&pcm.samples, pcm.sample_rate, pcm.channels, report.range.clone())
                 .map_err(|e| e.to_string())?;
             let found = if struck.is_empty() { report.source_notes.clone() } else { struck };
             found.into_iter().take(MAX_NOTES).collect()
         }
     };
-    if notes.is_empty() {
-        return Err("no notes were found in the range".into());
+    match notes.is_empty() {
+        true => Err("no notes were found in the range".into()),
+        false => Ok(notes),
     }
-    if !progress(0, 0) {
-        return Err(CANCELLED.into());
+}
+
+/// The chord `report` is the fit of measured with its `notes` and the notes that ring on into
+/// it; how long each of those sounds on is told to the result afterwards.
+fn analyzed(pcm: &AudioData, report: &Report, notes: &[SourceNote], rung: &[Rung]) -> Result<Analysis, String> {
+    let ringing: Vec<chord_edit::Ringing> = rung
+        .iter()
+        .map(|rung| chord_edit::Ringing {
+            note: SourceNote { key: rung.note.key, f0_hz: rung.note.f0_hz, inharmonicity: rung.note.inharmonicity },
+            since: rung.since,
+        })
+        .collect();
+    chord_edit::analyze_with(&pcm.samples, pcm.sample_rate, pcm.channels, report, notes, &ringing)
+        .map_err(|e| e.to_string())
+}
+
+/// `analysis` told how long each of `rung` sounds on in it.
+fn told(mut analysis: Analysis, rung: &[Rung]) -> Result<Analysis, String> {
+    for rung in rung {
+        analysis.found(rung.note.key, rung.sounds).map_err(|e| e.to_string())?;
     }
-    let analysis =
-        chord_edit::analyze(&pcm.samples, pcm.sample_rate, pcm.channels, &report, &notes).map_err(|e| e.to_string())?;
-    Ok(Measured { frames, report, analysis: Arc::new(analysis) })
+    Ok(analysis)
 }
 
 const CANCELLED: &str = "the note search was cancelled";
@@ -524,6 +643,40 @@ fn chords_in(pcm: &AudioData, asked: Range<usize>) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// What `analysis` of chord `index` says of the notes in it. With `own`, how loud each note
+/// struck in it starts and how long it sounds. For every note of this search (those `fallen`
+/// knows) that rings on into it: how long it sounds on, which lengthens the note.
+fn follow(
+    chords: &mut [Chord],
+    index: usize,
+    analysis: &Analysis,
+    rung: &[Rung],
+    fallen: &mut HashMap<(usize, u8), f64>,
+    own: bool,
+) -> Result<(), String> {
+    let length = chords.get(index).map_or(0.0, Chord::seconds);
+    for summary in analysis.notes().iter().filter(|summary| own && summary.since.is_none()) {
+        let key = summary.note.key;
+        let (_, down) = analysis.sounding(key, 0.0).map_err(|e| e.to_string())?;
+        fallen.insert((index, key), down);
+        if let Some(note) = chords.get_mut(index).and_then(|chord| chord.notes.iter_mut().find(|n| n.key == key)) {
+            (note.f0_hz, note.inharmonicity) = (summary.note.f0_hz, summary.note.inharmonicity);
+            (note.level, note.seconds) = (summary.level, summary.seconds);
+        }
+    }
+    for rung in rung {
+        // A note the clip had before the search stays as long as it was.
+        let Some(down) = fallen.get(&(rung.chord, rung.note.key)).copied() else { continue };
+        let (sounds, down) = analysis.sounding(rung.note.key, down).map_err(|e| e.to_string())?;
+        fallen.insert((rung.chord, rung.note.key), down);
+        let note = chords.get_mut(rung.chord).and_then(|chord| chord.notes.iter_mut().find(|n| n.key == rung.note.key));
+        if let Some(note) = note {
+            note.seconds = (rung.since + sounds.max(RUNG_LEAST).min(length)).min(MAX_SECONDS);
+        }
+    }
+    Ok(())
+}
+
 impl Session {
     /// Takes a finished search's result, and ends one whose clip or audio is gone.
     pub fn refresh_note_search(&mut self) {
@@ -544,7 +697,7 @@ impl Session {
                 job.phase = SearchPhase::Ready;
                 job.receiver = None;
                 // What it measured is what the edits to come are made with.
-                for chord in &found.chords {
+                for chord in found.chords.iter().map(|(chord, _)| chord).chain(&found.after) {
                     self.note_search.keep(&found.pcm, chord.clone());
                 }
                 self.note_search.found = Some(found);
@@ -678,6 +831,19 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
         (Some(_), Some((frames, _))) => frames.clone(),
         _ => asked,
     };
+    // The chords the clip keeps around the range: the notes of those before it may ring on
+    // into what is found, and what is found may ring on into those after it.
+    let (from, to) = (replaced.start as f64 / rate, replaced.end as f64 / rate);
+    let had = session.note_edits(content).filter(|edits| edits.source == source).map_or_else(Vec::new, |e| e.chords);
+    let before: Vec<Chord> = had.iter().filter(|chord| chord.end <= from).cloned().collect();
+    let after: Vec<(Chord, Option<Arc<Report>>)> = had
+        .iter()
+        .filter(|chord| chord.start >= to)
+        .map(|chord| {
+            let known = session.note_search.measured(&pcm, &chord.frames(pcm.sample_rate));
+            (chord.clone(), known.map(|chord| chord.report.clone()))
+        })
+        .collect();
 
     let id = NEXT_JOB
         .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
@@ -692,8 +858,18 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
         .name("note-search".into())
         .spawn(move || {
             let whole = pieces.len().max(1) * PROGRESS_STEPS;
-            let mut chords = Vec::new();
+            let pcm = worker_pcm;
+            let rate = f64::from(pcm.sample_rate);
+            // The clip's chords as far as they are known, in the order they are struck: those
+            // before the range, then each chord found.
+            let mut chords = before;
+            let first = chords.len();
+            // The notes struck in this search: how far each fell by the end of the last chord it
+            // was followed through, in dB.
+            let mut fallen: HashMap<(usize, u8), f64> = HashMap::new();
+            let mut measured: Vec<(Range<usize>, Arc<Report>, Analysis)> = Vec::new();
             let mut failed: Option<String> = None;
+            let cancelled = || worker_cancel.load(Ordering::Acquire);
             for (index, (frames, known)) in pieces.into_iter().enumerate() {
                 let mut progress = |done: usize, total: usize| -> bool {
                     if let Some(part) = (done.min(total) * PROGRESS_STEPS).checked_div(total) {
@@ -702,22 +878,106 @@ pub(crate) fn find(session: &mut Session, params: &Value) -> Result<Value, Comma
                     }
                     !worker_cancel.load(Ordering::Acquire)
                 };
-                let notes = keys.clone().map(Notes::Keys);
-                match measure(&worker_pcm, frames, notes, known, &mut progress) {
-                    Ok(chord) => chords.push(chord),
+                let at = chords.len();
+                let mut measure = || -> Result<(Arc<Report>, Analysis), String> {
+                    let report = fitted(&pcm, &frames, known.clone(), &mut progress)?;
+                    let notes = struck(&pcm, &report, keys.clone().map(Notes::Keys))?;
+                    if cancelled() {
+                        return Err(CANCELLED.into());
+                    }
+                    // The chord as far as it is known: its notes say what does not ring into it.
+                    let note = |n: &SourceNote| AudioNote {
+                        key: n.key,
+                        f0_hz: n.f0_hz,
+                        inharmonicity: n.inharmonicity,
+                        level: 0.0,
+                        seconds: 0.0,
+                        semitones: 0.0,
+                        gain: 1.0,
+                        length: None,
+                    };
+                    let (start, end) = (frames.start as f64 / rate, frames.end as f64 / rate);
+                    chords.push(Chord { start, end, notes: notes.iter().map(note).collect(), added: Vec::new() });
+                    let rung = rings_into(&chords, at);
+                    let analysis = analyzed(&pcm, &report, &notes, &rung)?;
+                    follow(&mut chords, at, &analysis, &rung, &mut fallen, true)?;
+                    Ok((report, analysis))
+                };
+                match measure() {
+                    Ok((report, analysis)) => measured.push((frames, report, analysis)),
                     // A stretch without notes is left out; the search goes on with the next.
-                    Err(message) => failed = failed.or(Some(message)),
+                    Err(message) => {
+                        chords.truncate(at);
+                        failed = failed.or(Some(message));
+                    }
                 }
-                if worker_cancel.load(Ordering::Acquire) {
+                if cancelled() {
+                    let _ = send.send(Err(CANCELLED.into()));
+                    return;
+                }
+            }
+            // The chords the clip keeps after the range, for as long as a note found rings on
+            // into them: measured as they are, with that note among theirs.
+            let found = chords.len();
+            for (chord, known) in after {
+                let at = chords.len();
+                let frames = chord.frames(pcm.sample_rate);
+                let own: Vec<SourceNote> = chord
+                    .notes
+                    .iter()
+                    .map(|n| SourceNote { key: n.key, f0_hz: n.f0_hz, inharmonicity: n.inharmonicity })
+                    .collect();
+                chords.push(chord);
+                let rung = rings_into(&chords, at);
+                let measure = || -> Result<(Arc<Report>, Analysis), String> {
+                    if !rung.iter().any(|rung| fallen.contains_key(&(rung.chord, rung.note.key))) {
+                        return Err(String::new());
+                    }
+                    let report = fitted(&pcm, &frames, known, &mut |_, _| !cancelled())?;
+                    let analysis = analyzed(&pcm, &report, &own, &rung)?;
+                    follow(&mut chords, at, &analysis, &rung, &mut fallen, false)?;
+                    Ok((report, analysis))
+                };
+                match measure() {
+                    Ok((report, analysis)) => measured.push((frames, report, analysis)),
+                    Err(_) => {
+                        chords.truncate(at);
+                        break;
+                    }
+                }
+                if cancelled() {
                     let _ = send.send(Err(CANCELLED.into()));
                     return;
                 }
             }
             worker_progress[1].store(whole, Ordering::Release);
             worker_progress[0].store(whole, Ordering::Release);
-            let _ = send.send(match chords.is_empty() {
+            // Every chord measured is told how long the notes that ring into it sound on, now
+            // that it is known how far each rings.
+            let mut told_chords = Vec::with_capacity(measured.len());
+            for (index, (frames, report, analysis)) in (first..).zip(measured) {
+                let rung = rings_into(&chords, index);
+                match told(analysis, &rung) {
+                    Ok(analysis) => {
+                        told_chords.push((index, Measured { frames, report, analysis: Arc::new(analysis) }))
+                    }
+                    Err(message) => {
+                        let _ = send.send(Err(message));
+                        return;
+                    }
+                }
+            }
+            let notes = |index: usize| chords.get(index).map_or_else(Vec::new, |chord| chord.notes.clone());
+            let (mut new, mut later) = (Vec::new(), Vec::new());
+            for (index, chord) in told_chords {
+                match index < found {
+                    true => new.push((chord, notes(index))),
+                    false => later.push(chord),
+                }
+            }
+            let _ = send.send(match new.is_empty() {
                 true => Err(failed.unwrap_or_else(|| "no notes were found in the range".into())),
-                false => Ok(Found { content, source: worker_source, pcm: worker_pcm, asked: replaced, chords }),
+                false => Ok(Found { content, source: worker_source, pcm, asked: replaced, chords: new, after: later }),
             });
         })
         .map_err(|error| format!("could not start the note search: {error}"))?;
@@ -769,7 +1029,7 @@ pub(crate) fn status(session: &mut Session, _: &Value) -> Result<Value, CommandE
             let (start, end) = (chord.frames.start as f64 / rate, chord.frames.end as f64 / rate);
             json!({ "start": start, "end": end, "keys": chord.keys() })
         };
-        found.chords.iter().map(chord).collect::<Vec<_>>()
+        found.chords.iter().map(|(measured, _)| chord(measured)).collect::<Vec<_>>()
     });
     Ok(json!({
         "job": view.job.to_string(), "status": status, "done": view.done, "total": view.total,
@@ -817,25 +1077,17 @@ pub(crate) fn take(session: &mut Session, params: &Value) -> Result<Value, Comma
     let (from, to) = seconds(&found.asked);
     let mut chords: Vec<Chord> =
         before.iter().filter(|chord| chord.end <= from || chord.start >= to).cloned().collect();
-    for measured in &found.chords {
+    for (measured, found) in &found.chords {
         let (start, end) = seconds(&measured.frames);
         let same = before.iter().find(|chord| chord.start == start);
         let kept = |key: u8| same.and_then(|chord| chord.notes.iter().find(|n| n.key == key)).copied();
-        let notes: Vec<AudioNote> = measured
-            .analysis
-            .notes()
+        let notes: Vec<AudioNote> = found
             .iter()
             .map(|n| AudioNote {
-                key: n.note.key,
-                f0_hz: n.note.f0_hz,
-                inharmonicity: n.note.inharmonicity,
-                level: n.level,
-                seconds: n.seconds,
-                semitones: kept(n.note.key).map_or(0.0, |k| k.semitones),
-                gain: kept(n.note.key).map_or(1.0, |k| k.gain),
-                length: kept(n.note.key)
-                    .and_then(|k| k.length)
-                    .filter(|length| (length - n.seconds).abs() > SAME_LENGTH),
+                semitones: kept(n.key).map_or(0.0, |k| k.semitones),
+                gain: kept(n.key).map_or(1.0, |k| k.gain),
+                length: kept(n.key).and_then(|k| k.length).filter(|length| (length - n.seconds).abs() > SAME_LENGTH),
+                ..*n
             })
             .collect();
         // The notes added to it stay while the note each is made from is still found.
@@ -1075,7 +1327,7 @@ pub(crate) fn hear(session: &mut Session, params: &Value) -> Result<Value, Comma
     let semitones = semitones.unwrap_or(note.semitones);
     let gain = within("gain", args.opt_f64("gain")?, 0.0, MAX_GAIN)?.unwrap_or(1.0);
     let pcm = source_audio(session, &edits.source, edits.source_absolute.as_deref())?;
-    let analysis = analysis(session, chord, &pcm)?;
+    let analysis = analysis(session, &edits, index, &pcm)?;
     let most = (HEARD_SECONDS * f64::from(pcm.sample_rate)) as usize;
     let samples = analysis.heard(key, semitones, gain, most).map_err(|e| e.to_string())?;
     let seconds = (samples.len() / usize::from(pcm.channels.max(1))) as f64 / f64::from(pcm.sample_rate.max(1));
@@ -1132,12 +1384,31 @@ fn point(content: &mut ClipContent, region: AudioRegion) {
 fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Result<AudioRegion, CommandError> {
     let pcm = source_audio(session, &edits.source, edits.source_absolute.as_deref())?;
     let seconds = pcm.frames() as f64 / f64::from(pcm.sample_rate.max(1));
-    let edited: Vec<(&Chord, Vec<Edit>, Vec<Added>)> = edits
-        .chords
-        .iter()
-        .map(|chord| (chord, chord.edits(), chord.added()))
-        .filter(|(_, list, added)| !(list.is_empty() && added.is_empty()))
-        .collect();
+    // Per chord, what changes in it: its own notes' edits, those of the notes that ring on
+    // into it, and the notes added to it.
+    let rings: Vec<Vec<Rung>> = (0..edits.chords.len()).map(|index| rings_into(&edits.chords, index)).collect();
+    let through = |from: usize, key: u8, index: usize| {
+        let next = rings.get(index + 1).map_or(&[][..], Vec::as_slice);
+        next.iter().any(|rung| rung.chord == from && rung.note.key == key)
+    };
+    let mut edited: Vec<(usize, Vec<What>)> = Vec::new();
+    for (index, chord) in edits.chords.iter().enumerate() {
+        let mut list: Vec<What> = Vec::new();
+        for note in &chord.notes {
+            let on = through(index, note.key, index);
+            let edit = edit_in(note, 0.0, note.seconds.min(chord.seconds()), on);
+            list.extend(edit.map(|edit| What::Edit(edit, on)));
+        }
+        for rung in rings.get(index).map_or(&[][..], Vec::as_slice) {
+            let on = through(rung.chord, rung.note.key, index);
+            let edit = edit_in(&rung.note, rung.since, rung.sounds, on);
+            list.extend(edit.map(|edit| What::Edit(edit, on)));
+        }
+        list.extend(chord.added().into_iter().map(What::Added));
+        if !list.is_empty() {
+            edited.push((index, list));
+        }
+    }
     if edited.is_empty() {
         return Ok(AudioRegion {
             file: edits.source.clone(),
@@ -1153,16 +1424,16 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
         .and_then(std::path::Path::parent)
         .map(|folder| folder.join(FOLDER))
         .ok_or("save the project first: edited notes are written to a folder next to the project file")?;
-    // Each chord's edits change its own stretch of the file, one after the other; a note made
-    // longer, and an added one, may sound on into the next.
+    // Each chord's changes are made in its own stretch of the file, one after the other: a
+    // note that rings on is changed in every chord it reaches; a note made longer, and an added
+    // one, may sound on into the next.
     let mut sound = pcm.samples.clone();
     let channels = usize::from(pcm.channels.max(1));
-    for (chord, list, added) in edited {
-        let analysis = analysis(session, chord, &pcm)?;
-        let start = chord.frames(pcm.sample_rate).start;
+    for (index, list) in edited {
+        let analysis = analysis(session, edits, index, &pcm)?;
+        let start = edits.chords.get(index).map_or(0, |chord| chord.frames(pcm.sample_rate).start);
         let left = pcm.frames().saturating_sub(start);
-        let changes = list.into_iter().map(What::Edit).chain(added.into_iter().map(What::Added));
-        for what in changes {
+        for what in list {
             let change = session.note_search.change(&analysis, what, left)?;
             for (slot, value) in sound.iter_mut().skip(start * channels).zip(change.iter()) {
                 *slot += value;
@@ -1190,21 +1461,29 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
     })
 }
 
-/// The measured chord `chord`'s edits are made with: the one a search or an edit left, else
-/// measured now from the notes as they are written on the clip (a project opened again has no
-/// search behind it).
-fn analysis(session: &mut Session, chord: &Chord, pcm: &Arc<AudioData>) -> Result<Arc<Analysis>, CommandError> {
+/// The measured chord the changes in chord `index` of `edits` are made with: the one a search
+/// or an edit left, else measured now from the notes as they are written on the clip, its own
+/// and those that ring on into it (a project opened again has no search behind it).
+fn analysis(
+    session: &mut Session,
+    edits: &NoteEdits,
+    index: usize,
+    pcm: &Arc<AudioData>,
+) -> Result<Arc<Analysis>, CommandError> {
+    let chord = edits.chords.get(index).ok_or("the chord is missing")?;
     let frames = chord.frames(pcm.sample_rate);
     let keys: Vec<u8> = chord.notes.iter().map(|n| n.key).collect();
+    let rung = rings_into(&edits.chords, index);
     let kept = session.note_search.measured(pcm, &frames);
-    if let Some(measured) = kept.filter(|measured| measured.keys() == keys) {
+    if let Some(measured) = kept.filter(|measured| measured.holds(&keys, &rung)) {
         return Ok(measured.analysis.clone());
     }
     let known = kept.map(|measured| measured.report.clone());
     let notes =
         chord.notes.iter().map(|n| SourceNote { key: n.key, f0_hz: n.f0_hz, inharmonicity: n.inharmonicity }).collect();
-    let measured = measure(pcm, frames, Some(Notes::Fitted(notes)), known, &mut |_, _| true)?;
-    let analysis = measured.analysis.clone();
-    session.note_search.keep(pcm, measured);
+    let report = fitted(pcm, &frames, known, &mut |_, _| true)?;
+    let notes = struck(pcm, &report, Some(Notes::Fitted(notes)))?;
+    let analysis = Arc::new(told(analyzed(pcm, &report, &notes, &rung)?, &rung)?);
+    session.note_search.keep(pcm, Measured { frames, report, analysis: analysis.clone() });
     Ok(analysis)
 }

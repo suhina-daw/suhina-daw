@@ -185,8 +185,8 @@ fn a_note_played_as_measured_is_the_note_that_is_taken_away() {
     let index = analysis.index(60).unwrap();
     let share = |owners: &[(usize, f64)]| owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum::<f64>();
     for ratio in [1.0, 2.0_f64.powf(1.0 / 12.0)] {
-        let summed = analysis.sum(0, ratio, |owners| (0.0, share(owners)));
-        let put = analysis.put(0, &Put { note: index, ratio, gain: 1.0, seconds: None });
+        let summed = analysis.sum(0, ratio, 0.0, |owners| (0.0, share(owners)));
+        let put = analysis.put(0, &Put { note: index, ratio, gain: 1.0, seconds: None, origin: 0.0 });
         assert_eq!(put.len(), summed.len());
         // All but the last 10 ms, over which the note that is put fades out.
         let whole = summed.len() - RATE as usize / 100;
@@ -517,6 +517,7 @@ fn fit_report() -> Report {
 const MOVED_TRIAD_DB: f64 = 22.0;
 const MOVED_VOICING_DB: f64 = 15.0;
 const MUTED_DB: f64 = 20.0;
+const RUNG_DB: f64 = 17.0;
 
 /// `chords` struck `apart` seconds after each other, each ringing on under the next, mono.
 fn struck_apart(chords: &[&[u8]], apart: f64) -> Vec<f32> {
@@ -632,4 +633,204 @@ fn a_chord_that_only_rings_has_no_strikes() {
     let mut broken = chord.clone();
     (broken[5000], broken[9000]) = (f32::NAN, f32::INFINITY);
     assert!(strikes(&broken, RATE, 1, 0..broken.len(), gap).is_empty());
+}
+
+/// A note struck `apart` seconds before another, both ringing on: the mix, and the two chords
+/// measured, the second with the first's note ringing into it.
+fn rung_into(first: u8, second: u8, apart: f64) -> (Vec<f32>, Analysis, Analysis) {
+    let mix = struck_apart(&[&[first], &[second]], apart);
+    let step = (apart * f64::from(RATE)) as usize;
+    let report = fit(&mix, RATE, 1, 0..step, 60, |_, _| true).unwrap();
+    let before = analyze(&mix, RATE, 1, &report, &notes_from_keys(&report, &[first])).unwrap();
+    let report = fit(&mix, RATE, 1, step..mix.len(), 60, |_, _| true).unwrap();
+    let ringing = [Ringing { note: before.notes()[0].note, since: apart }];
+    let after = analyze_with(&mix, RATE, 1, &report, &notes_from_keys(&report, &[second]), &ringing).unwrap();
+    (mix, before, after)
+}
+
+#[test]
+fn a_note_that_rings_into_the_next_chord_moves_through_it() {
+    for (first, second, apart, semitones) in [(48, 64, 0.6, 2.0), (57, 62, 0.4, -3.0)] {
+        let (mix, before, after) = rung_into(first, second, apart);
+        let step = (apart * f64::from(RATE)) as usize;
+        let edit = [Edit { key: first, semitones, gain: 1.0, length: None }];
+        let early = before.change_through(mix.len(), &edit, &[], &[first]).unwrap();
+        let late = after.change(mix.len() - step, &edit, &[]).unwrap();
+        let with = |early: &[f64], late: &[f64]| -> Vec<f32> {
+            let mut output: Vec<f64> = mix.iter().map(|x| f64::from(*x)).collect();
+            output.iter_mut().zip(early).for_each(|(slot, x)| *slot += x);
+            output.iter_mut().skip(step).zip(late).for_each(|(slot, x)| *slot += x);
+            to_f32(&output)
+        };
+        // The same move made on the note's own string, under the second note as it was.
+        let mut ideal = string(first, 2.0_f64.powf(semitones / 12.0));
+        ideal.resize(mix.len(), 0.0);
+        ideal.iter_mut().skip(step).zip(string(second, 1.0)).for_each(|(slot, x)| *slot += x);
+        let output = with(&early, &late);
+        let whole = sdr(&ideal, &output);
+        // Where the two chords meet nothing is heard of the seam.
+        let near = step - RATE as usize / 20..step + RATE as usize / 20;
+        let seam = sdr(&ideal[near.clone()], &output[near]);
+        assert!(whole >= RUNG_DB && seam >= RUNG_DB, "{first} under {second}: {whole:.1} dB, {seam:.1} dB at the seam");
+        // Moved in its own chord alone, the note is back where it was when the next is struck.
+        let alone = with(&before.change(mix.len(), &edit, &[]).unwrap(), &[]);
+        assert!(sdr(&ideal, &alone) < whole - 10.0, "{first} under {second}: {:.1} dB alone", sdr(&ideal, &alone));
+    }
+}
+
+#[test]
+fn a_ringing_note_holds_no_more_of_a_partial_than_stood_before_the_strike() {
+    let note =
+        |key: u8| SourceNote { key, f0_hz: 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0), inharmonicity: 0.0 };
+    // A3 rings on (held); F3 and E4 are struck.
+    let (notes, held) = ([note(53), note(57), note(64)], [false, true, false]);
+    let after = |owners: &[(usize, f64)], hz: f64, share: f64| {
+        let mut owners = owners.to_vec();
+        hold_back(&mut owners, hz, share, &notes, &held);
+        owners
+    };
+    let same = |found: &[(usize, f64)], expected: &[(usize, f64)]| {
+        let close = found.iter().zip(expected).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-12);
+        assert!(found.len() == expected.len() && close, "{found:?}, expected {expected:?}");
+    };
+    // A shared partial that rose with the strike: the ringing note keeps what stood there
+    // before, and the struck notes take the rest by their shares.
+    same(&after(&[(0, 0.3), (1, 0.6), (2, 0.1)], 660.0, 0.2), &[(0, 0.6), (1, 0.2), (2, 0.2)]);
+    // One that did not rise stays as it was shared.
+    same(&after(&[(0, 0.4), (1, 0.6)], 660.0, 0.6), &[(0, 0.4), (1, 0.6)]);
+    same(&after(&[(0, 0.4), (1, 0.6)], 660.0, 3.0), &[(0, 0.4), (1, 0.6)]);
+    // One the ringing note had alone goes to the struck note whose series lies nearest: the
+    // tenth partial of F3, the second of E4.
+    same(&after(&[(1, 1.0)], 1746.0, 0.25), &[(1, 0.25), (0, 0.75)]);
+    same(&after(&[(1, 1.0)], 659.0, 0.0), &[(1, 0.0), (2, 1.0)]);
+    // A struck note's own partial is not touched, and no number holds nothing back.
+    same(&after(&[(0, 1.0)], 1746.0, 0.0), &[(0, 1.0)]);
+    same(&after(&[(1, 1.0)], 1746.0, f64::NAN), &[(1, 1.0)]);
+    same(&after(&[(1, 1.0)], 1746.0, -1.0), &[(1, 1.0)]);
+    // With nothing struck there is nobody to give it to.
+    let mut owners = vec![(0, 1.0)];
+    hold_back(&mut owners, 220.0, 0.1, &[note(57)], &[true]);
+    same(&owners, &[(0, 1.0)]);
+}
+
+#[test]
+fn what_stood_before_a_strike_is_measured_on_each_carrier() {
+    let rate = f64::from(RATE);
+    let start = RATE as usize;
+    // 440 Hz sounds all along, 660 Hz from the strike on, and 446 Hz faintly before it.
+    let tone = |hz: f64, level: f64, n: usize| level * (TAU * hz * n as f64 / rate).sin();
+    let pcm: Vec<f32> = (0..2 * start)
+        .map(|n| {
+            (tone(440.0, 0.3, n) + tone(446.0, 0.03, n) + if n >= start { tone(660.0, 0.3, n) } else { 0.0 }) as f32
+        })
+        .collect();
+    let carrier = |hz: f64| Carrier { hz, owners: Vec::new(), frames: Vec::new() };
+    let size = frame_size(0.372, rate);
+    let bands = [
+        Band { size, hop: size / 4, carriers: vec![carrier(440.0), carrier(446.0), carrier(660.0)] },
+        Band { size: size / 2, hop: size / 8, carriers: Vec::new() },
+    ];
+    let stood = stood_before(&pcm, 1, 0, start, start, rate, &bands);
+    let [low, beside, high] = stood[..] else { panic!("{stood:?}") };
+    // Each carrier's own level, where the frame tells them apart.
+    assert!((low - 0.3).abs() < 0.01 && (beside - 0.03).abs() < 0.01 && high < 0.003, "{stood:?}");
+    // In a shorter frame the two close ones are one: each may hold what both do.
+    let stood = stood_before(&pcm, 1, 0, start, size / 2, rate, &bands);
+    let [low, beside, high] = stood[..] else { panic!("{stood:?}") };
+    assert!((0.28..0.36).contains(&low) && (0.28..0.36).contains(&beside) && high < 0.003, "{stood:?}");
+    // Too short a frame, or none at all, says nothing: everything may have rung on.
+    assert_eq!(stood_before(&pcm, 1, 0, start, size / 8, rate, &bands), [f64::INFINITY; 3]);
+    assert_eq!(stood_before(&pcm, 1, 0, start, 0, rate, &bands), [f64::INFINITY; 3]);
+    // Before the file starts there is silence.
+    let stood = stood_before(&pcm, 1, 0, 0, start, rate, &bands);
+    assert!(stood.iter().all(|level| *level < 1e-9), "{stood:?}");
+}
+
+#[test]
+fn a_ringing_note_keeps_the_series_it_was_struck_with() {
+    let (_, before, after) = rung_into(57, 53, 1.2);
+    let series = |analysis: &Analysis, key: u8| analysis.notes().into_iter().find(|n| n.note.key == key).unwrap().note;
+    // Measured where it was struck, and not again where it has faded under another note.
+    assert_eq!(series(&after, 57), series(&before, 57));
+    // What is struck there takes the partials that rose with it: the ringing note owns none of
+    // a carrier that stands well above what stood before the strike.
+    let step = (1.2 * f64::from(RATE)) as usize;
+    let mix = struck_apart(&[&[57], &[53]], 1.2);
+    let levels: Vec<f64> = after.bands.iter().flat_map(|b| b.carriers.iter().map(|c| level(c, 0))).collect();
+    let stood = stood_before(&mix, 1, 0, step, step, f64::from(RATE), &after.bands);
+    let ringing = after.notes.iter().position(|n| n.key == 57).unwrap();
+    let mut risen = 0;
+    for ((carrier, level), stood) in after.bands.iter().flat_map(|b| &b.carriers).zip(&levels).zip(&stood) {
+        let held: f64 = carrier.owners.iter().filter(|(note, _)| *note == ringing).map(|(_, share)| share).sum();
+        assert!(held * level <= stood * (1.0 + 1e-9) + 1e-12, "{} Hz: {held} of {level}, {stood} stood", carrier.hz);
+        risen += usize::from(*level > 4.0 * stood && *level > 1e-3);
+    }
+    assert!(risen >= 10, "{risen} carriers rose");
+}
+
+#[test]
+fn a_ringing_note_is_followed_through_the_next_chord() {
+    let (mix, before, mut after) = rung_into(48, 64, 0.6);
+    // In its own chord it sounds to the end, and has fallen a little by then.
+    let (seconds, fallen) = before.sounding(48, 0.0).unwrap();
+    assert!((seconds - 0.6).abs() < 0.021, "{seconds}");
+    assert!((2.0..15.0).contains(&fallen), "{fallen}");
+    // In the next it sounds on from there; the further it had fallen, the shorter.
+    let (on, end) = after.sounding(48, fallen).unwrap();
+    assert!(on > 1.0 && end > fallen, "{on} s, {end} dB");
+    let (less, _) = after.sounding(48, fallen + 20.0).unwrap();
+    assert!(less < on - 0.2, "{less} after {on}");
+    assert_eq!(after.sounding(48, 45.0).unwrap().0, 0.0);
+    // The chord says which of its notes rings on, and that one sounds as long as it is told.
+    let summary = |analysis: &Analysis, key: u8| analysis.notes().into_iter().find(|n| n.note.key == key).unwrap();
+    assert_eq!(summary(&after, 48).since, Some(0.6));
+    assert_eq!(summary(&after, 64).since, None);
+    after.found(48, 0.8).unwrap();
+    assert_eq!(summary(&after, 48).seconds, 0.8);
+    after.found(48, 99.0).unwrap();
+    assert!((summary(&after, 48).seconds - (mix.len() as f64 / f64::from(RATE) - 0.6)).abs() < 1e-3);
+    // What cannot be: a time for a note struck here or one that is not there, no number.
+    assert_eq!(after.found(64, 0.5), Err(Error::InvalidSettings));
+    assert_eq!(after.found(99, 0.5), Err(Error::InvalidSettings));
+    assert_eq!(after.found(48, f64::NAN), Err(Error::InvalidSettings));
+    assert_eq!(after.found(48, -1.0), Err(Error::InvalidSettings));
+    assert_eq!(after.sounding(48, -1.0), Err(Error::InvalidSettings));
+    assert_eq!(after.sounding(48, f64::NAN), Err(Error::InvalidSettings));
+    assert_eq!(after.sounding(99, 0.0), Err(Error::InvalidSettings));
+    let step = (0.6 * f64::from(RATE)) as usize;
+    let report = fit(&mix, RATE, 1, step..mix.len(), 60, |_, _| true).unwrap();
+    let struck = notes_from_keys(&report, &[64]);
+    for since in [f64::NAN, -0.1, f64::INFINITY] {
+        let ringing = [Ringing { note: summary(&before, 48).note, since }];
+        assert_eq!(analyze_with(&mix, RATE, 1, &report, &struck, &ringing).err(), Some(Error::InvalidSettings));
+    }
+    // A ringing note on a key struck again: the struck one stands for both.
+    let again = [Ringing { note: struck[0], since: 0.6 }];
+    let analysis = analyze_with(&mix, RATE, 1, &report, &struck, &again).unwrap();
+    assert_eq!(analysis.notes().len(), 1);
+    assert_eq!(analysis.notes()[0].since, None);
+}
+
+#[test]
+fn a_chord_too_short_to_fit_is_measured_from_its_spectrum() {
+    let keys = [52, 59, 64];
+    let mix = struck_apart(&[&keys], 0.0);
+    let whole = analysis(&mix.iter().map(|x| f64::from(*x)).collect::<Vec<_>>(), &keys).notes();
+    for seconds in [0.12, 0.2] {
+        let frames = (seconds * f64::from(RATE)) as usize;
+        let report = fit(&mix, RATE, 1, 0..frames, 60, |_, _| true).unwrap();
+        let short = analyze(&mix, RATE, 1, &report, &notes_from_keys(&report, &keys)).unwrap();
+        // Each note is as loud as in the chord measured whole, and sounds to the chord's end.
+        for (note, long) in short.notes().iter().zip(&whole) {
+            assert!(note.carriers >= 8, "{seconds} s: {note:?}");
+            assert!((note.level / long.level - 1.0).abs() < 0.3, "{seconds} s: {note:?} for {long:?}");
+            assert!((note.seconds - seconds).abs() < 0.021, "{seconds} s: {note:?}");
+        }
+        // A note taken away leaves the others.
+        let muted = short.apply(&mix, &[Edit { key: 59, semitones: 0.0, gain: 0.0, length: None }]).unwrap();
+        let ideal: Vec<f64> = mix.iter().zip(string(59, 1.0)).map(|(m, x)| f64::from(*m) - x).collect();
+        let inside = frames - RATE as usize / 50;
+        let (muted, left) = (sdr(&ideal[..inside], &muted[..inside]), sdr(&ideal[..inside], &mix[..inside]));
+        assert!(muted >= left + 2.0, "{seconds} s: {muted:.1} dB muted, {left:.1} dB left as it was");
+    }
 }

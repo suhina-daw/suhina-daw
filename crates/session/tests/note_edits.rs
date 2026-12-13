@@ -527,17 +527,31 @@ fn between(render: &[f32], from: f64, to: f64) -> &[f32] {
 /// Three chords struck 1.2 seconds apart, each ringing on under the next; `silent` leaves one
 /// string of one chord out.
 fn three_chords(silent: Option<(usize, u8)>) -> Vec<f32> {
+    three_chords_with(|chord, key| (silent != Some((chord, key))).then_some((0.0, 1.0)))
+}
+
+/// [`three_chords`] with each string as `string` says, by its chord and key: how far it is
+/// tuned from its key in semitones and its gain, or left out.
+fn three_chords_with(string: impl Fn(usize, u8) -> Option<(f64, f64)>) -> Vec<f32> {
     const CHORDS: [[u8; 3]; 3] = [[57, 60, 64], [55, 59, 62], [53, 58, 63]];
     let apart = (1.2 * f64::from(RATE)) as usize;
     let mut mix = vec![0.0_f32; apart * 3];
     for (index, keys) in CHORDS.iter().enumerate() {
         let strings: Vec<_> =
-            keys.iter().filter(|key| silent != Some((index, **key))).map(|key| (*key, 0.0, 1.0)).collect();
+            keys.iter().filter_map(|key| string(index, *key).map(|(tuned, gain)| (*key, tuned, gain))).collect();
         for (slot, x) in mix.iter_mut().skip(index * apart).zip(struck_strings(RATE, 3.6, &strings)) {
             *slot += x;
         }
     }
     mix
+}
+
+/// What the project plays when the file its clip plays holds `samples`, mono.
+fn render_as(session: &Session, samples: &[f32]) -> Vec<f32> {
+    let mut pool = session.audio().clone();
+    let samples = samples.iter().flat_map(|x| [*x, *x]).collect();
+    pool.files.insert(file(session), std::sync::Arc::new(AudioData { sample_rate: RATE, channels: 2, samples }));
+    render_with(session, &pool)
 }
 
 #[test]
@@ -564,24 +578,21 @@ fn a_loops_strikes_are_chords_of_their_own() {
         assert!(keys.iter().all(|key| has.contains(key)), "chord {index} has {has:?}");
     }
 
-    // A note of the second chord silenced changes that chord's stretch and nothing around it.
+    // A note of the second chord silenced is gone from its strike on: in its chord's stretch,
+    // and under the third chord, where it rang on. Nothing before its strike changes.
     run(&mut session, "clip.setNote", with(json!({ "chord": 1, "key": 59, "gain": 0 }))).unwrap();
     assert_eq!(notes(&session).unwrap().chords[1].notes.iter().find(|n| n.key == 59).unwrap().gain, 0.0);
     let edited = render(&session);
-    for (from, to) in [(0.0, 1.15), (2.45, 3.6)] {
-        let same = sdr(between(&before, from, to), between(&edited, from, to));
-        assert!(same > 60.0, "{from} to {to} s changed: {same} dB");
+    let same = sdr(between(&before, 0.0, 1.15), between(&edited, 0.0, 1.15));
+    assert!(same > 60.0, "the first chord changed: {same} dB");
+    let expected = render_as(&session, &three_chords(Some((1, 59))));
+    for (from, to) in [(1.3, 2.3), (2.5, 3.5)] {
+        let (hit, left) = (
+            sdr(between(&expected, from, to), between(&edited, from, to)),
+            sdr(between(&expected, from, to), between(&before, from, to)),
+        );
+        assert!(hit > left + 6.0 && hit > 12.0, "{from} to {to} s: silenced {hit} dB, untouched {left} dB");
     }
-    let mut pool = session.audio().clone();
-    let without = three_chords(Some((1, 59))).iter().flat_map(|x| [*x, *x]).collect();
-    pool.files
-        .insert(file(&session), std::sync::Arc::new(AudioData { sample_rate: RATE, channels: 2, samples: without }));
-    let expected = render_with(&session, &pool);
-    let (hit, left) = (
-        sdr(between(&expected, 1.3, 2.3), between(&edited, 1.3, 2.3)),
-        sdr(between(&expected, 1.3, 2.3), between(&before, 1.3, 2.3)),
-    );
-    assert!(hit > left + 6.0 && hit > 12.0, "silenced {hit} dB, untouched {left} dB");
 
     // The same chord searched again with its keys named gives way alone, and keeps the edit.
     let second = found.chords[1].clone();
@@ -625,6 +636,145 @@ fn a_loops_strikes_are_chords_of_their_own() {
     run(&mut session, "clip.clearNotes", with(json!({ "chord": 0 }))).unwrap();
     run(&mut session, "clip.clearNotes", with(json!({ "chord": 0 }))).unwrap();
     assert!(notes(&session).is_none());
+}
+
+/// The loop of [`three_chords`] in a saved project, its notes found and taken.
+fn loop_session(dir: &Path) -> Session {
+    let path = dir.join("loop.wav");
+    write_wav(&path, RATE, 1, WavFormat::Float32, &three_chords(None));
+    let mut session = session_with(dir, &path, true);
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": 3.6 }))).unwrap();
+    session.sync_note_search();
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    session
+}
+
+/// How close `tried` is to `expected` between two moments, and how close `before` was, in dB.
+fn closer(expected: &[f32], tried: &[f32], before: &[f32], (from, to): (f64, f64)) -> (f64, f64) {
+    let part = |render| between(render, from, to);
+    (sdr(part(expected), part(tried)), sdr(part(expected), part(before)))
+}
+
+#[test]
+fn a_note_rings_on_under_the_chords_struck_after_it() {
+    let dir = TempDir::new("note-edits-rings");
+    let mut session = loop_session(&dir);
+    let before = render(&session);
+    // The strings ring to the end of the file: a note sounds past its chord's end, under the
+    // chords struck after it.
+    let found = notes(&session).unwrap();
+    for (index, chord) in found.chords.iter().enumerate().take(2) {
+        for note in &chord.notes {
+            assert!(note.seconds > chord.end - chord.start + 0.5, "chord {index}: {note:?}");
+            assert!(chord.start + note.seconds <= 3.6 + 1e-6, "chord {index}: {note:?}");
+        }
+    }
+
+    // Moved, the first chord's note is moved to its end: under the second and the third chord
+    // too, and the notes struck there stay.
+    // Each chord's stretch, and by how many dB the edit has to bring the sound closer to the
+    // same loop with that string tuned: least under the last chord, where the note has faded to
+    // a thirtieth of what is struck there.
+    let stretches = [((0.1, 1.1), 6.0), ((1.3, 2.3), 6.0), ((2.5, 3.5), 3.0)];
+    let result = run(&mut session, "clip.setNote", with(json!({ "chord": 0, "key": 57, "semitones": 2 }))).unwrap();
+    assert!(result["chords"][0]["notes"][0]["seconds"].as_f64().unwrap() > 1.7, "{result}");
+    let moved = render(&session);
+    let expected = render_as(
+        &session,
+        &three_chords_with(|chord, key| Some((if (chord, key) == (0, 57) { 2.0 } else { 0.0 }, 1.0))),
+    );
+    for (stretch, gained) in stretches {
+        let (hit, left) = closer(&expected, &moved, &before, stretch);
+        assert!(hit > left + gained, "{stretch:?}: moved {hit} dB, untouched {left} dB");
+    }
+
+    // The project saved and opened again has no search behind it: the chords are measured
+    // again from the notes as they are written, with those that ring on, and sound the same.
+    session.save(&dir.join("song.suhina"), false).unwrap();
+    let (mut opened, _) = Session::open(&dir.join("song.suhina")).unwrap_or_else(|e| panic!("{e}"));
+    let (audio, missed) = suhina_media::load_project_audio(opened.project(), &dir);
+    assert!(missed.is_empty(), "{missed:?}");
+    opened.set_audio(audio);
+    run(&mut opened, "clip.setNote", with(json!({ "chord": 0, "key": 57, "semitones": 1 }))).unwrap();
+    run(&mut opened, "clip.setNote", with(json!({ "chord": 0, "key": 57, "semitones": 2 }))).unwrap();
+    let again = sdr(&moved, &render(&opened));
+    assert!(again > 30.0, "measured again: {again} dB");
+
+    // Let go early, it is silent from there on: where it is let go, and in the chords after.
+    run(&mut session, "clip.setNote", with(json!({ "chord": 0, "key": 57, "semitones": 0, "length": 1.6 }))).unwrap();
+    let short = render(&session);
+    let same = sdr(between(&before, 0.1, 1.1), between(&short, 0.1, 1.1));
+    assert!(same > 40.0, "before it is let go: {same} dB");
+    let expected = render_as(&session, &three_chords(Some((0, 57))));
+    for (stretch, gained) in [((1.8, 2.3), 6.0), ((2.5, 3.5), 3.0)] {
+        let (hit, left) = closer(&expected, &short, &before, stretch);
+        assert!(hit > left + gained, "{stretch:?}: let go {hit} dB, untouched {left} dB");
+    }
+
+    // A chord taken away: the notes before it no longer reach the chord after it, and what is
+    // let go after its own chord's stretch is let go nowhere.
+    run(&mut session, "clip.setNote", with(json!({ "chord": 0, "key": 57, "semitones": 2, "length": 3.0 }))).unwrap();
+    run(&mut session, "clip.clearNotes", with(json!({ "chord": 1 }))).unwrap();
+    let cut = render(&session);
+    let plain = render_as(&session, &three_chords(None));
+    let (hit, left) = closer(&plain, &cut, &moved, (1.3, 3.5));
+    assert!(hit > 60.0, "past the chord taken away: {hit} dB (moved through: {left} dB)");
+    let same = sdr(between(&moved, 0.1, 1.1), between(&cut, 0.1, 1.1));
+    assert!(same > 40.0, "the chord that stays: {same} dB");
+}
+
+/// The chords of [`quick_chords`].
+const QUICK: [[u8; 3]; 3] = [[48, 55, 64], [50, 57, 66], [52, 59, 68]];
+
+/// Three chords struck a fifth of a second apart, too short each to fit a decay in, mono. Each
+/// is higher and twice as loud as the one before: the made-up strings have no attack noise for
+/// a strike to be told by, so what is struck has to stand over what rings.
+fn quick_chords(silent: Option<(usize, u8)>) -> Vec<f32> {
+    let apart = (0.2 * f64::from(RATE)) as usize;
+    let mut mix = vec![0.0_f32; apart * 2 + (1.0 * f64::from(RATE)) as usize];
+    for (index, keys) in QUICK.iter().enumerate() {
+        let strings: Vec<_> = keys
+            .iter()
+            .filter(|key| silent != Some((index, **key)))
+            .map(|key| (*key, 0.0, 0.25 * f64::from(1 << index)))
+            .collect();
+        for (slot, x) in mix.iter_mut().skip(index * apart).zip(struck_strings(RATE, 1.4, &strings)) {
+            *slot += x;
+        }
+    }
+    mix
+}
+
+#[test]
+fn chords_struck_quickly_have_notes_that_sound() {
+    let dir = TempDir::new("note-edits-quick");
+    let path = dir.join("quick.wav");
+    write_wav(&path, RATE, 1, WavFormat::Float32, &quick_chords(None));
+    let mut session = session_with(&dir, &path, true);
+    run(&mut session, "clip.findNotes", with(json!({ "start": 0.0, "end": 1.4 }))).unwrap();
+    session.sync_note_search();
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    let found = notes(&session).unwrap();
+    assert_eq!(found.chords.len(), 3, "{found:?}");
+    for (index, (chord, keys)) in found.chords.iter().zip(QUICK).enumerate() {
+        assert!((chord.start - index as f64 * 0.2).abs() < 0.01, "{chord:?}");
+        for key in keys {
+            let note = chord.notes.iter().find(|n| n.key == key).unwrap_or_else(|| panic!("chord {index}: {chord:?}"));
+            // A note that could not be measured would start at nothing and sound for no time.
+            assert!(note.level > 0.01 && note.seconds >= 0.15, "chord {index}: {note:?}");
+        }
+    }
+
+    // A note of the second chord silenced is gone to the end of the file, not for the fifth
+    // of a second to the next strike only.
+    let before = render(&session);
+    run(&mut session, "clip.setNote", with(json!({ "chord": 1, "key": 57, "gain": 0 }))).unwrap();
+    let edited = render(&session);
+    let expected = render_as(&session, &quick_chords(Some((1, 57))));
+    for stretch in [(0.22, 0.38), (0.45, 1.3)] {
+        let (hit, left) = closer(&expected, &edited, &before, stretch);
+        assert!(hit > left + 3.0, "{stretch:?}: silenced {hit} dB, untouched {left} dB");
+    }
 }
 
 #[test]

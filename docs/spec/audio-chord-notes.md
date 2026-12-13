@@ -44,24 +44,31 @@ note's partials.
 3. **The notes struck.** The notes of a chord are those whose partials rise at its strike. The
    spectrum of the first 0.37 s from the strike (less in a shorter chord; a four-term
    Blackman-Harris window, so no side lobe passes for a partial) is compared with that of the
-   same stretch before it. A peak between 27 Hz and 10 kHz counts as a partial when at least
+   same stretch before it. Each channel's spectrum is taken on its own and their powers are
+   summed: two channels that cancel in a sum would pass for silence. A peak between 27 Hz and
+   10 kHz counts as a partial when at least
    15 % of its level after the strike is new and it stands within 40 dB of the strongest such
    partial; the 200 strongest are split into notes as the modal fit splits its modes
    ([fitting](instrument-modal-fitting.md) › Splitting a chord into notes). A note that only
-   rings on from the chord before has no partial that rises, so it is no note of this chord.
-   Where nothing rises (a range that starts inside a ringing chord), the notes are the ones the
+   rings on from the chord before has no partial that rises, so it is no note of this chord:
+   it rings on into it (step 11). Where nothing rises (a range that starts inside a ringing chord), the notes are the ones the
    modal fit tells apart.
 4. **The partials.** The modal fit names the chord's partials. Each note is a stiff string's
    series, partial `k` at `k · f0 · √(1 + B·k²)` (`B` the string's inharmonicity); a note given
    by its key takes the `f0` and `B` that fit the measured partials best. A partial the series
-   predicts and the fit did not find is added.
+   predicts and the fit did not find is added. A chord too short for the fit to follow a decay
+   in (under about 0.3 s, as chords strummed quickly are) has no modes: the peaks of its
+   spectrum, found as in step 3 without the comparison, stand in for them.
 5. **The carriers.** From the strike on, in overlapping frames, every partial is a carrier at its
    frequency with a complex amplitude and a slope, and all the carriers of a frame are solved
    together by least squares (the quasi-harmonic model). The slope corrects each carrier's
    frequency. Low partials are measured in long frames (0.372 s under 1 kHz), which tell the
    partials of notes a third apart from each other; higher ones in shorter frames (0.186 s, 0.093
    s, 0.046 s over 4 kHz), which follow their fast decay. The first frame's window rises in 2 ms
-   and stays up, so the strike's first moments weigh as much as what follows.
+   and stays up, so the strike's first moments weigh as much as what follows. The last frame
+   reaches past the chord's end: it is solved over the samples the chord has, under a window
+   that falls to nothing in its last 2 ms, so what comes after counts neither as sound nor as
+   silence.
 6. **Shared partials.** A partial two notes have at the same frequency (an octave's, a fifth's) is
    split between them by what each note's neighbouring partials lead one to expect of it
    (spectral smoothness).
@@ -69,7 +76,8 @@ note's partials.
    same carriers at their new frequencies and levels. Nothing else is synthesized: with no edit
    the output is the input sample for sample, and what the carriers do not describe (the strike's
    noise, the room) stays where it was. The edit fades out over 10 ms at the end of the chord, so
-   the sound after it goes on without a step.
+   the sound after it goes on without a step; the edit of a note that rings on into the next
+   chord does not (step 11).
 8. **A note let go early.** A note given a length sounds for that long from the strike and is
    silent after it: its carriers, moved or not, are multiplied by a half cosine that falls from
    one to nothing over the last 0.15 s before the length's end (over the whole length when that
@@ -88,11 +96,38 @@ note's partials.
     gain, from a moment after the strike (`at`), as long as that note was found or for a length
     of its own. The note it is made from stays as it is, and a later edit of that note does not
     change the added one.
+11. **A note that rings on.** A note that still sounds where its chord ends rings on into the
+    chord after it, and from there into the next, until it has faded or its key is struck again.
+    It rings on where the chords follow each other without a gap (at most 0.05 s between them)
+    and the note was found to sound to within 0.03 s of the end of the chord before. In every
+    chord it rings into it is measured as one more note beside the struck ones (16 together at
+    most, the latest struck first), with the `f0` and `B` it was measured with where it was
+    struck and loudest: its series is not fitted again where it has faded under other notes.
+    An edit of the note is made in every chord it rings in. A moved carrier there turns on from
+    the phase it had counted from the note's own strike, and the edit does not fade out at the
+    end of a chord the note rings past, so the note goes through the strikes without a step.
+    - **How long it sounds** is followed from chord to chord: in each, on the carriers the note
+      has alone, from their mean level over the first 0.1 s (a strike reaches every carrier for
+      a moment), until it is 40 dB under the level it was struck at. Its length is counted from
+      its own strike and can be longer than its chord. A note that reaches a chord sounds at
+      least 0.02 s in it.
+    - **What rose with a strike is not a ringing note's.** Each carrier's level before the
+      strike is measured as in step 5, in one frame that ends at the strike: twice as long as
+      the band's frames, since nothing is struck in it, and no longer than the time since the
+      latest of the ringing notes was struck. A ringing string only fades, so the ringing notes
+      together hold no more of a carrier than stood there then, counting what stood within 1.5
+      bins of that frame around it, which the frame cannot tell from it. What this takes from
+      them goes to the carrier's struck notes by their shares, or to the struck note whose
+      series lies nearest when none had a share. A frame shorter than half the band's says
+      nothing, and the shares of step 6 stay.
+    - **A length** is counted from the note's strike. Let go early, the note is let go in the
+      chord that moment lies in and is silent in the chords after it. Made longer, it is
+      slowed in the last chord it rings in (step 9).
 
 At most 20 seconds from a strike are measured, mono or stereo; both channels of a stereo file
-are edited alike. The chords of a clip are edited one after the other, each in its own stretch;
-what a note made longer or an added note sounds past its chord's end is added over the chords
-after it.
+are edited alike. The chords of a clip are edited one after the other, each in its own stretch,
+a note that rings on in every chord it rings in; what a note made longer or an added note sounds
+past its chord's end is added over the chords after it.
 
 ## Commands
 
@@ -119,8 +154,11 @@ stream of a file with several is refused, as is a clip without audio.
 - **On the clip's content**, the `suhina/note_edits` extension: the file the notes were found in
   (as the audio region named it, and its absolute path) and its chords in the order they are
   struck: each chord's range in the file in seconds, and for each of its notes its key, its `f0`
-  and inharmonicity, how loud it starts, how long it sounds, and its edit (semitones, gain and
-  the length it sounds for, when it has one); and for each note added to the chord the key of
+  and inharmonicity, how loud it starts, how long it sounds from its chord's start, and its
+  edit (semitones, gain and the length it sounds for, when it has one). A note that sounds for
+  longer than its chord rings on into the chords after it (Method, step 11): nothing more is
+  kept of that, and which notes ring into a chord is worked out from the chords as they are
+  written; and for each note added to the chord the key of
   the note it is made from, its semitones from it, its gain, when it starts and its length, when
   it has one. Clips that play the same content share the notes. A project file holds it from
   version 26 ([format](suhina-format.md) › Versions). Data that does not read whole (another
@@ -148,8 +186,17 @@ The Notes tab of the audio editor shows the notes and edits them
 - A strike is found where the sound changes fast: a soft strike under a loud chord that still
   rings can be missed, and the two are then one chord. Selecting the stretch and searching it
   alone finds it.
-- A note that still rings when the next chord is struck is edited up to that strike and goes on
-  unedited from there.
+- A note rings on through the chords of its clip that follow each other without a gap. Past a
+  stretch with no chord, or past the end of what was searched, it goes on unedited; a note let
+  go later than its last chord ends is not let go at all.
+- A ringing note's partial that lies on a struck note's is one carrier with it. How much of it
+  rings on is known only as no more than stood there before the strike, so moving or silencing
+  the ringing note can take a part of the struck note's partial with it, or leave a part of its
+  own. The further the note has faded under what is struck, the less its edit is worth there.
+- A note is heard alone (`clip.hearNote`) from its own chord only, so for no longer than to the
+  next strike, and an added note is made from the found note as it is in its own chord.
+- A soft note struck while a chord rings, with no hard strike of its own, is not found: it is
+  taken for part of what rings.
 - A note struck again while it still rings as loud can be missed among the next chord's notes
   (its new sound may meet the old in opposite phase), and two ringing partials close enough to
   beat can pass for a note that is not there. The rows' menu searches the chord again with the
@@ -169,7 +216,8 @@ The Notes tab of the audio editor shows the notes and edits them
 - An added note is a copy of a found one. It has that note's tone at every pitch (moved far, it
   sounds less like the instrument), no strike noise of its own, and where it starts after the
   strike it still begins with the found note's attack.
-- After a project is opened again, the first edit measures the chord again inside the command.
+- After a project is opened again, the first edit of a note measures its chord again inside the
+  command, and every chord the note rings in.
 - The path of the file the notes were found in is not rewritten when the project is saved to
   another folder: the edited file still plays, and a further edit needs the file where it was.
 - The files in `Note edits` that no clip plays any more are not removed.
@@ -185,6 +233,8 @@ taken from another project.
 - A. Klapuri, "Multiple fundamental frequency estimation based on harmonicity and spectral
   smoothness", IEEE Transactions on Speech and Audio Processing 11 (6), 2003: sharing a partial
   between notes by the levels of each note's neighbouring partials.
+  Following a note through the chords struck after it, and holding it to what stood before
+  each strike, are Suhina's own.
 - T. F. Quatieri and R. J. McAulay, "Speech transformations based on a sinusoidal representation",
   IEEE Transactions on Acoustics, Speech, and Signal Processing 34 (6), 1986: changing a sound's
   length by reading the measured amplitudes of its sinusoids at a slower moment while each keeps

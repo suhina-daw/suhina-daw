@@ -43,6 +43,9 @@ const BANDS: [(f64, f64); 4] = [(1000.0, 0.372), (2000.0, 0.186), (4000.0, 0.093
 const CONTEXT_BINS: f64 = 16.0;
 /// Carriers closer than this many frame bins are one carrier.
 const MERGE_BINS: f64 = 0.75;
+/// What stood on a carrier before a strike counts what stood this many bins of the frame it is
+/// measured in around it: closer than that, the frame shares a partial out between them.
+const STOOD_BINS: f64 = 1.5;
 /// Frequency corrections from the slopes, each at most half a bin: for the fit's modes, and again
 /// once the notes' missing partials joined them.
 const REFINE_PASSES: usize = 2;
@@ -106,11 +109,15 @@ struct Put {
     ratio: f64,
     gain: f64,
     seconds: Option<f64>,
+    /// The frames from the note's strike to the start of what was measured.
+    origin: f64,
 }
 
 /// One note of the chord: how many carriers it owns, alone or with another note, how loud it
 /// starts (the root of its carriers' summed powers on the first channel, in source units) and how
-/// long it takes to fall [`HEARD_DB`] below that, at most the measured length.
+/// long it takes to fall [`HEARD_DB`] below that, at most the measured length. A note that rings
+/// on from an earlier strike says how long before the chord it was struck (`since`), and sounds
+/// as long as [`Analysis::found`] was told, where it was.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteSummary {
     pub note: SourceNote,
@@ -118,6 +125,22 @@ pub struct NoteSummary {
     pub shared: usize,
     pub level: f64,
     pub seconds: f64,
+    pub since: Option<f64>,
+}
+
+/// A note that rings on into the chord measured from a strike `since` seconds before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ringing {
+    pub note: SourceNote,
+    pub since: f64,
+}
+
+/// What is known of a note that rings on from an earlier strike: the seconds from that strike
+/// to the start of what was measured, and how long it sounds on from there, once that is told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rung {
+    since: f64,
+    found: Option<f64>,
 }
 
 /// One partial as measured: per channel and frame, the cosine and sine amplitudes at the frame's
@@ -146,6 +169,8 @@ pub struct Analysis {
     start: usize,
     length: usize,
     notes: Vec<SourceNote>,
+    /// Per note: what is known of one that rings on from an earlier strike.
+    ringing: Vec<Option<Rung>>,
     bands: Vec<Band>,
 }
 
@@ -437,6 +462,22 @@ pub fn struck_notes(
     channels: u16,
     range: std::ops::Range<usize>,
 ) -> Result<Vec<SourceNote>, Error> {
+    Ok(crate::modal::notes_among(&partials(samples, sample_rate, channels, range, true)?))
+}
+
+/// The partials in the first [`STRUCK_SECONDS`] of `range` (less in a shorter range), lowest
+/// first, as (frequency, amplitude): the peaks of its spectrum that stand within
+/// [`STRUCK_FLOOR`] of the strongest, the [`STRUCK_PARTIALS`] strongest at most. With `risen`,
+/// only those that rose by [`STRUCK_RISE`] of their level over the same stretch before the
+/// range. Each channel is heard on its own and their powers summed: two channels that cancel
+/// in a sum would pass for silence.
+fn partials(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    range: std::ops::Range<usize>,
+    risen: bool,
+) -> Result<Vec<(f64, f64)>, Error> {
     let channels = usize::from(channels);
     if !(1..=2).contains(&channels) || sample_rate == 0 || !samples.len().is_multiple_of(channels) {
         return Err(Error::InvalidFormat);
@@ -457,24 +498,32 @@ pub fn struck_notes(
         let x = TAU * i as f64 / length as f64;
         0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()
     };
+    // What a partial of amplitude 1 stands at in the spectrum.
+    let unit = (0..length).map(window).sum::<f64>() / 2.0;
     // The level in each bin of the `length` frames from `from`; before the file starts there
     // is silence, and a sample that is no number counts as silence.
     let mut spectrum = |from: isize| -> Vec<f64> {
+        let mut powers = vec![0.0_f64; size / 2];
         let mut bins = vec![Complex64::default(); size];
-        for (i, bin) in bins.iter_mut().take(length).enumerate() {
-            let frame = from.checked_add_unsigned(i).and_then(|at| usize::try_from(at).ok());
-            let heard = frame.and_then(|at| samples.get(at * channels..(at + 1) * channels));
-            let sum: f64 = heard.into_iter().flatten().map(|x| f64::from(*x)).filter(|x| x.is_finite()).sum();
-            *bin = Complex64::new(sum / channels as f64 * window(i), 0.0);
+        for channel in 0..channels {
+            bins.fill(Complex64::default());
+            for (i, bin) in bins.iter_mut().take(length).enumerate() {
+                let frame = from.checked_add_unsigned(i).and_then(|at| usize::try_from(at).ok());
+                let heard = frame.and_then(|at| samples.get(at * channels + channel)).map_or(0.0, |x| f64::from(*x));
+                *bin = Complex64::new(if heard.is_finite() { heard * window(i) } else { 0.0 }, 0.0);
+            }
+            fft.process_with_scratch(&mut bins, &mut scratch);
+            for (power, bin) in powers.iter_mut().zip(&bins) {
+                *power += bin.norm_sqr();
+            }
         }
-        fft.process_with_scratch(&mut bins, &mut scratch);
-        bins.iter().take(size / 2).map(|x| x.norm()).collect()
+        powers.iter().map(|power| power.sqrt() / unit.max(1e-300)).collect()
     };
     let after = spectrum(start as isize);
-    let before = spectrum(start as isize - length as isize);
+    let before = if risen { spectrum(start as isize - length as isize) } else { Vec::new() };
     let bin_hz = rate / size as f64;
     // A partial's level after the strike when enough of it is new, else nothing.
-    let risen = |bin: usize| -> f64 {
+    let level = |bin: usize| -> f64 {
         let (now, was) = (after.get(bin).copied().unwrap_or(0.0), before.get(bin).copied().unwrap_or(0.0));
         if now - was >= STRUCK_RISE * now { now } else { 0.0 }
     };
@@ -485,7 +534,7 @@ pub fn struck_notes(
         if !(hz >= STRUCK_LOW_HZ && hz <= STRUCK_HIGH_HZ.min(rate * 0.45)) || here <= low || here < high {
             continue;
         }
-        let level = risen(bin);
+        let level = level(bin);
         if level > 0.0 {
             // The peak's place between the bins, from the three levels around it.
             let (a, b, c) = (low.max(1e-300).ln(), here.max(1e-300).ln(), high.max(1e-300).ln());
@@ -499,7 +548,7 @@ pub fn struck_notes(
     partials.sort_by(|a, b| b.1.total_cmp(&a.1));
     partials.truncate(STRUCK_PARTIALS);
     partials.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok(crate::modal::notes_among(&partials))
+    Ok(partials)
 }
 
 /// Measures the chord `report` was fitted on, from its strike (`report.range.start`) to the end
@@ -512,6 +561,33 @@ pub fn analyze(
     report: &Report,
     notes: &[SourceNote],
 ) -> Result<Analysis, Error> {
+    analyze_with(samples, sample_rate, channels, report, notes, &[])
+}
+
+/// [`analyze`], with the notes that ring on into the chord from earlier strikes: `ringing`
+/// notes take their share of the partials as the chord's own notes do, so what rings on is no
+/// part of a note struck here, and can be changed on through the chord. A ringing note on the
+/// key of one of `notes` was struck again: the struck one stands for both.
+pub fn analyze_with(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    report: &Report,
+    notes: &[SourceNote],
+    ringing: &[Ringing],
+) -> Result<Analysis, Error> {
+    if ringing.iter().any(|rung| !(rung.since.is_finite() && rung.since >= 0.0)) {
+        return Err(Error::InvalidSettings);
+    }
+    let mut rings: Vec<Option<Rung>> = vec![None; notes.len()];
+    let mut all = notes.to_vec();
+    for rung in ringing {
+        if all.iter().all(|note| note.key != rung.note.key) {
+            all.push(rung.note);
+            rings.push(Some(Rung { since: rung.since, found: None }));
+        }
+    }
+    let notes = &all[..];
     let channels = usize::from(channels);
     if !(1..=2).contains(&channels) || sample_rate == 0 || !samples.len().is_multiple_of(channels) {
         return Err(Error::InvalidFormat);
@@ -539,12 +615,18 @@ pub fn analyze(
         .collect();
 
     // The fit's modes as (frequency, magnitude), measured and their frequencies corrected.
-    let modes: Vec<(f64, f64)> = report
+    let mut modes: Vec<(f64, f64)> = report
         .source_modes
         .iter()
         .map(|mode| (mode.parts[0].0, mode.parts.iter().map(|p| p.2.abs()).sum::<f64>()))
         .filter(|(hz, magnitude)| *hz > 0.0 && *hz < rate * 0.49 && magnitude.is_finite())
         .collect();
+    // A chord too short to follow a partial's decay in has no modes: the partials its spectrum
+    // shows stand in for them.
+    if modes.is_empty() {
+        let heard = partials(samples, sample_rate, channels as u16, start..start + length, false)?;
+        modes.extend(heard.into_iter().filter(|(hz, _)| *hz < rate * 0.49));
+    }
     let top = modes.iter().map(|(hz, _)| *hz).fold(0.0, f64::max);
     let first = build(&signals, rate, fitted, modes, REFINE_PASSES);
     let measured: Vec<(f64, f64)> =
@@ -552,7 +634,8 @@ pub fn analyze(
 
     // The notes again from the corrected frequencies, and the partials their series predict
     // where the fit found none: a partial close to another note's stronger one, mostly.
-    let notes = refit(notes, &measured, rate);
+    let held: Vec<bool> = rings.iter().map(Option::is_some).collect();
+    let notes = refit(notes, &held, &measured, rate);
     let mut wanted = measured;
     for note in &notes {
         for k in 1..=SERIES_PARTIALS {
@@ -570,11 +653,114 @@ pub fn analyze(
 
     let frequencies: Vec<f64> = bands.iter().flat_map(|b| b.carriers.iter().map(|c| c.hz)).collect();
     let levels: Vec<f64> = bands.iter().flat_map(|b| b.carriers.iter().map(|c| level(c, fitted))).collect();
-    let mut owners = assign(&frequencies, &levels, &notes, rate).into_iter();
+    let mut owners = assign(&frequencies, &levels, &notes, rate);
+    // A note that rings on has no more of a partial than stood there before the strike: what
+    // rose with the strike is the struck notes'. Without this a ringing note's series, which
+    // fits its faded upper partials loosely, takes a struck note's partial that lies near.
+    if held.contains(&true) {
+        let since = rings.iter().flatten().map(|rung| rung.since).fold(f64::INFINITY, f64::min);
+        let stood = stood_before(samples, channels, fitted, start, (since * rate) as usize, rate, &bands);
+        for (((owners, hz), level), stood) in owners.iter_mut().zip(&frequencies).zip(&levels).zip(stood) {
+            hold_back(owners, *hz, stood / level.max(1e-300), &notes, &held);
+        }
+    }
+    let mut owners = owners.into_iter();
     for carrier in bands.iter_mut().flat_map(|b| b.carriers.iter_mut()) {
         carrier.owners = owners.next().unwrap_or_default();
     }
-    Ok(Analysis { sample_rate, channels, start, length, notes, bands })
+    Ok(Analysis { sample_rate, channels, start, length, notes, ringing: rings, bands })
+}
+
+/// What can have rung on in each carrier, in the bands' order: its level on channel `fitted`
+/// before frame `start`, measured as the chord is, in one frame of each band that ends at the
+/// strike, with what stood on the carriers too close to it for that frame to tell apart. The
+/// frame is twice as long as the band's own, since nothing is struck in it, and no longer than
+/// `within` frames, in which every ringing note sounded. Before the file starts there is
+/// silence.
+fn stood_before(
+    samples: &[f32],
+    channels: usize,
+    fitted: usize,
+    start: usize,
+    within: usize,
+    rate: f64,
+    bands: &[Band],
+) -> Vec<f64> {
+    let mut stood = Vec::new();
+    for (index, band) in bands.iter().enumerate() {
+        let size = (band.size * 2).min(within);
+        let hop = size / 4;
+        // Too short a frame tells nothing apart: every carrier may have rung on whole.
+        if band.carriers.is_empty() || size < band.size / 2 || hop == 0 {
+            stood.extend(band.carriers.iter().map(|_| f64::INFINITY));
+            continue;
+        }
+        // Two frames: the first, whose window is the strike's, is not used.
+        let length = size + hop;
+        let signal: Vec<f64> = (0..length)
+            .map(|n| {
+                let frame = (start + n).checked_sub(length);
+                frame.and_then(|at| samples.get(at * channels + fitted)).map_or(0.0, |x| f64::from(*x))
+            })
+            .collect();
+        let bin = rate / size as f64;
+        let reach = CONTEXT_BINS * bin;
+        let (low, high) = (band.carriers.first().map_or(0.0, |c| c.hz), band.carriers.last().map_or(0.0, |c| c.hz));
+        let context: Vec<f64> = bands
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .flat_map(|(_, band)| band.carriers.iter().map(|c| c.hz))
+            .filter(|hz| *hz > low - reach && *hz < high + reach)
+            .collect();
+        let mut own: Vec<f64> = band.carriers.iter().map(|c| c.hz).collect();
+        let measured = measure(&signal, rate, size, hop, &mut own, &context, 0);
+        let powers: Vec<f64> = (0..own.len())
+            .map(|carrier| {
+                measured.get(carrier).and_then(|frames| frames.last()).map_or(0.0, |[p, q, ..]| p * p + q * q)
+            })
+            .collect();
+        for hz in &own {
+            let near = own.iter().zip(&powers).filter(|(other, _)| (*other - hz).abs() < STOOD_BINS * bin);
+            stood.push(near.map(|(_, power)| power).sum::<f64>().sqrt());
+        }
+    }
+    stood
+}
+
+/// Takes from the ringing notes (`held`) among a carrier's `owners` what they hold over
+/// `share` of it together, and gives that to its struck owners by their shares; a carrier no
+/// struck note owns gives it to the struck note whose series lies nearest. A chord with no
+/// struck note keeps its owners.
+fn hold_back(owners: &mut Vec<(usize, f64)>, hz: f64, share: f64, notes: &[SourceNote], held: &[bool]) {
+    let rings = |note: usize| held.get(note).copied().unwrap_or(false);
+    let ringing: f64 = owners.iter().filter(|(note, _)| rings(*note)).map(|(_, share)| share).sum();
+    // No number, as nothing over nothing, holds nothing back.
+    if !(share >= 0.0 && ringing > share) {
+        return;
+    }
+    let struck: f64 = owners.iter().filter(|(note, _)| !rings(*note)).map(|(_, share)| share).sum();
+    let freed = ringing - share;
+    let nearest = notes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !rings(*index))
+        .map(|(index, note)| (index, series_distance(note, hz)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index);
+    if struck <= 0.0 && nearest.is_none() {
+        return;
+    }
+    for (note, part) in owners.iter_mut() {
+        if rings(*note) {
+            *part *= share / ringing;
+        } else if struck > 0.0 {
+            *part += freed * *part / struck;
+        }
+    }
+    if let (true, Some(note)) = (struck <= 0.0, nearest) {
+        owners.push((note, freed));
+    }
 }
 
 /// The frame length of the band `hz` is in.
@@ -592,13 +778,17 @@ fn level(carrier: &Carrier, channel: usize) -> f64 {
 /// Each note's fundamental and inharmonicity by least squares through the carriers its series
 /// claims, `(f_k / k)^2 = F (1 + B k^2)`: through those it claims alone when there are enough,
 /// since a shared carrier's frequency is a blend. A note with too few carriers, or whose
-/// fundamental would move by more than 1 %, stays.
-fn refit(notes: &[SourceNote], carriers: &[(f64, f64)], rate: f64) -> Vec<SourceNote> {
+/// fundamental would move by more than 1 %, stays. So does a note that is `held`: one that rings
+/// on from an earlier strike, whose series was measured there, where it was loudest.
+fn refit(notes: &[SourceNote], held: &[bool], carriers: &[(f64, f64)], rate: f64) -> Vec<SourceNote> {
     let frequencies: Vec<f64> = carriers.iter().map(|(hz, _)| *hz).collect();
     let mut current = notes.to_vec();
     for _ in 0..REFIT_PASSES {
         let claims = claims(&frequencies, &current, rate);
         for (index, note) in current.iter_mut().enumerate() {
+            if held.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             // (k, frequency, level, alone)
             let points: Vec<(usize, f64, f64, bool)> = claims
                 .iter()
@@ -743,8 +933,21 @@ fn measure(
         // Columns: per carrier cos, sin, and both times the position in the frame (-1..1), each
         // under the root of the window so that plain dot products weigh by the window. The
         // first frame's window is not a Hann window, so there every pair of carriers counts.
-        let system = |first: bool| -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
-            let root: Vec<f64> = window(size, rate, first).iter().map(|w| w.sqrt()).collect();
+        // `valid` is how many of the frame's samples the signal has: what lies past its end is
+        // left out of the solve, not taken for silence.
+        let system = |first: bool, valid: usize| -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+            // What is left of the window falls to nothing over its last moments, as the first
+            // frame's rises: a step there would let every carrier meet every other.
+            let fall = ((RISE_SECONDS * rate) as usize).clamp(1, (size / 8).max(1));
+            let cut = |n: usize| match valid.checked_sub(n) {
+                None | Some(0) => 0.0,
+                Some(left) if valid < size && left < fall => 0.5 - 0.5 * (PI * left as f64 / fall as f64).cos(),
+                Some(_) => 1.0,
+            };
+            let root: Vec<f64> =
+                window(size, rate, first).iter().enumerate().map(|(n, w)| (w * cut(n)).sqrt()).collect();
+            // Under a Hann window carriers far from each other do not meet.
+            let whole = !first;
             let mut columns = vec![0.0; unknowns * size];
             for (k, hz) in all.iter().enumerate() {
                 let omega = TAU * hz / rate;
@@ -764,7 +967,7 @@ fn measure(
             for i in 0..unknowns {
                 for j in 0..=i {
                     let (hz_i, hz_j) = (all.get(i / 4).copied().unwrap_or(0.0), all.get(j / 4).copied().unwrap_or(0.0));
-                    if !first && (hz_i - hz_j).abs() > CONTEXT_BINS * bin {
+                    if whole && (hz_i - hz_j).abs() > CONTEXT_BINS * bin {
                         continue;
                     }
                     let dot: f64 = column(i).iter().zip(column(j)).map(|(a, b)| a * b).sum();
@@ -776,14 +979,23 @@ fn measure(
             }
             Some((root, columns, cholesky(gram, unknowns)?))
         };
-        let (Some(opening), Some(steady)) = (system(true), system(false)) else { return result };
+        let valid = |f: usize| signal.len().saturating_sub(f * hop).min(size);
+        let (Some(opening), Some(steady)) = (system(true, valid(0)), system(false, size)) else { return result };
+        // The last frame reaches past the end of the signal; solved with what it has of it, when
+        // that can be solved.
+        let closing =
+            Some(valid(frames - 1)).filter(|valid| frames > 1 && *valid < size).and_then(|v| system(false, v));
         let mut frame = vec![0.0; size];
         let mut right = vec![0.0; unknowns];
         // Per own carrier: the slopes' frequency evidence, weighted by level.
         let mut evidence = vec![(0.0, 0.0); own.len()];
         for f in 0..frames {
             let from = f * hop;
-            let (root, columns, factor) = if f == 0 { &opening } else { &steady };
+            let (root, columns, factor) = match (&closing, f) {
+                (_, 0) => &opening,
+                (Some(closing), f) if f + 1 == frames => closing,
+                _ => &steady,
+            };
             for (n, slot) in frame.iter_mut().enumerate() {
                 *slot = signal.get(from + n).copied().unwrap_or(0.0) * root.get(n).copied().unwrap_or(0.0);
             }
@@ -896,15 +1108,32 @@ impl Analysis {
                     shared += usize::from(carrier.owners.len() > 1);
                 }
                 let (level, seconds) = self.envelope(index);
-                NoteSummary { note: *note, carriers, shared, level, seconds }
+                let since = self.rung(index).map(|rung| rung.since);
+                NoteSummary { note: *note, carriers, shared, level, seconds, since }
             })
             .collect()
     }
 
-    /// A note's level at the strike and the seconds it stays within [`HEARD_DB`] of it, from its
-    /// carriers on the first channel, on a grid of 20 ms. The time is read from the carriers the
-    /// note owns alone when it has some: a shared one sounds on with the other note.
+    fn rung(&self, note: usize) -> Option<Rung> {
+        self.ringing.get(note).copied().flatten()
+    }
+
+    /// A note's level at the strike and the seconds it stays within [`HEARD_DB`] of it; a note
+    /// that rings on from an earlier strike sounds as long as [`Self::found`] was told.
     fn envelope(&self, note: usize) -> (f64, f64) {
+        let (level, seconds, _) = self.sounds(note, 0.0);
+        (level, self.rung(note).and_then(|rung| rung.found).unwrap_or(seconds))
+    }
+
+    /// A note's level where the measurement starts, the seconds it stays within [`HEARD_DB`]
+    /// of the level it was struck at, and how far under that level it is at the end, in dB:
+    /// `fallen` is how far under it the note is at the start already (0 for a note struck
+    /// here). From its carriers on the first channel, on a grid of 20 ms. The time is read from
+    /// the carriers the note owns alone when it has some: a shared one sounds on with the other
+    /// note. A note that rings on is followed in the carriers it owns alone only, from their
+    /// mean level over the first tenth of a second (the strike it rings into reaches every
+    /// carrier for a moment): with none, nothing says it still sounds.
+    fn sounds(&self, note: usize, fallen: f64) -> (f64, f64, f64) {
         const STEP_SECONDS: f64 = 0.02;
         let rate = f64::from(self.sample_rate);
         let total = self.length as f64 / rate;
@@ -922,7 +1151,7 @@ impl Analysis {
                 let own = carrier.owners.len() == 1;
                 unshared += usize::from(own);
                 for (step, (slot, alone)) in power.iter_mut().zip(alone.iter_mut()).enumerate() {
-                    // The frame whose centre is nearest, read at this moment through its slope.
+                    // The frame whose center is nearest, read at this moment through its slope.
                     let at = step as f64 * STEP_SECONDS * rate;
                     let frame = (((at - half) / hop).round().max(0.0) as usize).min(frames.len() - 1);
                     let Some([p, q, ps, qs]) = frames.get(frame) else { continue };
@@ -935,12 +1164,53 @@ impl Analysis {
                 }
             }
         }
+        let early =
+            |power: &[f64]| power.get(..power.len().min((0.1 / STEP_SECONDS) as usize + 1)).unwrap_or(&[]).to_vec();
         // The loudest of the first tenth of a second stands for the strike.
-        let strike = |power: &[f64]| power.iter().take((0.1 / STEP_SECONDS) as usize + 1).copied().fold(0.0, f64::max);
-        let timed = if unshared >= 3 { &alone } else { &power };
-        let floor = strike(timed) * 10.0_f64.powf(-HEARD_DB / 10.0);
-        let last = timed.iter().rposition(|value| *value > floor && floor > 0.0);
-        (strike(&power).sqrt(), last.map_or(0.0, |step| ((step + 1) as f64 * STEP_SECONDS).min(total)))
+        let strike = |power: &[f64]| early(power).iter().copied().fold(0.0, f64::max);
+        let rings = self.rung(note).is_some();
+        let (timed, start) = match (rings, unshared) {
+            (false, 3..) => (&alone, strike(&alone)),
+            (false, _) => (&power, strike(&power)),
+            (true, 1..) => (&alone, early(&alone).iter().sum::<f64>() / early(&alone).len().max(1) as f64),
+            (true, 0) => return (strike(&power).sqrt(), 0.0, fallen.max(HEARD_DB)),
+        };
+        let left = HEARD_DB - fallen;
+        let floor = start * 10.0_f64.powf(-left / 10.0);
+        let last = timed.iter().rposition(|value| *value > floor && floor > 0.0 && left > 0.0);
+        let seconds = last.map_or(0.0, |step| ((step + 1) as f64 * STEP_SECONDS).min(total));
+        // How far it fell by the end: from the mean of the last steps, and never back up.
+        let ending = timed.get(timed.len().saturating_sub(3)..).unwrap_or(&[]);
+        let end = ending.iter().sum::<f64>() / ending.len().max(1) as f64;
+        let drop = if start > 0.0 && end > 0.0 { 10.0 * (start / end).log10() } else { HEARD_DB };
+        (strike(&power).sqrt(), seconds, fallen + drop.clamp(0.0, 10.0 * HEARD_DB))
+    }
+
+    /// How long the note on `key` sounds from where the measurement starts, and how far under
+    /// the level it was struck at it is at the end, in dB. `fallen` is how far under that level
+    /// it is at the start: 0 for a note struck here, and for one that rings on, what this gave
+    /// for it in the chord before.
+    pub fn sounding(&self, key: u8, fallen: f64) -> Result<(f64, f64), Error> {
+        if !(fallen.is_finite() && fallen >= 0.0) {
+            return Err(Error::InvalidSettings);
+        }
+        let (_, seconds, fallen) = self.sounds(self.index(key)?, fallen);
+        Ok((seconds, fallen))
+    }
+
+    /// Says how long the note on `key`, which rings on from an earlier strike, sounds on from
+    /// where the measurement starts: [`Self::sounding`] gives it, from how far the note fell
+    /// before. A note struck here is refused: it sounds as long as it is measured to.
+    pub fn found(&mut self, key: u8, seconds: f64) -> Result<(), Error> {
+        let index = self.index(key)?;
+        let total = self.length as f64 / f64::from(self.sample_rate);
+        match self.ringing.get_mut(index) {
+            Some(Some(rung)) if seconds.is_finite() && seconds >= 0.0 => {
+                rung.found = Some(seconds.min(total));
+                Ok(())
+            }
+            _ => Err(Error::InvalidSettings),
+        }
     }
 
     /// Every carrier, lowest first in each band: its frequency and its owners as (key, share).
@@ -961,9 +1231,11 @@ impl Analysis {
 
     /// One channel's carriers summed over the measured length, each weighed by `weight` of its
     /// owners and played `ratio` times higher when `moved` says so: `weight` gives (amount of the
-    /// carrier as measured, amount of it moved).
-    fn sum(&self, channel: usize, ratio: f64, weight: impl Fn(&[(usize, f64)]) -> (f64, f64)) -> Vec<f64> {
-        self.sum_until(self.length, channel, ratio, weight)
+    /// carrier as measured, amount of it moved). `origin` is how many frames before the
+    /// measurement the moved note was struck: a moved carrier keeps the phase it had there, so
+    /// a note moved in two chords after each other goes on in the second where the first left it.
+    fn sum(&self, channel: usize, ratio: f64, origin: f64, weight: impl Fn(&[(usize, f64)]) -> (f64, f64)) -> Vec<f64> {
+        self.sum_until(self.length, channel, ratio, origin, weight)
     }
 
     /// [`Self::sum`] for the first `until` frames alone: the frames that start later are left
@@ -973,6 +1245,7 @@ impl Analysis {
         until: usize,
         channel: usize,
         ratio: f64,
+        origin: f64,
         weight: impl Fn(&[(usize, f64)]) -> (f64, f64),
     ) -> Vec<f64> {
         let rate = f64::from(self.sample_rate);
@@ -1005,7 +1278,7 @@ impl Analysis {
                     for (f, [p, q, ps, qs]) in frames.iter().enumerate().take(until.div_ceil(hop)) {
                         // The moved carrier keeps the phase it had at the strike.
                         let centre = (f * hop) as f64 + half;
-                        let turn = (played - 1.0) * TAU * carrier.hz / rate * centre;
+                        let turn = (played - 1.0) * TAU * carrier.hz / rate * (centre + origin);
                         let (mut sin, mut cos) = (turn - omega * half).sin_cos();
                         for (n, w) in window_of(f).iter().enumerate() {
                             let slope = (n as f64 - half) / half;
@@ -1104,7 +1377,7 @@ impl Analysis {
                 let centres: Vec<(f64, f64)> =
                     (0..frames.len()).map(|f| (turn * ((f * hop) as f64 + half)).sin_cos()).collect();
                 for ((n, slot), (first, parts)) in output.iter_mut().enumerate().zip(&cover) {
-                    let (sin, cos) = (played * n as f64).sin_cos();
+                    let (sin, cos) = (played * n as f64 + (played - turn) * put.origin).sin_cos();
                     let mut value = 0.0;
                     for (f, (weight, from_centre)) in (*first..).zip(parts) {
                         let (Some([p, q, ps, qs]), Some((centre_sin, centre_cos))) = (frames.get(f), centres.get(f))
@@ -1131,7 +1404,7 @@ impl Analysis {
     pub fn solo(&self, key: u8) -> Result<Vec<f32>, Error> {
         let index = self.index(key)?;
         let share = |owners: &[(usize, f64)]| (owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum(), 0.0);
-        let parts: Vec<Vec<f64>> = (0..self.channels).map(|channel| self.sum(channel, 1.0, share)).collect();
+        let parts: Vec<Vec<f64>> = (0..self.channels).map(|channel| self.sum(channel, 1.0, 0.0, share)).collect();
         Ok((0..self.length)
             .flat_map(|n| parts.iter().map(move |part| part.get(n).copied().unwrap_or(0.0) as f32))
             .collect())
@@ -1150,7 +1423,7 @@ impl Analysis {
         let share =
             |owners: &[(usize, f64)]| -> f64 { owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum() };
         let parts: Vec<Vec<f64>> = (0..self.channels)
-            .map(|channel| self.sum_until(length, channel, ratio, |owners| (0.0, share(owners) * gain)))
+            .map(|channel| self.sum_until(length, channel, ratio, 0.0, |owners| (0.0, share(owners) * gain)))
             .collect();
         let fade = ((FADE_SECONDS * f64::from(self.sample_rate)) as usize).clamp(1, (length / 2).max(1));
         Ok((0..length)
@@ -1188,6 +1461,19 @@ impl Analysis {
     /// nothing to change it is empty. The changes of two notes add up: the change of both is the
     /// sum of the change of each.
     pub fn change(&self, frames: usize, edits: &[Edit], added: &[Added]) -> Result<Vec<f64>, Error> {
+        self.change_through(frames, edits, added, &[])
+    }
+
+    /// [`Self::change`] for a chord whose notes on the keys `through` ring on into the next
+    /// chord, where the same change is made to them: what is changed of those notes does not
+    /// fade out at the end of what was measured, so it meets the next chord's change whole.
+    pub fn change_through(
+        &self,
+        frames: usize,
+        edits: &[Edit],
+        added: &[Added],
+        through: &[u8],
+    ) -> Result<Vec<f64>, Error> {
         if frames < self.length {
             return Err(Error::InvalidRange);
         }
@@ -1222,6 +1508,7 @@ impl Analysis {
             }
             let index = self.index(edit.key)?;
             let ratio = 2.0_f64.powf(edit.semitones / 12.0);
+            let origin = self.rung(index).map_or(0.0, |rung| rung.since * rate);
             let share =
                 |owners: &[(usize, f64)]| -> f64 { owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum() };
             let found = self.envelope(index).1;
@@ -1236,23 +1523,27 @@ impl Analysis {
             });
             for channel in 0..self.channels {
                 let mut change = match (&held, longer) {
-                    (None, None) => self.sum(channel, ratio, |owners| (-share(owners), share(owners) * edit.gain)),
+                    (None, None) => {
+                        self.sum(channel, ratio, origin, |owners| (-share(owners), share(owners) * edit.gain))
+                    }
                     // The note as it is taken away, and as it is put back, which alone fades.
                     (Some(held), _) => {
-                        let mut change = self.sum(channel, 1.0, |owners| (-share(owners), 0.0));
-                        let back = self.sum(channel, ratio, |owners| (0.0, share(owners) * edit.gain));
+                        let mut change = self.sum(channel, 1.0, 0.0, |owners| (-share(owners), 0.0));
+                        let back = self.sum(channel, ratio, origin, |owners| (0.0, share(owners) * edit.gain));
                         for (n, (slot, value)) in change.iter_mut().zip(&back).enumerate() {
                             *slot += value * held(n);
                         }
                         change
                     }
                     // Made longer, it is put back apart, past the end of what was measured.
-                    (None, Some(_)) => self.sum(channel, 1.0, |owners| (-share(owners), 0.0)),
+                    (None, Some(_)) => self.sum(channel, 1.0, 0.0, |owners| (-share(owners), 0.0)),
                 };
-                ended(&mut change);
+                if !through.contains(&edit.key) {
+                    ended(&mut change);
+                }
                 add(&mut output, channel, 0, &change);
                 if longer.is_some() && edit.gain > 0.0 {
-                    let put = Put { note: index, ratio, gain: edit.gain, seconds: longer };
+                    let put = Put { note: index, ratio, gain: edit.gain, seconds: longer, origin };
                     add(&mut output, channel, 0, &self.put(channel, &put));
                 }
             }
@@ -1262,8 +1553,13 @@ impl Analysis {
                 return Err(Error::InvalidSettings);
             }
             let index = self.index(note.from)?;
-            let put =
-                Put { note: index, ratio: 2.0_f64.powf(note.semitones / 12.0), gain: note.gain, seconds: note.length };
+            let put = Put {
+                note: index,
+                ratio: 2.0_f64.powf(note.semitones / 12.0),
+                gain: note.gain,
+                seconds: note.length,
+                origin: 0.0,
+            };
             let delay = (note.at * rate).round() as usize;
             if note.gain == 0.0 {
                 continue;

@@ -1,6 +1,7 @@
 - Experimental: the audio editor's **Notes** tab finds the notes of the struck chords in an audio
   clip's file (a piano or guitar chord left to ring, or a loop of several: every strike is a chord
-  of its own) and shows them on key rows, with the playhead over them. Click a note to hear it
+  of its own, and a note that rings on past the next strikes is followed through them) and shows
+  them on key rows, with the playhead over them. Click a note to hear it
   alone; drag it to another pitch, hearing it on every key it passes, drag its right end to let it
   go earlier or make it ring longer, double-click it to silence it, or bring it back; double-click
   an empty row to add a note there, made from the chord's nearest found note. Notes are picked as
