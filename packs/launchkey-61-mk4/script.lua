@@ -193,7 +193,7 @@ local track_offset, scene_offset = 0, 0
 -- while it is unplugged), the output feedback goes to, the window last reported so a box
 -- follows it without a command on every look, and the claimed names, so feedback can go to the
 -- output paired with the input that sent a message when two devices are connected.
-local surface = { open = false, out = nil, reported = nil, inputs = {}, outputs = {} }
+local surface = { open = false, out = nil, reported = nil, project = nil, inputs = {}, outputs = {} }
 
 -- The output that belongs to an input port: the same name for the DAW pair, or the
 -- MIDIIN2/MIDIOUT2 and In/Out pairings the manifest names; the first output when there is no
@@ -2887,10 +2887,17 @@ local function report_window()
     if not surface.open or is_nil(grid) then
         return
     end
-    -- The project is part of the key: another tab with the same grid and offsets is another
-    -- window and needs its own outline.
-    local project = (not is_nil(info) and info.project_id ~= nil) and tostring(info.project_id) or ""
-    local key = project .. ":" .. tostring(#grid.tracks) .. ":" .. tostring(#grid.scenes) .. ":"
+    -- Another project with the same grid and offsets is another window: only a change from
+    -- one known project to another clears the cache, so the startup reading's late id does
+    -- not report the same window twice.
+    local project = (not is_nil(info) and info.project_id ~= nil) and tostring(info.project_id) or nil
+    if project ~= nil then
+        if surface.project ~= nil and project ~= surface.project then
+            surface.reported = nil
+        end
+        surface.project = project
+    end
+    local key = tostring(#grid.tracks) .. ":" .. tostring(#grid.scenes) .. ":"
         .. tostring(track_offset) .. ":" .. tostring(scene_offset)
     local failed = "failed:" .. key
     if key == surface.reported or (surface.reported == failed and (transport.window_retry or 0) > 0) then
@@ -3066,6 +3073,7 @@ suhina.on_ports(function(inputs, outputs)
     surface.open = #inputs + #outputs > 0
     if not surface.open then
         surface.reported = nil
+        surface.project = nil
         transport.window_retry = nil
         leds = {}
         screen_cache = nil
