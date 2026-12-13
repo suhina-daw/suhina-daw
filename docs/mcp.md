@@ -459,7 +459,9 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
   `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with
   `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), and the panel
-  also lets a sample be dropped on a pad.
+  also lets a sample be dropped on a pad. `device.savePreset {track, device, name}` saves a kit
+  under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
+  result names any sample files it could not read.
 
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo

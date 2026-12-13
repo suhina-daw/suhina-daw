@@ -715,7 +715,7 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 | Files in one drop | 256 | the rest are left out |
 | A sample | 2 hours (as when a project loads) | skipped with a message |
 | A MIDI file | 16 MiB, 64 MIDI tracks, 1 000 000 notes | skipped with a message |
-| A preset file | 64 KiB | skipped with a message |
+| A preset file | 64 KiB, a drum kit preset 16 MiB | skipped with a message |
 | Pins | 1 000 | the oldest go |
 | Recent items | 50 per group | the oldest go |
 | Tags | 64 by default, at most 1024 | refused |
@@ -724,8 +724,8 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 
 ## Not decided yet
 
-- Saving user presets, and presets of `.sd` devices; the format and `.sd` compatibility rules are
-  decided in [ADR 0014](../decisions/0014-stock-presets.md), but only built-in devices' presets
+- Saving presets of `.sd` devices; the format and `.sd` compatibility rules are decided in
+  [ADR 0014](../decisions/0014-stock-presets.md), but only built-in devices' presets and drum kits
   load. An `.sd` preset applies to an existing device with a matching id and role; it does not
   install or create the graph.
 - Presets of plug-ins (CLAP preset discovery, VST3 presets).

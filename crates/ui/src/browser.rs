@@ -931,7 +931,13 @@ impl BrowserState {
                 kind: ItemKind::Instrument,
                 plugin: false,
             };
-            rows.push(Row { item, depth: 1, opens: false, open: false, context: None, columns: None, node: None });
+            let has_presets = user.get("drum-kit").is_some_and(|presets| !presets.is_empty());
+            let open = has_presets && self.open.contains(&item.key);
+            let parent = item.key.clone();
+            rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
+            if open {
+                stock_rows_of("drum-kit", &parent, 2, user, rows);
+            }
         }
         for info in suhina_device_registry::DEVICES.iter().filter(|info| info.role == role) {
             let item =

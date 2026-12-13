@@ -26,9 +26,9 @@ covers:
 - **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
   groups in the engine with latency compensation, the commands, plug-ins inside groups and the
   panel with Ctrl+G. A drum kit (a group with 128 pads, [drum kit](drum-kit.md)) builds on
-  them. Macros (7) and group presets (8) are still planned; the model already keeps the eight
-  macros and their mappings. Key and velocity ranges per branch (9) are built with the drum kit,
-  for every group. The questions the maintainer decides are in
+  them. Macros (7) are still planned; the model already keeps the eight macros and their
+  mappings. A drum kit can be saved and loaded as a preset (8); ordinary groups still wait. Key
+  and velocity ranges per branch (9) are built with the drum kit, for every group. The questions the maintainer decides are in
   *Open questions*, answered by the defaults this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
@@ -360,8 +360,10 @@ a device a newer Suhina knows", never ignored, as dropping a group would drop th
 
 ### Presets
 
-A device group can be saved as a **group preset**, a `.json` file in the format of ADR 0014 with
-its own `format` name, holding the group's device exactly as the project file writes it:
+A device group can be saved as a **group preset**, a JSON file in the format of ADR 0014 with its
+own `format` name, holding the group's device exactly as the project file writes it. Today only a
+drum kit is saved and loaded this way, as `<name>.drum-kit.preset.suhina`
+([drum kit](drum-kit.md) › Presets); an ordinary group's preset is still planned.
 
 ```json
 { "format": "suhina-device-group", "version": 1, "name": "Parallel crush",
@@ -374,10 +376,10 @@ its own `format` name, holding the group's device exactly as the project file wr
 - Loading one adds the group like a device (`device.add {preset}`); a plug-in that is not
   installed comes in as a missing plug-in with its state kept (ADR 0006 › 8), and the command's
   result lists the missing ones.
-- The user's group presets are saved under `presets/groups/` in the settings folder and listed
-  by the browser ([browser](browser.md)). Stock group presets (ADR 0014) go in
-  `presets/groups/` in the repository, CC0, and may hold built-in devices only, so no plug-in or
-  its state ships with Suhina.
+- The user's drum kit presets are saved under `Presets/drum-kit/` in the library and listed by
+  the browser under **Instruments › Drum Kit** ([browser](browser.md)); stock kits are still
+  planned. A group preset may hold built-in devices only for the stock pack, so no plug-in or its
+  state ships with Suhina.
 
 ## Commands
 
@@ -417,7 +419,7 @@ is branch 1 of the group at 2, before its device 3. `track.devices` lists a grou
 | `macro.map` | edit | `track`; `device` (group); `macro`; `target` (a device inside the group: its path relative to the group or `{"id": N}`); `param` (text); `min`, `max` (numbers 0 … 1, default 0 and 1) | Maps a parameter to a macro. Refused when the parameter is mapped already, or the device is not inside the group. |
 | `macro.unmap` | edit | `track`; `device` (group); `macro`; `target`; `param` | Removes one mapping; the parameter keeps its current value. |
 | `macro.list` | read | `track`; `device` (group) | Each macro's name, value and mappings, with the targets' names and current values. |
-| `device.savePreset` | read | `track`; `device` (path); `name` (text); `tags` (list of text, optional); `path` (text, optional: default the user's presets folder) | Writes the device (a group, or later a single device, ADR 0014) as a preset file. Plug-ins' state is read from them first, as `project.save` does. It changes nothing in the project, so it is a `read` command like `project.save` and not an undo step. |
+| `device.savePreset` | read | `track`; `device` (path); `name` (text) | Writes a drum kit as `Presets/drum-kit/<name>.drum-kit.preset.suhina`; a built-in device writes its own preset as before (ADR 0014, ADR 0036). `tags` and a chosen `path` wait with ordinary groups. It changes nothing in the project, so it is a `read` command like `project.save` and not an undo step. |
 
 Macro values, the mix and the gain are set with `device.setParam` on the group (`macro.1`, `mix`,
 `gain`); a group preset loads with `device.add {preset}`. [`docs/mcp.md`](../mcp.md) says how an agent
@@ -508,8 +510,9 @@ it.
 7. **Macros.** `macro.*` commands, mapping and applying for built-in devices, the refusal on
    mapped parameters, the macro row in the panel and **Map to macro**; then plug-in parameters
    through `set_param`.
-8. **Group presets.** `device.savePreset`, loading with `device.add {preset}`, missing plug-ins
-   reported, the browser listing them; ADR 0014 amended for the group format.
+8. **Group presets.** Drum kit presets are built: `device.savePreset`, loading with
+   `device.add {preset}` or `track.add {preset}`, the browser listing them, and the format above.
+   Ordinary groups and stock kits still wait, and a preset's missing plug-ins are named.
 9. **Key and velocity ranges for branches** of instrument groups (open question 5): built with
    the drum kit (#392); the pads use them to pick the branch, and every group can set them.
 

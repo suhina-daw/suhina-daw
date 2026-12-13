@@ -709,6 +709,73 @@ fn group_value(g: &DeviceGroup) -> Value {
     out
 }
 
+/// The format of a drum kit preset ([device groups](device-groups.md) › Presets): the group's
+/// device as a project file writes it, with the kit's name outside it.
+pub const GROUP_PRESET_FORMAT: &str = "suhina-device-group";
+/// Most a drum kit preset may hold: the group preset cap ([device groups](device-groups.md) ›
+/// Presets), large enough for 128 pads and their effects, plug-in state included.
+pub const MAX_GROUP_PRESET_BYTES: usize = 16 * 1024 * 1024;
+
+/// A drum kit as a preset file: `{ format, version: 1, name, author, tags, device }`, the device
+/// written as a project writes it and without the source's ids, so loading it gives the kit new
+/// ones. Only a drum kit is written today; an ordinary group keeps its project place.
+pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, ProjectFileError> {
+    if !device.as_group().is_some_and(|group| group.drum_kit) {
+        return Err("a group preset is saved from a drum kit".into());
+    }
+    let device = device.copied();
+    let root = json!({
+        "format": GROUP_PRESET_FORMAT,
+        "version": 1,
+        "name": name,
+        "author": "",
+        "tags": [],
+        "device": device_value(&device),
+    });
+    let text = serde_json::to_string_pretty(&root)
+        .map_err(|e| ProjectFileError(format!("the preset could not be written: {e}")))?;
+    Ok(text.into_bytes())
+}
+
+/// The device in a drum kit preset file, or `None` when the file is another preset: a DX7 voice
+/// bank, a device preset, or anything that is not JSON. A malformed or oversized file that names
+/// the group format is refused; the device is checked as a channel's device is.
+pub fn read_group_preset(data: &[u8]) -> Result<Option<Device>, ProjectFileError> {
+    let json = data.iter().find(|byte| !byte.is_ascii_whitespace()).is_some_and(|byte| *byte == b'{');
+    if !json {
+        return Ok(None);
+    }
+    if data.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024)).into());
+    }
+    let root: Value =
+        serde_json::from_slice(data).map_err(|e| ProjectFileError(format!("the preset is not JSON: {e}")))?;
+    if root.get("format").and_then(Value::as_str) != Some(GROUP_PRESET_FORMAT) {
+        return Ok(None);
+    }
+    match root.get("version").and_then(Value::as_u64) {
+        Some(1) => {}
+        Some(version) => {
+            return Err(format!("the preset is version {version}; this Suhina reads up to version 1").into());
+        }
+        None => return Err("the preset's version is missing".into()),
+    }
+    let value = root.get("device").ok_or("the preset's device is missing")?;
+    let device = read_device(value, "device")?;
+    if !device.as_group().is_some_and(|group| group.drum_kit) {
+        return Err("the preset's device is not a drum kit".into());
+    }
+    // The model rules the project file checks: 128 pads, eight macros, ranges and mappings.
+    let mut channel = Channel::new(ChannelId(1), "Preset");
+    channel.devices.push(device.clone());
+    let project = Project { channels: vec![channel], ..Project::default() };
+    project.validate().map_err(|errors| {
+        let text = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+        ProjectFileError(format!("the preset does not hold together: {text}"))
+    })?;
+    Ok(Some(device))
+}
+
 fn content_value(c: &ClipContent) -> Value {
     let lanes: Vec<Value> = c
         .lanes

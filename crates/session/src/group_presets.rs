@@ -1,0 +1,153 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Drum kit presets: a kit's device group saved into the library and added back as a kit
+//! (`docs/spec/drum-kit.md` › Presets). The file is the group preset format of
+//! `docs/spec/device-groups.md`, written without the source's ids; loading it gives the kit new
+//! ones. The samples keep the paths they had when the kit was saved and are decoded as the kit
+//! is added; a missing one leaves its pad silent and is named in the result.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use suhina_model::{Device, DeviceKind, device_at};
+
+use crate::commands::{Args, device_channel_read};
+use crate::device_groups::{self, Kind, container_mut, path_value, position_path};
+use crate::{CommandError, Session};
+
+/// The folder a saved kit goes into under the library: `Presets/drum-kit`.
+const KIT_PRESET_FOLDER: &str = "drum-kit";
+/// The end of a kit preset's file name, after the preset's name.
+const KIT_PRESET_SUFFIX: &str = ".drum-kit.preset.suhina";
+
+/// A kit preset's file name: `<name>.drum-kit.preset.suhina`.
+pub(crate) fn preset_file_name(name: &str) -> String {
+    format!("{name}{KIT_PRESET_SUFFIX}")
+}
+
+/// Reads the drum kit preset at `path`, or `None` when the file is another kind of preset. A
+/// malformed or oversized group preset is refused before the project changes; at most the cap
+/// and one byte are read, so a large file of another kind is left to its own reader.
+pub(crate) fn read(path: &Path) -> Result<Option<Device>, CommandError> {
+    let cap = suhina_project_file::MAX_GROUP_PRESET_BYTES as u64;
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(cap + 1).read_to_end(&mut data))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    suhina_project_file::read_group_preset(&data).map_err(|e| CommandError::new(format!("{}: {e}", path.display())))
+}
+
+/// `device.savePreset` for a drum kit: writes the kit's device group into
+/// `Presets/drum-kit/<name>.drum-kit.preset.suhina`, publishing the whole file at once as a
+/// device preset does. The samples are referenced, not copied.
+pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).text("name")?;
+    let name = suhina_device_registry::check_preset_name(name).map_err(CommandError::new)?.to_owned();
+    let channel = device_channel_read(session, params)?;
+    let path = device_groups::device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
+    if !device.as_group().is_some_and(|group| group.drum_kit) {
+        return Err("a kit preset is saved from a drum kit".into());
+    }
+    // Each pad's sample is written by the file it plays from now, so a sample a project names
+    // relative to itself still opens from another project ([`Session::loaded_path`]).
+    let mut saved = device.copied();
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut saved), &mut |inner| {
+        let Some(file) = inner.sample_file().map(str::to_owned) else { return };
+        if let Some(path) = session.loaded_path(&file, inner.sample_absolute_file()) {
+            inner.set_sample_file(&path.display().to_string());
+        }
+    });
+    let bytes = suhina_project_file::group_preset_json(&saved, &name).map_err(|e| CommandError::new(e.to_string()))?;
+    let base = session.library_base().ok_or("the library's folder is not set")?;
+    let folder = base.join("Presets").join(KIT_PRESET_FOLDER);
+    if std::fs::create_dir_all(&folder).is_err() {
+        return Err(format!("the library's {} folder could not be made", folder.display()).into());
+    }
+    let file_name = preset_file_name(&name);
+    let target = folder.join(&file_name);
+    let staging = folder.join(format!("{file_name}.suhina-new"));
+    crate::files::stage_and_rename(&staging, &target, &bytes)
+        .map_err(|e| CommandError::new(format!("{}: {e}", target.display())))?;
+    Ok(json!({ "preset": target.display().to_string(), "name": name }))
+}
+
+/// Adds the kit `device` where `device.add`'s `position` says, or after the MIDI effects that
+/// lead the chain; the chain rules and the device count are checked as for any device. The
+/// kit's samples are decoded, and those that could not be read are named.
+pub(crate) fn add(
+    session: &mut Session,
+    params: &Value,
+    preset_path: &str,
+    mut device: Device,
+) -> Result<Value, CommandError> {
+    let name = device.name.clone();
+    device = device.copied();
+    let at = if let Some(at) = device_groups::insert_into_group(session, params, device.clone())? {
+        at
+    } else {
+        let default = if Args::new(params).value("position").is_none() {
+            let devices = &device_channel_read(session, params)?.devices;
+            Some(devices.iter().take_while(|d| device_groups::kind_of(session, d) == Kind::MidiEffect).count())
+        } else {
+            None
+        };
+        device_groups::edit_chain(session, params, |devices| {
+            let (parent, index) = match position_path(devices, params, "position")? {
+                Some(at) => at,
+                None => (Vec::new(), default.unwrap_or(devices.len())),
+            };
+            let list = container_mut(devices, &parent).ok_or("the position is missing")?;
+            list.insert(index, device.clone());
+            let mut path = parent;
+            path.push(index);
+            Ok(path_value(&path))
+        })?
+    };
+    let mut samples: Vec<PathBuf> = suhina_model::walk_devices(std::slice::from_ref(&device))
+        .into_iter()
+        .filter_map(|(_, inner)| {
+            inner
+                .sample_absolute_file()
+                .map(PathBuf::from)
+                .or_else(|| inner.sample_file().map(|file| crate::files::absolute(Path::new(file))))
+        })
+        .collect();
+    samples.sort();
+    samples.dedup();
+    let mut missing = Vec::new();
+    for sample in samples {
+        if session.decoded_audio(&sample).is_err() {
+            missing.push(sample.display().to_string());
+        }
+    }
+    let mut missing_plugins: Vec<String> = suhina_model::walk_devices(std::slice::from_ref(&device))
+        .into_iter()
+        .filter_map(|(_, inner)| {
+            if !matches!(
+                inner.kind,
+                DeviceKind::Clap { .. }
+                    | DeviceKind::Vst3 { .. }
+                    | DeviceKind::Vst2 { .. }
+                    | DeviceKind::Au { .. }
+                    | DeviceKind::Au3 { .. }
+            ) {
+                return None;
+            }
+            let installed =
+                session.plugins.env().is_some_and(|env| crate::plugins::device_plugin(&env.catalog, inner).is_some());
+            (!installed).then(|| inner.plugin_name().to_owned())
+        })
+        .collect();
+    missing_plugins.sort();
+    missing_plugins.dedup();
+    Ok(json!({
+        "device": at,
+        "name": name,
+        "preset": preset_path,
+        "missing": missing,
+        "missing_plugins": missing_plugins,
+    }))
+}

@@ -698,15 +698,23 @@ pub fn user_presets(base: &Path) -> Vec<(&'static str, PathBuf, String)> {
     let Ok(devices) = std::fs::read_dir(base.join("Presets")) else { return Vec::new() };
     let mut out = Vec::new();
     for device in devices.flatten().filter(|d| d.path().is_dir()) {
-        let id = device.file_name().to_string_lossy().into_owned();
-        let Some(info) = suhina_device_registry::info(&id) else { continue };
-        let ends = format!(".{}.preset.suhina", info.id);
+        let folder = device.file_name().to_string_lossy().into_owned();
+        // A drum kit is a device group, not a registry device; its presets live under the same
+        // kind of folder, with their own suffix.
+        let id: &'static str = if folder == "drum-kit" {
+            "drum-kit"
+        } else {
+            let Some(info) = suhina_device_registry::info(&folder) else { continue };
+            info.id.as_ref()
+        };
+        let ends =
+            if id == "drum-kit" { ".drum-kit.preset.suhina".to_string() } else { format!(".{id}.preset.suhina") };
         let mut files = std::fs::read_dir(device.path()).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
         files.sort_by_key(|file| file.file_name().to_string_lossy().to_lowercase());
         for file in files {
             let name = file.file_name().to_string_lossy().into_owned();
             let Some(stem) = name.strip_suffix(&ends) else { continue };
-            out.push((info.id.as_ref(), file.path(), stem.trim().to_owned()));
+            out.push((id, file.path(), stem.trim().to_owned()));
         }
     }
     out

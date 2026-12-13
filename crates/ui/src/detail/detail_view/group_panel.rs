@@ -206,7 +206,7 @@ pub(super) fn group_panel(
             track,
             &device.at,
             Some(group.branches.len()),
-            device.is_builtin,
+            device.is_builtin || group.drum_kit,
             false,
             &device.name,
             None,

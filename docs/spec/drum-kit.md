@@ -117,6 +117,23 @@ shows, because the pad drop addresses a kit on the track.
 The panel keeps the group header (switch, name, Mix, Gain and remove). Mix is hidden for a drum
 kit because an instrument group has no dry signal.
 
+## Presets
+
+A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) or with
+`device.savePreset {track, device, name}`. The file is
+`Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
+([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 1, the
+name, and the group's device as the project file writes it, with the source's ids forgotten. A
+preset is capped at 16 MiB and checked before it is read.
+
+`device.add {preset}` adds the kit to a track, and `track.add {preset}` makes a MIDI track with
+it. The browser lists saved kits under **Instruments › Drum Kit**. The kit's pads, ranges, choke
+groups, devices and effects travel in the preset; each pad's sample is written by the file it
+plays from (an absolute path), not copied. Loading decodes those files; a missing one leaves its
+pad silent and is named in the command's `missing` list, so `project.relinkFiles` can find it
+later. A plug-in the machine does not have comes in with its state kept and is named in
+`missing_plugins`. Ordinary device groups cannot be saved as presets yet.
+
 ## Limits and what is not built
 
 - A pad's own sends to return tracks are a follow-up; a pad's output goes to its track, and the
@@ -139,7 +156,9 @@ kit because an instrument group has no dry signal.
 - Session: the add creates 128 silent Samplers with the right roots, undo takes it back;
   `pad.setNote` moves a Sampler's root; a sample loads into a pad's Sampler by path; a bad pad,
   key or choke group changes nothing; the kit refuses branches, ungrouping and a second
-  instrument.
+  instrument; a kit preset saves into the library and adds back to another project, samples and
+  all, its missing samples and plug-ins named, and `track.add` makes a MIDI track from it.
 - UI: the pad grid shows the first bank and scrolls to the next, the selected pad's chain shows,
   and a sample dropped on a pad plans `device.loadSample`, with a `device.add` first on an empty
-  pad; a map selection fills consecutive pads.
+  pad; a map selection fills consecutive pads; the kit's menu offers **Save as preset…**, and the
+  browser lists a saved kit under **Instruments › Drum Kit**.

@@ -1322,6 +1322,25 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     assert!(harness.query_by_label("Device Drum Kit").is_some());
     assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_some());
     assert!(harness.query_by_label("Pad 16 D#-1 (Drop a sample)").is_some());
+    // The group's header answers a right-click with the device menu, its preset field included.
+    let header = harness.get_by_label("Device Drum Kit").rect();
+    let at = egui::pos2(header.center().x, header.top() + 12.0);
+    harness.hover_at(at);
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
+    assert!(harness.query_by_label("Save as preset…").is_some());
+    harness.key_press(Key::Escape);
+    harness.run();
     assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its 128 pads");
     // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
     harness.get_by_label("Pad 2 C#-2 (Drop a sample)").click();

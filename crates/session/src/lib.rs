@@ -46,6 +46,7 @@ mod commands;
 mod demo;
 mod device_files;
 mod device_groups;
+mod group_presets;
 mod devices;
 mod editing;
 mod execute;

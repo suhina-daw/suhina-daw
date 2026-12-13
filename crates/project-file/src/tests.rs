@@ -1566,6 +1566,33 @@ fn a_drum_kit_survives_a_round_trip() {
 }
 
 #[test]
+fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
+    let pads: Vec<Branch> = (0..128)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            pad.choke = u8::from(i == 1);
+            pad
+        })
+        .collect();
+    let kit = Device::drum_kit("Kit", pads);
+    let bytes = group_preset_json(&kit, "My Kit").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(root["format"], GROUP_PRESET_FORMAT);
+    assert_eq!(root["version"], 1);
+    assert_eq!(root["name"], "My Kit");
+    assert_eq!(read_group_preset(&bytes), Ok(Some(kit.copied())));
+    // Another preset format, and a voice bank that is not JSON, are left to their readers.
+    assert_eq!(read_group_preset(br#"{ "format": "suhina-preset", "version": 1 }"#), Ok(None));
+    assert_eq!(read_group_preset(b"\xf0\x43\x00\x09\x20\x00\xf7"), Ok(None));
+    // A kit without its 128 pads, and an oversized group preset, are refused.
+    let bad = br#"{ "format": "suhina-device-group", "version": 1, "device": { "name": "Kit", "kind": { "type": "group", "branches": [], "macros": [], "drum_kit": true } } }"#;
+    assert!(read_group_preset(bad).is_err());
+    let mut huge = vec![b' '; MAX_GROUP_PRESET_BYTES + 1];
+    huge[0] = b'{';
+    assert!(read_group_preset(&huge).is_err());
+}
+
+#[test]
 fn a_branch_range_that_does_not_read_is_an_error() {
     let with = |range: &str| {
         from_json(&format!(

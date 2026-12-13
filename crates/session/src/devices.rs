@@ -979,6 +979,18 @@ pub(crate) fn device_index(len: usize, params: &Value) -> Result<usize, CommandE
 }
 
 pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    // A drum kit preset is a device group, not one built-in device: it takes the group path and
+    // its own chain rules.
+    if let Some(path) = Args::new(params).value("preset").and_then(Value::as_str)
+        && let Some(device) = crate::group_presets::read(std::path::Path::new(path))?
+    {
+        for name in ["id", "stock", "voice", "file", "sample"] {
+            if Args::new(params).value(name).is_some() {
+                return Err(format!("a drum kit preset takes no {name}").into());
+            }
+        }
+        return crate::group_presets::add(session, params, path, device);
+    }
     let preset = match Args::new(params).value("preset") {
         None => None,
         Some(v) => {
@@ -2162,6 +2174,14 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     // padding writes the same file a plain typing of it replaces.
     let name = Args::new(params).text("name")?;
     let name = name.trim();
+    let is_kit = {
+        let channel = device_channel_read(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        device_at(&channel.devices, &path).is_some_and(|device| device.as_group().is_some_and(|group| group.drum_kit))
+    };
+    if is_kit {
+        return crate::group_presets::save(session, params);
+    }
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;

@@ -1828,3 +1828,77 @@ fn a_preset_from_a_kept_old_folder_file_never_loads_another_file_of_its_name() {
     assert_ne!(file["name"], "Suhina Clean", "no other file of the name runs");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_drum_kit_preset_saves_and_loads_into_another_project() {
+    let dir = temp_dir("drum-kit-preset");
+    let sample = wav(&dir, "kick.wav", 0.1, 0.5);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.clone());
+    let track = run(&mut session, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    run(&mut session, "device.addDrumKit", json!({ "track": track })).unwrap();
+    run(
+        &mut session,
+        "device.loadSample",
+        json!({ "track": track, "device": "0/37/0", "path": sample.display().to_string() }),
+    )
+    .unwrap();
+    let before = session.project().clone();
+    let saved =
+        run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "Kit A" })).unwrap();
+    assert_eq!(session.project(), &before, "saving a kit writes the library, not the project");
+    let path = PathBuf::from(saved["preset"].as_str().unwrap());
+    assert_eq!(path, dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina"));
+    // A name that cannot be a file's is refused before anything is written.
+    assert!(run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": " A/B " })).is_err());
+    assert!(run(&mut session, "device.savePreset", json!({ "track": track, "device": 0, "name": "  " })).is_err());
+    assert!(
+        suhina_session::user_presets(&dir)
+            .iter()
+            .any(|(id, file, name)| *id == "drum-kit" && *file == path && name == "Kit A"),
+        "the browser lists it under Drum Kit"
+    );
+
+    // One added to a MIDI track in another project.
+    let mut other = Session::new(blank_project());
+    other.set_library_base(dir.clone());
+    let track = run(&mut other, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    let loaded =
+        run(&mut other, "device.add", json!({ "track": track, "preset": path.display().to_string() })).unwrap();
+    assert_eq!(loaded["device"], 0);
+    assert_eq!(loaded["missing"], json!([]));
+    let channel = other.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
+    let group = other.project().channel(channel).unwrap().devices[0].as_group().cloned().unwrap();
+    assert!(group.drum_kit);
+    assert_eq!(group.branches.len(), 128);
+    assert_eq!(
+        group.branches[37].devices[0].sample_file(),
+        Some(sample.display().to_string().as_str()),
+        "the sample reference travels in the preset"
+    );
+    assert!(other.audio().files.contains_key(sample.display().to_string().as_str()), "and is decoded");
+
+    // A plug-in the machine does not have is kept with its state and named in the result.
+    let mut with_plugin: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    with_plugin["device"]["kind"]["branches"][0]["devices"].as_array_mut().unwrap().push(json!({
+        "name": "Home Comp",
+        "kind": { "type": "vst3", "id": "112233445566778899AABBCCDDEEFF00" },
+        "enabled": true,
+        "params": [],
+    }));
+    let plugin_path = dir.join("Presets/drum-kit/Kit B.drum-kit.preset.suhina");
+    std::fs::write(&plugin_path, serde_json::to_vec(&with_plugin).unwrap()).unwrap();
+    let extra = run(&mut other, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    let loaded_plugin =
+        run(&mut other, "device.add", json!({ "track": extra, "preset": plugin_path.display().to_string() })).unwrap();
+    assert_eq!(loaded_plugin["missing_plugins"], json!(["Home Comp"]));
+
+    // A new track made from the preset is a MIDI track with the kit.
+    let mut third = Session::new(blank_project());
+    third.set_library_base(dir.clone());
+    let added = run(&mut third, "track.add", json!({ "preset": path.display().to_string() })).unwrap();
+    assert_eq!(added["kind"], "midi");
+    let track = added["track"].as_u64().unwrap();
+    let channel = third.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
+    assert!(third.project().channel(channel).unwrap().devices[0].as_group().is_some_and(|g| g.drum_kit));
+}
