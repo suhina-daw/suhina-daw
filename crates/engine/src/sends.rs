@@ -13,7 +13,7 @@
 //! sends; a send that would close a loop is left out, so the order always exists. Each send has
 //! its own delay line: latency compensation lines up a return's input as it lines up a group's.
 
-use suhina_device_api::ProcessContext;
+use suhina_device_api::{NoteEvent, ProcessContext};
 use suhina_model::{ChannelId, ChannelRole, Project, TrackId};
 
 use crate::chain::{Chain, LiveVolume, MAX_BLOCK};
@@ -263,9 +263,16 @@ impl Staged {
 pub(crate) fn plan_turns(chains: &mut [Chain]) {
     let main = chains.iter().position(|c| c.track == suhina_model::TrackId::MAIN);
     let targets = |c: &Chain| -> Vec<usize> {
-        // A chain that reads a key from this one waits for it as for a feeder.
-        let mut t: Vec<usize> =
-            c.sends.iter().map(|s| s.target).chain(c.target).chain(c.key_readers.iter().copied()).collect();
+        // A chain that reads a key from this one, or plays its MIDI output, waits for it as for
+        // a feeder.
+        let mut t: Vec<usize> = c
+            .sends
+            .iter()
+            .map(|s| s.target)
+            .chain(c.target)
+            .chain(c.key_readers.iter().copied())
+            .chain(c.midi_readers.iter().map(|(reader, _)| *reader))
+            .collect();
         if c.target.is_none()
             && let Some(main) = main
             && c.track != suhina_model::TrackId::MAIN
@@ -513,6 +520,7 @@ fn start(
     // Its signal before its devices, for a key that reads it, and the keys it reads.
     chain.keep_pre_fx(frames);
     feed_keys(chains, i, frames);
+    feed_midi(chains, i, frames);
     let Some(chain) = chains.get_mut(i) else { return };
     if parallel && chain.turn.parallel {
         chain.turn.queued = true;
@@ -548,6 +556,47 @@ fn feed_keys(chains: &mut [Chain], i: usize, frames: usize) {
         {
             read.take(source.tap(tap, frames), frames);
         }
+    }
+}
+
+/// Hands chain `i` the notes the tracks that send it their MIDI output played in this block, at
+/// their frames: each sender is done by now, as a feeder is (`docs/spec/midi-output.md`). Through
+/// the channel filter of `i`'s track input, on the channel each was sent on. A chain that plays
+/// the track's implicit tones takes none while they are off, as for notes played live. Never
+/// allocates.
+fn feed_midi(chains: &mut [Chain], i: usize, frames: usize) {
+    let last = frames.saturating_sub(1);
+    for j in 0..chains.len() {
+        if j == i {
+            continue;
+        }
+        let (low, high) = chains.split_at_mut(i.max(j));
+        let (reader, sender) = if j < i { (high.first_mut(), low.get(j)) } else { (low.get_mut(i), high.first()) };
+        let (Some(reader), Some(sender)) = (reader, sender) else { continue };
+        let Some(&(_, filter)) = sender.midi_readers.iter().find(|(r, _)| *r == i) else { continue };
+        let Some(out) = sender.midi_out.as_ref() else { continue };
+        if !reader.instrument
+            || (reader.implicit_tones && reader.tones_off)
+            || !crate::midi_out::channel_takes(filter, out.channel)
+        {
+            continue;
+        }
+        let from = sender.track;
+        out.tap.each(|frame, bytes, _| {
+            if !out.passes(bytes) {
+                return;
+            }
+            let Some(event) = crate::midi_out::decode(bytes) else { return };
+            let frame = frame.min(last);
+            // The channel it was sent on: the route's, or with *All* the note's own.
+            let channel = bytes[0] & 0x0F;
+            match event {
+                NoteEvent::On { key, velocity } => reader.routed_on(frame, from, channel, key, velocity),
+                NoteEvent::Off { key, velocity } => reader.routed_off(frame, from, channel, key, velocity),
+                NoteEvent::AllNotesOff => reader.routed_all_off(frame, from, channel),
+                other => reader.routed_control(frame, channel, other),
+            }
+        });
     }
 }
 
@@ -590,11 +639,18 @@ fn release(
             start(chains, t, frames, context, capture, parallel);
         }
     }
-    // The chains that read a key from it, each counted once, as `plan_turns` counts them.
-    let readers = chains.get(i).map_or(0, |c| c.key_readers.len());
+    // The chains that read a key from it or play its MIDI output, each counted once, as
+    // `plan_turns` counts them.
+    let keys = chains.get(i).map_or(0, |c| c.key_readers.len());
+    let readers = keys + chains.get(i).map_or(0, |c| c.midi_readers.len());
     for k in 0..readers {
-        let Some(t) = chains.get(i).and_then(|c| c.key_readers.get(k)).copied() else { continue };
-        let counted = chains.get(i).is_some_and(|c| c.target == Some(t) || c.sends.iter().any(|s| s.target == t));
+        let reader = |c: &Chain, k: usize| {
+            if k < keys { c.key_readers.get(k).copied() } else { c.midi_readers.get(k - keys).map(|(r, _)| *r) }
+        };
+        let Some(t) = chains.get(i).and_then(|c| reader(c, k)) else { continue };
+        let counted = chains.get(i).is_some_and(|c| {
+            c.target == Some(t) || c.sends.iter().any(|s| s.target == t) || (0..k).any(|e| reader(c, e) == Some(t))
+        });
         if counted {
             continue;
         }

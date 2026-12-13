@@ -23,6 +23,41 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
+/// chain, and a chain of only Faust devices has no editor for the key to toggle.
+#[test]
+fn the_plugin_key_passes_over_a_faust_device() {
+    use plugin_host::first_plugin_editor;
+    use suhina_session::PluginStatus::{Loading, Running};
+    assert_eq!(
+        first_plugin_editor(&[true, false], |index| Some((Running, index == 1))),
+        Some((1, true)),
+        "the plug-in after the Faust device, with its editor's state"
+    );
+    assert_eq!(first_plugin_editor(&[true], |_| Some((Running, false))), None, "a Faust device alone");
+    assert_eq!(first_plugin_editor(&[false], |_| Some((Loading, false))), None, "a plug-in that does not run");
+}
+
+/// The `view.plugin` key does not open a Faust device's source: its panel button does that, and
+/// the key goes on to a plug-in (or says there is none).
+#[test]
+fn the_plugin_key_does_not_open_a_faust_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-key", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.do_action("view.plugin", &mut Vec::new());
+    assert!(app.source_editor.is_none(), "the key leaves the source editor closed");
+    assert_eq!(app.status, Status::Hint("The selected track has no running plug-in".into()));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     use egui_kittest::kittest::Queryable;
@@ -705,6 +740,196 @@ fn a_header_click_lets_go_of_a_clip_on_another_track() {
     }
 }
 
+/// The quick-add palette adds to the track worked on: a clip picked on another track after a
+/// header click (the clip the piano roll shows) is that track, a header clicked after it its own
+/// (#1356).
+#[test]
+fn the_quick_add_palette_targets_the_track_of_the_clip_worked_on() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.session().unwrap().project().clone();
+    let keys = project.tracks.iter().find(|t| t.name == "Keys").map(|t| t.id).expect("the demo has Keys");
+    let other = project
+        .arrangement
+        .lanes
+        .iter()
+        .filter_map(|l| Some((l.track?, l.clips.first()?.id)))
+        .find(|(t, _)| *t != keys)
+        .expect("a clip on another track");
+    app.shown = View::Arrangement;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Keys").click();
+    harness.run();
+    harness.state_mut().arrangement.select_clip(other.0, other.1);
+    harness.run();
+    assert_eq!(harness.state().arrangement.selected_tracks, vec![keys], "the header stays selected");
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(
+        harness.state().quick_add_target().and_then(|(track, _)| track),
+        Some(other.0),
+        "the clip's track, not the selected header's"
+    );
+
+    // A lane clicked last, after that clip: the lane's track.
+    harness.state_mut().quick_add = None;
+    harness.run();
+    let lane = harness.get_by_label("Lane Keys").rect();
+    let clips: Vec<Rect> = harness.query_all_by_label_contains(" on Keys at bar ").map(|n| n.rect()).collect();
+    let empty = (0..200)
+        .map(|i| egui::pos2(lane.right() - 12.0 - i as f32 * 8.0, lane.center().y))
+        .find(|p| lane.contains(*p) && !clips.iter().any(|c| c.expand(2.0).contains(*p)))
+        .expect("a spot of Keys' lane no clip covers");
+    harness.hover_at(empty);
+    harness.run();
+    harness.drag_at(empty);
+    harness.step();
+    harness.drop_at(empty);
+    harness.step();
+    harness.run();
+    assert_eq!(harness.state().arrangement.selected_clip(), None, "the lane took the click");
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(keys), "the lane's track");
+
+    harness.state_mut().quick_add = None;
+    harness.run();
+    harness.get_by_label("Track Keys").click();
+    harness.run();
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    harness.run();
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(keys), "a header clicked last");
+
+    // In the Launcher view, the slot clicked last.
+    harness.state_mut().quick_add = None;
+    harness.state_mut().shown = View::Session;
+    harness.state_mut().view.selected = Some(keys);
+    harness.state_mut().view.selected_slot = Some((other.0, 0));
+    harness.state_mut().view.track_focus = false;
+    harness.state_mut().do_action("view.quickAdd", &mut Vec::new());
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(other.0), "the slot's track");
+}
+
+/// Main takes the quick-add palette's effects as a track does: with Main's header selected the
+/// palette targets Main, offers effects and no instrument, and names it "Main".
+#[test]
+fn the_quick_add_palette_adds_effects_to_main() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    assert!(app.session().unwrap().project().main_channel().is_some(), "the demo has Main");
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![TrackId::MAIN];
+    app.arrangement.track_focus = true;
+    app.do_action("view.quickAdd", &mut Vec::new());
+    assert_eq!(app.quick_add_target().and_then(|(track, _)| track), Some(TrackId::MAIN));
+    assert_eq!(app.quick_add_notes(Some(TrackId::MAIN)), Some(false), "Main plays no notes");
+    assert!(quick_add::offered("effect", Some(false)) && !quick_add::offered("instrument", Some(false)));
+    assert_eq!(app.track_name(TrackId::MAIN), "Main");
+}
+
+/// Ctrl+A with a track header clicked last selects every track but the returns, in both views,
+/// and leaves the clips and the scroll alone; with a clip or lane clicked last it still selects
+/// every clip.
+#[test]
+fn ctrl_a_on_a_track_header_selects_every_track() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.session().unwrap().project().clone();
+    let tracks: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .filter(|t| project.channel_of_track(*t).is_none_or(|c| c.role != suhina_engine::model::ChannelRole::Effect))
+        .collect();
+    assert!(tracks.len() > 1, "the demo has several tracks");
+    let first = tracks[0];
+    let last = *tracks.last().unwrap();
+
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![last];
+    app.arrangement.track_focus = true;
+    app.arrangement.reveal = None;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert_eq!(app.arrangement.selected_tracks, tracks, "every track, the returns left out");
+    assert_eq!(app.view.selected_tracks, tracks, "the Launcher view's selection too");
+    assert!(app.arrangement.selected_clips().is_empty(), "no clip picked");
+    assert_eq!(app.arrangement.reveal, None, "the view does not scroll");
+
+    // In the Launcher view, a header clicked last does the same.
+    app.shown = View::Session;
+    app.view.selected = Some(first);
+    app.view.selected_tracks = vec![first];
+    app.view.track_focus = true;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert_eq!(app.view.selected_tracks, tracks);
+
+    // A lane or clip clicked last: the clips, as before.
+    app.shown = View::Arrangement;
+    app.arrangement.track_focus = false;
+    app.do_action("selection.selectAll", &mut Vec::new());
+    assert!(!app.arrangement.selected_clips().is_empty(), "every clip");
+}
+
+/// With Settings › Plug-ins › Open editor when added on, a plug-in a command adds is
+/// remembered with its project until it runs; built-in devices and the setting off remember
+/// nothing, and one that never reports running is let go at its deadline, however many frames
+/// come before it.
+#[test]
+fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
+    use plugin_host::{EDITOR_WAIT, PendingEditor};
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    let project = app.projects.active();
+    let added = json!({ "device": 2 });
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
+    assert!(app.pending_editors.is_empty(), "off by default");
+
+    app.settings.plugin_editor_on_add = true;
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
+    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device));
+    assert_eq!(first, Some((project, TrackId(1), 2)));
+    let new_track = json!({ "track": 9, "device": { "device": 0 } });
+    app.note_added_plugin("track.add", &json!({ "device": "fm-synth" }), &new_track);
+    assert_eq!(app.pending_editors.len(), 1, "a built-in device opens no editor");
+    app.note_added_plugin("track.add", &json!({ "device": "VST3:Nova" }), &new_track);
+    let last = app.pending_editors.last().map(|e| (e.track, e.device));
+    assert_eq!(last, Some((TrackId(9), 0)), "a plug-in on a new track");
+
+    // Nothing runs in the demo. The deadline is in time: any number of polls before it keeps an
+    // entry, a poll at it lets it go.
+    let now = std::time::Instant::now();
+    let entry = |until| PendingEditor { project, track: TrackId(1), device: 2, until };
+    app.pending_editors = vec![entry(now + EDITOR_WAIT), entry(now)];
+    for _ in 0..1000 {
+        app.open_pending_editors_at(now);
+    }
+    assert_eq!(app.pending_editors, vec![entry(now + EDITOR_WAIT)], "only the one at its deadline went");
+    app.open_pending_editors_at(now + EDITOR_WAIT);
+    assert!(app.pending_editors.is_empty(), "let go at its deadline");
+}
+
+/// A pending editor opens only for a running plug-in in the project shown and before its
+/// deadline; one that starts at the first poll after the deadline opens nothing.
+#[test]
+fn a_pending_editor_opens_only_before_its_deadline_in_its_project() {
+    use plugin_host::{PendingStep, pending_step};
+    use suhina_session::PluginStatus::{Failed, Loading, Running};
+    let running = Some((Running, false));
+    assert_eq!(pending_step(running.clone(), true, true), PendingStep::Open);
+    assert_eq!(pending_step(running.clone(), true, false), PendingStep::LetGo, "running, but past its deadline");
+    assert_eq!(pending_step(running, false, true), PendingStep::Wait, "its project not shown");
+    assert_eq!(pending_step(Some((Loading, false)), true, true), PendingStep::Wait);
+    assert_eq!(pending_step(None, true, true), PendingStep::Wait, "not reported yet");
+    assert_eq!(pending_step(None, true, false), PendingStep::LetGo);
+    assert_eq!(pending_step(Some((Running, true)), true, true), PendingStep::LetGo, "its editor opened already");
+    assert_eq!(pending_step(Some((Failed("no".into()), false)), true, true), PendingStep::LetGo);
+}
+
 /// The ARA edits prompt and the missing files panel are drawn over the window: plug-in
 /// editors hide, and the keys that edit the project wait until they close.
 #[test]
@@ -817,6 +1042,113 @@ fn ram_is_shown_in_megabytes_or_gigabytes() {
     assert_eq!(ram_text(2 * 1024 * 1024 * 1024 + 555_745_280), "2.5 GB");
     // The measurement itself answers on this machine.
     assert!(memory_stats::memory_stats().is_some_and(|s| s.physical_mem > 0));
+}
+
+/// The window's memory goes into the trace at first, once a minute, and when it moved by more
+/// than a tenth, not at every reading.
+#[test]
+fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
+    use super::memory_trace::worth_tracing;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert!(worth_tracing(None, GIB, 0.0));
+    assert!(!worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+}
+
+/// The trace lists the loaded plug-ins by host process, each process with its memory, and the
+/// ones no process is known for apart; the list's shape leaves the memory out, so it is written
+/// again only when a plug-in starts, stops or moves.
+#[test]
+fn the_trace_lists_loaded_plug_ins_by_host_process() {
+    use super::memory_trace::loaded_lines;
+    use suhina_session::LoadedPlugin;
+    const MIB: u64 = 1024 * 1024;
+    let plugin =
+        |name: &str, found: &'static str, status: &'static str, process: Option<u32>, place: &str| LoadedPlugin {
+            name: name.into(),
+            spec: if name.is_empty() { String::new() } else { format!("vst3:/plug-ins/{name}.vst3#id") },
+            found,
+            status,
+            process,
+            place: place.into(),
+        };
+    let plugins = [
+        plugin("Sampler 8", "same", "running", Some(4812), "guitar"),
+        plugin("Piano", "newer-version", "running", Some(5120), "piano"),
+        plugin("Sampler 8", "same", "running", Some(4812), "melody"),
+        plugin("Echo", "same", "loading", None, "A-Delay"),
+        plugin("", "", "missing", None, "bass"),
+    ];
+    let (lines, shape) = loaded_lines(&plugins, &[(5120, 800 * MIB), (4812, 1865 * MIB)]);
+    assert_eq!(
+        lines,
+        [
+            "5 plug-ins in 2 host processes",
+            "host 4812, 1.8 GB: Sampler 8 [vst3, same] on \"guitar\"; Sampler 8 [vst3, same] on \"melody\"",
+            "host 5120, 800 MB: Piano [vst3, newer-version] on \"piano\"",
+            "no host process known: Echo [vst3, same] on \"A-Delay\" (loading); an unknown plug-in on \"bass\" (missing)",
+        ]
+    );
+    // The same plug-ins with other memory readings are the same list.
+    let (_, later) = loaded_lines(&plugins, &[(5120, 900 * MIB), (4812, 2000 * MIB)]);
+    assert_eq!(shape, later);
+    // A process named by a plug-in before its first memory report is listed too.
+    // A process's first report is a change: the list is written again with its size.
+    let (early, unreported) = loaded_lines(&plugins[..1], &[]);
+    let (_, reported) = loaded_lines(&plugins[..1], &[(4812, 300 * MIB)]);
+    assert_ne!(unreported, reported);
+    assert_eq!(early[1], "host 4812, no memory report yet: Sampler 8 [vst3, same] on \"guitar\"");
+    assert_eq!(early[0], "1 plug-in in 1 host process");
+    let (none, _) = loaded_lines(&[], &[]);
+    assert_eq!(none, ["0 plug-ins in 0 host processes"]);
+}
+
+/// The trace's breakdown counts the open project's decoded audio by its samples' bytes and the
+/// window's textures, and says them in one line.
+#[test]
+fn the_memory_breakdown_counts_audio_and_textures() {
+    use super::memory_trace::Parts;
+    const MIB: u64 = 1024 * 1024;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let ctx = egui::Context::default();
+    let before = Parts::gather(&app.projects, &ctx);
+    assert_eq!(before.projects, 1);
+
+    // A second of stereo at 48 kHz is 96 000 samples of four bytes.
+    let mut pool = app.session().unwrap().audio().clone();
+    let audio = suhina_engine::AudioData { sample_rate: 48_000, channels: 2, samples: vec![0.0; 96_000] };
+    pool.files.insert("counted.wav".into(), std::sync::Arc::new(audio));
+    let id = app.projects.active().unwrap();
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    let _texture =
+        ctx.load_texture("counted", egui::ColorImage::filled([64, 32], egui::Color32::WHITE), Default::default());
+    let after = Parts::gather(&app.projects, &ctx);
+    assert_eq!(after.audio, (before.audio.0 + 1, before.audio.1 + 384_000));
+    // The same decoded samples under a second name (the copy Collect and save makes) count once.
+    let mut pool = app.session().unwrap().audio().clone();
+    let shared = std::sync::Arc::clone(&pool.files["counted.wav"]);
+    pool.files.insert("Samples/counted.wav".into(), shared);
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    assert_eq!(Parts::gather(&app.projects, &ctx).audio, after.audio);
+    assert_eq!(after.textures.0, before.textures.0 + 1);
+    assert_eq!(after.textures.1, before.textures.1 + 64 * 32 * 4);
+
+    let parts = Parts {
+        projects: 2,
+        audio: (3, 87 * MIB),
+        states: (9, 12 * MIB),
+        undo: 34,
+        textures: (214, 96 * MIB),
+        committed: Some(612 * MIB),
+    };
+    assert_eq!(
+        parts.text(),
+        "2 projects, audio 3 files 87 MB, plug-in states 9 copies 12 MB, textures 214 in 96 MB, undo 34 steps, \
+         committed 612 MB"
+    );
 }
 
 /// One export runs on its worker at a time: a second is refused with where it is said, and
@@ -1188,8 +1520,10 @@ fn a_clip_takes_its_radius_opacity_and_name_color_from_the_sheet() {
     assert!(round && faded && red_name, "round {round}, faded {faded}, red name {red_name}");
 }
 
+/// A track's name is typed on where it reads: the field has nothing behind it, and the header
+/// leaves its own name out meanwhile, so only the field's text is drawn there.
 #[test]
-fn a_rename_in_place_covers_the_name_drawn_under_it() {
+fn a_rename_in_place_types_on_the_name_with_nothing_behind_it() {
     use egui_kittest::kittest::Queryable;
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
@@ -1202,15 +1536,27 @@ fn a_rename_in_place_covers_the_name_drawn_under_it() {
         .with_size((1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    harness.state_mut().rename = Some((json!({ "rename_track": track }), "Renamed".into(), false));
+    let name = harness.state().session().unwrap().project().tracks[0].name.clone();
+    harness.state_mut().rename = Some((json!({ "rename_track": track }), name.clone(), false));
+    harness.run();
     harness.run();
     let field = harness.get_by_label("Track name").rect();
-    // The back is the name's own color (#916), opaque, so nothing drawn under it shows through.
-    assert!(
-        harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field))),
-        "an opaque back under the field"
-    );
+    let behind = harness.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill.a() == u8::MAX && rect.rect.contains_rect(field)
+                && rect.rect.width() < field.width() + 8.0)
+    });
+    assert!(!behind, "no back of its own under the field");
+    let drawn_in_field = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == name && field.expand(2.0).contains(text.pos + text.galley.size() / 2.0))
+        })
+        .count();
+    assert_eq!(drawn_in_field, 1, "the name drawn once there, by the field");
 }
 
 #[test]
@@ -1376,6 +1722,26 @@ fn a_new_device_starts_on_a_file_in_the_library_the_unpacked_or_else_the_pack() 
 /// ([docs/spec/nam-amp-and-cab.md] › Folders › Packs). A capture dropped into a collection
 /// after a read lists again with the next read: the check watches the collection's own
 /// folder, no restart asked ([ADR 0036] › 5, the library's folders are the users').
+/// Sets a folder's modification time. `std::fs::set_times` would do it by path, but it is newer
+/// than the workspace's `rust-version`, so the folder is opened and its handle set: Windows opens a
+/// folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting its times needs
+/// `FILE_WRITE_ATTRIBUTES`; elsewhere a read-only handle is enough for the folder's owner.
+fn set_folder_modified(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let folder = std::fs::File::open(path)?;
+    folder.set_modified(time)
+}
+
 #[test]
 fn a_grouped_collection_lists_its_capture_packs_and_a_new_capture_lists_again() {
     use suhina_engine::model::*;
@@ -1403,8 +1769,8 @@ fn a_grouped_collection_lists_its_capture_packs_and_a_new_capture_lists_again() 
     // capture dropped in later must still change them (a test never depends on how busy the
     // machine was between the writes).
     let group = models.join("Live Amp Modeler");
-    filetime::set_file_mtime(&group, filetime::FileTime::from_unix_time(0, 0)).expect("the collection's stamp is set");
-    filetime::set_file_mtime(&capture, filetime::FileTime::from_unix_time(0, 0)).expect("the capture's stamp is set");
+    set_folder_modified(&group, std::time::SystemTime::UNIX_EPOCH).expect("the collection's stamp is set");
+    set_folder_modified(&capture, std::time::SystemTime::UNIX_EPOCH).expect("the capture's stamp is set");
     let lists = app.nam_lists();
     assert_eq!(
         lists.models.iter().find(|set| set.name == "Live Amp Modeler / Albion Chime (Slammin Captures)"),
@@ -1977,4 +2343,400 @@ fn a_waiting_transient_edit_waits_for_a_dialog_to_close() {
     harness.run_steps(2);
     assert!(harness.state().transients_waiting.is_empty());
     assert_eq!(slot_markers(harness.state(), a), 4, "and goes once About is closed");
+}
+
+/// With several slots selected in the Launcher view, Delete, Ctrl+C and Ctrl+D act on all of
+/// them, as one command each (#1317).
+#[test]
+fn the_edit_keys_act_on_several_selected_slots() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    app.shown = View::Session;
+    let tracks: Vec<TrackId> = app.session().unwrap().project().launcher.columns.iter().map(|c| c.track).collect();
+    let (a, b) = (tracks[0], tracks[1]);
+    app.view.select_slot(a, 0);
+    app.view.selected_slots = vec![(a, 0), (a, 1), (b, 0), (b, 1)];
+    let slots = json!([
+        { "track": a.0, "scene": 0 }, { "track": a.0, "scene": 1 }, { "track": b.0, "scene": 0 }, { "track": b.0, "scene": 1 }
+    ]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.copy", &mut actions);
+    assert_eq!(actions, [Action::new("clip.copy", json!({ "slots": slots }))]);
+
+    let mut actions = Vec::new();
+    app.do_action("selection.duplicate", &mut actions);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, "clip.moveSlot");
+    assert_eq!(
+        (&actions[0].params["toScene"], &actions[0].params["copy"]),
+        (&json!(2), &json!(true)),
+        "right below the block"
+    );
+
+    let mut actions = Vec::new();
+    app.do_action("selection.delete", &mut actions);
+    assert_eq!(actions, [Action::new("clip.delete", json!({ "slots": slots }))]);
+    assert!(app.view.picked_slots().is_empty(), "the slots let go once their clips are deleted");
+}
+
+/// The status line names a track by its name, not its id (an imported track's id is a large
+/// number), and says how many slots a copy took.
+#[test]
+fn the_status_line_names_tracks_and_counts_copied_slots() {
+    let name =
+        |id: &serde_json::Value| if id == &json!(131109) { "drumclone".to_string() } else { format!("track {id}") };
+    let launched = actions::describe(&Action::new("clip.launch", json!({ "track": 131109, "scene": 2 })), &name);
+    assert_eq!(launched.as_deref(), Some("Launched scene 3 on drumclone"));
+    let pasted = actions::describe(&Action::new("clip.paste", json!({ "track": 131109, "scene": 0 })), &name);
+    assert_eq!(pasted.as_deref(), Some("Pasted into scene 1 on drumclone"));
+    let slots = json!([{ "track": 1, "scene": 0 }, { "track": 1, "scene": 1 }, { "track": 1, "scene": 2 }]);
+    let copied = actions::describe(&Action::new("clip.copy", json!({ "slots": slots })), &name);
+    assert_eq!(copied.as_deref(), Some("Copied 3 slots"));
+    let deleted = actions::describe(&Action::new("clip.delete", json!({ "slots": slots })), &name);
+    assert_eq!(deleted.as_deref(), Some("Deleted the clips of 3 slots"));
+    let one = actions::describe(&Action::new("clip.copy", json!({ "track": 1, "scene": 0 })), &name);
+    assert_eq!(one.as_deref(), Some("Copied the clip"));
+}
+
+/// A shortcut pressed in a plug-in's editor window comes into the frame as the key it is, with
+/// its modifiers (Ctrl as the command key), so the key map runs it; a name the key map does not
+/// know is passed over.
+#[test]
+fn a_shortcut_from_an_editor_window_is_pressed_in_the_window() {
+    use suhina_plugins::protocol::ShortcutPress;
+    let press =
+        |key: &str, ctrl: bool, shift: bool| ShortcutPress { key: key.into(), ctrl, shift, alt: false, repeat: false };
+    let mut pending = Some(vec![press("S", true, false), press("Z", true, true), press("NoSuchKey", true, false)]);
+    let mut harness = egui_kittest::Harness::builder().build_ui_state(
+        move |ui, seen: &mut Vec<&'static str>| {
+            if let Some(presses) = pending.take() {
+                editor_shortcuts(ui.ctx(), presses);
+            }
+            let ctrl_s = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+            let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            if ui.input_mut(|i| i.consume_shortcut(&redo)) {
+                seen.push("Ctrl+Shift+Z");
+            }
+            if ui.input_mut(|i| i.consume_shortcut(&ctrl_s)) {
+                seen.push("Ctrl+S");
+            }
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert_eq!(harness.state(), &["Ctrl+Shift+Z", "Ctrl+S"]);
+}
+
+/// The plug-ins' own windows take the theme's colors (their title bar's background as the
+/// application bar's, its words, its line, the button's accent) and the setting, and the button on one of their panels sets the
+/// setting, which goes back to every window.
+#[test]
+fn plug_in_windows_follow_the_theme_and_their_button_sets_the_setting() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let rgb = |name: &str| {
+        let [r, g, b, _] = crate::kit::theme::studio(name).to_srgba_unmultiplied();
+        [r, g, b]
+    };
+    let look = harness.state().window_look_sent.expect("the hosts were given a look");
+    assert_eq!(look.accent, rgb("accent"));
+    assert_eq!(look.panel, rgb("window-background"), "as the application bar");
+    assert_eq!(look.border, rgb("border"));
+    assert_eq!(look.text, rgb("text-primary"));
+    assert!(look.shortcuts, "on by default");
+    // The panel's button, as a host reports it.
+    harness.state_mut().follow_plugin_windows(Some(false));
+    harness.run();
+    assert!(!harness.state().settings.plugin_window_shortcuts, "the setting follows the button");
+    assert_eq!(harness.state().window_look_sent.map(|l| l.shortcuts), Some(false), "and goes back to the windows");
+}
+
+/// The plug-ins' own windows pass on the shortcuts that act on the project or the window as a
+/// whole (save, undo, record, the view's Tab), and keep with the plug-in those that act on what is
+/// selected behind it: Ctrl+R renames, F2 colors, Ctrl+C copies. A key moved in the key map
+/// follows.
+#[test]
+fn plug_in_windows_pass_on_only_the_window_wide_shortcuts() {
+    use suhina_plugins::protocol::KeyChord;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let chord = |key: &str, ctrl: bool, shift: bool| KeyChord { key: key.into(), ctrl, shift, alt: false };
+    let keys = harness.state().editor_keys_sent.clone().expect("the hosts were given the keys");
+    for passed in
+        [chord("S", true, false), chord("Z", true, false), chord("F9", false, false), chord("Tab", false, false)]
+    {
+        assert!(keys.contains(&passed), "{passed:?} goes to the app");
+    }
+    for kept in [chord("R", true, false), chord("F2", false, false), chord("C", true, false), chord("D", true, false)] {
+        assert!(!keys.contains(&kept), "{kept:?} stays with the plug-in");
+    }
+    let mut keymap = harness.state().keymap.clone();
+    keymap.set("file.save", vec![crate::settings::keymap::Shortcut::parse("Ctrl+Shift+W").expect("a key")]);
+    harness.state_mut().set_keymap(keymap);
+    harness.run();
+    let keys = harness.state().editor_keys_sent.clone().expect("given again");
+    assert!(keys.contains(&chord("W", true, true)), "the moved key goes");
+    assert!(!keys.contains(&chord("S", true, false)), "the old one stays with the plug-in");
+}
+
+/// Where the pick goes once devices leave a chain: to the first shown device after them, or the
+/// last shown one before when they were the last, by where it is after the removal; never the
+/// clip host, which its chain does not show; nowhere when none is left.
+#[test]
+fn the_pick_goes_beside_the_removed_devices() {
+    use super::plugin_host::beside_removed;
+    let four = [false; 4];
+    assert_eq!(beside_removed(&four, &[3]), Some(2), "the last: the one before");
+    assert_eq!(beside_removed(&four, &[1]), Some(1), "one inside: the next, now in its place");
+    assert_eq!(beside_removed(&four, &[1, 2]), Some(1), "a run: the one after it");
+    assert_eq!(beside_removed(&four, &[2, 3]), Some(1), "the last ones: the one before them");
+    assert_eq!(beside_removed(&four, &[0, 1, 2, 3]), None, "none left");
+    // The clip host first in the chain, never picked.
+    let hosted = [true, false, false];
+    assert_eq!(beside_removed(&hosted, &[2]), Some(1));
+    assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
+}
+
+/// The demo with a device on Bass, its whole window drawn.
+fn freeze_window() -> egui_kittest::Harness<'static, App> {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.run(&Action::new("device.add", json!({"track": "Bass", "id": "utility"})));
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness
+}
+
+fn is_frozen(app: &App, name: &str) -> bool {
+    app.session().is_some_and(|s| s.project().tracks.iter().any(|t| t.name == name && t.frozen))
+}
+
+#[test]
+fn a_tracks_menu_freezes_it_and_its_header_says_so() {
+    use egui_kittest::kittest::Queryable;
+    for view in ["Arrangement view", "Launcher view"] {
+        let mut harness = freeze_window();
+        harness.get_by_label(view).click();
+        harness.run();
+        assert!(harness.query_by_label_contains("Bass: Waiting to freeze").is_none());
+        harness.get_by_label("Track Bass").click_secondary();
+        harness.run();
+        harness.get_by_label("Freeze").click();
+        harness.run();
+        assert!(is_frozen(harness.state(), "Bass"), "{view}");
+        // No audio output renders it here.
+        harness.get_by_label_contains("Bass: Waiting to freeze");
+        harness.get_by_label("Track Bass").click_secondary();
+        harness.run();
+        harness.get_by_label("Unfreeze").click();
+        harness.run();
+        assert!(!is_frozen(harness.state(), "Bass"), "{view}");
+        assert!(harness.query_by_label_contains("Bass: Waiting to freeze").is_none());
+    }
+}
+
+#[test]
+fn freeze_in_the_menu_takes_every_selected_track() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let ids = ["Drums", "Bass"]
+        .map(|name| harness.state().session().unwrap().project().tracks.iter().find(|t| t.name == name).unwrap().id);
+    harness.state_mut().select_tracks(ids.to_vec());
+    harness.run();
+    harness.get_by_label("Track Bass").click_secondary();
+    harness.run();
+    harness.get_by_label("Freeze selected tracks").click();
+    harness.run();
+    assert!(is_frozen(harness.state(), "Drums") && is_frozen(harness.state(), "Bass"));
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    assert!(!is_frozen(harness.state(), "Drums") && !is_frozen(harness.state(), "Bass"), "one undo step");
+}
+
+#[test]
+fn an_edit_of_a_frozen_track_asks_to_unfreeze_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    let before = harness.state().session().unwrap().project().clone();
+    let devices = |app: &App| {
+        let project = app.session().unwrap().project();
+        let track = project.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        project.channel_of_track(track).unwrap().devices.len()
+    };
+    let count = devices(harness.state());
+    let add = Action::new("device.add", json!({"track": "Bass", "id": "utility"}));
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.get_by_label("Keep the track frozen").click();
+    harness.run();
+    assert!(harness.state().unfreeze.is_none());
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().unfreeze.is_none(), "Escape cancels");
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+
+    harness.state_mut().run(&add);
+    harness.run();
+    harness.get_by_label("Unfreeze the track").click();
+    harness.run();
+    assert!(!is_frozen(harness.state(), "Bass"));
+    assert_eq!(devices(harness.state()), count + 1, "the edit is made once it is unfrozen");
+
+    // A drag's value is not set on its own afterwards.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    let mut live = harness.state().session().unwrap().project().clone();
+    live.tracks.iter_mut().for_each(|t| t.frozen = false);
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    let drag = json!({"track": "Bass", "device": count - 1, "param": "gain", "value": -9.0, "gesture": "drag"});
+    harness.state_mut().run(&Action::new("device.setParam", drag));
+    harness.run();
+    harness.get_by_label("Unfreeze the track").click();
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &live);
+}
+
+/// The files over a limit that a drag or a typed number only passes must not be deleted.
+#[test]
+fn a_custom_space_for_frozen_tracks_counts_once_it_is_settled() {
+    use egui_kittest::kittest::Queryable;
+    const GB: u64 = 1_000_000_000;
+    let mut harness = freeze_window();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(8);
+    harness.get_by_label("Settings page: Projects and backups").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Custom space").is_none());
+    harness.get_by_label("Space for frozen tracks: Custom").scroll_to_me();
+    harness.run_steps(8);
+    harness.get_by_label("Space for frozen tracks: Custom").click();
+    harness.run_steps(8);
+    let limit = |h: &egui_kittest::Harness<'static, App>| h.state().projects.freeze_limit();
+    assert_eq!(limit(&harness), Some(20 * GB));
+
+    harness.get_by_label("Custom space").scroll_to_me();
+    harness.run_steps(8);
+    let at = harness.get_by_label("Custom space").rect().center();
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.step();
+    for x in [-5.0, -10.0, -15.0] {
+        harness.hover_at(at + Vec2::new(x, 0.0));
+        harness.step();
+    }
+    let dragged = harness.state().settings().freeze_space_custom;
+    assert!(dragged < 20, "{dragged}");
+    assert_eq!(limit(&harness), Some(20 * GB), "still dragged");
+    harness.drop_at(at + Vec2::new(-15.0, 0.0));
+    harness.run_steps(8);
+    let dragged = harness.state().settings().freeze_space_custom;
+    assert_eq!(limit(&harness), Some(u64::from(dragged) * GB));
+
+    harness.get_by_label("Custom space").click();
+    harness.run_steps(8);
+    for digit in ["5", "0"] {
+        harness.event(egui::Event::Text(digit.to_owned()));
+        harness.run_steps(2);
+        assert_eq!(limit(&harness), Some(u64::from(dragged) * GB), "still typed");
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(8);
+    assert_eq!(harness.state().settings().freeze_space_custom, 50);
+    assert_eq!(limit(&harness), Some(50 * GB));
+}
+
+#[test]
+fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = freeze_window();
+    let bass = harness.state().session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    harness.state_mut().run(&Action::new("track.freeze", json!({"track": "Bass"})));
+    harness.state_mut().show_devices_of(bass);
+    harness.run();
+    let before = harness.state().session().unwrap().project().clone();
+    let cover = harness.get_by_label("Bass is frozen").rect();
+    // Anywhere on the panels: the cover takes the click, and nothing is asked.
+    for x in (0..40).map(|i| cover.left() + 6.0 + i as f32 * 12.0).filter(|x| *x < cover.center().x - 60.0) {
+        let at = egui::Pos2::new(x, cover.top() + 12.0);
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        harness.run();
+    }
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+    assert!(harness.state().unfreeze.is_none());
+    harness.get_by_label("Unfreeze Bass").click();
+    harness.run();
+    assert!(!is_frozen(harness.state(), "Bass"));
+    assert!(harness.query_by_label("Bass is frozen").is_none());
+}
+
+#[test]
+fn picking_a_dsp_adds_a_faust_device_to_the_selected_track() {
+    let dir = std::env::temp_dir().join(format!("suhina-test-{}-faust-pick", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.set_picked(PickField::FaustFile, path.clone());
+    assert!(matches!(
+        app.session().unwrap().project().channels[0].devices[0].kind,
+        suhina_engine::model::DeviceKind::Faust { .. }
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_faust_source_editor_opens_a_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-editor", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.run(&Action::new("ui.editFaustSource", json!({ "track": 1, "device": 0 })));
+    let editor = app.source_editor.as_ref().expect("the editor opened");
+    assert_eq!(editor.text, "process = _ * 0.5;\n");
+    assert_eq!(editor.original, editor.text);
+    assert_eq!(editor.name, "gain");
+    assert_eq!(Some(editor.project), app.projects.active());
+    assert_eq!(
+        editor.id,
+        app.session().unwrap().project().channels[0].devices[0].id.0,
+        "the editor holds the device it read"
+    );
+    assert!(app.dialog_holds_actions(), "the source editor holds the keymap's actions");
+    let project = editor.project;
+    app.projects.close(project).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.source_editor.is_none(), "the editor goes with its project");
+    let _ = std::fs::remove_dir_all(folder);
 }

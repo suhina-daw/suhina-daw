@@ -81,6 +81,14 @@ pub(super) fn parameter_cell(
     };
     let slider_rect =
         Rect::from_min_max(control_min, Pos2::new(row.right() - value_width, row.bottom() - value_height));
+    // The value under the control or in a column beside it.
+    let value_place = style.show_value.then(|| {
+        if value_height > 0.0 {
+            (Rect::from_min_max(Pos2::new(row.left(), slider_rect.bottom()), row.max), Align2::CENTER_CENTER)
+        } else {
+            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), row.max), Align2::RIGHT_CENTER)
+        }
+    });
     let mut value = parameter.value;
     let response = (parameter.min < parameter.max).then(|| {
         let builder = egui::UiBuilder::new()
@@ -115,7 +123,8 @@ pub(super) fn parameter_cell(
             };
             ui.push_id((&parameter.id, at, track.0), |ui| {
                 let previous = value;
-                let mut response = parameter_widget(ui, parameter, slider_rect, accent, &mut value);
+                let typed_at = value_place.map(|(rect, _)| rect);
+                let mut response = parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value);
                 if response.double_clicked() {
                     value = parameter.default;
                 }
@@ -129,12 +138,7 @@ pub(super) fn parameter_cell(
         })
         .inner
     });
-    if style.show_value {
-        let (rect, align) = if value_height > 0.0 {
-            (Rect::from_min_max(Pos2::new(row.left(), slider_rect.bottom()), row.max), Align2::CENTER_CENTER)
-        } else {
-            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), row.max), Align2::RIGHT_CENTER)
-        };
+    if let Some((rect, align)) = value_place {
         let color = style
             .text_color
             .map_or_else(|| crate::kit::element::DEVICE_CONTROL.attribute("kind", "value").look().color(), rgb);
@@ -163,27 +167,32 @@ pub(super) fn value_text(parameter: &GraphParameter, value: f64) -> String {
     }
 }
 
-/// The control `parameter.control` names, in `rect`, editing `value`.
+/// The control `parameter.control` names, in `rect`, editing `value`. A knob shows a number typed
+/// into it over `typed_at`, the value's text, where the cell shows one.
 pub(super) fn parameter_widget(
     ui: &mut Ui,
     parameter: &GraphParameter,
     rect: Rect,
     accent: Option<egui::Color32>,
+    typed_at: Option<Rect>,
     value: &mut f64,
 ) -> egui::Response {
     let style = &parameter.ui;
     match parameter.control {
         ParameterControl::Toggle => {
-            let mut checked = *value >= 0.5;
-            let response = ui.checkbox(&mut checked, "");
+            let checked = *value >= 0.5;
+            // The tick box in the middle of its cell (its mark is 6 points in from its left edge).
+            let cell = Rect::from_center_size(rect.center(), egui::Vec2::new(12.0, rect.height().min(18.0)));
+            let id = ui.scope_id().with("kit-check");
+            let response = widgets::check_box(ui, ui.painter(), cell, id, "", checked);
             // Only a click writes: a value automation plays between off and on stays as it is.
-            if response.changed() {
-                *value = f64::from(checked);
+            if response.clicked() {
+                *value = f64::from(!checked);
             }
             response
         }
         ParameterControl::Button => {
-            let response = ui.selectable_label(*value >= 0.5, &parameter.name);
+            let response = crate::kit::controls::choice_word(ui, &parameter.name, &parameter.name, *value >= 0.5);
             if response.clicked() {
                 *value = if *value >= 0.5 { 0.0 } else { 1.0 };
             }
@@ -210,7 +219,9 @@ pub(super) fn parameter_widget(
         ParameterControl::Radio => {
             ui.vertical_centered(|ui| {
                 for (i, label) in style.options.iter().enumerate() {
-                    ui.selectable_value(&mut *value, i as f64, label);
+                    if crate::kit::controls::choice(ui, label, *value == i as f64).clicked() {
+                        *value = i as f64;
+                    }
                 }
             })
             .response
@@ -227,10 +238,10 @@ pub(super) fn parameter_widget(
                 })
                 .max_decimals(style.decimals),
         ),
-        ParameterControl::Knob | ParameterControl::LogKnob => knob(ui, parameter, rect, accent, value),
+        ParameterControl::Knob | ParameterControl::LogKnob => knob(ui, parameter, rect, accent, typed_at, value),
         // `slider { appearance: knob }` draws a slider as a knob.
         ParameterControl::Slider | ParameterControl::LogSlider | ParameterControl::Integer if slider_as_knob() => {
-            knob(ui, parameter, rect, accent, value)
+            knob(ui, parameter, rect, accent, typed_at, value)
         }
         ParameterControl::VerticalSlider => {
             let rect = Rect::from_center_size(rect.center(), Vec2::new(ui.spacing().interact_size.y, rect.height()));
@@ -426,12 +437,14 @@ fn themed_slider_widget(
 }
 
 /// A knob in `rect`, logarithmic for a `LogKnob`: dragged up and down (finer with Shift, with the pointer hidden),
-/// stepped by the arrow keys once clicked, back to its default on a double click.
+/// stepped by the arrow keys once clicked, back to its default on a double click. A number typed
+/// into it shows over `typed_at` (its value's text) where given, else over the knob.
 pub(super) fn knob(
     ui: &mut Ui,
     parameter: &GraphParameter,
     rect: Rect,
     accent: Option<egui::Color32>,
+    typed_at: Option<Rect>,
     value: &mut f64,
 ) -> egui::Response {
     let style = &parameter.ui;
@@ -464,13 +477,34 @@ pub(super) fn knob(
     if response.double_clicked() {
         *value = parameter.default;
     }
-    if response.has_focus() {
-        let direction = ui.input(|i| {
-            i32::from(i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowRight))
-                - i32::from(i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowLeft))
-        });
-        let step = if style.step > 0.0 { style.step } else { (max - min) * 0.01 };
+    // Clicked, it takes the arrows and a typed number as every value control does, until a click
+    // elsewhere (`widgets::value_keys`): in a docked panel the window takes egui's focus from all
+    // but text fields, so the focus alone never brought it the keys there. A device's own window
+    // keeps the focus, which brings it Left and Right too.
+    let (steps, shift_keys, typed) = widgets::value_keys_at(ui, &response, typed_at.unwrap_or(response.rect));
+    let sideways = if response.has_focus() {
+        ui.input(|i| i32::from(i.key_pressed(egui::Key::ArrowRight)) - i32::from(i.key_pressed(egui::Key::ArrowLeft)))
+    } else {
+        0
+    };
+    let direction = steps + sideways;
+    if direction != 0 {
+        // A parameter in semitones (a pitch, a range) steps a semitone, and with Shift an octave,
+        // as the clip panel's pitch and a canvas's semitone dial do.
+        let shift = shift_keys || ui.input(|i| i.modifiers.shift);
+        let step = if parameter.unit == "st" {
+            if shift { widgets::OCTAVE } else { 1.0 }
+        } else if style.step > 0.0 {
+            style.step
+        } else {
+            (max - min) * 0.01
+        };
         *value = (*value + f64::from(direction) * step).clamp(min, max);
+        response.mark_changed();
+    }
+    if let Some(number) = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok()).filter(|v| v.is_finite()) {
+        *value = number.clamp(min, max);
+        response.mark_changed();
     }
     let mut position = if logarithmic { (*value / min).ln() / (max / min).ln() } else { (*value - min) / (max - min) };
     if response.dragged() {
@@ -522,7 +556,7 @@ pub(super) fn switch(ui: &Ui, painter: &egui::Painter, rect: Rect, showing: Show
         }
         // `editor-tab` (`[checked]` for the one shown), `#tab-clip` and `#tab-devices`.
         let tab = format!("tab-{}", text.to_ascii_lowercase());
-        let lit = widgets::lit_toggle_kind(
+        let lit = widgets::lit_toggle_words(
             ui,
             &response,
             crate::kit::element::EDITOR_TAB.id(&tab),

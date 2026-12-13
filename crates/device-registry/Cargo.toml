@@ -24,6 +24,8 @@ suhina-device-nam-cab-loader.workspace = true
 suhina-device-delay.workspace = true
 suhina-device-reverb.workspace = true
 suhina-dsp.workspace = true
+# The EQ's values as they were before its cut slopes, for a preset of version 1.
+suhina-model.workspace = true
 nam-rs.workspace = true
 suhina-device-pitch.workspace = true
 suhina-device-sampler.workspace = true

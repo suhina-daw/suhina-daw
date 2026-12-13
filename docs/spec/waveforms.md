@@ -3,7 +3,7 @@ description: How waveforms are computed and drawn in clips, the browser's previe
 read_when: waveform, peaks, RMS, waveform drawing, zoom, samples, stereo lanes, dB scale, clip waveform, preview waveform, sample map tooltip, frame budget
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 covers:
   - crates/ui/src/kit/waveform.rs
   - crates/ui/src/kit/waveform/tests.rs
@@ -60,7 +60,10 @@ The RMS of several buckets is the root of their mean square, weighted by frames.
   left above right, two points apart; shorter, one mixed lane.
 - **Envelope.** Per column, from the highest to the lowest sample, at least a point tall so
   silence shows as a line. It is a filled strip between the columns' tops and bottoms (a
-  triangle mesh) with its top and bottom edges drawn as smoothed lines, in the color at 55 %.
+  triangle mesh) in the color at 55 %, its top and bottom edges smoothed in the same mesh: it
+  fades to clear a point above the top and below the bottom (four vertices a column). A stroked
+  line along each edge cost a frame three times the triangles, and a Launcher of 28 tracks of
+  audio clips drew over 300,000 indices a frame.
   The RMS band, from −RMS to +RMS and never outside the envelope, is drawn over it in the color
   itself. Columns outside the file break the strip.
 - **Samples.** When a column covers less than one frame, the samples are joined by a line;

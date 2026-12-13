@@ -63,8 +63,11 @@ fn alone(project: &Project, track: TrackId) -> Project {
         next_id: project.next_id,
         // The range is rendered straight through: the arrangement's loop region does not wrap it.
         transport: Transport { loop_enabled: false, ..project.transport.clone() },
+        crossfader: project.crossfader,
         tracks: vec![Track {
             folder: false,
+            crossfade_assign: Default::default(),
+            frozen: false,
             id: track,
             name: source.map(|t| t.name.clone()).unwrap_or_default(),
             color: None,
@@ -72,6 +75,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
             channel: Some(channel),
             parent: None,
             extensions: Extensions::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             midi_input: Default::default(),
         }],
@@ -109,6 +113,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
         default_scale: None,
         controller_mappings: Vec::new(),
         lane_layouts: Vec::new(),
+        collapsed_devices: Vec::new(),
     }
 }
 

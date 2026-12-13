@@ -31,8 +31,8 @@ serde_json.workspace = true
 base64.workspace = true
 memory-stats.workspace = true
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }  # MIT OR Apache-2.0; 0.37 moved the fonts egui bundled in 0.36 (default and emoji ones) behind this feature, the theme keeps them behind ours
-# Draws the logo from its SVG paths; already in the tree through winit on Linux.
-tiny-skia = { version = "0.12", default-features = false, features = ["std"] }  # BSD-3-Clause
+# The logo, drawn from its SVG paths.
+suhina-brand.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] } # MIT OR Apache-2.0; bounded user background decoding (PNG, JPEG, WebP)
 resvg = { version = "0.50", default-features = false, features = ["text"] } # MPL-2.0; static SVG skins with the bundled fonts, no system fonts or external resources
 
@@ -43,7 +43,6 @@ egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }  # MIT OR A
 hound.workspace = true
 suhina-output.workspace = true  # tests that preview through a real audio device
 suhina-library.workspace = true
-filetime = "0.2"  # MIT OR Apache-2.0; a test sets a folder's stamp to a known instant
 
 [[test]]
 name = "main"

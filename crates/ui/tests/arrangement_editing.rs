@@ -17,6 +17,8 @@ use suhina_ui::{App, kit::theme};
 fn headers_right(harness: &mut Harness<'static, App>) {
     let mut settings = harness.state().settings().clone();
     settings.track_headers = Some(suhina_ui::settings::Side::Right);
+    // Every button a header can have, the Cue button too (hidden by default).
+    settings.view.track_buttons.cue = true;
     let ctx = harness.ctx.clone();
     harness.state_mut().set_settings(&ctx, settings);
     harness.run();

@@ -18,6 +18,7 @@ suhina-mp3.workspace = true
 suhina-library.workspace = true
 suhina-soundmap.workspace = true
 suhina-als.workspace = true
+suhina-dawproject.workspace = true
 suhina-flp.workspace = true
 suhina-project-file.workspace = true
 suhina-plugins.workspace = true
@@ -25,9 +26,13 @@ suhina-device-api.workspace = true
 suhina-device-sdk.workspace = true
 suhina-device-registry.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 jiff.workspace = true
 hound.workspace = true
 zip.workspace = true
+# The manifests' checksums, and the supervisor's control sockets.
+sha2 = "0.11"  # MIT OR Apache-2.0
+interprocess = "2.4"  # 0BSD OR Apache-2.0
 
 [dev-dependencies]
 suhina-device-fm-synth.workspace = true

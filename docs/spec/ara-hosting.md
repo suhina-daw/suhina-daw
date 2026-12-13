@@ -3,7 +3,7 @@ description: What of ARA hosting is built and how it behaves - scanning, the cli
 read_when: ARA, ARA plug-in, clip host, Edit with, clip.setAra, araEdits, ara_update, ara_notes, ara_playback, ara_export, ara_import, test:ara, ARA archive, audio source region, suspended region, ARA editor
 type: spec
 status: draft
-last_verified: 2026-11-21
+last_verified: 2026-12-03
 covers:
   - crates/plugin-host/src/ara.rs
   - crates/session/src/ara.rs
@@ -28,6 +28,10 @@ catalog's VST3 files are read again so installed ARA plug-ins are found). `plugi
 ... instance` is refused for such a plug-in, and an `instance` choice saved before its
 support was known starts it in its file's process. The factory's API generations are checked
 when an instance is bound.
+
+The 32-bit Windows host binds no ARA document: the bindings are generated for 64-bit
+processors, so it builds `ara_off.rs` in place of `ara.rs`, and a 32-bit plug-in is never
+marked as supporting ARA ([plug-in hosting › 32-bit plug-ins on Windows](plugin-hosting.md#32-bit-plug-ins-on-windows)).
 
 ## The plug-in belongs to the clip
 
@@ -79,12 +83,12 @@ track's, so the plug-in is no longer one of the track's effects:
 - **In a chain it is an insert** ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: an
   ARA plug-in in a chain is an insert). An ARA plug-in dropped on a track, added with
   `device.addPlugin`, or in an imported project is an ordinary effect where it was put, bound to no
-  clip. Only the clip host is bound (`Device::clip_host`, which only `clip.setAra` sets);
+  clip. Only clip hosts are bound (`Device::clip_host`, set by `clip.setAra` or `device.setAra`);
   a track with an insert of the plug-in gets a clip host of its own beside it. The session decides
   it in one place for the live rack and the offline render (`ara::binds_clips`).
 - **Old projects:** a device whose saved state holds an ARA archive (it was bound when it was
-  saved) is loaded bound again, its edits kept, and keeps editing every audio clip of its track;
-  the first **Edit with** or `clip.setAra` there makes it the clip host and names those clips. A
+  saved) is loaded bound again unless explicitly switched to an insert. With no clip hosts it keeps editing every audio clip of its track;
+  the first selection of that plug-in through **ARA** or `clip.setAra` there makes it the clip host and names those clips. A
   device without an archive loads as an insert. One whose track has no audio clips it can be
   given loads without a document; the host keeps the archive and gives it back with the
   plug-in's own state, so a save or a restart keeps the edits and the binding until a document

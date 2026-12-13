@@ -3,7 +3,7 @@ description: Tempo and time-signature changes over the song (the tempo map): ste
 read_when: tempo map, tempo change, tempo ramp, time signature, time-signature change, change the time signature, meter, bars, beats to samples, beat to frame, tempo.addPoint, timeSignature.add, transport.setTimeSignature, bar ruler, control bar signature
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-07
 covers:
   - crates/model/src/tempo.rs
   - crates/engine/src/tempo.rs
@@ -21,7 +21,7 @@ covers:
   in [`als-format.md`](als-format.md) (*Tempo and time-signature changes*).
 - **Observed with:** nothing yet. The reading of a Live Set's tempo and time-signature envelopes is
   written from the envelope structure the corpus showed for their default events; corpus file
-  [`311-tempo.als`](als-corpus.md#arrangement-automation-300314) is the check for the tempo, and
+  [`311-tempo.als`](als-corpus.md#arrangement-automation-300315) is the check for the tempo, and
   a time-signature change has no corpus file yet.
 - **Status:** first version, implemented in `crates/model/src/tempo.rs` (the conversion), the
   engine, the project file, the commands and the Arrangement's bar ruler (issue #402); the time

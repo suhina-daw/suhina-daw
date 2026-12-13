@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-11-21
+last_verified: 2026-12-12
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -102,7 +102,9 @@ A group is either an **effect group** or an **instrument group**; it is never bo
   first in the chain, one per track, and only on a track that plays notes, exactly the rules
   `device.add` applies to an instrument today. Every branch gets the track's notes as events at
   their frames, so the instruments are layered. There is no dry signal in an instrument group, so
-  `mix` is fixed at 1 and not shown.
+  `mix` is fixed at 1 and not shown. Identified notes and their per-note expression are not routed
+  into a group yet: a group's instruments receive the occurrence's ordinary note events, so a
+  Faust instrument inside a group plays without per-note pitch, pressure or timbre.
 
 `device.duplicateMany`, `device.paste` and the group commands check these rules on the whole chain
 after the edit, and a refused edit changes nothing. A MIDI effect, built-in or `.sd`, leads the
@@ -229,7 +231,10 @@ The group shows in a track's device panel ([ADR 0009](../decisions/0009-ui-toolk
 A click on a device's panel picks it, inside a group too: Ctrl (Cmd) adds one or takes it out,
 Shift takes the run from the one picked last in the same chain or branch, and **Ctrl+A** picks
 every device of the chain or branch of the one clicked last. Copy, cut, duplicate, Delete, the
-on/off key and grouping act on the picks, by their paths through the groups.
+on/off key and grouping act on the picks, by their paths through the groups. A press anywhere on
+a panel, its knobs, buttons and displays included, gives those keys to the devices: a device not
+picked yet is picked alone, and picks that already hold it (or a device inside it) stay as they
+are; with Ctrl or Shift held, the click picks as above.
 Selecting devices and pressing **Ctrl+G** (Cmd+G on macOS) groups them (those of one chain or
 branch, next to each other); **Ctrl+Shift+G**
 ungroups a group of one branch. The context menu of a device has **Group**, and of a group

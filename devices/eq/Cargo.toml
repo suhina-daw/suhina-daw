@@ -10,5 +10,9 @@ suhina-dsp.workspace = true
 suhina-device-api.workspace = true
 suhina-device-sdk.workspace = true
 
+[dev-dependencies]
+# The stock presets' files, read by the golden renders of each preset.
+serde_json.workspace = true
+
 [lints]
 workspace = true

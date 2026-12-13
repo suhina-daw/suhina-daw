@@ -85,6 +85,8 @@ pub struct Column {
     /// whether it is: the session knows, not the project, so [`TrackGrid::build`] leaves it false.
     pub armable: bool,
     pub armed: bool,
+    /// How far the track's freeze is, `None` when it is not frozen; set by the app.
+    pub frozen: Option<suhina_session::FreezeState>,
     /// The scene whose slot records a take now (`docs/spec/recording.md`); set by the app.
     pub recording: Option<usize>,
     /// What the track hears while armed.
@@ -93,6 +95,11 @@ pub struct Column {
     pub plays_notes: bool,
     pub plays_audio: bool,
     pub audio_input: suhina_engine::model::AudioInput,
+    /// Where the track's notes also go (MIDI To, `docs/spec/midi-output.md`).
+    pub midi_output: suhina_engine::model::MidiOutput,
+    /// The other tracks MIDI To can name: id, name, and whether it is refused (it would send the
+    /// notes back round to this track).
+    pub midi_targets: Vec<(suhina_engine::model::TrackId, String, bool)>,
     pub volume_db: f64,
     /// The track's place in the project's track order, as `track.move` counts it, and how many
     /// groups it is inside.
@@ -110,6 +117,8 @@ pub struct Column {
     pub sends: Vec<SendKnob>,
     /// The track's devices and plug-ins in chain order, for the channel strip's list.
     pub devices: Vec<StripDevice>,
+    /// Which side of the mixer's crossfader the track is on (`docs/spec/crossfader.md`).
+    pub crossfade_assign: suhina_engine::model::CrossfadeAssign,
 }
 
 /// A device in a channel strip's list.
@@ -165,6 +174,8 @@ fn strip_devices(devices: &[suhina_engine::model::Device]) -> Vec<StripDevice> {
                 suhina_engine::model::DeviceKind::Clap { .. }
                     | suhina_engine::model::DeviceKind::Vst3 { .. }
                     | suhina_engine::model::DeviceKind::Vst2 { .. }
+                    | suhina_engine::model::DeviceKind::Au { .. }
+                    | suhina_engine::model::DeviceKind::Au3 { .. }
             ),
             group: d
                 .as_group()
@@ -215,12 +226,18 @@ pub struct TrackGrid {
     pub columns: Vec<Column>,
     /// The MIDI input ports there are, for the tracks' MIDI input menus; set by the app.
     pub midi_ports: Vec<String>,
+    /// The MIDI output ports there are, for MIDI To.
+    pub midi_output_ports: Vec<String>,
+    /// The audio device Main plays out of, for Main's I/O section; set by the app.
+    pub output_device: String,
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     pub key_readers: Vec<crate::interaction::menus::KeyReader>,
     /// The channels of the audio input device open now (0 when none is), for the tracks'
     /// audio input menus; set by the app.
     pub input_channels: u16,
     pub scenes: Vec<Scene>,
+    /// The Launcher windows control surfaces show, for their outlines; set by the app.
+    pub control_surfaces: Vec<suhina_session::ControlSurfaceWindow>,
     pub running: bool,
     /// Beats since the transport started.
     pub beat: f64,
@@ -235,6 +252,8 @@ pub struct TrackGrid {
     pub mapped: Vec<(MappingTarget, String)>,
     /// The main output's volume in dB.
     pub main_volume_db: f64,
+    /// The mixer's crossfader: 0 at A, 1 at B.
+    pub main_crossfader: f64,
     /// The main channel's devices, for its strip's list.
     pub main_devices: Vec<StripDevice>,
     /// The metronome: on, its level, its sounds and those it picks from; set by the app.
@@ -347,11 +366,18 @@ impl TrackGrid {
                 cue: channel.is_some_and(|c| c.cue),
                 armable: kind == ColumnKind::Track && (track.content.notes || track.content.audio),
                 armed: false,
+                frozen: None,
                 recording: None,
                 midi_input: track.midi_input.clone(),
                 plays_notes: kind == ColumnKind::Track && track.content.notes,
                 plays_audio: kind == ColumnKind::Track && track.content.audio,
                 audio_input: track.audio_input,
+                midi_output: track.midi_output.clone(),
+                midi_targets: if kind == ColumnKind::Track && track.content.notes {
+                    crate::interaction::menus::midi_targets(project, track.id)
+                } else {
+                    Vec::new()
+                },
                 volume_db: channel.map_or(0.0, |c| gain_to_db(c.volume)),
                 position: index,
                 depth: crate::interaction::nesting::depth(project, track.parent),
@@ -378,6 +404,7 @@ impl TrackGrid {
                         .collect(),
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
+                crossfade_assign: track.crossfade_assign,
             };
             if kind == ColumnKind::Return { returns.push(column) } else { columns.push(column) }
         }
@@ -426,9 +453,12 @@ impl TrackGrid {
         let mut grid = Self {
             columns,
             midi_ports: Vec::new(),
+            midi_output_ports: Vec::new(),
+            output_device: String::new(),
             key_readers: crate::interaction::menus::key_readers(project),
             input_channels: 0,
             scenes,
+            control_surfaces: Vec::new(),
             running,
             beat,
             tempo_bpm,
@@ -440,6 +470,7 @@ impl TrackGrid {
                 .iter()
                 .find(|c| c.role == ChannelRole::Master)
                 .map_or(0.0, |c| gain_to_db(c.volume)),
+            main_crossfader: project.crossfader.0,
             main_devices: project
                 .channels
                 .iter()

@@ -13,7 +13,10 @@ use suhina_model::{
     TrackId,
 };
 
-use crate::{CommandError, Session, device_groups, devices, editing, files, follow, launch, meters, note_tools, notes};
+use crate::{
+    CommandError, Session, device_groups, devices, editing, files, follow, launch, meters, note_expression, note_tools,
+    notes,
+};
 
 mod args;
 mod automation;
@@ -32,10 +35,14 @@ mod range;
 mod registry;
 mod returns;
 mod scene;
+mod selection;
+mod slot_block;
+mod surface;
 pub(crate) mod take;
 mod tempo;
 mod time_signature;
 mod track;
+mod view;
 pub(crate) use track::parse_input_channels;
 mod transport;
 
@@ -111,6 +118,7 @@ impl ParamType {
             Self::AutomationValue => "automation value",
             Self::Curve => "curve",
             Self::Curves => "curves",
+            Self::Points => "points",
             Self::Text => "text",
             Self::Tracks => "tracks",
             Self::Texts => "texts",
@@ -148,6 +156,7 @@ impl ParamType {
             Self::AutomationValue => "a number, \"-inf\", or true or false",
             Self::Curve => "four numbers from -0.5 to 1.5 or one number from -1 to 1",
             Self::Curves => "a list of curves, each like curve or null",
+            Self::Points => "a list of [offset, value] or [offset, value, curvature] entries",
             Self::Text => "a text",
             Self::Tracks => "a list of track ids or names",
             Self::Texts | Self::Path(PathKind::Files) => "a list of texts",
@@ -189,6 +198,9 @@ impl ParamType {
             | Self::Path(PathKind::WriteFolder | PathKind::LibraryItem | PathKind::Place) => value.is_string(),
             Self::Tracks | Self::Texts | Self::Integers | Self::Notes | Self::Numbers | Self::Clips => value.is_array(),
             Self::Curves => value.is_array(),
+            Self::Points => value
+                .as_array()
+                .is_some_and(|l| l.iter().all(|p| p.as_array().is_some_and(|p| matches!(p.len(), 2 | 3)))),
             Self::Items => value.is_array(),
             Self::Path(PathKind::Files) => value.is_array(),
             Self::Range | Self::MappingTarget => value.is_object(),
@@ -250,6 +262,8 @@ pub enum ParamType {
     Notes,
     /// A list of numbers.
     Numbers,
+    /// A list of curve points, each `[offset, value]` (`note.setExpression`).
+    Points,
     /// A list of arrangement clips, each `{ "clip": id }` or (deprecated) `{ "track": …, "index": n }`.
     Clips,
     /// A range of beats, `{start, end}` from the arrangement's start.
@@ -515,10 +529,10 @@ pub enum After {
 pub enum Recent {
     /// The files of `paths` that were placed: samples, Stems and MIDI files.
     Files,
-    /// The built-in device, plug-in, `.sd` file or preset the command added (`id`, `device`,
-    /// `sd`, `preset`).
+    /// The built-in device, plug-in, `.sd` or `.dsp` file, or preset the command added (`id`,
+    /// `device`, `sd`, `faust`, `preset`).
     Device,
-    /// The `.sd` file at `path`.
+    /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.
     Plugin,
@@ -562,6 +576,7 @@ impl<T> CommandSpec<T> {
                     | ParamType::Integers
                     | ParamType::Notes
                     | ParamType::Numbers
+                    | ParamType::Points
                     | ParamType::Clips
                     | ParamType::Path(PathKind::Files)
             ) {
@@ -580,6 +595,12 @@ impl<T> CommandSpec<T> {
                         "additionalProperties": false,
                     }),
                     ParamType::Numbers => json!({ "type": "number" }),
+                    ParamType::Points => json!({
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 2,
+                        "maxItems": 3,
+                    }),
                     ParamType::Clips => json!({
                         "type": "object",
                         "properties": {
@@ -600,6 +621,7 @@ impl<T> CommandSpec<T> {
                 | ParamType::Integers
                 | ParamType::Notes
                 | ParamType::Numbers
+                | ParamType::Points
                 | ParamType::Clips
                 | ParamType::Items
                 | ParamType::Curves
@@ -703,6 +725,9 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     launcher::COMMANDS,
     mapping::COMMANDS,
     scene::COMMANDS,
+    selection::COMMANDS,
+    surface::COMMANDS,
+    view::COMMANDS,
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
@@ -743,9 +768,21 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "markers": p.arrangement.markers.len(),
         "loop": loop_value(p),
         "default_scale": crate::scales::scale_value(p.default_scale),
+        "crossfader": p.crossfader.0,
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
     }))
+}
+
+/// A frozen track's render in `project.tracks`.
+fn freeze_json(state: &crate::FreezeState) -> Value {
+    use crate::FreezeState;
+    match state {
+        FreezeState::Waiting => json!({ "state": "waiting" }),
+        FreezeState::Rendering(progress) => json!({ "state": "rendering", "progress": progress }),
+        FreezeState::Ready => json!({ "state": "ready" }),
+        FreezeState::Failed(why) => json!({ "state": "failed", "error": why }),
+    }
 }
 
 fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
@@ -765,8 +802,17 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "volume_db": channel.map(|c| to_db(c.volume)),
                     "pan": channel.map(|c| c.pan),
                     "mute": channel.map(|c| c.mute),
+                    "solo": channel.map(|c| c.solo),
+                    "crossfade_assign": match t.crossfade_assign {
+                        suhina_model::CrossfadeAssign::A => "a",
+                        suhina_model::CrossfadeAssign::B => "b",
+                        suhina_model::CrossfadeAssign::Off => "off",
+                    },
                     "armed": session.is_armed(t.id),
+                    "frozen": t.frozen,
+                    "freeze": session.freeze_state(t.id).map(|state| freeze_json(&state)),
                     "midi_input": midi_input_json(&t.midi_input),
+                    "midi_output": midi_output_json(&t.midi_output),
                     "audio_input": audio_input_json(&t.audio_input),
                     "devices": channel.map(|c| c.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()),
                     "sends": channel.map(|c| crate::sends::sends_json(p, c)),
@@ -945,6 +991,8 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
     let at = first.min(p.tracks.len());
     let group = Track {
         folder: false,
+        crossfade_assign: Default::default(),
+        frozen: false,
         id,
         name,
         color: None,
@@ -952,6 +1000,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
         channel: Some(channel_id),
         parent,
         midi_input: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         extensions: Default::default(),
     };
@@ -1004,6 +1053,13 @@ pub(crate) fn folder_tracks(session: &mut Session, params: &Value) -> Result<Val
 /// Removes a track, its channel, its lanes and slots, and every reference to them.
 pub(crate) fn remove_track(p: &mut Project, track: TrackId, channel: ChannelId) {
     p.tracks.retain(|t| t.id != track);
+    // A MIDI output to the track goes with it, so a track added later under the same id is not
+    // sent notes by accident (`docs/spec/midi-output.md`); undo brings both back.
+    for t in &mut p.tracks {
+        if t.midi_output.target == suhina_model::MidiTarget::Track(track) {
+            t.midi_output.target = suhina_model::MidiTarget::Nothing;
+        }
+    }
     p.channels.retain(|c| c.id != channel);
     for c in &mut p.channels {
         if c.output == Some(channel) {
@@ -1177,6 +1233,17 @@ pub(crate) fn midi_input_json(input: &suhina_model::MidiInput) -> Value {
         suhina_model::Monitor::Off => "off",
     };
     json!({ "port": port, "channel": input.channel, "monitor": monitor })
+}
+
+/// A track's MIDI output as commands show it (`docs/spec/midi-output.md`): `to` "none", a
+/// port's name, or `{ "track": id }`, and `channel` 1 to 16 or null for every one.
+pub(crate) fn midi_output_json(output: &suhina_model::MidiOutput) -> Value {
+    let to = match &output.target {
+        suhina_model::MidiTarget::Nothing => json!("none"),
+        suhina_model::MidiTarget::Port(name) => json!(name),
+        suhina_model::MidiTarget::Track(id) => json!({ "track": id.0 }),
+    };
+    json!({ "to": to, "channel": output.channel })
 }
 
 /// Clears `[from, to)` on a lane for a clip placed there (docs/spec/arrangement-editing.md):

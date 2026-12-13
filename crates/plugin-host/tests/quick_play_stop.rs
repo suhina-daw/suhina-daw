@@ -53,6 +53,7 @@ fn project(tracks: u32) -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     }];
     let mut p = Project {
         contents: vec![ClipContent {
@@ -69,6 +70,8 @@ fn project(tracks: u32) -> Project {
     for id in 1..=tracks {
         p.tracks.push(Track {
             folder: false,
+            crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("Synth {id}"),
             color: None,
@@ -76,6 +79,7 @@ fn project(tracks: u32) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -151,7 +155,7 @@ fn renderer_with_gate(specs: &[&str], sample_rate: u32, gate: bool) -> (Renderer
         counts.push(hosted.counts());
         plugins.insert(
             found.key,
-            PluginSlotInfo { instrument: true, latency: 0 },
+            PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
             Box::new(hosted.with_instrument_transport(gate, sample_rate)),
         );
         controls.push(control);

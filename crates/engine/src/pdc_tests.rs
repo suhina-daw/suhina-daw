@@ -47,12 +47,92 @@ impl Native for Gain {
     }
 }
 
+static KEY: DeviceInfo = DeviceInfo::new("pdc-key", "Key", Role::Effect, &[]);
+
+/// Plays the key it reads in place of its input, so a render shows the key itself.
+struct KeyListener;
+
+impl Native for KeyListener {
+    fn info(&self) -> &DeviceInfo {
+        &KEY
+    }
+    fn prepare(&mut self, _: f64) -> Result<(), DeviceError> {
+        Ok(())
+    }
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: usize, _: f64) {}
+    fn param(&self, _: usize) -> Option<f64> {
+        None
+    }
+    fn process(&mut self, _: &ProcessContext, buffer: &mut [f32]) {
+        buffer.fill(0.0);
+    }
+    fn process_keyed(&mut self, _: &ProcessContext, key: &[f32], buffer: &mut [f32]) {
+        for (sample, key) in buffer.iter_mut().zip(key) {
+            *sample = *key;
+        }
+    }
+}
+
+/// A native effect that decides when it is built (its reset) whether it delays by
+/// [`SWITCH_FRAMES`], from its parameter, as the EQ decides whether a Spectral band delays it.
+static SWITCH_PARAMS: [ParamInfo; 1] = [ParamInfo::toggle("0", "Delay", false)];
+static SWITCH: DeviceInfo = DeviceInfo::new("pdc-switch", "Switch", Role::Effect, &SWITCH_PARAMS);
+const SWITCH_FRAMES: usize = 64;
+
+struct Switch {
+    wanted: bool,
+    delaying: bool,
+    ring: [f32; SWITCH_FRAMES * 2],
+    cursor: usize,
+}
+
+impl Native for Switch {
+    fn info(&self) -> &DeviceInfo {
+        &SWITCH
+    }
+    fn prepare(&mut self, _: f64) -> Result<(), DeviceError> {
+        self.reset();
+        Ok(())
+    }
+    fn reset(&mut self) {
+        self.delaying = self.wanted;
+        self.ring = [0.0; SWITCH_FRAMES * 2];
+        self.cursor = 0;
+    }
+    fn set_param(&mut self, index: usize, value: f64) {
+        if index == 0 {
+            self.wanted = value >= 0.5;
+        }
+    }
+    fn param(&self, index: usize) -> Option<f64> {
+        (index == 0).then_some(if self.wanted { 1.0 } else { 0.0 })
+    }
+    fn latency(&self) -> u32 {
+        if self.delaying { SWITCH_FRAMES as u32 } else { 0 }
+    }
+    fn process(&mut self, _: &ProcessContext, buffer: &mut [f32]) {
+        if self.delaying {
+            for sample in buffer {
+                if let Some(held) = self.ring.get_mut(self.cursor) {
+                    std::mem::swap(sample, held);
+                }
+                self.cursor = (self.cursor + 1) % self.ring.len();
+            }
+        }
+    }
+}
+
 struct Devices;
 
 impl DeviceFactory for Devices {
     fn create(&self, id: &str, rate: f64, asset: Option<&DeviceAsset>) -> Option<Box<dyn Native>> {
         if id == "pdc-gain" {
             Some(Box::new(Gain(1.0)))
+        } else if id == "pdc-key" {
+            Some(Box::new(KeyListener))
+        } else if id == "pdc-switch" {
+            Some(Box::new(Switch { wanted: false, delaying: false, ring: [0.0; SWITCH_FRAMES * 2], cursor: 0 }))
         } else {
             suhina_device_registry::factory().create(id, rate, asset)
         }
@@ -224,8 +304,15 @@ fn fixture(hosted: bool, automated: bool, latency: usize, layout: Layout) -> (Pr
     audio
         .files
         .insert("pdc.wav".into(), Arc::new(AudioData { sample_rate: RATE, channels: 1, samples: vec![0.25; 16000] }));
+    let plugins = processors(&project, latency);
+    (project, audio, plugins)
+}
+
+/// The test processors of `project`'s plug-ins: each delay `latency` frames late, each gain at
+/// 1 until its events move it.
+fn processors(project: &Project, latency: usize) -> Plugins {
     let mut plugins = Plugins::new();
-    for found in crate::plugin_devices(&project) {
+    for found in crate::plugin_devices(project) {
         let channel = project.channels.iter().find(|channel| channel.id == found.channel).unwrap();
         let stored = suhina_model::device_at(&channel.devices, &found.path).unwrap();
         let is_delay = matches!(&stored.kind, DeviceKind::Clap { id } if id == "test:pdc-delay");
@@ -236,11 +323,15 @@ fn fixture(hosted: bool, automated: bool, latency: usize, layout: Layout) -> (Pr
         };
         plugins.insert(
             found.key,
-            PluginSlotInfo { instrument: false, latency: if is_delay { latency as u32 } else { 0 } },
+            PluginSlotInfo {
+                instrument: false,
+                note_instances: false,
+                latency: if is_delay { latency as u32 } else { 0 },
+            },
             processor,
         );
     }
-    (project, audio, plugins)
+    plugins
 }
 
 fn render(hosted: bool, automated: bool, latency: usize, block: usize, looping: bool, layout: Layout) -> Vec<f32> {
@@ -638,6 +729,63 @@ fn pdc_automation_adopts_new_upstream_latency_with_running_instances() {
     }
 }
 
+/// A track whose audio steps up at source frame 3000, through a `pdc-switch` that delays or not,
+/// at the top of its chain or inside a device group.
+fn switch_fixture(delaying: bool, grouped: bool) -> (Project, AudioPool) {
+    let source = crate::fade_tests::region("step.wav", false, StretchMode::Repitch, 2.0);
+    let mut project = crate::fade_tests::project(source, 4.0, 0.0, 0.0);
+    let mut switch = Device::new("Switch", DeviceKind::Builtin("pdc-switch".into()));
+    switch.params.push(DeviceParam::new("0", if delaying { 1.0 } else { 0.0 }));
+    project.channels[0].devices = if grouped { vec![group(vec![vec![switch]])] } else { vec![switch] };
+    let mut audio = AudioPool::new();
+    let samples = (0..16000).map(|n| if n < 3000 { 0.0 } else { 0.25 }).collect();
+    audio.files.insert("step.wav".into(), Arc::new(AudioData { sample_rate: RATE, channels: 1, samples }));
+    (project, audio)
+}
+
+/// The first frame of `out` (stereo) that is over 0.1.
+fn first_step(out: &[f32]) -> Option<usize> {
+    out.chunks(2).position(|pair| pair[0] > 0.1)
+}
+
+/// A device that decides its delay when it is built and is switched to delay while the graph
+/// runs: the new graph compensates its delay, so the running device that does not delay must not
+/// stay. The sound then steps where a graph built delaying from the start steps.
+#[test]
+fn pdc_a_running_device_whose_delay_changed_gives_way_to_the_fresh_one() {
+    for grouped in [false, true] {
+        let (before, audio) = switch_fixture(false, grouped);
+        let (after, _) = switch_fixture(true, grouped);
+        let build = |project: &Project| {
+            let mut renderer = Renderer::build(
+                project,
+                RenderInputs::from_audio(&audio, Arc::new(Devices)),
+                RATE,
+                RenderOptions::PLAYING,
+            )
+            .unwrap();
+            renderer.set_offline(true);
+            renderer
+        };
+        let mut reference = build(&after);
+        let mut expected = vec![0.0; 6144 * 2];
+        for block in expected.chunks_mut(64 * 2) {
+            reference.process(block);
+        }
+        let mut renderer = build(&before);
+        let mut controller = renderer.controller();
+        let mut out = vec![0.0; 6144 * 2];
+        renderer.process(&mut out[..1024 * 2]);
+        controller.update(&after).unwrap();
+        for block in out[1024 * 2..].chunks_mut(64 * 2) {
+            renderer.process(block);
+        }
+        assert_eq!(renderer.latency(), reference.latency(), "grouped {grouped}");
+        assert_eq!(renderer.latency(), SWITCH_FRAMES as u32, "grouped {grouped}");
+        assert_eq!(first_step(&out), first_step(&expected), "grouped {grouped}: the step is where it belongs");
+    }
+}
+
 /// Every frame deliberately has a different source position, tempo or transport state.
 /// An implementation that extrapolates an evicted record cannot reproduce this sequence.
 fn history_song(frame: u32) -> crate::SongPosition {
@@ -760,7 +908,7 @@ fn latency_inputs(project: &Project, audio: &AudioPool, latencies: &[u32]) -> Re
     assert_eq!(devices.len(), latencies.len());
     let mut plugins = Plugins::new();
     for (found, &latency) in devices.iter().zip(latencies) {
-        plugins.set_info(found.key, PluginSlotInfo { instrument: false, latency });
+        plugins.set_info(found.key, PluginSlotInfo { instrument: false, note_instances: false, latency });
     }
     RenderInputs::from_audio(audio, Arc::new(Devices)).with_plugins(plugins)
 }
@@ -870,4 +1018,186 @@ fn pdc_rejected_update_keeps_the_running_graph_and_allows_a_corrected_retry() {
     renderer.process(&mut out[2048 * 2..]);
     let reference = render(false, false, 257, 1024, false, Layout::Serial);
     assert_eq!(out, reference);
+}
+
+/// Where a mixer lane plays, against which device delays the audio it scales.
+#[derive(Clone, Copy, Debug)]
+enum Fader {
+    /// The track's own lane, after its own delay.
+    Track,
+    /// Main's lane, the delay on the track that plays into it.
+    MainAfterTrack,
+    /// Main's lane, the delay on Main itself.
+    MainAfterMain,
+    /// Main's lane, the delay on a track that plays into a bus, which plays into Main.
+    MainAfterBus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Motion {
+    Straight,
+    Loop,
+    /// A jump back to the start 1536 frames in.
+    Seek,
+}
+
+/// A mute lane: heard, muted from frame 1008 to 1504, heard again; both points on the mixer's
+/// 16-frame grid.
+fn mute_lane() -> AutomationLane {
+    AutomationLane {
+        param: suhina_model::automation::MUTE.into(),
+        enabled: true,
+        points: [(0, 0.0), (1008, 1.0), (1504, 0.0)]
+            .into_iter()
+            .map(|(frame, value)| AutomationPoint::new(f64::from(frame) / 4000.0, value))
+            .collect(),
+    }
+}
+
+/// The factor `mute_lane` scales the audio from arrangement frame `source` by, written from the
+/// mixer's rule rather than from the engine: the grid's values, in a straight line between.
+fn muted(source: usize) -> f32 {
+    match source {
+        s if s < 992 => 1.0,
+        s if s < 1008 => 1.0 - (s - 992) as f32 / 16.0,
+        s if s < 1488 => 0.0,
+        s if s < 1504 => (s - 1488) as f32 / 16.0,
+        _ => 1.0,
+    }
+}
+
+fn render_mixer(lane: bool, latency: usize, block: usize, motion: Motion, fader: Fader) -> Vec<f32> {
+    let source = crate::fade_tests::region("pdc.wav", false, StretchMode::Repitch, 2.0);
+    let mut project = crate::fade_tests::project(source, 4.0, 0.0, 0.0);
+    let mut main = Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(2), "Main") };
+    match fader {
+        Fader::Track | Fader::MainAfterTrack | Fader::MainAfterBus => project.channels[0].devices = vec![delay()],
+        Fader::MainAfterMain => main.devices = vec![delay()],
+    }
+    if matches!(fader, Fader::MainAfterBus) {
+        project.channels.push(Channel::new(ChannelId(3), "Bus"));
+        project.tracks.push(Track { channel: Some(ChannelId(3)), ..Track::new(TrackId(3), "Bus") });
+        project.channels[0].output = Some(ChannelId(3));
+        project.tracks[0].parent = Some(TrackId(3));
+    }
+    if lane {
+        let channel = if matches!(fader, Fader::Track) { &mut project.channels[0] } else { &mut main };
+        channel.automation.push(mute_lane());
+    }
+    project.channels.push(main);
+    play(&project, latency, block, motion)
+}
+
+/// `project`'s first 6144 frames, offline in blocks of `block`, its delays `latency` frames
+/// late, with the arrangement loop on for [`Motion::Loop`] and a jump back for [`Motion::Seek`].
+fn play(project: &Project, latency: usize, block: usize, motion: Motion) -> Vec<f32> {
+    let mut project = project.clone();
+    project.transport.loop_range = Some(LoopRange { start: 0.0, end: LOOP as f64 / 4000.0 });
+    project.transport.loop_enabled = motion == Motion::Loop;
+    let mut audio = AudioPool::new();
+    audio
+        .files
+        .insert("pdc.wav".into(), Arc::new(AudioData { sample_rate: RATE, channels: 1, samples: vec![0.25; 16000] }));
+    let plugins = processors(&project, latency);
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&audio, Arc::new(Devices)).with_plugins(plugins),
+        RATE,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    renderer.set_offline(true);
+    let mut out = vec![0.0; 6144 * 2];
+    for (part, samples) in out.chunks_mut(1536 * 2).enumerate() {
+        if motion == Motion::Seek && part == 1 {
+            renderer.handle(crate::LaunchCommand::SetPosition { beat: 0.0 });
+        }
+        for chunk in samples.chunks_mut(block * 2) {
+            renderer.process(chunk);
+        }
+    }
+    out
+}
+
+/// Checks that `actual` is `plain` scaled by [`mute_lane`] at the arrangement frame each output
+/// frame comes from, `latency` frames behind it, as `motion` moves the transport.
+fn assert_muted(plain: &[f32], actual: &[f32], latency: usize, motion: Motion, case: &str) {
+    assert!(plain.iter().any(|sample| *sample > 0.01), "{case}: silent");
+    for (frame, (got, input)) in actual.as_chunks::<2>().0.iter().zip(plain.as_chunks::<2>().0).enumerate() {
+        let source = frame.saturating_sub(latency);
+        let source = match motion {
+            Motion::Straight => source,
+            Motion::Loop => source % LOOP,
+            Motion::Seek if source >= 1536 => source - 1536,
+            Motion::Seek => source,
+        };
+        for channel in 0..2 {
+            let want = input[channel] * muted(source);
+            assert!((got[channel] - want).abs() < 1e-6, "{case}, frame {frame}: {} != {want}", got[channel]);
+        }
+    }
+}
+
+/// Mixer lanes scale the audio they reach at its own place in the arrangement, however late the
+/// devices before them make it: on a track, and on Main after a track's, a bus's track's or its
+/// own delay, across
+/// a loop's wrap and a jump (#1703). The reference is written from the lane, not taken from
+/// another engine mode.
+#[test]
+fn pdc_mixer_lanes_follow_the_delayed_audio() {
+    for fader in [Fader::Track, Fader::MainAfterTrack, Fader::MainAfterMain, Fader::MainAfterBus] {
+        for motion in [Motion::Straight, Motion::Loop, Motion::Seek] {
+            for latency in [0, 1, 257, 1500] {
+                for block in [1, 31, 257, 1024] {
+                    let plain = render_mixer(false, latency, block, motion, fader);
+                    let actual = render_mixer(true, latency, block, motion, fader);
+                    let case = format!("{fader:?}, {motion:?}, latency {latency}, block {block}");
+                    assert_muted(&plain, &actual, latency, motion, &case);
+                }
+            }
+        }
+    }
+}
+
+/// Three tracks into Main: a silent one whose device is `latency` frames late, one playing the
+/// test signal with no device (so the compensation delay after its fader lines it up with the
+/// late one), with [`mute_lane`] when `lane`, and one whose device plays the second track's key
+/// taken after its fader.
+fn keyed_mixer(lane: bool) -> Project {
+    let (region, audio) = crate::fade_tests::region("pdc.wav", false, StretchMode::Repitch, 2.0);
+    suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Late")
+        .audio_track(2, "Lane")
+        .audio_track(3, "Key")
+        .audio(1, "Signal", 4.0, region)
+        .clip(2, Clip { audio, ..Clip::new(ContentId(1), 0.0, 4.0) })
+        .with(|p| {
+            p.channel_mut(ChannelId(1)).unwrap().devices = vec![delay()];
+            let mut listener = Device::new("Key", DeviceKind::Builtin("pdc-key".into()));
+            listener.inputs = vec![DeviceInput::key(ChannelId(2), TapPoint::PostFader)];
+            p.channel_mut(ChannelId(3)).unwrap().devices = vec![listener];
+            if lane {
+                p.channel_mut(ChannelId(2)).unwrap().automation.push(mute_lane());
+            }
+        })
+        .build()
+}
+
+/// A chain with a compensation delay after its fader reads its lanes twice: at the fader, for
+/// the post-fader key taken before the delay, and at the output, after it. Both reach Main in
+/// line with the late track, so each must carry the lane at its own source frame; reading either
+/// at the other's time moves the mute by the delay (#1703).
+#[test]
+fn pdc_mixer_lanes_at_the_fader_and_after_the_compensation_delay() {
+    let (plain_project, lane_project) = (keyed_mixer(false), keyed_mixer(true));
+    for motion in [Motion::Straight, Motion::Loop, Motion::Seek] {
+        for latency in [0, 257, 1500] {
+            for block in [1, 31, 1024] {
+                let plain = play(&plain_project, latency, block, motion);
+                let actual = play(&lane_project, latency, block, motion);
+                let case = format!("keyed, {motion:?}, latency {latency}, block {block}");
+                assert_muted(&plain, &actual, latency, motion, &case);
+            }
+        }
+    }
 }

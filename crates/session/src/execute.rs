@@ -34,10 +34,14 @@ impl Session {
     /// records one undo step when it changes the project; if it fails, or leaves a project that
     /// does not validate, the project is restored and an error is returned.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
-        if id == "track.setArm" {
-            return self.arm(params);
-        }
-        self.run(id, params)
+        let result = if id == "track.setArm" { self.arm(params) } else { self.run(id, params) };
+        // A removal takes the selection with it before an undo can bring the object back; a
+        // command that leaves it in place keeps it.
+        self.selection.prune(&self.project);
+        // A copied sender lets go of a destination as soon as it is gone, before a track added
+        // later can take its id.
+        self.clipboards.whole_tracks.prune(&self.project);
+        result
     }
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
@@ -52,6 +56,32 @@ impl Session {
                 // Undo may have changed what an armed track hears.
                 self.send_armed();
                 Ok(value)
+            }
+            // A drag's later call that only sets a device's values (#1724's trace: each such
+            // call cost 15–21 ms in a large project, the whole project cloned, checked and
+            // compared for one value). The first call of the drag went the full way below and
+            // made the undo step; this one changes only the device's values, which no check of
+            // the project looks at, so it keeps and compares those alone.
+            CommandKind::EDIT
+                if prepared.joins && prepared.target.is_none() && crate::devices::VALUE_EDITS.contains(&spec.id) =>
+            {
+                // The drag's first call may have been on another track's device.
+                let track = commands::track_or_main_id(&self.project, params)?;
+                crate::freeze_lock::refuse(&self.project, track, "devices")?;
+                let kept = crate::devices::values_of(self, params)?;
+                match (spec.run)(self, params) {
+                    Ok(value) => {
+                        let changed = crate::devices::values_of(self, params).map_or(true, |now| now != kept);
+                        if changed {
+                            self.record(&prepared, None, None)?;
+                        }
+                        Ok(value)
+                    }
+                    Err(e) => {
+                        crate::devices::restore_values(self, params, kept);
+                        Err(e)
+                    }
+                }
             }
             CommandKind::EDIT => {
                 let before = self.project.clone();
@@ -170,8 +200,9 @@ impl Session {
     fn apply(&mut self, prepared: &Prepared, params: &Value, before: &Project) -> Result<Value, CommandError> {
         // A plug-in an earlier build took for an ARA one is no longer its chain's clip host, in
         // this edit's undo step, before the edit sees the chain (#1673).
-        if prepared.spec.id.starts_with("device.") {
-            crate::clip_ara::drop_false_hosts(self);
+        let mut mended = None;
+        if prepared.spec.id.starts_with("device.") && crate::clip_ara::drop_false_hosts(self) {
+            mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
         if prepared.spec.id.starts_with("device.") {
@@ -191,6 +222,7 @@ impl Session {
         if prepared.spec.id.starts_with("device.") {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }
+        crate::freeze_lock::check(prepared.spec.id, mended.as_ref().unwrap_or(before), &self.project)?;
         self.keep_track_colors(before);
         if matches!(prepared.spec.id, "clip.create" | "clip.addFiles") {
             self.color_new_clips(before);
@@ -209,35 +241,55 @@ impl Session {
     fn commit(&mut self, prepared: &Prepared, before: Project) -> Result<(), CommandError> {
         if self.project != before {
             let shift = suhina_engine::SceneShift::between(&before.launcher, &self.project.launcher);
-            self.history.changes = self.history.changes.wrapping_add(1);
-            let changes = std::mem::take(&mut self.sync.param_edits);
-            // The first call of a gesture, or an edit outside one, makes a step; a call that joins
-            // the open gesture adds to its step. The gesture opens with its first change.
-            // A command whose calls replace each other keeps what the gesture changed before its
-            // run of calls: it replaces its own last change only.
-            let kept = if prepared.replaces { self.history.gesture.take().and_then(|g| g.replacing) } else { None };
-            let replacing = match (kept, &prepared.target) {
-                (Some(last), _) => Some(last),
-                (None, Some(target)) => {
-                    Some(Replacing { command: prepared.spec.id, target: target.clone(), base: before.clone() })
-                }
-                (None, None) => None,
-            };
-            if prepared.joins {
-                self.history.redo.clear();
-            } else {
-                self.push_undo(before);
-            }
-            self.history.gesture = prepared.gesture.map(|id| Gesture { id: id.to_owned(), replacing });
-            // A parameter change goes to the engine as a message; anything else, or a message
-            // that cannot be sent, as a new graph.
-            let mixer = std::mem::take(&mut self.sync.mixer_edits);
-            let envelope = self.sync.envelope_edit.take();
-            // An edit that changes nothing the engine plays (a color, a name, a marker) keeps the
-            // playing graph: coloring every clip of a large project built a graph for each of
-            // them, six seconds in all.
-            let unheard = !prepared.spec.policy.heard || std::mem::take(&mut self.sync.unheard);
-            let sent = unheard
+            self.record(prepared, Some(before), shift)?;
+        }
+        Ok(())
+    }
+
+    /// Records a change that went through, as [`Session::commit`] describes: `before` is the
+    /// project before it, which a call that joins the open gesture does not need (its step was
+    /// made by the gesture's first call) and the light path of value edits does not keep.
+    fn record(
+        &mut self,
+        prepared: &Prepared,
+        before: Option<Project>,
+        shift: Option<suhina_engine::SceneShift>,
+    ) -> Result<(), CommandError> {
+        self.history.changes = self.history.changes.wrapping_add(1);
+        let changes = std::mem::take(&mut self.sync.param_edits);
+        // The first call of a gesture, or an edit outside one, makes a step; a call that joins
+        // the open gesture adds to its step. The gesture opens with its first change.
+        // A command whose calls replace each other keeps what the gesture changed before its
+        // run of calls: it replaces its own last change only.
+        let kept = if prepared.replaces { self.history.gesture.take().and_then(|g| g.replacing) } else { None };
+        let replacing = match (kept, &prepared.target) {
+            (Some(last), _) => Some(last),
+            (None, Some(target)) => before.as_ref().map(|base| Replacing {
+                command: prepared.spec.id,
+                target: target.clone(),
+                base: base.clone(),
+            }),
+            (None, None) => None,
+        };
+        if prepared.joins {
+            self.history.redo.clear();
+        } else if let Some(before) = before {
+            self.push_undo(before);
+        }
+        self.history.gesture = prepared.gesture.map(|id| Gesture { id: id.to_owned(), replacing });
+        // A parameter change goes to the engine as a message; anything else, or a message
+        // that cannot be sent, as a new graph.
+        let mixer = std::mem::take(&mut self.sync.mixer_edits);
+        let envelope = self.sync.envelope_edit.take();
+        // An edit that changes nothing the engine plays (a color, a name, a marker) keeps the
+        // playing graph: coloring every clip of a large project built a graph for each of
+        // them, six seconds in all.
+        let unheard = !prepared.spec.policy.heard || std::mem::take(&mut self.sync.unheard);
+        // What a frozen track plays changed: no message reaches its file, so it goes live with a
+        // new graph.
+        let thawed = self.drop_stale_freezes();
+        let sent = !thawed
+            && (unheard
                 || match (changes.is_empty(), mixer.is_empty(), self.sync.player.as_mut()) {
                     (false, _, Some(player)) => {
                         changes.into_iter().all(|change| player.set_device_param(change).is_ok())
@@ -250,19 +302,18 @@ impl Session {
                         clip.is_some_and(|clip| player.set_clip_envelope(lane, index, clip).is_ok())
                     }),
                     _ => false,
-                };
-            if !sent {
-                match self.follow_player(shift) {
-                    Ok(()) => self.sync.behind = false,
-                    // A drag sends a value every frame and may outrun the engine taking new
-                    // graphs: the engine catches up on a later frame. Any other failure (a graph
-                    // that cannot be built) is the edit's error, as outside a gesture.
-                    Err(lag) if lag.transient && prepared.gesture.is_some() => self.sync.behind = true,
-                    Err(lag) => return Err(lag.error),
-                }
-                // The edit may have changed what an armed track hears.
-                self.send_armed();
+                });
+        if !sent {
+            match self.follow_player(shift) {
+                Ok(()) => self.sync.behind = false,
+                // A drag sends a value every frame and may outrun the engine taking new
+                // graphs: the engine catches up on a later frame. Any other failure (a graph
+                // that cannot be built) is the edit's error, as outside a gesture.
+                Err(lag) if lag.transient && prepared.gesture.is_some() => self.sync.behind = true,
+                Err(lag) => return Err(lag.error),
             }
+            // The edit may have changed what an armed track hears.
+            self.send_armed();
         }
         Ok(())
     }

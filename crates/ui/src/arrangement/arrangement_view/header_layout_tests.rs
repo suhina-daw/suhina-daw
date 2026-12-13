@@ -299,7 +299,16 @@ fn with_no_rule_the_header_lays_out_as_suhina_s_own_layout_did() {
                     let header = Header { depth, ancestors, armable, notes, takes, sends, ..Header::default() };
                     let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(width, height));
                     let got = layout(None, rect, header);
-                    let want = native(rect, header);
+                    // Every header keeps the arm and monitor buttons' room: one whose track lacks
+                    // a button is laid out as one that has it, without the button.
+                    let mut want = native(rect, Header { armable: true, notes: true, ..header });
+                    let squeezed = narrow_volume_squeezed(&want);
+                    if !armable {
+                        want.arm = None;
+                    }
+                    if !notes {
+                        want.monitor = None;
+                    }
                     let mut wrong = differ(&got, &want);
                     // With no room for the name the take lanes' button stood at the line's end,
                     // over the buttons; it now follows them.
@@ -308,7 +317,7 @@ fn with_no_rule_the_header_lays_out_as_suhina_s_own_layout_did() {
                     }
                     // A narrow header with no room left for its volume after the monitor button
                     // turned the volume inside out; the monitor button now gives way to it.
-                    if narrow_volume_squeezed(&want) {
+                    if squeezed {
                         wrong.retain(|part| !matches!(*part, "monitor" | "volume"));
                     }
                     // A narrow header with room beside its buttons put that button past its
@@ -407,6 +416,7 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
                             notes: true,
                             takes: true,
                             sends: 2,
+                            hidden: Hidden::default(),
                         },
                     );
                     let target = parts.fold_target(bounds).unwrap();
@@ -448,4 +458,71 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
             }
         }
     }
+}
+
+/// Audio, MIDI and return tracks' names start on one line, and their buttons stand in the same
+/// columns: a header whose track has no arm or monitor button keeps that button's room.
+#[test]
+fn headers_keep_their_buttons_in_the_same_columns_whatever_the_track_has() {
+    for height in [22.0, 30.0, 48.0, 75.0, 120.0] {
+        for width in [230.0, 300.0, 420.0] {
+            let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(width, height));
+            let midi = layout(None, rect, Header { armable: true, notes: true, ..Header::default() });
+            let audio = layout(None, rect, Header { armable: true, ..Header::default() });
+            let back = layout(None, rect, Header::default());
+            for (other, what) in [(&audio, "audio"), (&back, "return")] {
+                assert!(close(midi.name, other.name), "{width}×{height} {what}: {:?} {:?}", midi.name, other.name);
+                assert!(close(midi.volume, other.volume), "{width}×{height} {what}");
+                assert!(close(midi.solo, other.solo) && close(midi.cue, other.cue), "{width}×{height} {what}");
+                assert_eq!(other.monitor, None, "{what} has no MIDI monitor");
+            }
+            assert!(close(midi.arm, audio.arm), "{width}×{height}");
+            assert_eq!(back.arm, None, "a return is not armed");
+        }
+    }
+}
+
+/// A button Settings hides is in no header, and what follows it moves up into its room.
+#[test]
+fn a_hidden_button_is_left_out_and_the_name_takes_its_room() {
+    let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(300.0, 30.0));
+    let track = Header { armable: true, notes: true, ..Header::default() };
+    let all = layout(None, rect, track);
+    let left = |part: Option<Rect>| part.map(|at| at.left());
+    let mut before = left(all.name);
+    for hidden in [
+        Hidden { cue: true, ..Hidden::default() },
+        Hidden { cue: true, solo: true, ..Hidden::default() },
+        Hidden { cue: true, solo: true, arm: true, ..Hidden::default() },
+        Hidden { cue: true, solo: true, arm: true, monitor: true },
+    ] {
+        let parts = layout(None, rect, Header { hidden, ..track });
+        assert_eq!(parts.cue.is_none(), hidden.cue, "{hidden:?}");
+        assert_eq!(parts.solo.is_none(), hidden.solo, "{hidden:?}");
+        assert_eq!(parts.arm.is_none(), hidden.arm, "{hidden:?}");
+        assert_eq!(parts.monitor.is_none(), hidden.monitor, "{hidden:?}");
+        assert!(parts.track_on.is_some() && parts.automation.is_some(), "{hidden:?}");
+        assert!(left(parts.name) < before, "{hidden:?}: {:?} {before:?}", parts.name);
+        before = left(parts.name);
+    }
+}
+
+/// A hidden button takes no room in what decides the header's shape either: a header too narrow
+/// for its buttons and its name in one row has the room once the buttons are hidden.
+#[test]
+fn hidden_buttons_leave_their_room_to_the_header_s_shape() {
+    let track = Header { armable: true, notes: true, ..Header::default() };
+    let none = Hidden { solo: true, cue: true, arm: true, monitor: true };
+    let mut freed = 0;
+    let mut width = 120.0;
+    while width <= 400.0 {
+        let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(width, 60.0));
+        let all = layout(None, rect, track).words.0;
+        let hidden = layout(None, rect, Header { hidden: none, ..track }).words.0;
+        // Never the other way round: hiding buttons does not make a header narrow.
+        assert!(!(hidden == "narrow" && all != "narrow"), "{width}: {all} {hidden}");
+        freed += usize::from(all == "narrow" && hidden != "narrow");
+        width += 2.0;
+    }
+    assert!(freed > 0, "no width where hiding the buttons frees the header from its narrow shape");
 }

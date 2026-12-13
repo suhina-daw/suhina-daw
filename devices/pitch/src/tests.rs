@@ -6,6 +6,36 @@
 use super::*;
 use suhina_device_api::conformance;
 
+#[test]
+fn identified_notes_keep_their_id_and_transposed_key_through_later_changes() {
+    use suhina_device_api::{NoteExpressionState, NoteInstanceEvent as E, NoteInstanceId};
+    let a = NoteInstanceId::from_parts(1, 1).unwrap();
+    let b = NoteInstanceId::from_parts(1, 2).unwrap();
+    let mut pitch = pitch(&[(param::PITCH, 12.)]);
+    let on = |id| NoteEvent::Instance {
+        id,
+        event: E::On { key: 60, velocity: 0., expression: NoteExpressionState::NEUTRAL },
+    };
+    let events = run(&mut pitch, &[(0, on(a)), (1, on(b))]);
+    assert_eq!(events.len(), 2);
+    assert!(matches!(events[0].1, NoteEvent::Instance { id, event: E::On { key: 72, velocity: 0., .. } } if id == a));
+    pitch.set_param(param::PITCH, -12.);
+    let events = run(
+        &mut pitch,
+        &[
+            (2, NoteEvent::Instance { id: a, event: E::Off { key: 60, velocity: 0. } }),
+            (3, NoteEvent::Instance { id: b, event: E::Choke { key: 60 } }),
+        ],
+    );
+    assert_eq!(
+        events,
+        [
+            (2, NoteEvent::Instance { id: a, event: E::Off { key: 72, velocity: 0. } }),
+            (3, NoteEvent::Instance { id: b, event: E::Choke { key: 72 } })
+        ]
+    );
+}
+
 /// A pitch effect with the given parameter values, the rest at their defaults.
 fn pitch(settings: &[(usize, f64)]) -> Pitch {
     let mut device = Pitch::new();
@@ -313,4 +343,51 @@ fn the_sound_passes_untouched() {
     device.process(&ProcessContext::default(), &mut buffer);
     assert_eq!(buffer, before);
     assert_eq!(device.latency(), 0);
+}
+
+/// The same key on two MIDI channels (notes another track sends on its channels): each note is
+/// its own, and each release ends the note of its own channel, on that channel.
+#[test]
+fn the_same_key_on_two_channels_sounds_and_ends_apart() {
+    use NoteEvent::{Channel, Off, On};
+    let mut device = pitch(&[(param::PITCH, 0.0)]);
+    let on = run(&mut device, &[(0, Channel(1)), (0, On { key: 60, velocity: 1.0 })]);
+    assert_eq!(on, [(0, Channel(1)), (0, On { key: 60, velocity: 1.0 })]);
+    // The second channel's note leaves the first one sounding, and keeps its own channel.
+    let on = run(&mut device, &[(5, Channel(2)), (5, On { key: 60, velocity: 1.0 })]);
+    assert_eq!(on, [(5, Channel(2)), (5, On { key: 60, velocity: 1.0 })]);
+    let off = run(&mut device, &[(9, Channel(1)), (9, Off { key: 60, velocity: 0.5 })]);
+    assert_eq!(off, [(9, Channel(1)), (9, Off { key: 60, velocity: 0.5 })]);
+    let off = run(&mut device, &[(12, Channel(2)), (12, Off { key: 60, velocity: 0.5 })]);
+    assert_eq!(off, [(12, Channel(2)), (12, Off { key: 60, velocity: 0.5 })]);
+}
+
+/// A key played again on a channel while held there ends its first note and plays the new one,
+/// both on that channel.
+#[test]
+fn a_note_played_again_on_a_channel_keeps_the_channel() {
+    use NoteEvent::{Channel, On};
+    let mut device = pitch(&[(param::PITCH, 2.0)]);
+    run(&mut device, &[(0, Channel(3)), (0, On { key: 60, velocity: 1.0 })]);
+    let again = run(&mut device, &[(4, Channel(3)), (4, On { key: 60, velocity: 0.5 })]);
+    assert_eq!(
+        again,
+        [
+            (4, Channel(3)),
+            (4, NoteEvent::Off { key: 62, velocity: RELEASE }),
+            (4, Channel(3)),
+            (4, On { key: 62, velocity: 0.5 })
+        ]
+    );
+}
+
+/// A release on a channel goes out with its channel, or not at all: never on channel 1.
+#[test]
+fn a_release_short_of_room_for_its_channel_is_not_sent_on_another() {
+    use NoteEvent::{Channel, Off, On};
+    let mut device = pitch(&[]);
+    run(&mut device, &[(0, Channel(4)), (0, On { key: 60, velocity: 1.0 })]);
+    let mut output = [(0, NoteEvent::AllNotesOff); 1];
+    let input = [(2, Channel(4)), (2, Off { key: 60, velocity: 0.5 })];
+    assert_eq!(device.process_events(&ProcessContext::default(), 64, &input, &mut output), 0);
 }

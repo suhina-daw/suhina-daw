@@ -46,9 +46,10 @@ fn arrangement_sized(project: Project, size: (f32, f32)) -> Harness<'static, App
 fn session_sized(session: Session, size: (f32, f32)) -> Harness<'static, App> {
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(session, &[]);
+    // These tests place points on a bar grid: set once the project is open, as a project shown for
+    // the first time starts on Settings' default grid.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
@@ -1043,9 +1044,9 @@ fn render_the_lanes() {
     }
     let mut app = App::new();
     app.set_browser_open(false);
-    // These tests place points on a bar grid.
-    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     app.set_session(Session::new(project), &[]);
+    // These tests place points on a bar grid, set once the project is open.
+    app.set_arrangement_grid(suhina_ui::arrangement::arrangement_view::PianoGrid::from_value("1 bar"));
     let mut harness = Harness::builder()
         .allow_missing_glyphs()
         .allow_missing_glyphs()
@@ -1141,7 +1142,8 @@ fn alt_drags_a_point_off_the_grid() {
 fn a_lane_dragged_taller_past_the_bottom_scrolls_the_view_with_it() {
     let mut harness = arrangement(demo_project());
     // More tracks than the view holds, the last with its lanes open, scrolled to the end: its
-    // lane's bottom edge is the bottom of the view.
+    // lane's bottom edge is above the bottom of the view by the room the lanes scroll on past
+    // the last track.
     for params in
         [serde_json::json!({ "kind": "midi", "count": 12 }), serde_json::json!({ "kind": "midi", "name": "Last" })]
     {
@@ -1173,13 +1175,14 @@ fn a_lane_dragged_taller_past_the_bottom_scrolls_the_view_with_it() {
     harness.run();
     harness.drag_at(at);
     harness.run();
-    for _ in 0..10 {
+    // Through that room first, then past the bottom of the view.
+    for _ in 0..16 {
         at.y += 20.0;
         harness.hover_at(at);
         harness.run();
     }
     let followed = harness.state().arrangement().scroll.y;
-    assert!(followed > scrolled + 100.0, "the view followed the edge: {scrolled} -> {followed}");
+    assert!(followed > scrolled + 50.0, "the view followed the edge: {scrolled} -> {followed}");
     // The edge stayed under the pointer: dragged back up, the lane gets shorter again.
     for _ in 0..5 {
         at.y -= 20.0;

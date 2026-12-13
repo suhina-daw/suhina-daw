@@ -189,6 +189,20 @@ fn project_save_writes_only_below_the_write_root() {
     assert!(ok["path"].as_str().unwrap().ends_with("song.suhina"));
     assert!(save(&workspace, json!({ "path": "x", "overwrite": "yes" }), None).is_err());
 
+    // A DAWproject save is confined at the archive the command writes: the format picks the
+    // extension, not the .suhina default, and an existing archive still needs overwrite.
+    let ok = save(&workspace, json!({ "path": "mix", "format": "dawproject" }), None).unwrap();
+    let mixed = ok["path"].as_str().unwrap();
+    assert!(mixed.ends_with("mix.dawproject"), "{mixed}");
+    std::fs::write(dir.join("out").join("mix.dawproject"), b"x").unwrap();
+    assert!(save(&workspace, json!({ "path": "mix", "format": "dawproject" }), None).is_err());
+    let ok = save(&workspace, json!({ "path": "mix", "format": "dawproject", "overwrite": true }), None).unwrap();
+    assert!(ok["path"].as_str().unwrap().ends_with("mix.dawproject"));
+    // A .dawproject path without a format is the archive too, not `…dawproject.suhina`.
+    let ok = save(&workspace, json!({ "path": "by-extension.dawproject" }), None).unwrap();
+    assert!(ok["path"].as_str().unwrap().ends_with("by-extension.dawproject"));
+    assert!(save(&workspace, json!({ "path": "mix", "format": "wat" }), None).is_err());
+
     // A project without a project file and no path is left to the command, which asks for one.
     assert_eq!(save(&workspace, json!({}), None).unwrap(), json!({}));
     let _ = std::fs::remove_dir_all(&dir);

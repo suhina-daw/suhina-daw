@@ -571,6 +571,29 @@ fn a_plug_in_s_parameters_are_listed_like_a_device_s() {
     assert_eq!(again, params);
 }
 
+/// A Faust device's parameters, the ones its host lists, are automation lanes as a plug-in's are
+/// (finding: the Arrangement offered none for a Faust parameter).
+#[test]
+fn a_faust_device_s_parameters_are_listed_like_a_plug_in_s() {
+    let (mut project, track) = plugin_project();
+    let channel = project.tracks[0].channel.unwrap();
+    project.channel_mut(channel).unwrap().devices[0].kind =
+        suhina_engine::model::DeviceKind::Faust { path: "/tmp/gain.dsp".into() };
+    let mut lists = PluginLists::default();
+    lists.lists.insert((track, 0), plugin_list());
+    let params = Params::build_with(&project, lists);
+    let rows: Vec<(String, Option<&str>)> =
+        params.of(track).iter().filter(|p| p.key.device == Some(0)).map(|p| (p.label(), p.group.as_deref())).collect();
+    assert_eq!(
+        rows,
+        [
+            ("Synth: Gain".to_string(), None),
+            ("Synth: Osc Shape".to_string(), Some("Osc")),
+            ("Synth: Parameter 9 (not available)".to_string(), None),
+        ]
+    );
+}
+
 /// A plug-in lane's scale: evenly over the plug-in's range, on its steps for a stepped one, and
 /// the plug-in's own text for a value it named; a value it did not name shows the number and is
 /// asked about (#1205).
@@ -935,4 +958,37 @@ fn picked_groups_are_let_go_of_when_the_layout_changes() {
     let one = Layout { lanes: vec![v.clone(), p.clone()], groups: vec![group("B", &p)] };
     lanes.keep_picks(track, &one);
     assert!(lanes.picked_groups.is_empty());
+}
+
+/// A device's values set while its lanes are built (a drag of a knob or an EQ band) are taken
+/// without building the lanes again, and come out as a build would make them.
+#[test]
+fn following_a_devices_values_matches_a_new_build() {
+    let mut project = crate::demo::demo_project();
+    let channel = project.tracks[0].channel;
+    let track = project.tracks[0].id;
+    let Some(at) = project.channels.iter().position(|c| Some(c.id) == channel) else { return };
+    let mut lane = AutomationLane::new("gain");
+    lane.insert(AutomationPoint::new(4.0, -6.0));
+    project.channels[at].devices.push(suhina_engine::model::Device {
+        instrument: false,
+        inputs: Vec::new(),
+        id: Default::default(),
+        name: "Utility".into(),
+        kind: DeviceKind::Builtin("utility".into()),
+        enabled: true,
+        state: None,
+        params: Vec::new(),
+        automation: vec![lane],
+        clip_host: false,
+        extensions: Default::default(),
+    });
+    let mut params = Params::build(&project);
+    let device = &mut project.channels[at].devices[0];
+    device.params.push(suhina_engine::model::DeviceParam::new("gain", 3.0));
+    device.automation[0].enabled = false;
+    params.follow_values(&project, Some(track));
+    let key = LaneKey { device: Some(0), param: "gain".into() };
+    assert_eq!(params.param(track, &key).map(|p| (p.current, p.enabled)), Some((3.0, false)));
+    assert_eq!(params, Params::build(&project), "the same as building them again");
 }

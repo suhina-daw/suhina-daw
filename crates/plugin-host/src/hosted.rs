@@ -387,6 +387,122 @@ impl AraHost for vst3::Vst3Plugin {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl HostedPlugin for crate::au::AuPlugin {
+    fn latency(&self) -> u32 {
+        crate::au::AuPlugin::latency(self)
+    }
+    fn latency_changed(&mut self) -> Option<u32> {
+        crate::au::AuPlugin::latency_changed(self)
+    }
+    fn reset_audio(&mut self) -> Result<u32, String> {
+        crate::au::AuPlugin::reset_audio(self)
+    }
+    fn reconfigure(&mut self, sample_rate: f64) -> Result<u32, String> {
+        crate::au::AuPlugin::reconfigure(self, sample_rate)
+    }
+    fn open_editor(&mut self, mode: window::Mode, title: Option<&str>) -> Result<window::Size, String> {
+        crate::au::AuPlugin::open_editor(self, mode, title)
+    }
+    fn set_editor_title(&self, title: &str) {
+        crate::au::AuPlugin::set_editor_title(self, title);
+    }
+    fn place_editor(&self, placement: window::Placement) {
+        crate::au::AuPlugin::place_editor(self, placement);
+    }
+    fn fit_editor(&mut self, size: window::Size) {
+        crate::au::AuPlugin::fit_editor(self, size);
+    }
+    fn editor_resized(&mut self) -> Option<window::Size> {
+        crate::au::AuPlugin::editor_resized(self)
+    }
+    fn close_editor(&mut self) {
+        crate::au::AuPlugin::close_editor(self);
+    }
+    fn editor_tick(&mut self) -> bool {
+        crate::au::AuPlugin::editor_tick(self)
+    }
+    fn params(&mut self) -> Result<Vec<ParamInfo>, String> {
+        crate::au::AuPlugin::params(self)
+    }
+    fn set_param(&mut self, id: u32, value: f64) -> Result<ParamInfo, String> {
+        crate::au::AuPlugin::set_param(self, id, value)
+    }
+    fn param_texts(&mut self, id: u32, values: &[f64]) -> Vec<String> {
+        crate::au::AuPlugin::param_texts(self, id, values)
+    }
+    fn state(&mut self) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        crate::au::AuPlugin::state(self)
+    }
+    fn set_state(&mut self, data: &[u8], controller: Option<&[u8]>) -> Result<(), String> {
+        crate::au::AuPlugin::set_state(self, data, controller)
+    }
+    fn tick(&mut self) -> Vec<(u32, f64)> {
+        crate::au::AuPlugin::tick(self)
+    }
+    fn unload(self: Box<Self>) {
+        crate::au::AuPlugin::unload(self);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl HostedPlugin for crate::au3::Au3Plugin {
+    fn latency(&self) -> u32 {
+        crate::au3::Au3Plugin::latency(self)
+    }
+    fn latency_changed(&mut self) -> Option<u32> {
+        crate::au3::Au3Plugin::latency_changed(self)
+    }
+    fn reset_audio(&mut self) -> Result<u32, String> {
+        crate::au3::Au3Plugin::reset_audio(self)
+    }
+    fn reconfigure(&mut self, sample_rate: f64) -> Result<u32, String> {
+        crate::au3::Au3Plugin::reconfigure(self, sample_rate)
+    }
+    fn open_editor(&mut self, mode: window::Mode, title: Option<&str>) -> Result<window::Size, String> {
+        crate::au3::Au3Plugin::open_editor(self, mode, title)
+    }
+    fn set_editor_title(&self, title: &str) {
+        crate::au3::Au3Plugin::set_editor_title(self, title);
+    }
+    fn place_editor(&self, placement: window::Placement) {
+        crate::au3::Au3Plugin::place_editor(self, placement);
+    }
+    fn fit_editor(&mut self, size: window::Size) {
+        crate::au3::Au3Plugin::fit_editor(self, size);
+    }
+    fn editor_resized(&mut self) -> Option<window::Size> {
+        crate::au3::Au3Plugin::editor_resized(self)
+    }
+    fn close_editor(&mut self) {
+        crate::au3::Au3Plugin::close_editor(self);
+    }
+    fn editor_tick(&mut self) -> bool {
+        crate::au3::Au3Plugin::editor_tick(self)
+    }
+    fn params(&mut self) -> Result<Vec<ParamInfo>, String> {
+        crate::au3::Au3Plugin::params(self)
+    }
+    fn set_param(&mut self, id: u32, value: f64) -> Result<ParamInfo, String> {
+        crate::au3::Au3Plugin::set_param(self, id, value)
+    }
+    fn param_texts(&mut self, id: u32, values: &[f64]) -> Vec<String> {
+        crate::au3::Au3Plugin::param_texts(self, id, values)
+    }
+    fn state(&mut self) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        crate::au3::Au3Plugin::state(self)
+    }
+    fn set_state(&mut self, data: &[u8], controller: Option<&[u8]>) -> Result<(), String> {
+        crate::au3::Au3Plugin::set_state(self, data, controller)
+    }
+    fn tick(&mut self) -> Vec<(u32, f64)> {
+        crate::au3::Au3Plugin::tick(self)
+    }
+    fn unload(self: Box<Self>) {
+        crate::au3::Au3Plugin::unload(self);
+    }
+}
+
 /// A test processor served on an audio thread of its own; `reported` is the latency the
 /// engine was last told.
 pub(crate) struct TestPlugin {

@@ -1,9 +1,9 @@
 ---
-description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade
+description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-11-21
+last_verified: 2026-12-13
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -92,8 +92,13 @@ The output is the same, sample for sample, as one round trip each.
 ## Events in a block
 
 each block carries up to 1024 events (note on and off, MIDI controller, pitch
-bend, channel pressure, parameter value) as fixed 16-byte records with their frame
-(`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above); the host reads them into a list made beforehand, so neither side allocates.
+bend, channel pressure, identified-note expression, parameter value) as fixed 16-byte records
+with their frame (`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above);
+the host reads them into a list made beforehand, so neither side allocates.
+An `Expression` event carries one dimension of an identified note (pitch in semitones,
+pressure or timbre 0 to 1), and the record's note field is the host note id its note-on was
+given, so a voice can be addressed among several on a key. The Faust host applies it to that
+voice; the VST3, CLAP, AU and VST2 hosts ignore it until their note-expression adapters (#927).
 Two more kinds carry the song: `Transport` (playing, position in samples) and `Tempo`, sent
 with every block to a plug-in that follows the song (one loaded with an ARA document,
 [ADR 0033](../decisions/0033-ara-hosting.md)), which a VST3 host puts in the block's process context.
@@ -114,8 +119,11 @@ storage bound and failed-update behaviour. While the transport is stopped the po
 moved.
 A VST3 host hands notes to `process` as an `IEventList` on event bus 0, and controllers,
 pitch bend and channel pressure (aftertouch, #812) as parameter changes at their frame
-through the plug-in's `IMidiMapping` (asked for the first MIDI channel only: some plug-ins
-crash when asked about the second), and gives the latest value of each to the edit
+through the plug-in's `IMidiMapping` for the event's own channel (the other fifteen channels
+are asked, when the plug-in is started, only of a plug-in that maps pitch bend on the first, so
+a plug-in that takes no MIDI controllers is never asked about another channel; a channel it maps
+nothing for moves nothing, never the first channel's parameter, as one note's bend would
+otherwise bend every note: [MPE › Plug-in boundaries](mpe.md#plug-in-boundaries)), and gives the latest value of each to the edit
 controller as well (`setParamNormalized`, on the main thread between messages), so the
 plug-in's editor shows a wheel moved on the hardware; a CLAP host sends note events to note port 0 and
 controllers, bend and channel pressure as MIDI messages, and gives a plug-in without audio
@@ -177,14 +185,20 @@ remains the surest wake, and the reason it has not landed: Mach semaphores live 
 and cannot be shared with another process by name (their send rights would have to go over
 Mach IPC), and named POSIX semaphores answer `sem_open` across processes but Darwin has no
 `sem_timedwait` to end a wait by its deadline. The host's
-audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows; the
-engine's audio workgroup on macOS). The engine waits at most the rest of the block's time.
+audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
+`SCHED_FIFO` on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
-*crashed* or *hung*; the engine kills the process and offers a restart. Offline renders wait
+*crashed* or *hung*; the engine kills the process and offers a restart. A *hung* plug-in is
+given 5 s (`HUNG_GRACE` in `crates/session/src/rack.rs`) to answer again before the session
+gives up on it, since `HUNG_AFTER` blocks are only about 21 ms at 32 frames and a plug-in that
+reloads its engine (an emulator after a ROM change) stalls longer and then keeps up. The grace
+counts only time without a single answer: a host that answers between two looks at its health
+(every 250 ms) and stalls again gets a new grace, told by the count of blocks it has answered
+(`Plugin::answered`), and a restarted plug-in starts without the old process's. Offline renders wait
 without a deadline (with a long timeout), so they run as fast as the plug-in allows; a block
 left unanswered there says whether the process died (the plug-in crashed) or is still stuck.
-the host's audio threads and the desktop app's render thread take their priority
+The host's audio threads and the desktop app's render thread take their priority
 from `suhina-realtime`, which says what each system gives. **Windows:** MMCSS "Pro Audio"
 (`audio_thread_priority`, MPL-2.0), which also bounds a thread's share of a core;
 `THREAD_PRIORITY_HIGHEST` only where MMCSS refuses. **Linux:** `SCHED_FIFO` at priority 10
@@ -202,14 +216,18 @@ project too heavy to render in time), and leaves real-time scheduling for good w
 block alone takes a quarter of it, so an overloaded project drops out instead of ending
 Suhina. The hosts' audio threads wait for every block, so only a plug-in stuck in one block
 that long hits the limit, and the host process ending is then a crash the engine already
-reports and restarts. **macOS:** the highest priority (the audio workgroup is to come).
-Measured on an M3, what a priority alone does not get: macOS refuses QoS on a thread whose
-priority another call has already raised (set the class first); the user-interactive class
-alone did not keep a waiting thread off the efficiency cores; and the time-constraint policy
-(`THREAD_TIME_CONSTRAINT_POLICY`) on a thread that waits by yielding defers its work to the
-policy's period — 81 % of blocks late in the same bench — so a scheduling class is worth it
-only once the waits sleep. Until then the napped wait (above) keeps a mac thread's timeshare
-band clean without either.
+reports and restarts. **macOS:** `SCHED_FIFO` at 47, the top of the range the kernel gives an
+ordinary user's process (`thread-priority`); otherwise the highest normal priority. This is
+the class that keeps AUv3's second process boundary inside the deadline: with a 128-frame
+buffer and Mighty Synth, 116 blocks in a four-second run missed (an instrument's block is
+silence, heard as crackle) before the change and 0 to 3 after it, usually none, while the
+host's own part of a block had a p99 under 0.3 ms. What a priority alone did not get: macOS
+refuses QoS on a thread whose priority another call has already raised (set the class first);
+the user-interactive class alone did not keep a waiting thread off the efficiency cores; and
+the time-constraint policy (`THREAD_TIME_CONSTRAINT_POLICY`) on a thread that waits by
+yielding defers its work to the policy's period — 81 % of blocks late in the same bench — and
+with the napped wait in place it still had long tails here. The audio workgroup is still to
+come (#1511).
 Nothing fails over it: when real-time scheduling is refused the first stream in a process
 adds a notice (the app shows it, `suhina-cli play` prints it), and the hosts' threads, which
 ask the same system, play on silently. `SUHINA_NO_REALTIME=1` turns it off, to compare.
@@ -430,6 +448,64 @@ the SDK writes them (`moduleinfo.json`, the model): on Windows the first three f
 COM GUID layout are turned back into numbers, so the text matches across scanning, the
 module's own description and imported projects.
 
+Audio Units are the macOS format ([ADR 0041](../decisions/0041-audio-unit-hosting.md)). The
+host loads an AUv2 named `au:<type>/<subtype>/<manufacturer>`, finds it through
+`AudioComponentFindNext`, renders it through the same planar link with an input render
+callback, and reads its latency, parameters and state from its AudioToolbox properties. An
+AUv3 is named `au3:<type>/<subtype>/<manufacturer>`, instantiated with `AUAudioUnit`'s
+asynchronous instantiation (asked to load out of process), and rendered through its render
+block; its parameters come from the parameter tree, its state from `fullState`, and its editor
+from the view controller of the same instance. The scanner asks
+`suhina-plugin-host --scan-au` for every registered effect and instrument and lists each as an
+`au:` entry, or an `au3:` one for an extension; the plug-in manager and the browser offer them,
+and a project keeps the component triple. The processors a component is built for are read from
+its bundle's own executable, and from the registry's configuration info when the bundle cannot
+be found or read; a unit built only for another is marked *Wrong architecture* and never
+loaded. The bundle that installs it is recorded for **Show in folder** when the component's
+icon URL, its `.component` `Info.plist`, or `pluginkit` for an AUv3 names one, including when
+the unit is *Wrong architecture*. Generators are instruments; AU MIDI processors are not
+hosted, since the link carries no MIDI back to a following instrument. Every input bus is fed:
+the main one the sound, the others the sidechain key from the link's third and fourth channels.
+Every output bus is rendered, and the main one reaches the link. Each bus is offered the host's
+planar float format at the link's two channels, at the channels the bus already reports, then at
+one; the first it takes is used, and a bus that takes none is refused except an input bus that
+reports no channels (an instrument or generator with no input side). Notes and controllers reach
+instruments and music effects. Its AUv2 Cocoa view or AUv3 view controller opens in a resizable
+window of the host's own, using the first published class that makes a view or the controller
+the unit gives; parameters moved in the view go back to the session (through the unit's
+listener or parameter tree, with a poll while an AUv2 view is open; an AUv3 reports a move in
+its editor as the unit's own parameter automation events). A value the engine scheduled is not
+reported back: the host keeps the engine's recent values and ignores an editor event that
+matches one, and it ignores an editor's events for a parameter a lane is feeding, so a lane
+keeps playing and the unit's editor cannot pull its old value back into the project. An AUv2
+parameter the engine sets goes through `AUParameterSet`, so the unit's own editor listeners
+hear it and the view follows automation as well as a move in the view. A parameter the unit
+marks read-only, such as a meter, is not reported as a move. The unit's own modulation stays in
+the unit instead of making every open knob and lane twitch. While the
+engine holds a value it set against a preset or an older echo, a move of another parameter
+still goes back. A move in an AUv3's editor takes over once the engine has stopped feeding the
+parameter for a moment (its lane is off, or the transport stopped): a unit that reports no touch
+gesture cannot be told from its own sync while a lane is playing, and the lane keeps the
+parameter.
+An AUv3 state load reads the parameter tree again, since a unit may change the parameters with
+its state, and stops its audio thread while the watch the block uses is replaced. Transport,
+tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
+the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
+
+Faust devices are a development tier of their own (ADR 0043, proposed): the host loads a `.dsp`
+named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
+interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
+in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
+plug-in. The program's UI tree becomes the instance's
+parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
+bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
+values into atomics, and the audio thread applies them at the start of a block. The state is a
+versioned envelope of the source hash and the parameter values, so a state from another source is
+refused. A program that fails to compile is a load error; a non-finite output sample is replaced
+with zero. A program that declares `role "instrument"` runs one voice per note ([Faust
+devices](faust-devices.md)); the first version has no editor. faust-rs is pinned to the revision
+in `Cargo.toml`, and only `crates/plugin-host` depends on it.
+
 ## VST2 projects
 
 A project that names a VST2 plug-in is opened with the installed VST3 that declares it
@@ -509,7 +585,11 @@ runs in its own short-lived process with a timeout per plug-in, a cache keyed by
 path, modification time and size, and a block list of plug-ins that crashed or hung. CLAP's
 factory and VST3's `moduleinfo.json` are read without instantiating plug-ins where possible.
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
-folders the user adds, so no setting is needed to find installed plug-ins. Implemented in
+folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
+exception: macOS's registry is their source, and the standard Component folders are listed only
+to switch that registry scan on and off (ADR 0041). Inside the Flatpak the system's folders
+(`/usr/lib/clap`, `/usr/lib/vst3` and the others) are the runtime's, so the computer's own are
+read under `/run/host`, which the Flatpak opens read only (ADR 0042 › 5). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,
@@ -519,7 +599,10 @@ Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paire
 crashes or hangs on a file is ended, the file is marked failed with the reason, and a new
 worker takes the rest. With no files left a worker is ended at once: it has nothing to save, and a
 normal exit would run the exit code of every plug-in it has loaded. Shells (files with many
-plug-ins, such as a vendor's shell plug-in) go first and get 180 s, other files 30 s.
+plug-ins, such as a vendor's shell plug-in) go first and get 180 s, other files 30 s. The
+Audio Unit registry answer is asked for on its own and gets 120 s, since asking every
+component for its configuration can be slower than reading a file. If it does not answer, the
+previous Audio Units stay and a failed `au:registry` row says so until the next scan.
 - Measured on a Windows machine with 443 plug-in files: a process per file took 11.5 min and
 timed the shells out; this takes 86 s and finds every plug-in (733). Starting a process
 cost about a second there (antivirus checks each start), more than most plug-ins take to
@@ -537,15 +620,21 @@ bundle with no classes) is passed over; `plugin.list` with `ignored` lists it. A
 built only for another processor (an Intel-only plug-in on an Apple silicon Mac) is never
 loaded: its executable's header (Mach-O, PE or ELF, `suhina_plugins::arch`) says so before
 any load, and it is listed apart as `incompatible` with the processors it is built for.
+The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it is read
+by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
+and a file settled as `incompatible` before the 32-bit host was there is read again (and one
+read through it, once it is gone).
 The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
-- Each added folder is for one format (VST3, CLAP or VST2) or for every format Suhina hosts, and
-any folder, standard or added, can be switched off without removing it; its plug-ins leave
-the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
+- Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
+  Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
+  plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
 (and `.vst` bundles on macOS); a plain library (`.dll`, `.so`) can be anything and loading it
 runs its code, so those are taken from a VST2 folder only. A folder `CLAP_PATH` names is a folder for every
-format, whatever its name.
+format, whatever its name. The standard Audio Unit Component folders are listed with the AU
+format, and an added folder can be marked AU too; an AU folder is not walked: while one is on, a
+scan asks the registry, and when every one is off the next scan drops its Audio Units.
 - Plug-ins can be switched off (`plugin.setEnabled`, the plug-in manager). One switched off
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
@@ -558,6 +647,49 @@ The `plugin.*` commands run scans and choose the added folders (ADR 0002 amendme
 folders, the catalog, the plug-ins switched off and marked as owned, and the hosting choices
 are kept as JSON in
 Suhina's settings folder.
+
+## 32-bit plug-ins on Windows
+
+ADR 0006 › 11's 32-bit Windows host: the same `suhina-plugin-host`, built for
+`i686-pc-windows-msvc` and installed beside the 64-bit one as `suhina-plugin-host-32.exe`
+(`python scripts/bridge_host.py` builds and copies it). Nothing else changes: it speaks the
+same protocol over the same shared memory, whose words are fixed-width (`u32` atomics,
+`f32` samples, 16-byte events) and so read the same in a 32-bit process.
+
+- **Which plug-ins.** `suhina_plugins::bridge` picks the host per plug-in file: when Suhina
+  runs on x86-64 Windows and the file's PE header says 32-bit x86 only
+  (`suhina_plugins::arch`), the 32-bit host beside the 64-bit one loads it, if it is there.
+  A VST3 bundle with only 32-bit code holds it in `Contents/x86-win/`, which the 32-bit host
+  loads and the scanner reads the header of; a bundle with both loads its 64-bit code.
+- **Where.** `Plugin::start` swaps the host before it picks the group, so every caller (the
+  rack, offline renders, the CLI, restarts after a crash) gets it, and since a group is keyed
+  by its host, 32-bit instances share 32-bit processes only, grouped as the hosting choice
+  says. The scanner sends 32-bit files to workers of the 32-bit host (`scan_file` too).
+- **Folders.** With the 32-bit host installed, the standard folders gain the 32-bit programs'
+  ones (`%CommonProgramFiles(x86)%\CLAP`, `VST3`, `VST2` and `VSTPlugins`,
+  `%ProgramFiles(x86)%\VSTPlugins` and `Steinberg\VSTPlugins`).
+- **Two copies of one plug-in.** A 64-bit and a 32-bit file of the same plug-in share their
+  ids. Wherever a project's plug-in is looked for (by id, by a declared replacement, by the
+  VST2 id convention, by name or newer version) and both copies would do, the copy that runs
+  natively is taken, so installing the 32-bit host never moves a project to the 32-bit copy.
+  A VST2 id is checked for two different plug-ins among the native copies only: a 32-bit
+  copy of another version never leaves the 64-bit one unresolved, and two different native
+  plug-ins with one id stay unresolved, as without the 32-bit host.
+- **Shipped and checked.** The Windows packages carry `suhina-plugin-host-32.exe` (built with
+  the static C runtime, like the rest). CI checks the 32-bit host with clippy and runs
+  `crates/plugin-host/tests/bridge.rs` with `SUHINA_TEST_BRIDGE_HOST` naming it: the 64-bit
+  side drives the test plug-ins of every format in the 32-bit host, with audio, a note,
+  parameters and a state round trip; a package build scans `test:vst2` with it.
+- **Without it.** With no `suhina-plugin-host-32.exe` beside the host, a 32-bit file is
+  listed as `incompatible`, as before, and one read through the 32-bit host before is read
+  again and settled so. The 32-bit programs' folders are no longer standard folders then, so
+  the plug-ins found only there leave the list (a folder added by hand stays). A project that
+  uses a 32-bit plug-in loads it as missing.
+- **What it leaves out.** ARA: its bindings are generated for 64-bit processors and check
+  their layout as they compile, so the 32-bit host builds `ara_off.rs` in place of `ara.rs`,
+  which binds no document. States read and write the same in both hosts
+  (`suhina_plugins::protocol::wrap_ara_state`). An editor embedded in Suhina's window gets the window's handle, which
+  Windows keeps to 32 significant bits, so embedding works across the two.
 
 ## Editors
 
@@ -634,6 +766,51 @@ test VST3 through the engine's commands; real ones by hand, among them Xfer's Se
 2.1.5 once its module's `bundleEntry` was handed the bundle's `CFBundle`, which its
 editor's view creation otherwise kept and dereferenced as null, #1223); Wayland comes later.
 
+**Keys in an editor's window.** A key pressed in an editor's window (floating or embedded)
+goes to the host's process, never to Suhina's window, so the host passes Suhina's keys on and
+keeps them from the plug-in, unless one of the plug-in's text fields has the keyboard (a field
+the system knows as one: a system Edit or RichEdit control, or one that shows a system caret; a
+field a plug-in draws all by itself is not seen, and its Ctrl and Alt keys go to Suhina): Space
+plays and stops (`transport_key`); while the computer keyboard plays notes, its note keys play
+them (`typed_key`, #944); and on Windows the app's shortcuts run as if pressed in Suhina's
+window (`shortcut_key`): a key with Ctrl or Alt, a function key, or Tab or Shift+Tab, when it
+is the key of an action that acts on the project or the window as a whole (Ctrl+S saves, Ctrl+Z
+undoes, F9 records, Tab switches the view; `keymap::from_plugin_window` lists them: the `file.`,
+`edit.`, `project.`, `help.`, `settings.` and `transport.` actions and the views). The window
+sends the host those keys (`editor_keys`) when it starts and when the key map changes. A key of
+an action that acts on what Suhina has selected behind the plug-in stays with the plug-in, which
+may use it itself: Ctrl+R (rename), F2 (color), Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+D, Ctrl+A, Alt+E
+(the gain envelope), the Arrangement's grid keys, and any action added later until it is listed.
+Before the window has said, the host passes on every such key. Ctrl+Space and Alt+F4 stay
+the plug-in's and the system's, and a key with AltGr (the right Alt, which types `@`, `{` or `€`
+on the layouts that have it) is always the plug-in's. A plain key, or Shift with one (the arrows, Delete, the
+letters), stays with the plug-in, which may use it in its own editor. The window runs a
+`shortcut_key` through its key map like a key of its own, so a key bound in Settings follows
+too. Settings › Plug-ins › **Shortcuts in plug-in windows** (on by default) keeps them all with
+the plug-ins when off. macOS and X11 pass on Space only.
+
+**The title bar of an editor's window** (Windows). An editor in a window of its own has the
+title bar Suhina draws, as its own window's application bar looks, in place of the system's
+caption: the theme's window background with the bars' line under it; at the left edge the
+shortcuts button, a keyboard as wide and as tall as a window button, and the window's title beside it (`4 Audio – SerumFX`); Suhina's logo in the
+middle of the window (`suhina-brand` draws it, its name in the theme's text color; a window too
+narrow for it leaves it out); and at the right the window's buttons, the system's width each,
+lit under the pointer and Close red: Close, and Maximize for an editor that can be resized. There
+is no Minimize: the window belongs to Suhina's and is minimized with it, and minimized on its own
+it would only leave a stub on the screen. The keyboard is lit in the theme's accent, on a tint of
+it, while the shortcuts go to Suhina, and dim and struck through while they stay with the
+plug-in; under the pointer the title gives way to where they go (**Shortcuts: Suhina** or
+**Shortcuts: plug-in**). A click on it switches the setting for every editor window: the host
+switches its own windows at once and tells the engine (`shortcuts_toggled`), whose setting keeps
+it and goes back to every host process (`window_look`). The rest of the bar moves the window as a
+caption does: a double-click maximizes an editor that can be resized, a right-click opens the
+window's menu, and dragging it to a screen's edge snaps it; the window keeps the system's frame
+at its sides and bottom, where it is resized, and its top edge resizes it too. The title bar
+follows a change of theme while the window is open, and the window's border takes the bars' line
+color (Windows 11). The window is as much taller as the title bar, 32 pixels at 100 %, scaled
+with the monitor; the view under it is the editor's size, and a size the plug-in asks for or the
+user drags is the view's. An embedded editor has no title bar: its device panel is around it.
+
 ## Plug-ins inside device groups
 
 A plug-in inside a group still runs out of
@@ -671,6 +848,15 @@ the first of two handed the second the first one's process and state); its proce
 (`Controller::send_plugin`), waits there for a graph that has its slot, and is handed from
 graph to graph; a restarted plug-in's processor replaces the crashed one, which goes back to
 be dropped off the audio thread.
+The queue that carries the processors to the audio thread holds 64, and the audio thread empties
+it block by block. When a big project opens, more plug-ins can finish starting between two
+blocks than that: `Controller::send_plugin` then hands the processor back, the session keeps it
+(`Rack::send_waiting`) and hands it over at a later sync, so every plug-in reaches the engine and
+none is marked as failed for it (#1831). The plug-in itself runs meanwhile; one that crashes, or
+whose track is frozen, while its processor waits has it dropped instead, and a change of sample
+rate starts the plug-in again at the new rate, with the state it had: its start waits until that
+state is read, also when its control half is out on another thread (a state read, an editor) and
+the state is read once it comes back.
 
 ## Projects
 

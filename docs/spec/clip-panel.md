@@ -3,7 +3,7 @@ description: Functional spec of the audio clip's panel in the detail area (the c
 read_when: clip panel, clip column, audio clip properties, gain fader, pitch knob, cents, clip tempo, find tempo, tempo source, Set to playhead, audio clip scale, lists under a field, gain envelope, clip.setEnvelope, clip.setTempo, per-clip gain
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-13
 covers:
   - crates/ui/src/detail/detail_view/clip_properties.rs
   - crates/ui/src/detail/detail_view/clip_panel.rs
@@ -115,15 +115,22 @@ Every number in the column is a field that:
 - a tempo, marker or loop field is dragged by the place under the pointer where it was pressed:
   the tempo's integer part steps 1 BPM and each decimal a tenth of the one before (#829); a
   marker's bar, beat or sixteenth steps a bar, a beat or a quarter beat. The place is underlined;
-- opens a text field on a **click** (a drag moves the value instead): the number is selected in
-  it, Enter sets it, Escape or a click elsewhere leaves it as it was, and the arrow keys step it
-  while it is open, as they step every value control
-  ([#707](https://github.com/suhina-daw/suhina-daw/issues/707)). A text that is not a number is
-  ignored. A double-click was needed before, and a click that only took the keys showed nothing.
+- is typed over as the control bar's tempo is, with no text field: a **click** takes the keys
+  (no cursor; a drag moves the value instead), a number typed shows over the field and Enter
+  sets it, Escape or a click elsewhere drops it, and the arrow keys step it, as they step every
+  value control ([#707](https://github.com/suhina-daw/suhina-daw/issues/707)). A text that is not
+  a number is ignored. A text field with a cursor opened on a click before; the MIDI tools' and a
+  kept LFO's fields are typed over the same way, and a double-click puts
+  one of their fields back to its default.
 
 The fader and the knob follow a drag as the fields do, and take keys the same way: clicked, a
-number typed and Enter set them and the arrows step them (the fader 1 dB, Shift 0.1; the knob a
-semitone). A double-click on them puts them back to 0 (0 dB, 0 semitones). A marker typed as
+number typed and Enter set them and the arrows step them (the fader 1 dB, Shift 0.1; the knob
+and the Semitones field a semitone, Shift an octave). A number typed into the knob shows on the
+**Semitones** field under it, and one typed into the fader on the **Gain** field under it, so the
+knob and the fader stay in sight; a ring marks the control taking the keys. A double-click on them
+puts them back to 0 (0 dB, 0 semitones). The arrows step a field by the place under the pointer
+where it has places (the tempo, a marker), Shift a tenth of that step. A double-click puts Gain at 0 dB and the Semitones or Cents field's own part
+at 0, the other kept; the tempo has no value to go back to, so a double-click leaves it. A marker typed as
 `3.2` is bar 3, beat 2; `3` alone is bar 3's start.
 
 | Value | Range | Steps (drag, arrows) | Shown |
@@ -136,9 +143,12 @@ semitone). A double-click on them puts them back to 0 (0 dB, 0 semitones). A mar
 | Loop length | a quarter beat to 120 000 beats, as `bars.beats.sixteenths` from 0 | as the markers | `1.0.2` |
 
 The transpose is semitones and cents together (`clip.setAudio` takes semitones with a fraction, a
-cent a hundredth). The knob sets the whole semitones and keeps the cents; the Cents field keeps the
-semitones. A transpose with cents past ±50 (from a file or an agent) is shown as the nearest
-semitone and the rest.
+cent a hundredth). The knob sets the whole semitones and keeps the cents. The Cents field moves the
+whole transpose a cent at a time: dragged or stepped past +50 it goes on into the next semitone,
+and below −50 into the one under, the Semitones field following, so a drag runs smoothly both
+ways; a number typed into it is the cents of the semitone shown. A transpose is shown as whole
+semitones and the cents over −50 and up to +50: half way between two semitones reads as the lower
+one and +50.
 
 ## Set to the playhead
 

@@ -83,6 +83,7 @@ fn system_files_that_become_clips_are_items_and_the_rest_are_not() {
     let wav = system_file(Path::new("/s/Kick.WAV")).unwrap();
     assert_eq!((wav.kind, wav.name.as_str(), wav.path()), (ItemKind::Sample, "Kick.WAV", Some("/s/Kick.WAV".into())));
     assert_eq!(system_file(Path::new("/s/groove.mid")).map(|i| i.kind), Some(ItemKind::Midi));
+    assert_eq!(system_file(Path::new("/s/effect.dsp")).map(|i| i.kind), Some(ItemKind::AudioEffect));
     assert_eq!(system_file(Path::new("/s/song.stem.mp4")).map(|i| i.kind), Some(ItemKind::Sample));
     for other in
         ["/s/effect.sd", "/s/song.suhina", "/s/set.als", "/s/theme.json", "/s/bank.syx", "/s/notes.txt", "/s/noext", ""]
@@ -115,6 +116,14 @@ fn devices_go_on_the_track_or_make_one() {
     let sd = item("C:/effects/gain.sd", ItemKind::AudioEffect);
     let sd_plan = plan(&[sd], DropTarget::Track(TrackId(2)), false, "rhythmic", false, &name).unwrap();
     assert_eq!(sd_plan.commands, vec![("device.addSd", json!({ "path": "C:/effects/gain.sd", "track": 2 }))]);
+    let dsp = item("C:/effects/gain.dsp", ItemKind::AudioEffect);
+    let dsp_plan = plan(&[dsp], DropTarget::Track(TrackId(2)), false, "rhythmic", false, &name).unwrap();
+    assert_eq!(dsp_plan.commands, vec![("device.addFaust", json!({ "path": "C:/effects/gain.dsp", "track": 2 }))]);
+    let dsp = item("C:/effects/gain.dsp", ItemKind::AudioEffect);
+    let new =
+        plan(&[dsp], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name).unwrap();
+    assert_eq!(new.commands, vec![("track.add", json!({ "faust": "C:/effects/gain.dsp" }))]);
+    assert_eq!(new.label, "New track with gain.dsp", "a .dsp's role decides the track kind");
     let new = plan(&[synth], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name)
         .unwrap();
     assert_eq!(new.commands, vec![("track.add", json!({ "device": "fm-synth" }))]);
@@ -138,4 +147,61 @@ fn devices_go_on_the_track_or_make_one() {
         plan(&[item("/s/dir", ItemKind::Folder)], DropTarget::Track(TrackId(1)), false, "rhythmic", false, &name)
             .is_none()
     );
+}
+
+/// A carried file's clip length is what `clip.addFiles` gives it: a sample over its own tempo
+/// or the project's, a MIDI file in whole bars, unknown until the browser has read it.
+#[test]
+fn a_dropped_file_is_as_long_as_the_clip_it_becomes() {
+    let project = (120.0, 4.0);
+    let at_its_tempo = DroppedFile::new(true, "loop".into(), Some(8.0), Some(90.0), 0.0, project);
+    assert_eq!(at_its_tempo.beats, Some(12.0), "8 s at 90 BPM");
+    let at_the_projects = DroppedFile::new(true, "hit".into(), Some(1.5), None, 0.0, project);
+    assert_eq!(at_the_projects.beats, Some(3.0), "1.5 s at the project's 120 BPM");
+    let midi = DroppedFile::new(false, "riff".into(), None, None, 5.0, project);
+    assert_eq!(midi.beats, Some(8.0), "5 beats of notes make two whole bars");
+    assert_eq!(DroppedFile::new(true, "unread".into(), None, None, 0.0, project).beats, None);
+}
+
+/// The ghost clips land where `clip.addFiles` puts the clips: the target's kind on it, end to
+/// end, or one each with `separate`; the rest on new tracks below, one per kind or one each.
+#[test]
+fn carried_files_are_laid_out_as_the_drop_places_them() {
+    let file = |audio: bool, name: &str, beats: Option<f64>| DroppedFile { audio, name: name.into(), beats };
+    let files =
+        [file(true, "a", Some(4.0)), file(true, "b", Some(8.0)), file(false, "m", Some(4.0)), file(true, "c", None)];
+    let rows =
+        |ghosts: &[GhostClip]| ghosts.iter().map(|g| (g.row, g.start, g.length, g.name.clone())).collect::<Vec<_>>();
+
+    // On an audio track, one track: the samples end to end on it, the MIDI file on a new track.
+    assert_eq!(
+        rows(&ghost_layout(&files, Some(true), false, 2.0, 4.0)),
+        [(0, 2.0, 4.0, "a".into()), (0, 6.0, 8.0, "b".into()), (0, 14.0, 4.0, "c".into()), (1, 2.0, 4.0, "m".into())]
+    );
+    // One track each: the first sample on it, every other file on a new track of its own.
+    assert_eq!(
+        rows(&ghost_layout(&files, Some(true), true, 2.0, 4.0)),
+        [(0, 2.0, 4.0, "a".into()), (1, 2.0, 8.0, "b".into()), (2, 2.0, 4.0, "c".into()), (3, 2.0, 4.0, "m".into())]
+    );
+    // Under the tracks: new tracks only, one for the samples and one for the MIDI file.
+    assert_eq!(
+        rows(&ghost_layout(&files, None, false, 0.0, 4.0)),
+        [(1, 0.0, 4.0, "a".into()), (1, 4.0, 8.0, "b".into()), (1, 12.0, 4.0, "c".into()), (2, 0.0, 4.0, "m".into())]
+    );
+}
+
+/// An empty track takes the first file's kind, as the drop turns it: samples carried onto an
+/// empty MIDI track are drawn on it, not on new tracks; a track that holds clips keeps its kind.
+#[test]
+fn an_empty_track_takes_the_first_files_kind() {
+    let file = |audio: bool, name: &str| DroppedFile { audio, name: name.into(), beats: Some(4.0) };
+    let samples = [file(true, "a"), file(true, "b")];
+    assert!(target_kind(false, true, &samples), "an empty MIDI track becomes an audio one");
+    assert!(!target_kind(false, false, &samples), "one with clips stays MIDI");
+    assert!(!target_kind(true, true, &[file(false, "m"), file(true, "a")]), "the first file decides");
+    let rows: Vec<usize> = ghost_layout(&samples, Some(target_kind(false, true, &samples)), false, 0.0, 4.0)
+        .iter()
+        .map(|g| g.row)
+        .collect();
+    assert_eq!(rows, [0, 0], "both on the track dropped on");
 }

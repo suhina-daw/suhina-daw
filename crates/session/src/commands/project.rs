@@ -8,9 +8,14 @@ use super::*;
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "project.save",
-        label: "Save the project as a Suhina project (.suhina) with its plug-ins' state as it is now; without a path, to the project file it was opened from or last saved to",
+        label: "Save the project as a Suhina project (.suhina) or a DAWproject file (.dawproject) with its plug-ins' state as it is now; without a path, to the project file it was opened from or last saved to",
         params: &[
             optional("path", ParamType::Path(PathKind::WriteFile), "file to save to; .suhina is added when missing"),
+            optional(
+                "format",
+                ParamType::Text,
+                "suhina (default) or dawproject; a path ending .dawproject picks it too, and a DAWproject copy always leaves the project with its own file",
+            ),
             optional(
                 "copy",
                 ParamType::Bool,
@@ -127,7 +132,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.collect",
-        label: "Copy the audio the project plays from outside its folder into Samples/Collected there and point the clips at the copies, as one undo step; save afterwards to keep it (Collect and save)",
+        label: "Copy the audio the project plays and the Faust .dsp sources from outside its folder into Samples/Collected there and point the clips and devices at the copies, as one undo step; save afterwards to keep it (Collect and save)",
         params: &[optional(
             "folder",
             ParamType::Path(PathKind::WriteFolder),
@@ -157,16 +162,28 @@ fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("copy must be true or false".into()),
     };
-    let path = match Args::new(params).value("path") {
-        Some(Value::String(path)) if !path.trim().is_empty() => std::path::PathBuf::from(path.trim()),
-        Some(Value::String(_)) | None => match session.source() {
-            Some(source) if suhina_project_file::is_project_file(source) => source.to_path_buf(),
-            _ => return Err("the project has no .suhina file yet; give a path to save it to".into()),
-        },
+    let format = match Args::new(params).value("format") {
+        None => None,
+        Some(Value::String(format)) => Some(format.clone()),
+        Some(_) => return Err("format must be text".into()),
+    };
+    let path_param = match Args::new(params).value("path") {
+        None => None,
+        Some(Value::String(path)) => Some(path.clone()),
         Some(_) => return Err("path must be text".into()),
     };
+    let (path, format) = crate::save_destination(session.source(), path_param.as_deref(), format.as_deref())?;
+    if format == "dawproject" {
+        let warnings = session.prepare_dawproject(path.clone())?.write().map_err(CommandError::from)?;
+        return Ok(json!({
+            "path": path.display().to_string(),
+            "copy": true,
+            "format": "dawproject",
+            "warnings": warnings,
+        }));
+    }
     let written = session.save(&path, copy)?;
-    Ok(json!({ "path": written.display().to_string(), "copy": copy }))
+    Ok(json!({ "path": written.display().to_string(), "copy": copy, "format": "suhina" }))
 }
 
 fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
@@ -192,6 +209,8 @@ fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError
         .columns
         .iter()
         .map(|column| {
+            // A clip without a colour of its own shows its track's, exactly as the views do.
+            let track_color = p.track(column.track).and_then(|t| t.color);
             let slots: Vec<Value> = column
                 .slots
                 .iter()
@@ -202,6 +221,7 @@ fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError
                         "scene_id": scene_id(p, number as usize),
                         "id": clip.id.0,
                         "clip": p.content(clip.content).map(|c| c.name.as_str()),
+                        "color": clip.color.or(track_color).map(rgb_text),
                         "length": clip.length,
                         "loop": clip.loop_range.is_some(),
                         "enabled": clip.enabled,
@@ -222,4 +242,9 @@ fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError
         })
         .collect();
     Ok(json!({ "scenes": scenes, "tracks": tracks }))
+}
+
+/// `#rrggbb`, the text a clip's colour carries in JSON.
+fn rgb_text(color: suhina_model::Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2)
 }

@@ -27,8 +27,9 @@ describe a file. Read only the ones that match your task.
    `unreachable!`, `todo!`, `unimplemented!`): return the crate's error type, and treat
    input-derived numbers as hostile (`get()`, `checked_*`, allocations capped). No `unsafe`, except
    small, tested blocks with a `// SAFETY:` comment behind a safe API in `crates/ipc`,
-   `crates/plugin-host` ([ADR 0006](docs/decisions/0006-plug-in-hosting.md)) and `crates/mp3`
-   ([ADR 0029](docs/decisions/0029-mp3-encoder.md)).
+   `crates/plugin-host` ([ADR 0006](docs/decisions/0006-plug-in-hosting.md)), `crates/mp3`
+   ([ADR 0029](docs/decisions/0029-mp3-encoder.md)) and `crates/mac-open`
+   ([ADR 0042](docs/decisions/0042-installers.md)).
 3. **Real-time safety.** Code reachable from the audio callback never allocates, frees, locks,
    logs or does I/O, and blocks only to wait for a plug-in host's answer within the block's
    deadline (ADR 0006 › 4). Hand it data through lock-free queues (`rtrb`) and swap whole graphs.
@@ -58,6 +59,9 @@ describe a file. Read only the ones that match your task.
    repository ([ADR 0016](docs/decisions/0016-scope.md) › 5). ROADMAP, README, the model, engine, CLI and UI describe Suhina's own features under
    their own names and neutral words, and other DAWs' product terms are not used as generic words
    ("drum sampler", not "drum rack"). User-facing text may name a format it imports or exports.
+   The one comparison kept is the README's opening line, which says whose workflow Suhina's is
+   comparable to so people looking for one find it; it stays that one line, never a list of
+   features matched or missing.
    The notices of code taken from an open-source project name that project wherever its licence
    asks (the file's header, `NOTICE`, `ATTRIBUTION.md`).
    The rule is about other DAWs and music software, not makers of hardware (amplifiers, speakers,
@@ -69,7 +73,7 @@ describe a file. Read only the ones that match your task.
    word that says what a device does stays allowed ("Compressor", "Saturator"), a distinctive
    name people recognise as one product's device does not.
 10. **GPL-compatible dependencies only** (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, LGPL,
-    GPL-3.0; not GPL-2.0-only or non-commercial). The `ci` check runs `cargo-deny`; `deny.toml` has a
+    GPL-3.0, AGPL-3.0; not GPL-2.0-only or non-commercial). The `ci` check runs `cargo-deny`; `deny.toml` has a
     code owner, so the pull request that adds a dependency is not the one that permits its licence.
     Run `cargo deny check` before adding or updating one
     ([CONTRIBUTING.md › Dependencies](CONTRIBUTING.md#dependencies)).

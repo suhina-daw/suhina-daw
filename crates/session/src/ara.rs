@@ -18,7 +18,8 @@ use suhina_plugins::{AudioSource, SavedState};
 /// clip host (a clip's **Edit with**, `clip.setAra`), or its state, the saved one or the one
 /// kept over a restart, holds an ARA archive, as a device bound before this rule keeps its
 /// edits, unless it was switched to an insert (`device.setAra` off, [`Device::is_ara_insert`]),
-/// which keeps them unbound for when it is switched on again. Any other plug-in is an insert, even one that supports ARA (ADR 0033, amendment: an
+/// which keeps them unbound for when it is switched on again. Any other plug-in is an insert,
+/// even one that supports ARA (ADR 0033, amendment: an
 /// ARA plug-in in a chain is an insert): one that crashes while bound takes the document every
 /// track of it shares down with it.
 pub(crate) fn binds_clips(device: &Device, state: Option<&SavedState>) -> bool {

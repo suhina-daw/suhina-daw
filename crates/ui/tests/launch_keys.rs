@@ -124,7 +124,7 @@ fn the_mapping_mode_maps_a_key_that_then_launches_the_slot() {
     press(&mut harness, Key::Escape);
     assert!(harness.query_by_label("Map a key to Drums scene 1").is_none());
     press(&mut harness, Key::Q);
-    assert_eq!(status(&harness), "Launched scene 1 on track 1");
+    assert_eq!(status(&harness), "Launched scene 1 on Drums");
 
     // Undo takes the mapping back: Q launches nothing.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);

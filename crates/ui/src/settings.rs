@@ -413,6 +413,25 @@ impl Descriptions {
 /// otherwise the threads (`audio.setRenderThreads`).
 pub const RENDER_THREAD_CHOICES: [u32; 5] = [1, 0, 2, 4, 8];
 
+/// The choices of Settings › Clip editor › MPE › Bent note thickness, as saved: how much of a
+/// row's height a bent note's band takes, in percent, with their names.
+pub const BENT_WIDTHS: [(&str, u8); 3] = [("Thin", 30), ("Medium", 50), ("Full row", 100)];
+
+/// The most room the files of frozen tracks take (`docs/spec/track-freeze.md` › The cache).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FreezeSpace {
+    Gb2,
+    #[default]
+    Gb5,
+    Gb10,
+    /// [`Settings::freeze_space_custom`].
+    Custom,
+    NoLimit,
+}
+
+/// The least and the most GB of [`Settings::freeze_space_custom`].
+pub const FREEZE_SPACE_CUSTOM: (u32, u32) = (1, 1000);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// User-owned PNG beneath translucent surfaces; never captures the desktop.
@@ -464,10 +483,20 @@ pub struct Settings {
     pub default_scale_mode: suhina_engine::model::ScaleMode,
     /// Whether the piano roll tints the rows of the clip's scale (the toolbar's Highlight).
     pub highlight_scale: bool,
+    /// A note whose pitch bends is drawn bent along its curve, its row kept faint behind it; off,
+    /// the note stays in its row with the curve drawn as a line over it (› MPE).
+    pub bent_notes: bool,
+    /// How much of a row's height a bent note's band takes, in percent: one of [`BENT_WIDTHS`].
+    pub bent_width: u8,
     /// A track's volume and pan as a field or as a knob (Settings › Launcher and mixer).
     pub mixer_controls: MixerControls,
     /// Where plug-in editors open.
     pub plugin_editors: EditorPlacement,
+    /// Whether a plug-in's editor opens by itself once the plug-in is added and running.
+    pub plugin_editor_on_add: bool,
+    /// Whether the app's shortcuts pressed in a plug-in's own window run in the app (the button
+    /// on the window's title bar sets it too).
+    pub plugin_window_shortcuts: bool,
     /// The theme in use: [`crate::kit::theme::BUILT_IN`] or the name of a file in the themes folder,
     /// without `.json`.
     pub theme: String,
@@ -550,6 +579,8 @@ pub struct Settings {
     /// The MIDI input ports turned off, by name (Settings › MIDI, `midi.setInput`); every
     /// other port is on. One `midi_input_off` line each, since a port's name may hold commas.
     pub midi_inputs_off: Vec<String>,
+    /// Expression configuration retained by physical MIDI input name.
+    pub midi_mpe: std::collections::BTreeMap<String, suhina_session::MpeConfig>,
     /// Selecting a track arms it, so a MIDI controller plays what the user looks at (Settings ›
     /// MIDI, #834); off until the person turns it on.
     pub auto_arm: bool,
@@ -567,6 +598,9 @@ pub struct Settings {
     /// (`docs/spec/backups.md`).
     pub backup: suhina_session::backup::Interval,
     pub backup_clean_up: bool,
+    pub freeze_space: FreezeSpace,
+    /// The GB of [`FreezeSpace::Custom`], within [`FREEZE_SPACE_CUSTOM`].
+    pub freeze_space_custom: u32,
     /// Agents may connect over MCP and work on the open projects (ADR 0028); off until the person
     /// turns it on.
     pub agents: bool,
@@ -604,8 +638,12 @@ impl Default for Settings {
             default_scale_root: 0,
             default_scale_mode: suhina_engine::model::ScaleMode::Major,
             highlight_scale: true,
+            bent_notes: true,
+            bent_width: 50,
             mixer_controls: MixerControls::Field,
             plugin_editors: EditorPlacement::Window,
+            plugin_editor_on_add: false,
+            plugin_window_shortcuts: true,
             theme: crate::kit::theme::BUILT_IN.into(),
             projects_folder: String::new(),
             templates_folder: String::new(),
@@ -644,9 +682,12 @@ impl Default for Settings {
             audio_input: "off".into(),
             audio_device_inputs: Default::default(),
             midi_inputs_off: Vec::new(),
+            midi_mpe: std::collections::BTreeMap::new(),
             zoom: ZOOM,
             backup: suhina_session::backup::Interval::default(),
             backup_clean_up: true,
+            freeze_space: FreezeSpace::default(),
+            freeze_space_custom: 20,
             agents: false,
             mcp_project_folder: true,
             mcp_write_folders: Vec::new(),
@@ -665,6 +706,18 @@ const MAX_DEVICE_NAME: usize = 1024;
 const MAX_DEVICE_INPUTS_LINE: usize = 262_144;
 
 impl Settings {
+    /// The most bytes the files of frozen tracks may take; `None` is no limit.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        let gb = match self.freeze_space {
+            FreezeSpace::Gb2 => 2,
+            FreezeSpace::Gb5 => 5,
+            FreezeSpace::Gb10 => 10,
+            FreezeSpace::Custom => self.freeze_space_custom,
+            FreezeSpace::NoLimit => return None,
+        };
+        Some(u64::from(gb).saturating_mul(1_000_000_000))
+    }
+
     pub(crate) fn remember_output(&mut self, choice: &suhina_session::OutputChoice, default_host: Option<&str>) {
         let Some(host) = choice.host.as_deref().or(default_host) else { return };
         let key = host.trim().to_lowercase();
@@ -831,6 +884,13 @@ impl Settings {
             + &format!("audio_devices = {}\n", serde_json::json!(self.audio_devices))
             + &format!("audio_device_inputs = {}\n", serde_json::json!(self.audio_device_inputs))
             + &self.midi_inputs_off.iter().map(|port| format!("midi_input_off = {port}\n")).collect::<String>()
+            + &self
+                .midi_mpe
+                .iter()
+                .map(|(port, config)| {
+                    format!("midi_mpe = {}\n", serde_json::json!({"port":port,"config":config.to_json()}))
+                })
+                .collect::<String>()
     }
 
     /// Reads a settings file. Unknown keys and values are skipped with a warning and leave the
@@ -916,6 +976,43 @@ impl Settings {
                 ("midi_input_off", port) if !port.is_empty() => {
                     if !settings.midi_inputs_off.iter().any(|p| p == port) {
                         settings.midi_inputs_off.push(port.to_string());
+                    }
+                }
+                ("midi_mpe", text) => {
+                    // A rejected line is said, so expression that stopped working has a reason;
+                    // the other settings still load.
+                    let parsed =
+                        (text.len() <= 4096).then(|| serde_json::from_str::<serde_json::Value>(text).ok()).flatten();
+                    let port = parsed
+                        .as_ref()
+                        .and_then(|value| value.get("port"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|port| !port.is_empty() && port.len() <= 1024);
+                    let config = parsed
+                        .as_ref()
+                        .and_then(|value| value.get("config"))
+                        .and_then(suhina_session::MpeConfig::from_json);
+                    let problem = match (port, config) {
+                        _ if text.len() > 4096 => Some("is longer than 4096 bytes"),
+                        _ if parsed.is_none() => Some("is not JSON"),
+                        (None, _) => Some("needs a port name of 1 to 1024 bytes"),
+                        (_, None) => Some("has a config that is not a valid MPE configuration"),
+                        (Some(port), Some(_))
+                            if settings.midi_mpe.len() >= 256 && !settings.midi_mpe.contains_key(port) =>
+                        {
+                            Some("is past the 256 MIDI inputs that are kept")
+                        }
+                        _ => None,
+                    };
+                    match (problem, port, config) {
+                        (None, Some(port), Some(config)) => {
+                            settings.midi_mpe.insert(port.to_owned(), config);
+                        }
+                        (problem, ..) => warnings.push(format!(
+                            "settings line {}: midi_mpe {} and was skipped",
+                            number + 1,
+                            problem.unwrap_or("could not be read")
+                        )),
                     }
                 }
                 _ => {

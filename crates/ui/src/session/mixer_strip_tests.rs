@@ -77,9 +77,13 @@ fn mixer_and_name_css_materials_override_native_tint_and_paint_gradients() {
                         ui.painter(),
                         rect,
                         &grid.columns[0],
-                        &[],
+                        &crate::session::mixer_io::Ports {
+                            midi_in: &[],
+                            midi_out: &[],
+                            input_channels: 0,
+                            groups: &[],
+                        },
                         1,
-                        0,
                         &mut state,
                         Id::unique("material-strip"),
                         &mut Vec::new(),
@@ -366,9 +370,13 @@ fn a_send_takes_its_class_and_its_own_id() {
                         ui.painter(),
                         rect,
                         column,
-                        &[],
+                        &crate::session::mixer_io::Ports {
+                            midi_in: &[],
+                            midi_out: &[],
+                            input_channels: 0,
+                            groups: &[],
+                        },
                         1,
-                        0,
                         &mut state,
                         Id::unique("send-strip"),
                         &mut Vec::new(),
@@ -413,4 +421,57 @@ fn a_fader_cap_stands_for_the_volume_where_it_is_drawn() {
     }
     assert_eq!(fader_db_at(1000.0, fader), VOLUME_RANGE.0);
     assert_eq!(fader_db_at(-1000.0, fader), VOLUME_RANGE.1);
+}
+
+#[test]
+fn the_io_section_shows_from_the_name_row_up_and_never_runs_into_the_toggles() {
+    let shown = Shared { io: true, ..Shared::default() };
+    let mut height = IO_AT;
+    while height <= 420.0 {
+        let rect = Rect::from_min_size(Pos2::new(13.0, 7.0), Vec2::new(90.0, height));
+        for parts in [layout_shared(rect, true, false, shown), layout_main(rect, shown)] {
+            let io = parts.io.unwrap_or_else(|| panic!("no I/O section at {height}"));
+            assert!(io.bottom() <= parts.toggles.top(), "{height}: {io:?} over {:?}", parts.toggles);
+        }
+        height += 7.0;
+    }
+    let under = Rect::from_min_size(Pos2::ZERO, Vec2::new(90.0, IO_AT - 1.0));
+    assert_eq!(layout_shared(under, true, false, shown).io, None);
+}
+
+#[test]
+fn at_the_height_the_io_button_grows_the_mixer_to_the_section_and_a_fader_fit() {
+    let height = crate::session::session_view::IO_MIXER_HEIGHT;
+    let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(90.0, height));
+    let without =
+        layout_shared(Rect::from_min_size(Pos2::ZERO, Vec2::new(90.0, default)), true, false, Shared::default());
+    for parts in [
+        layout_shared(rect, true, false, Shared { io: true, ..Shared::default() }),
+        layout_main(rect, Shared { io: true, ..Shared::default() }),
+    ] {
+        let io = parts.io.expect("the section");
+        assert_eq!(io_scroll_most(io.height()), 0.0, "the whole section: {io:?}");
+        let fader = parts.fader.expect("a fader").height();
+        assert!(fader >= without.fader.unwrap().height(), "a fader as long as at the default height: {fader}");
+    }
+}
+
+#[test]
+fn a_section_lower_than_its_rows_scrolls_by_what_it_hides() {
+    let whole = crate::session::mixer_io::HEIGHT;
+    assert_eq!(io_scroll_most(whole + 10.0), 0.0);
+    assert_eq!(io_scroll_most(whole), 0.0);
+    assert_eq!(io_scroll_most(whole - 40.0), 40.0);
+}
+
+#[test]
+fn only_a_section_that_scrolls_takes_the_wheel_from_the_view() {
+    let whole = crate::session::mixer_io::HEIGHT;
+    let mut areas = Vec::new();
+    io_scroll_area(&mut areas, Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, whole)));
+    assert!(areas.is_empty());
+    let low = Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, whole - 40.0));
+    io_scroll_area(&mut areas, low);
+    assert_eq!(areas, vec![low]);
 }

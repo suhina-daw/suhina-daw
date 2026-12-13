@@ -70,6 +70,25 @@ pub struct SessionViewState {
     /// or a click on an empty slot selected it. The detail area shows its clip; Ctrl+C and Ctrl+V
     /// act on it.
     pub selected_slot: Option<(TrackId, usize)>,
+    /// Several clip slots selected at once (#1317): Ctrl adds a slot or takes it out, Shift takes
+    /// the rectangle from the slot clicked before, and a drag from an empty slot draws one. Empty
+    /// slots inside are part of it, so a block keeps its shape. Empty when one slot (or none) is
+    /// selected; `selected_slot` is then the selection, and among several the one the detail
+    /// area shows.
+    pub selected_slots: Vec<(TrackId, usize)>,
+    /// Where a Shift-click's rectangle starts: the slot clicked before it without Shift.
+    slot_anchor: Option<(TrackId, usize)>,
+    /// A rectangle being drawn over the slots from an empty one: where it began and where the
+    /// pointer is now.
+    slot_rect: Option<((TrackId, usize), (TrackId, usize))>,
+    /// The tracks with clip slots as the view shows them, left to right: a rectangle's columns,
+    /// its shadows' places and the `columns` its commands count across. A group's own column and
+    /// a track folded away in a group are left out.
+    slot_order: Vec<TrackId>,
+    /// The slot of the clip being carried (dragged), which the window sets each frame: while it
+    /// is over a slot, it (and the block of several selected slots it belongs to) is drawn as
+    /// shadows where it would land.
+    pub carried: Option<(TrackId, usize)>,
     /// A track's header (or a return's column) was the last thing clicked: Delete removes the
     /// track then (#690). A click on a slot takes it away.
     pub track_focus: bool,
@@ -94,6 +113,13 @@ pub struct SessionViewState {
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
+    /// The mixer strips show their I/O sections (the I/O button over Main's strip).
+    pub show_io: bool,
+    /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
+    /// the I/O sections are hidden again; `None` while the button has not changed it.
+    pub io_restore: Option<f32>,
+    /// How far the I/O sections are scrolled up, while the mixer is too low to show them whole.
+    pub io_scroll: f32,
     /// A column header being dragged to move its track, and where it was let go.
     track_drag: Option<nesting::TrackDrag>,
     track_drop: Option<(nesting::TrackDrag, f32)>,
@@ -168,8 +194,103 @@ impl SessionViewState {
     pub fn select_slot(&mut self, track: TrackId, scene: usize) {
         self.track_focus = false;
         self.selected_slot = Some((track, scene));
+        self.selected_slots.clear();
+        self.slot_anchor = Some((track, scene));
         self.selected = Some(track);
         self.selected_tracks = vec![track];
+    }
+
+    /// The slots selected: several (Ctrl, Shift, a rectangle), else the one selected slot.
+    pub fn picked_slots(&self) -> Vec<(TrackId, usize)> {
+        if self.selected_slots.len() > 1 {
+            self.selected_slots.clone()
+        } else {
+            self.selected_slot.into_iter().collect()
+        }
+    }
+
+    /// Whether the slot `key` is among the selected ones.
+    pub fn slot_picked(&self, key: (TrackId, usize)) -> bool {
+        self.selected_slot == Some(key) || self.selected_slots.contains(&key)
+    }
+
+    /// Whether `key` is one of several slots selected: a press on it keeps them all, so a drag
+    /// from it carries them.
+    fn in_several(&self, key: (TrackId, usize)) -> bool {
+        self.selected_slots.len() > 1 && self.selected_slots.contains(&key)
+    }
+
+    /// A click on the slot `key`: Ctrl (Cmd) adds it to the slots selected or takes it out,
+    /// Shift selects the rectangle from the slot clicked before it to this one, and a plain click
+    /// selects it alone.
+    fn click_slot(&mut self, key: (TrackId, usize), modifiers: egui::Modifiers) {
+        if modifiers.shift {
+            let from = self.slot_anchor.or(self.selected_slot).unwrap_or(key);
+            self.select_rectangle(from, key);
+        } else if modifiers.command {
+            let mut picked = self.picked_slots();
+            match picked.iter().position(|k| *k == key) {
+                Some(at) => {
+                    picked.remove(at);
+                }
+                None => picked.push(key),
+            }
+            self.track_focus = false;
+            self.slot_anchor = Some(key);
+            self.selected_slot = picked.last().copied();
+            if let Some((track, _)) = self.selected_slot {
+                self.selected = Some(track);
+                self.selected_tracks = vec![track];
+            }
+            self.selected_slots = if picked.len() > 1 { picked } else { Vec::new() };
+        } else {
+            self.select_slot(key.0, key.1);
+        }
+    }
+
+    /// Selects every slot of the rectangle between `from` and `to`, across the tracks as the
+    /// view shows them and down the scenes; `to` is the one the detail area shows.
+    fn select_rectangle(&mut self, from: (TrackId, usize), to: (TrackId, usize)) {
+        let place = |track: TrackId| self.slot_order.iter().position(|t| *t == track);
+        let (Some(a), Some(b)) = (place(from.0), place(to.0)) else {
+            self.select_slot(to.0, to.1);
+            return;
+        };
+        let (left, right) = (a.min(b), a.max(b));
+        let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
+        let block: Vec<(TrackId, usize)> = self.slot_order[left..=right]
+            .iter()
+            .flat_map(|track| (top..=bottom).map(move |scene| (*track, scene)))
+            .collect();
+        self.track_focus = false;
+        self.selected_slot = Some(to);
+        self.selected = Some(to.0);
+        self.selected_tracks = vec![to.0];
+        self.selected_slots = if block.len() > 1 { block } else { Vec::new() };
+    }
+
+    /// The tracks a block of slots is counted across, as the view shows them: the `columns` the
+    /// block commands take.
+    pub fn slot_columns(&self) -> &[TrackId] {
+        &self.slot_order
+    }
+
+    /// Adds [`Self::slot_columns`] to a block command's `params` as its `columns`, once the view
+    /// has been drawn and has them; before, the command counts every track with slots.
+    pub(crate) fn add_slot_columns(&self, params: &mut serde_json::Value) {
+        if !self.slot_order.is_empty()
+            && let Some(map) = params.as_object_mut()
+        {
+            let columns: Vec<u32> = self.slot_order.iter().map(|t| t.0).collect();
+            map.insert("columns".into(), serde_json::json!(columns));
+        }
+    }
+
+    /// Clears the slots selected, as Escape does.
+    pub fn clear_slots(&mut self) {
+        self.selected_slots.clear();
+        self.selected_slot = None;
+        self.slot_rect = None;
     }
 
     /// The tracks a header click selected, for the edit keys and Delete: the selection, or the
@@ -213,6 +334,8 @@ pub fn step_slot(grid: &TrackGrid, from: (TrackId, usize), step: Step) -> Option
 pub(crate) enum Control {
     Volume,
     Pan,
+    /// The mixer's A–B crossfader.
+    Crossfader,
     /// The send to this return track.
     Send(TrackId),
 }
@@ -233,6 +356,29 @@ fn rgb(color: suhina_engine::model::Rgb) -> Color32 {
 /// How much of the track's color an empty slot shows: the whole column reads as the track's,
 /// the whole column in its track's color.
 const EMPTY_TINT: f32 = 0.12;
+
+/// The x ranges the visible Launcher columns of a control surface's window cover. A window
+/// counts Launcher columns; the spans are visible UI columns, which also hold presentation
+/// folders and omit folded children, so the launcher index on each column is what is matched.
+/// Matches that are not visible one after another are separate ranges, so an outline never
+/// reaches across a folder or a reordered track the surface does not control.
+fn surface_track_runs(
+    surface: &suhina_session::ControlSurfaceWindow,
+    spans: impl IntoIterator<Item = (Option<usize>, egui::Rangef)>,
+) -> Vec<egui::Rangef> {
+    let end = surface.track.saturating_add(surface.tracks);
+    let mut runs = Vec::new();
+    let mut run: Option<egui::Rangef> = None;
+    for (launcher, span) in spans {
+        if launcher.is_some_and(|index| (surface.track..end).contains(&index)) {
+            run = Some(run.map_or(span, |range: egui::Rangef| egui::Rangef::new(range.min, span.max)));
+        } else if let Some(range) = run.take() {
+            runs.push(range);
+        }
+    }
+    runs.extend(run);
+    runs
+}
 
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
 /// `actions`. `progress` is how far each column's playing clip is (0 … 1), by column index.
@@ -361,6 +507,7 @@ pub fn show(
             .map(|c| (c.track, c.name.clone()))
             .collect(),
         midi_ports: &grid.midi_ports,
+        midi_output_ports: &grid.midi_output_ports,
         key_readers: &grid.key_readers,
         input_channels: grid.input_channels,
         tracks_copied: state.tracks_copied,
@@ -384,6 +531,20 @@ pub fn show(
     let mut return_x = returns_x;
     let mut track_number = 0;
     state.reserve_input = grid.columns.iter().any(|c| c.plays_audio);
+    // The slots' columns left to right, for a rectangle of slots; a rectangle ends with its press,
+    // and Escape lets go of several slots (#1317).
+    state.slot_order = grid
+        .columns
+        .iter()
+        .filter(|c| c.kind == ColumnKind::Track && !hidden.contains(&c.track))
+        .map(|c| c.track)
+        .collect();
+    if state.slot_rect.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+        state.slot_rect = None;
+    }
+    if state.selected_slots.len() > 1 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.clear_slots();
+    }
     for (index, column) in grid.columns.iter().enumerate() {
         let width = column_width(column);
         let (x, clip) = if column.kind == ColumnKind::Return {
@@ -426,6 +587,34 @@ pub fn show(
         let below_headers = Rect::from_min_max(Pos2::new(empty.left(), header.bottom() + 1.0), empty.max);
         empty_space(ui, &painter, below_headers, actions);
     }
+    // Each control surface's window: the slots it shows, outlined in a theme color. The first
+    // (the APC40 MkII) is the theme's recording red, as a controller's ring is; more surfaces
+    // take the accent and the selection color in turn.
+    let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
+    for (index, surface) in grid.control_surfaces.iter().enumerate() {
+        let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
+        let runs = surface_track_runs(surface, visible);
+        let scene_end = (surface.scene + surface.scenes).min(grid.scenes.len());
+        if runs.is_empty() || scene_end <= surface.scene {
+            continue;
+        }
+        let top = bands.top + surface.scene as f32 * slot_pitch();
+        let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
+        let color = match index % 3 {
+            0 => crate::kit::element::error_ink(),
+            1 => crate::kit::element::accent_ink(),
+            _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
+                .unwrap_or_else(crate::kit::element::accent_ink),
+        };
+        for x in runs {
+            let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
+            slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);
+        }
+    }
+    // The carried clip's slot and the block it belongs to, read before the probe takes the state.
+    let carried = state
+        .carried
+        .map(|from| (from, if state.in_several(from) { state.selected_slots.clone() } else { vec![from] }));
     if let Some(probe) = state.drop.as_mut() {
         let row_of = |y: f32| ((y - bands.top) / slot_pitch()).floor().max(0.0) as usize;
         if probe.devices && !probe.files && !probe.clip {
@@ -479,6 +668,50 @@ pub fn show(
                 egui::Stroke::new(1.5, color),
                 StrokeKind::Inside,
             );
+        }
+        // A carried clip, and the block of selected slots it belongs to, drawn as shadows in the
+        // slots they would land in: each clip in its color, faded, with its name (#1317).
+        if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
+            (probe.target, carried)
+        {
+            // Counted across the slots' columns as the commands count them (`slot_order`), each
+            // drawn in its column's span.
+            let place = |track: TrackId| state.slot_order.iter().position(|t| *t == track);
+            let span_of = |track: TrackId| spans.iter().find(|(c, _)| c.track == track).map(|(_, span)| *span);
+            let shadows = painter.with_clip_rect(tracks_clip.intersect(body));
+            for (track, scene) in block {
+                let Some(column) = grid.columns.iter().find(|c| c.track == track) else { continue };
+                let Some(slot) =
+                    column.slots.get(scene).filter(|s| !matches!(s.state, SlotState::Empty | SlotState::EmptyStop))
+                else {
+                    continue;
+                };
+                let (Some(at), Some(from_place), Some(to_place)) = (place(track), place(from.0), place(to_track))
+                else {
+                    continue;
+                };
+                let landing = (at + to_place).checked_sub(from_place);
+                let row = (scene + to_scene).checked_sub(from.1);
+                let span = landing.and_then(|i| state.slot_order.get(i).copied()).and_then(span_of);
+                let (Some(span), Some(row)) = (span, row) else { continue };
+                if row >= grid.scenes.len() {
+                    continue;
+                }
+                let top = bands.top + row as f32 * slot_pitch();
+                let cell = Rect::from_x_y_ranges(span, egui::Rangef::new(top, top + slot_height())).shrink(1.0);
+                let color = rgb(slot.color.unwrap_or(column.color));
+                shadows.rect_filled(cell, 2.0, color.gamma_multiply(0.45));
+                shadows.rect_stroke(cell, 2.0, egui::Stroke::new(1.0, color.gamma_multiply(0.8)), StrokeKind::Inside);
+                let name = Rect::from_min_max(Pos2::new(cell.left() + LAUNCH_WIDTH, cell.top()), cell.max);
+                widgets::text_in(
+                    &shadows,
+                    name,
+                    Align2::LEFT_CENTER,
+                    &slot.name,
+                    theme::ui_font(theme::TEXT),
+                    theme::text_on(color).gamma_multiply(0.8),
+                );
+            }
         }
     }
     // Container centers mean inside; edges mean before/after, even when folded.
@@ -552,8 +785,8 @@ pub fn show(
     );
     let main_mixer = Rect::from_x_y_ranges(scene_span, mixer.y_range());
     // Main: a click on its header or its strip selects it, so the detail area shows its devices,
-    // and devices dropped there go onto it (#687). Under the strip's own controls, which keep
-    // their clicks.
+    // and devices dropped there go onto it (#687); a double-click also opens a hidden detail area
+    // on them, as a column's does (#1800). Under the strip's own controls, which keep their clicks.
     for (rect, id) in [(header_rect, "session-main-header"), (main_mixer, "session-main-strip")] {
         let response = ui.interact(rect, Id::unique(id), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
@@ -562,6 +795,9 @@ pub fn show(
             state.selected_tracks = vec![TrackId::MAIN];
             state.selected_slot = None;
             state.track_focus = false;
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
     }
     if let Some(probe) = state.drop.as_mut()
@@ -577,8 +813,11 @@ pub fn show(
     let level = state.meters.main;
     // The main meter stands where a track's does: beside the fader, or at the top of the strip
     // while the mixer is too low for a fader.
-    let shared =
-        crate::session::mixer_strip::Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown() };
+    let shared = crate::session::mixer_strip::Shared {
+        reserve_input: state.reserve_input,
+        fader: state.strip_fader_shown(),
+        io: state.show_io,
+    };
     let parts = crate::session::mixer_strip::layout_in(
         crate::session::mixer_strip::Host::In(&style_class),
         main_mixer,
@@ -587,6 +826,16 @@ pub fn show(
         shared,
         crate::session::mixer_strip::Strip::Main,
     );
+    // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
+    if let Some(row) = parts.name {
+        io_button(ui, &painter.with_clip_rect(main_mixer), row, state, mixer_height);
+    }
+    if let Some(section) = parts.io {
+        crate::session::mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
+        let whole = crate::session::mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
+        let clip = section.intersect(main_mixer);
+        crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
+    }
     if let Some(list) = parts.devices {
         crate::session::mixer_strip::main_devices(
             ui,
@@ -607,6 +856,16 @@ pub fn show(
             actions,
         );
     }
+    if let Some(rect) = parts.crossfader {
+        crate::session::mixer_strip::main_crossfader(
+            ui,
+            &painter.with_clip_rect(main_mixer),
+            rect,
+            grid.main_crossfader,
+            state,
+            actions,
+        );
+    }
     // The main meter stands where a track's does: beside the fader, or at the top of the strip
     // while the mixer is too low for a fader.
     if let Some(at) = parts.meter {
@@ -616,8 +875,59 @@ pub fn show(
     if let Some(click) = parts.metronome {
         main_metronome(ui, &painter.with_clip_rect(main_mixer), click, (&grid.metronome, grid.click_route), actions);
     }
-    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom);
+    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom, state.show_io);
     mixer_edge(ui, &painter, (area, mixer), mixer_height, bounds, state);
+}
+
+/// The I/O button over Main's strip, at its right end: lit while the strips show their I/O
+/// sections; a click or a tap shows or hides them.
+fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionViewState, mixer_height: f32) {
+    let width = 30.0_f32.min(row.width());
+    let rect = Rect::from_min_max(Pos2::new(row.right() - width, row.top()), row.max);
+    let response = widgets::button_area(
+        ui,
+        rect.intersect(painter.clip_rect()),
+        Id::unique("mixer-io-toggle"),
+        if state.show_io { "Hide the mixer's I/O" } else { "Show the mixer's I/O" },
+    );
+    let widgets::Lit { el, toggle, lit } = widgets::lit_toggle_words(
+        ui,
+        &response,
+        crate::kit::element::BUTTON.id("mixer-io"),
+        &[crate::kit::element::Checked],
+        state.show_io,
+        "toggle",
+    );
+    let (fill, ink) = toggle.at(lit);
+    widgets::toggle_surface(painter, rect, &el, &response, fill, toggle.image(lit), 2.0);
+    drop(el);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, "I/O", theme::ui_font(theme::TEXT_SMALL), ink);
+    if response.clicked() {
+        toggle_io(state, mixer_height);
+    }
+}
+
+/// The mixer's height the I/O button grows it to: the I/O section whole, and a fader as long as
+/// at the default height under it (`docs/spec/ui-session-view.md` › Mixer › I/O).
+pub const IO_MIXER_HEIGHT: f32 = 320.0;
+
+/// Shows or hides the strips' I/O sections. Shown, the mixer grows to [`IO_MIXER_HEIGHT`] when it
+/// is lower (`shown` is its height this frame) and the height it had is kept; hidden, the mixer
+/// goes back to that height. The view keeps the mixer under its header either way.
+pub fn toggle_io(state: &mut SessionViewState, shown: f32) {
+    state.show_io = !state.show_io;
+    state.io_scroll = 0.0;
+    if state.show_io {
+        if shown < IO_MIXER_HEIGHT {
+            let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+            state.io_restore = Some(if state.mixer_height > 0.0 { state.mixer_height } else { default });
+            state.mixer_height = IO_MIXER_HEIGHT;
+        } else {
+            state.io_restore = None;
+        }
+    } else if let Some(height) = state.io_restore.take() {
+        state.mixer_height = height;
+    }
 }
 
 /// The main strip's metronome button: a click turns the click on or off; held, a slider shows
@@ -651,7 +961,7 @@ fn main_metronome(
         "metronome",
     );
     let (fill, glyph) = toggle.at(lit);
-    painter.rect_filled(rect, 0.0, fill);
+    widgets::toggle_surface(painter, rect, &el, &response, fill, toggle.image(lit), 0.0);
     crate::session::record_controls::metronome_glyph(painter, rect, glyph);
     // The level's slider is a popup of its own, not a part of the button.
     drop(el);
@@ -665,15 +975,17 @@ fn main_metronome(
 fn mixer_height(state: &SessionViewState, view_height: f32, scenes: usize, rows_insets: f32) -> f32 {
     let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
     let saved = if state.mixer_height > 0.0 { state.mixer_height } else { default };
-    let (least, most) = mixer_bounds(view_height, scenes, rows_insets);
+    let (least, most) = mixer_bounds(view_height, scenes, rows_insets, state.show_io);
     state.mixer_dragged.unwrap_or(saved).clamp(least, most)
 }
 
 /// The least and the most height the mixer may have: up to just under the stop row under the
-/// last scene, and always up to the default height; never over the header.
-fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32) -> (f32, f32) {
+/// last scene, and always up to the default height (up to [`IO_MIXER_HEIGHT`] while the I/O
+/// sections show, over the slots if need be); never over the header.
+pub fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32, io: bool) -> (f32, f32) {
     let (least, default, _) = crate::settings::view_settings::MIXER_HEIGHTS;
     let (least, default) = (least as f32, default as f32);
+    let default = if io { default.max(IO_MIXER_HEIGHT) } else { default };
     let under_slots = view_height - header_height() - 1.0 - (scenes as f32 + 1.0) * slot_pitch() - rows_insets - 1.0;
     (least, under_slots.max(default).min(view_height - header_height() - 1.0).max(least))
 }
@@ -710,10 +1022,13 @@ fn mixer_edge(
     if response.double_clicked() {
         state.mixer_dragged = None;
         state.mixer_height = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+        state.io_restore = None;
     } else if let Some(size) = divider.size {
         state.mixer_dragged = Some(size);
     } else if response.drag_stopped_by(egui::PointerButton::Primary) && state.mixer_dragged.take().is_some() {
         state.mixer_height = height.round();
+        // A height set by hand stays when the I/O sections are hidden.
+        state.io_restore = None;
     }
     if response.hovered() || response.dragged() {
         painter.hline(area.x_range(), line, egui::Stroke::new(2.0, divider.style.color()));
@@ -742,6 +1057,7 @@ struct Bands<'a> {
     /// The MIDI input ports there are, and the audio input device's channels, for the tracks'
     /// menus.
     midi_ports: &'a [String],
+    midi_output_ports: &'a [String],
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
     key_readers: &'a [crate::interaction::menus::KeyReader],
     input_channels: u16,
@@ -809,9 +1125,13 @@ fn draw_column(
         &mixer_painter,
         mixer_rect,
         column,
-        &bands.outputs,
+        &crate::session::mixer_io::Ports {
+            midi_in: bands.midi_ports,
+            midi_out: bands.midi_output_ports,
+            input_channels: bands.input_channels,
+            groups: &bands.outputs,
+        },
         track_number,
-        bands.input_channels,
         state,
         id,
         actions,
@@ -914,9 +1234,16 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
             into: &into,
             out: nesting::out_of_group(&bands.places, column.track),
             midi: column.plays_notes.then_some((&column.midi_input, bands.midi_ports)),
+            midi_out: column.plays_notes.then_some(menus::MidiTo {
+                output: &column.midi_output,
+                ports: bands.midi_output_ports,
+                tracks: &column.midi_targets,
+            }),
             audio: column.plays_audio.then_some((&column.audio_input, bands.input_channels)),
             tracks_copied: bands.tracks_copied,
             key_readers: bands.key_readers,
+            frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
+            freeze_with: &[],
         };
         menus::track_menu(ui, &menu, actions);
     });
@@ -1041,13 +1368,20 @@ fn column_header(
         );
         text.min.x = (type_rect.right() + 3.0).min(text.right());
     }
-    widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    if let Some(frozen) = &column.frozen {
+        let at = Rect::from_min_size(text.min, Vec2::new(16.0, text.height()));
+        let id = Id::unique(("session-frozen", column.track.0));
+        crate::kit::mixer_controls::frozen_mark(ui, painter, at, id, &column.name, frozen, color);
+        text.min.x = (at.right() + 3.0).min(text.right());
+    }
+    let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
+    if !crate::app::renaming(ui.ctx(), name_key) {
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+    }
     // The name's place, for a rename in place (Ctrl+R, #696).
     let pass = ui.ctx().cumulative_pass_nr();
-    ui.ctx().data_mut(|d| {
-        let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
-        d.insert_temp(Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0))), spot);
-    });
+    let spot = crate::app::NameSpot { rect: text, pass, fill, text: color, size: theme::TEXT };
+    crate::app::note_name_spot(ui.ctx(), name_key, spot, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1131,7 +1465,7 @@ fn column_body(
         let number = scene + 1;
         let slot_style = crate::kit::element::SLOT
             .id(&format!("slot-{}-{number}", column.track.0))
-            .attr(Selected, state.selected_slot == Some((column.track, scene)))
+            .attr(Selected, state.slot_picked((column.track, scene)))
             .enter();
         let has_clip = !matches!(slot.state, SlotState::Empty | SlotState::EmptyStop);
         // The clip's `[color]`: its own color, or its track's.
@@ -1164,6 +1498,14 @@ fn column_body(
             continue;
         }
         let key = (column.track, scene);
+        // A rectangle being drawn reaches the slot under the pointer.
+        if let Some((from, to)) = state.slot_rect
+            && to != key
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| rect.contains(at))
+        {
+            state.slot_rect = Some((from, key));
+            state.select_rectangle(from, key);
+        }
         // A clip on a track: its mark launches it, its name selects it. A group's slot launches
         // the tracks inside it from anywhere.
         let selectable = has_clip && column.kind == ColumnKind::Track;
@@ -1211,9 +1553,12 @@ fn column_body(
         // A press held on the clip's name selects the slot at once, as the click will: a drag
         // from it starts as a drag, and a view switch under the held press (Tab) carries the
         // clip before the pointer has moved enough for the drag to be decided.
+        // A press with Ctrl or Shift, or on one of several slots selected, waits for its click
+        // (or its drag, which carries them all).
         if let Some(select) = &select
             && select.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_down())
+            && ui.input(|i| i.pointer.primary_down() && !i.modifiers.command && !i.modifiers.shift)
+            && !state.in_several(key)
         {
             state.select_slot(column.track, scene);
         }
@@ -1221,7 +1566,7 @@ fn column_body(
         // The clip's element is entered once its responses exist, with their hover, so
         // `clip:hover` matches it (#1241).
         let hovered = [&launch, &select].into_iter().flatten().any(egui::Response::hovered);
-        let selected = state.selected_slot == Some(key);
+        let selected = state.slot_picked(key);
         let plain = plain_clip(has_clip, clip_color, slot, selectable && selected, hovered);
         let clip_style = has_clip
             .then(|| slot_clip(clip_color, slot, selectable && selected).pointer(hovered, false, false).enter());
@@ -1258,7 +1603,7 @@ fn column_body(
             state.select_slot(column.track, scene);
         }
         if select.as_ref().is_some_and(Response::clicked) {
-            state.select_slot(column.track, scene);
+            state.click_slot(key, ui.input(|i| i.modifiers));
             // An empty slot shows its track's devices (#950).
             if !has_clip {
                 state.devices_clicked = true;
@@ -1299,12 +1644,23 @@ fn column_body(
                 // An empty slot is selected by a click, any slot by a right-click: Ctrl+C and
                 // Ctrl+V act on it. A slot selects its track with it, as a clip's does, so the
                 // detail area and auto-arm (#834) follow it.
-                if (!has_clip && response.clicked()) || response.secondary_clicked() {
+                if !has_clip && response.clicked() {
+                    state.click_slot(key, ui.input(|i| i.modifiers));
+                }
+                // A right-click on one of several slots keeps them, for its menu to act on.
+                if response.secondary_clicked() && !state.in_several(key) {
                     state.select_slot(column.track, scene);
                 }
                 if has_clip && response.drag_started_by(egui::PointerButton::Primary) {
-                    state.select_slot(column.track, scene);
+                    if !state.in_several(key) {
+                        state.select_slot(column.track, scene);
+                    }
                     state.slot_drag = Some(key);
+                }
+                // A drag from an empty slot draws a rectangle over the slots (#1317).
+                if !has_clip && response.drag_started_by(egui::PointerButton::Primary) {
+                    state.select_slot(column.track, scene);
+                    state.slot_rect = Some((key, key));
                 }
                 // The slot's menu, and a clip's launch settings under it.
                 // The menu stays open on a click inside: the rename's field and button live here.
@@ -1367,9 +1723,16 @@ fn column_body(
                 actions,
             );
         }
+        // An empty slot selected: alone, outlined; among several, tinted with the selection
+        // color, so a block of them reads as one area rather than a stack of outlines.
         if selected && !selectable {
             let outline = slot_style.border();
-            painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            if state.in_several(key) {
+                let tint = crate::kit::selection::fill(&slot_style).unwrap_or(outline);
+                painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.35));
+            } else {
+                painter.rect_stroke(rect, 0.0, theme::hairline(outline), StrokeKind::Inside);
+            }
         }
         painter.hline(span, rect.bottom() + 0.5, theme::hairline(bands.lines.slot));
     }
@@ -1659,6 +2022,9 @@ fn slot_cell(
         let edge = Rect::from_min_size(rect.min, Vec2::new(SELECTED_BAND, rect.height()));
         painter.rect_filled(edge, 0.0, clip_color);
     }
+    if holds_clip && column.frozen.is_some() {
+        painter.rect_filled(rect, 0.0, crate::kit::mixer_controls::frozen_veil("clip"));
+    }
     // A selected clip is outlined as a selected arrangement clip is; a queued one keeps its
     // breathing outline.
     if selected && slot.state != SlotState::Queued {
@@ -1790,6 +2156,31 @@ fn scene_column(
         painter.rect_stroke(square, 0.0, theme::hairline(ink), StrokeKind::Inside);
         let text = Rect::from_min_max(Pos2::new(square.right() + PAD, rect.top()), rect.max);
         widgets::text_in(painter, text, Align2::LEFT_CENTER, "Stop all", theme::ui_font(theme::TEXT), ink);
+    }
+    // Under Stop all, a scene added after the last one: the way to a first scene too, when a
+    // project has none (an imported one) and no scene's menu to insert one from.
+    let add = Rect::from_x_y_ranges(
+        span,
+        egui::Rangef::new(stop_top + slot_pitch(), stop_top + slot_pitch() + slot_height()),
+    );
+    if add.intersects(clip) {
+        let response = widgets::button_area(ui, add.intersect(clip), Id::unique("add-scene"), "Add a scene");
+        if response.clicked() {
+            actions.push(Action::new("scene.insert", json!({})));
+        }
+        // `scene[kind="add"]`, under Stop all.
+        let el = crate::kit::element::SCENE.attribute("kind", "add").response(&response).enter();
+        painter.rect_filled(
+            add,
+            0.0,
+            el.background_or(motion::mix(
+                crate::kit::style_class::surface_or(el.look_hovered(false).background()),
+                el.look_hovered(true).background(),
+                widgets::hover(ui, &response),
+            )),
+        );
+        let text = Rect::from_min_max(Pos2::new(add.left() + PAD, add.top()), add.max);
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, "+ Scene", theme::ui_font(theme::TEXT), el.color());
     }
 }
 

@@ -17,11 +17,12 @@
 //!
 //! The result is limited to the MIDI keys 0 to 127, so no note is lost at the ends. A note-off
 //! ends the key its note-on sounded, whatever the settings are by then: the device keeps, per
-//! played key, the key it sent. Velocities, timing and every other event pass unchanged.
+//! MIDI channel and played key, the key it sent. Velocities, timing and every other event pass
+//! unchanged, each with its channel ([`NoteEvent::Channel`] before it) when it has one.
 
 use suhina_device_api::{
-    Device, DeviceError, DeviceInfo, MusicalScale, NoteEvent, ParamBank, ParamInfo, ProcessContext, Role, Unit,
-    check_sample_rate,
+    Device, DeviceError, DeviceInfo, MusicalScale, NoteEvent, NoteInstanceEvent, NoteInstanceId, ParamBank, ParamInfo,
+    ProcessContext, Role, Unit, check_sample_rate,
 };
 
 /// Parameter indices, in [`INFO`] order.
@@ -62,8 +63,9 @@ pub struct Pitch {
     params: ParamBank<{ param::COUNT }>,
     /// The scale the last [`NoteEvent::Scale`] named.
     scale: Option<MusicalScale>,
-    /// Per played key, the key its note sounds at, or [`SILENT`].
-    sounding: [u8; 128],
+    /// Per MIDI channel and played key, the key its note sounds at, or [`SILENT`].
+    sounding: [[u8; 128]; 16],
+    instances: [Option<(NoteInstanceId, u8)>; 256],
 }
 
 impl Default for Pitch {
@@ -76,7 +78,7 @@ impl Default for Pitch {
 impl Pitch {
     /// A pitch effect at its default settings: no transposition, the whole keyboard, no scale.
     pub fn new() -> Self {
-        Self { params: ParamBank::new(&PARAMS), scale: None, sounding: [SILENT; 128] }
+        Self { params: ParamBank::new(&PARAMS), scale: None, sounding: [[SILENT; 128]; 16], instances: [None; 256] }
     }
 
     /// The same, made for `sample_rate`, which it does not depend on (ADR 0004 › Amendment: a
@@ -112,15 +114,24 @@ impl Pitch {
         u8::try_from(placed.clamp(0, 127)).ok()
     }
 
-    /// The release of the note `key` started, if one sounds: its key, which is now free.
-    fn release(&mut self, key: u8) -> Option<u8> {
-        let slot = self.sounding.get_mut(usize::from(key))?;
+    /// The release of the note `key` started on `channel`, if one sounds: its key, which is
+    /// now free.
+    fn release(&mut self, channel: u8, key: u8) -> Option<u8> {
+        let slot = self.sounding.get_mut(usize::from(channel))?.get_mut(usize::from(key))?;
         let sent = std::mem::replace(slot, SILENT);
         (sent != SILENT).then_some(sent)
+    }
+
+    /// Whether a note of `key` sounds on `channel`.
+    fn sounds(&self, channel: u8, key: u8) -> bool {
+        self.sounding.get(usize::from(channel)).and_then(|c| c.get(usize::from(key))).is_some_and(|&k| k != SILENT)
     }
 }
 
 impl Device for Pitch {
+    fn preserves_note_instances(&self) -> bool {
+        true
+    }
     /// The pitch effect's description and parameters.
     fn info(&self) -> &DeviceInfo {
         &INFO
@@ -136,7 +147,8 @@ impl Device for Pitch {
     /// Forgets the scale and the notes that sound, without sending note-offs.
     fn reset(&mut self) {
         self.scale = None;
-        self.sounding = [SILENT; 128];
+        self.sounding = [[SILENT; 128]; 16];
+        self.instances.fill(None);
     }
 
     /// Sets parameter `index` to `value`, limited to its range and steps.
@@ -153,7 +165,9 @@ impl Device for Pitch {
     fn process(&mut self, _context: &ProcessContext, _buffer: &mut [f32]) {}
 
     /// Moves each note-on to the key [`Pitch::transform`] gives and ends each note at the key it
-    /// started, keeping room for every note-off; other events pass unchanged.
+    /// started on its channel, keeping room for every note-off; other events pass unchanged.
+    /// An event on a channel goes out with its [`NoteEvent::Channel`] right before it, or not
+    /// at all.
     fn process_events(
         &mut self,
         _context: &ProcessContext,
@@ -163,79 +177,149 @@ impl Device for Pitch {
     ) -> usize {
         let last = frames.saturating_sub(1);
         let mut written = 0;
+        // The room an event takes: one place, and one more for its channel.
+        let room = |index: usize| 1 + usize::from(channel_at(input, index) != 0);
         // The releases still to come keep their room: a note-on never takes the place a
         // note-off needs, so a note this sends always ends (ADR 0004 › 14).
-        let mut releases = input.iter().filter(|(_, event)| is_release(*event)).count();
-        for &(frame, event) in input {
+        let mut releases: usize =
+            input.iter().enumerate().filter(|(_, (_, event))| is_release(*event)).map(|(i, _)| room(i)).sum();
+        for (index, &(frame, event)) in input.iter().enumerate() {
+            // A channel goes out again with the event it belongs to.
+            if matches!(event, NoteEvent::Channel(_)) {
+                continue;
+            }
+            let channel = channel_at(input, index);
+            let cost = room(index);
             if is_release(event) {
-                releases = releases.saturating_sub(1);
+                releases = releases.saturating_sub(cost);
             }
             // What this event may take once the releases after it have their room.
             let spare = output.len().saturating_sub(written).saturating_sub(releases);
             let frame = frame.min(last);
+            let fits = output.len().saturating_sub(written) >= cost;
             let mut send = |event: NoteEvent| {
-                if let Some(slot) = output.get_mut(written) {
-                    *slot = (frame, event);
-                    written += 1;
+                if output.len().saturating_sub(written) < cost {
+                    return;
+                }
+                for event in [NoteEvent::Channel(channel), event].into_iter().skip(usize::from(channel == 0)) {
+                    if let Some(slot) = output.get_mut(written) {
+                        *slot = (frame, event);
+                        written += 1;
+                    }
                 }
             };
             match event {
+                NoteEvent::Instance { id, event } => {
+                    let Some(event) = event.validated() else {
+                        continue;
+                    };
+                    let found = self.instances.iter().position(|n| n.is_some_and(|(existing, _)| existing == id));
+                    let mapped = match event {
+                        NoteInstanceEvent::On { key, velocity, expression } if spare >= cost && found.is_none() => {
+                            let Some(key) = self.transform(key) else {
+                                continue;
+                            };
+                            let Some(slot) = self.instances.iter_mut().find(|n| n.is_none()) else {
+                                continue;
+                            };
+                            *slot = Some((id, key));
+                            NoteInstanceEvent::On { key, velocity, expression }
+                        }
+                        NoteInstanceEvent::Off { velocity, .. } => {
+                            let Some(key) = found.and_then(|i| self.instances[i]).map(|(_, key)| key) else {
+                                continue;
+                            };
+                            NoteInstanceEvent::Off { key, velocity }
+                        }
+                        NoteInstanceEvent::Choke { .. } => {
+                            let Some(index) = found else {
+                                continue;
+                            };
+                            let Some((_, key)) = self.instances[index].take() else {
+                                continue;
+                            };
+                            NoteInstanceEvent::Choke { key }
+                        }
+                        NoteInstanceEvent::Expression { .. } if spare >= cost && found.is_some() => event,
+                        _ => continue,
+                    };
+                    send(NoteEvent::Instance { id, event: mapped });
+                }
                 NoteEvent::On { key, velocity } if key > 127 || !velocity.is_finite() => {}
                 NoteEvent::On { key, velocity } if velocity > 0.0 => {
-                    let held = self.sounding.get(usize::from(key)).is_some_and(|&sent| sent != SILENT);
+                    let held = self.sounds(channel, key);
                     let placed = self.transform(key);
-                    let needs = usize::from(held) + usize::from(placed.is_some());
+                    let needs = (usize::from(held) + usize::from(placed.is_some())) * cost;
                     // Without room for both, the note that sounds is ended and the new one left
                     // out; without room for either, the old note goes on until its key's note-off.
                     if held
-                        && spare >= 1
-                        && let Some(sent) = self.release(key)
+                        && spare >= cost
+                        && let Some(sent) = self.release(channel, key)
                     {
                         send(NoteEvent::Off { key: sent, velocity: RELEASE });
                     }
                     if let Some(sent) = placed.filter(|_| spare >= needs) {
                         send(NoteEvent::On { key: sent, velocity: velocity.min(1.0) });
-                        if let Some(slot) = self.sounding.get_mut(usize::from(key)) {
+                        if let Some(slot) =
+                            self.sounding.get_mut(usize::from(channel)).and_then(|c| c.get_mut(usize::from(key)))
+                        {
                             *slot = sent;
                         }
                     }
                 }
                 // A velocity of 0 or less is a release.
                 NoteEvent::On { key, .. } => {
-                    if let Some(sent) = self.release(key) {
+                    if fits && let Some(sent) = self.release(channel, key) {
                         send(NoteEvent::Off { key: sent, velocity: 0.0 });
                     }
                 }
                 NoteEvent::Off { key, velocity } => {
-                    if let Some(sent) = self.release(key) {
+                    if fits && let Some(sent) = self.release(channel, key) {
                         let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { RELEASE };
                         send(NoteEvent::Off { key: sent, velocity });
                     }
                 }
                 NoteEvent::AllNotesOff => {
-                    self.sounding = [SILENT; 128];
+                    // On a channel, that channel's notes; without one, every note.
+                    if channel == 0 {
+                        self.sounding = [[SILENT; 128]; 16];
+                        self.instances.fill(None);
+                    } else if let Some(notes) = self.sounding.get_mut(usize::from(channel)) {
+                        *notes = [SILENT; 128];
+                    }
                     send(event);
                 }
                 NoteEvent::Scale(scale) => {
                     self.scale = scale;
-                    if spare >= 1 {
+                    if spare >= cost {
                         send(event);
                     }
                 }
                 NoteEvent::Controller { .. } | NoteEvent::PitchBend(_) | NoteEvent::Pressure(_) => {
-                    if spare >= 1 {
+                    if spare >= cost {
                         send(event);
                     }
                 }
+                NoteEvent::Channel(_) => {}
             }
         }
         written
     }
 }
 
+/// The MIDI channel of the event at `index` of `input`: the one a [`NoteEvent::Channel`] right
+/// before it at the same frame gives, else 0.
+fn channel_at(input: &[(usize, NoteEvent)], index: usize) -> u8 {
+    match index.checked_sub(1).and_then(|before| input.get(before)).zip(input.get(index)) {
+        Some(((at, NoteEvent::Channel(channel)), (frame, _))) if at == frame => (*channel).min(15),
+        _ => 0,
+    }
+}
+
 /// Whether `event` ends notes: a note-off, a note-on of velocity 0 or less, or all-notes-off.
 fn is_release(event: NoteEvent) -> bool {
     match event {
+        NoteEvent::Instance { event: NoteInstanceEvent::Off { .. } | NoteInstanceEvent::Choke { .. }, .. } => true,
         NoteEvent::Off { .. } | NoteEvent::AllNotesOff => true,
         NoteEvent::On { velocity, .. } => velocity.is_finite() && velocity <= 0.0,
         _ => false,

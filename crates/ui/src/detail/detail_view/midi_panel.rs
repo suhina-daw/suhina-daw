@@ -8,11 +8,11 @@
 //! whole clip; `midi-tools` styles the tools part.
 
 use super::clip_panel::{
-    CLIP_PART, Change, FIELD, Field, GAP, NAME, TOGGLE, Text, bar_of, button_face, clip_part, disabled_face, drop_down,
-    name_over, number_field, plain_number, set_button, small_button, toggle, whole,
+    CLIP_PART, Change, FIELD, Field, GAP, NAME, TOGGLE, Text, bar_of, clip_part, drop_down, name_over, number_field,
+    plain_number, push_button, set_button, small_button, toggle, value_places, whole,
 };
 use super::*;
-use crate::detail::midi_tools::{Tools, ToolsTab, Transform, tools_width};
+use crate::detail::midi_tools::{LfoMode, Tools, ToolsTab, Transform, tools_width};
 use crate::detail::piano_roll::{PianoRollState, QUANTIZE_GRIDS};
 use suhina_engine::model::{ROOT_NAMES, ScaleMode};
 
@@ -38,8 +38,6 @@ const BUTTON_GAP: f32 = 4.0;
 /// The quantise amount's id to the theme, and its knob's height where the theme sets none.
 const QUANTISE_AMOUNT: &str = "quantise-amount";
 const KNOB: f32 = 32.0;
-/// A check box's side.
-const CHECK: f32 = 12.0;
 
 /// The tools part's spacing: the room between its rows, between the rows of the Notes tab's
 /// buttons, and the height of its fields and buttons and of its switches and Apply.
@@ -350,18 +348,10 @@ fn tab_row_of(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut PianoRoll
     }
 }
 
-/// A button of the tools, drawn as the panel's small buttons are; returns its response.
+/// A button of the tools, a push button as the panel's others are; returns its response.
 fn tool_button(ui: &Ui, painter: &egui::Painter, rect: Rect, text: &str, label: &str, enabled: bool) -> egui::Response {
-    let response = widgets::button_area(ui, rect, Id::unique(("midi-tools-button", label)), label);
-    // A `button` to the theme, as the column's buttons were.
-    let ink = if enabled {
-        button_face(ui, crate::kit::element::BUTTON, "panel", painter, rect, &response, false, None, true)
-    } else {
-        disabled_face(painter, rect);
-        super::hint_ink()
-    };
-    widgets::text_in(painter, rect, Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT_SMALL), ink);
-    response
+    let id = Id::unique(("midi-tools-button", label));
+    push_button(ui, painter, rect, id, (text, label), enabled, theme::TEXT_SMALL)
 }
 
 /// A whole number with its sign: `+3`, `0`, `-12`.
@@ -370,7 +360,13 @@ fn signed(value: f64) -> String {
     if value > 0.0 { format!("+{value}") } else { format!("{value}") }
 }
 
-/// A field of the tools that sets one of their settings (no command): dragged, stepped or typed.
+/// The tools' settings as they start: what a double-click on a field puts back.
+fn defaults() -> crate::detail::midi_tools::ToolSettings {
+    crate::detail::midi_tools::ToolSettings::default()
+}
+
+/// A field of the tools that sets one of their settings (no command): dragged, stepped or typed,
+/// and put back to `reset`, the setting's default, by a double-click.
 #[allow(clippy::too_many_arguments)]
 fn setting_field(
     ui: &mut Ui,
@@ -379,11 +375,22 @@ fn setting_field(
     name: &str,
     value: f64,
     range: (f64, f64),
+    reset: f64,
     shown: &dyn Fn(f64) -> String,
 ) -> Option<f64> {
-    let field = Field { range, per_point: 0.25, per_tick: 1.0, snap: whole, align: Align2::RIGHT_CENTER, dim: false };
+    let field = Field {
+        range,
+        per_point: 0.25,
+        per_tick: 1.0,
+        snap: whole,
+        align: Align2::RIGHT_CENTER,
+        dim: false,
+        semitones: false,
+        reset: Some(reset),
+    };
     let parse = |t: &str| plain_number(t);
-    let text = Text { shown, parse: &parse, places: None };
+    // Each place of the number is dragged on its own, as the tempo's are (› Value fields).
+    let text = Text { shown, parse: &parse, places: Some(&value_places) };
     let id = Id::unique(("midi-tools-field", name));
     number_field(ui, painter, rect, id, name, value, text, field).map(|Change { value, .. }| value)
 }
@@ -393,36 +400,19 @@ fn explain(ui: &Ui, rect: Rect, id: &str, text: &str) {
     let _ = ui.interact(rect, Id::unique(("midi-tools-hint", id)), Sense::hover()).on_hover_text(text);
 }
 
-/// A setting of a transformation that is on or off: a check box and its name after it, so it
-/// does not read as a button beside Apply under it. The box is a `button` to the theme
-/// (`[checked]` while on); the whole row takes the click. Named "`name`: On" or "Off", and
-/// showing `name`, or `short` where the part is too narrow for it, so the name is not cut.
-/// Returns whether it was clicked.
+/// A setting of a transformation that is on or off: the kit's tick box and its name after it
+/// ([`widgets::check_box_named`], `button[kind="check"]`), so it does not read as a button beside
+/// Apply under it; the whole row takes the click. Named "`name`: On" or "Off", and showing `name`,
+/// or `short` where the part is too narrow for it, so the name is not cut. Returns whether it was
+/// clicked.
 fn check_box(ui: &Ui, painter: &egui::Painter, row: Rect, name: &str, short: &str, on: bool) -> bool {
     let state = if on { "On" } else { "Off" };
-    let response = widgets::button_area(ui, row, Id::unique(("midi-tools-check", name)), format!("{name}: {state}"));
-    let side = CHECK.min(row.height());
-    let mark = Rect::from_min_size(Pos2::new(row.left(), row.center().y - side / 2.0), Vec2::splat(side));
-    let colors = widgets::toggle_colors(ui, &response, on);
-    let ink =
-        button_face(ui, crate::kit::element::BUTTON, "panel-toggle", painter, mark, &response, on, Some(colors), !on);
-    if on {
-        let at = |x: f32, y: f32| Pos2::new(mark.left() + side * x, mark.top() + side * y);
-        let line = egui::Stroke::new(1.5, ink);
-        painter.line_segment([at(0.24, 0.52), at(0.42, 0.7)], line);
-        painter.line_segment([at(0.42, 0.7), at(0.76, 0.3)], line);
-    }
-    let text = Rect::from_min_max(Pos2::new(mark.right() + 6.0, row.top()), row.max);
-    // Its words: `label`'s own `color` where a rule gives one, else brightening under the pointer.
-    let color = crate::kit::element::LABEL
-        .attribute("kind", "check")
-        .response(&response)
-        .enter()
-        .hover_fade(widgets::hover(ui, &response), crate::kit::element::Look::color);
+    // The words start past the kit's 11-point mark and its gap.
     let font = theme::ui_font(theme::TEXT_SMALL);
-    let shown = check_text(name, short, text.width(), |t| widgets::text_width(ui, t, font.clone()));
-    widgets::text_in(painter, text, Align2::LEFT_CENTER, shown, font, color);
-    response.clicked()
+    let room = row.width() - 17.5;
+    let shown = check_text(name, short, room, |t| widgets::text_width(ui, t, font.clone()));
+    let id = Id::unique(("midi-tools-check", name));
+    widgets::check_box_named(ui, painter, row, id, (shown, &format!("{name}: {state}")), on).clicked()
 }
 
 /// The text a check box shows in `room` points: its name, or the short one where the name is
@@ -462,7 +452,16 @@ fn notes_tab(
         let field = Rect::from_min_size(Pos2::new(left.left(), y + NAME), Vec2::new(left.width(), s.field));
         let shown = |v: f64| format!("{} st", signed(v));
         let value = f64::from(state.tools.transpose);
-        if let Some(v) = setting_field(ui, painter, field, "Transpose by", value, (-24.0, 24.0), &shown) {
+        if let Some(v) = setting_field(
+            ui,
+            painter,
+            field,
+            "Transpose by",
+            value,
+            (-24.0, 24.0),
+            f64::from(defaults().transpose),
+            &shown,
+        ) {
             state.tools.transpose = v.round() as i32;
         }
         y += NAME + s.field + s.gap;
@@ -697,6 +696,16 @@ fn transform_tab(
         return;
     }
     let chosen = state.transform;
+    // The MPE LFO writes only over the time selected, or after the selected point (› MPE LFO).
+    let lfo_kind = state.tools.lfo(tools.bar_beats).0;
+    let lfo_span = crate::detail::piano_roll::expression::lfo_span(state, lfo_kind);
+    let lfo_where = if state.time_span().is_some() {
+        "in the time selected"
+    } else if lfo_span.is_some() {
+        "after the selected point"
+    } else {
+        ""
+    };
     let list = Rect::from_min_size(body.min, Vec2::new(body.width(), s.field));
     let entries: Vec<Option<(&str, bool)>> = Transform::ALL
         .iter()
@@ -740,9 +749,16 @@ fn transform_tab(
                 explain(ui, time_name, "timing", "How far a note may start earlier or later, in milliseconds");
                 explain(ui, velocity_name, "velocity", "How far a note's velocity may move up or down");
                 let ms = |v: f64| format!("{v} ms");
-                if let Some(v) =
-                    setting_field(ui, painter, time_field, "Timing", settings.humanize_ms, (0.0, 50.0), &ms)
-                {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    time_field,
+                    "Timing",
+                    settings.humanize_ms,
+                    (0.0, 50.0),
+                    defaults().humanize_ms,
+                    &ms,
+                ) {
                     settings.humanize_ms = v;
                 }
                 let steps = |v: f64| format!("{v}");
@@ -753,6 +769,7 @@ fn transform_tab(
                     "Velocity",
                     settings.humanize_velocity,
                     (0.0, 127.0),
+                    defaults().humanize_velocity,
                     &steps,
                 ) {
                     settings.humanize_velocity = v;
@@ -790,6 +807,7 @@ fn transform_tab(
                         "Quantise amount",
                         quantize.amount,
                         (0.0, 100.0),
+                        crate::detail::piano_roll::QuantizeSettings::default().amount,
                         &percent,
                     ) {
                         quantize.amount = v;
@@ -816,9 +834,16 @@ fn transform_tab(
                 let [(name, field), _] = pair(body, y, s.field);
                 name_over(painter, name, "Velocity ±", Align2::LEFT_BOTTOM);
                 let steps = |v: f64| format!("{v}");
-                if let Some(v) =
-                    setting_field(ui, painter, field, "Randomise amount", settings.random_amount, (0.0, 127.0), &steps)
-                {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    field,
+                    "Randomise amount",
+                    settings.random_amount,
+                    (0.0, 127.0),
+                    defaults().random_amount,
+                    &steps,
+                ) {
                     settings.random_amount = v;
                 }
                 y += NAME + s.field + s.gap;
@@ -832,11 +857,29 @@ fn transform_tab(
                 name_over(painter, to_name, "To", Align2::LEFT_BOTTOM);
                 let steps = |v: f64| format!("{v}");
                 let from = f64::from(settings.ramp_from);
-                if let Some(v) = setting_field(ui, painter, from_field, "Ramp from", from, (1.0, 127.0), &steps) {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    from_field,
+                    "Ramp from",
+                    from,
+                    (1.0, 127.0),
+                    f64::from(defaults().ramp_from),
+                    &steps,
+                ) {
                     settings.ramp_from = v.round() as i32;
                 }
                 let to = f64::from(settings.ramp_to);
-                if let Some(v) = setting_field(ui, painter, to_field, "Ramp to", to, (1.0, 127.0), &steps) {
+                if let Some(v) = setting_field(
+                    ui,
+                    painter,
+                    to_field,
+                    "Ramp to",
+                    to,
+                    (1.0, 127.0),
+                    f64::from(defaults().ramp_to),
+                    &steps,
+                ) {
                     settings.ramp_to = v.round() as i32;
                 }
                 y += NAME + s.field + s.gap;
@@ -844,24 +887,27 @@ fn transform_tab(
             params["from"] = json!(settings.ramp_from.clamp(1, 127));
             params["to"] = json!(settings.ramp_to.clamp(1, 127));
         }
+        Transform::MpeLfo => {
+            y = lfo_settings(ui, painter, body, y, s, (settings, tools.bar_beats));
+            lfo_params(&mut params, settings, tools.bar_beats, lfo_span);
+        }
     }
     // Apply, at the bottom, says what it does and to what: "Humanise 3 notes", "Quantise clip".
     if y + s.toggle > body.bottom() + 0.5 {
         return;
     }
-    let apply_text = format!("{} {}", chosen.verb(), tools.target());
+    // A kept LFO picked in the piano roll: Apply updates it with the settings shown (› MPE LFO).
+    let apply_text = match chosen {
+        Transform::MpeLfo if !lfo_where.is_empty() => format!("{} {}, {lfo_where}", chosen.verb(), tools.target()),
+        _ => format!("{} {}", chosen.verb(), tools.target()),
+    };
     let apply = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(body.width(), s.toggle));
     let enabled = tools.count() > 0;
-    let response =
-        widgets::button_area(ui, apply, Id::unique("midi-tools-apply"), &apply_text).on_hover_text(chosen.hint());
-    let ink = if enabled {
-        let colors = widgets::toggle_colors(ui, &response, true);
-        button_face(ui, crate::kit::element::BUTTON, "panel", painter, apply, &response, false, Some(colors), false)
-    } else {
-        disabled_face(painter, apply);
-        super::hint_ink()
-    };
-    widgets::text_in(painter, apply, Align2::CENTER_CENTER, &apply_text, theme::ui_font(theme::TEXT_SMALL), ink);
+    // A push button, `:disabled` while there are no notes to change.
+    let id = Id::unique("midi-tools-apply");
+    let response = push_button(ui, painter, apply, id, (&apply_text, &apply_text), enabled, theme::TEXT_SMALL)
+        .on_hover_text(chosen.hint())
+        .on_disabled_hover_text(chosen.hint());
     if enabled && response.clicked() {
         // No seed for Humanise and Randomise: a fresh draw each press.
         let id = match chosen {
@@ -869,8 +915,269 @@ fn transform_tab(
             Transform::Humanise => "note.humanize",
             Transform::RandomiseVelocity => "note.randomizeVelocity",
             Transform::RampVelocity => "note.rampVelocity",
+            Transform::MpeLfo => "note.lfoExpression",
         };
         actions.push(Action::new(id, params));
+    }
+}
+
+/// The MPE LFO's settings: Target and Mode; a picture of the wave over one note; Wave and Rate;
+/// Shape and Shift; Amount and Base (Base only for Replace); Attack and Decay; Reseed for the
+/// random wave. As many rows as fit. Returns the height below them.
+fn lfo_settings(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    body: Rect,
+    mut y: f32,
+    s: ToolsSpacing,
+    (settings, bar_beats): (&mut crate::detail::midi_tools::ToolSettings, f64),
+) -> f32 {
+    use crate::detail::midi_tools::{LFO_RATES, LFO_TARGETS, LFO_WAVES};
+    let row = |y: f32| y + NAME + s.field <= body.bottom() + 0.5;
+    let percent = |v: f64| format!("{v} %");
+    let steps = |v: f64| format!("{v}");
+    let semitones = |v: f64| format!("{v} st");
+    // Target and mode.
+    if !row(y) {
+        return y;
+    }
+    let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
+    name_over(painter, a_name, "Target", Align2::LEFT_BOTTOM);
+    name_over(painter, b_name, "Mode", Align2::LEFT_BOTTOM);
+    let targets: Vec<Option<(&str, bool)>> =
+        LFO_TARGETS.iter().enumerate().map(|(i, (_, name))| Some((*name, i == settings.lfo_target))).collect();
+    let shown = LFO_TARGETS.get(settings.lfo_target).map_or("Pitch", |(_, n)| *n);
+    if let Some(i) = drop_down(
+        ui,
+        painter,
+        a_field,
+        Id::unique("midi-tools-lfo-target"),
+        "LFO target",
+        shown,
+        &targets,
+        a_field.width(),
+    ) && i < LFO_TARGETS.len()
+        && i != settings.lfo_target
+    {
+        settings.lfo_target = i;
+        // Pitch swings in semitones around the note, the lanes in steps around their middle.
+        (settings.lfo_amount, settings.lfo_base) =
+            if i == 0 { (1.0, 0.0) } else { (32.0, if i == 1 { 64.0 } else { 0.0 }) };
+    }
+    let modes: Vec<Option<(&str, bool)>> =
+        LfoMode::ALL.iter().map(|m| Some((m.name(), *m == settings.lfo_mode))).collect();
+    let shown = settings.lfo_mode.name();
+    explain(
+        ui,
+        b_name,
+        "lfo-mode",
+        "Keep keeps the wave on the notes, riding on the curve and editable afterwards; Add writes it as points around the curve already there; Replace writes it around Base",
+    );
+    if let Some(i) =
+        drop_down(ui, painter, b_field, Id::unique("midi-tools-lfo-mode"), "LFO mode", shown, &modes, b_field.width())
+    {
+        settings.lfo_mode = LfoMode::ALL.get(i).copied().unwrap_or_default();
+    }
+    y += NAME + s.field + s.gap;
+    // The wave over a bar, its envelope included, as it will be written.
+    let graph = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(body.width(), (s.field * 2.0).max(28.0)));
+    if graph.bottom() <= body.bottom() + 0.5 {
+        lfo_picture(painter, graph, settings, bar_beats);
+        y = graph.bottom() + s.gap;
+    }
+    // Wave and rate.
+    if !row(y) {
+        return y;
+    }
+    let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
+    name_over(painter, a_name, "Wave", Align2::LEFT_BOTTOM);
+    name_over(painter, b_name, "Rate", Align2::LEFT_BOTTOM);
+    let waves: Vec<Option<(&str, bool)>> =
+        LFO_WAVES.iter().enumerate().map(|(i, (_, name))| Some((*name, i == settings.lfo_wave))).collect();
+    let shown = LFO_WAVES.get(settings.lfo_wave).map_or("Sine", |(_, n)| *n);
+    if let Some(i) =
+        drop_down(ui, painter, a_field, Id::unique("midi-tools-lfo-wave"), "LFO wave", shown, &waves, a_field.width())
+        && i < LFO_WAVES.len()
+    {
+        settings.lfo_wave = i;
+    }
+    let rates: Vec<Option<(&str, bool)>> =
+        LFO_RATES.iter().enumerate().map(|(i, (name, _))| Some((*name, i == settings.lfo_rate))).collect();
+    let shown = LFO_RATES.get(settings.lfo_rate).map_or("1/4", |(n, _)| *n);
+    if let Some(i) =
+        drop_down(ui, painter, b_field, Id::unique("midi-tools-lfo-rate"), "LFO rate", shown, &rates, b_field.width())
+        && i < LFO_RATES.len()
+    {
+        settings.lfo_rate = i;
+    }
+    y += NAME + s.field + s.gap;
+    // Shape and shift.
+    if !row(y) {
+        return y;
+    }
+    let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
+    name_over(painter, a_name, "Shape", Align2::LEFT_BOTTOM);
+    name_over(painter, b_name, "Shift", Align2::LEFT_BOTTOM);
+    explain(ui, a_name, "lfo-shape", "Leans sine and triangle, narrows or widens square, makes random glide");
+    explain(ui, b_name, "lfo-shift", "Positive waits before the wave starts, negative moves its phase");
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO shape",
+        settings.lfo_shape,
+        (-100.0, 100.0),
+        defaults().lfo_shape,
+        &percent,
+    ) {
+        settings.lfo_shape = v;
+    }
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        b_field,
+        "LFO shift",
+        settings.lfo_shift,
+        (-100.0, 100.0),
+        defaults().lfo_shift,
+        &percent,
+    ) {
+        settings.lfo_shift = v;
+    }
+    y += NAME + s.field + s.gap;
+    // Amount and base.
+    if !row(y) {
+        return y;
+    }
+    let pitch = settings.lfo_target == 0;
+    let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
+    name_over(painter, a_name, "Amount", Align2::LEFT_BOTTOM);
+    let (reach, base_range, unit): (f64, (f64, f64), &dyn Fn(f64) -> String) =
+        if pitch { (96.0, (-96.0, 96.0), &semitones) } else { (127.0, (0.0, 127.0), &steps) };
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO amount",
+        settings.lfo_amount,
+        (-reach, reach),
+        defaults().lfo_amount,
+        unit,
+    ) {
+        settings.lfo_amount = v;
+    }
+    if settings.lfo_mode == LfoMode::Replace {
+        name_over(painter, b_name, "Base", Align2::LEFT_BOTTOM);
+        if let Some(v) =
+            setting_field(ui, painter, b_field, "LFO base", settings.lfo_base, base_range, defaults().lfo_base, unit)
+        {
+            settings.lfo_base = v;
+        }
+    }
+    y += NAME + s.field + s.gap;
+    // Attack and decay.
+    if !row(y) {
+        return y;
+    }
+    let [(a_name, a_field), (b_name, b_field)] = pair(body, y, s.field);
+    name_over(painter, a_name, "Attack", Align2::LEFT_BOTTOM);
+    name_over(painter, b_name, "Decay", Align2::LEFT_BOTTOM);
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        a_field,
+        "LFO attack",
+        settings.lfo_attack,
+        (0.0, 100.0),
+        defaults().lfo_attack,
+        &percent,
+    ) {
+        settings.lfo_attack = v;
+        settings.lfo_decay = settings.lfo_decay.min(100.0 - v);
+    }
+    if let Some(v) = setting_field(
+        ui,
+        painter,
+        b_field,
+        "LFO decay",
+        settings.lfo_decay,
+        (0.0, 100.0),
+        defaults().lfo_decay,
+        &percent,
+    ) {
+        settings.lfo_decay = v;
+        settings.lfo_attack = settings.lfo_attack.min(100.0 - v);
+    }
+    y += NAME + s.field + s.gap;
+    // Reseed, for the random wave only.
+    if settings.lfo_wave == 3 && y + s.toggle <= body.bottom() + 0.5 {
+        let button = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(body.width(), s.toggle));
+        let id = Id::unique("midi-tools-lfo-reseed");
+        if push_button(ui, painter, button, id, ("Reseed", "Reseed"), true, theme::TEXT_SMALL)
+            .on_hover_text("Another random wave")
+            .clicked()
+        {
+            settings.lfo_seed = settings.lfo_seed.wrapping_add(1);
+        }
+        y += s.toggle + s.gap;
+    }
+    y
+}
+
+/// The wave the settings make over one bar, its envelope included, in `rect`: a middle line,
+/// and the wave scaled to the rect's height by its largest swing.
+fn lfo_picture(
+    painter: &egui::Painter,
+    rect: Rect,
+    settings: &crate::detail::midi_tools::ToolSettings,
+    bar_beats: f64,
+) {
+    let (kind, lfo, _) = settings.lfo(bar_beats);
+    let bar = if bar_beats.is_finite() && bar_beats > 0.0 { bar_beats } else { 4.0 };
+    let curve = suhina_session::Lfo { base: 0.0, ..lfo }.written(kind, bar, &[], None, false);
+    let ink = super::hint_ink();
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ink.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+    painter.hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, ink.gamma_multiply(0.25)));
+    let reach = curve.iter().map(|p| p.value.abs()).fold(1e-9, f64::max);
+    let line: Vec<Pos2> = curve
+        .iter()
+        .map(|p| {
+            let x = rect.left() + 2.0 + (rect.width() - 4.0) * (p.offset / bar) as f32;
+            let y = rect.center().y - (rect.height() * 0.5 - 3.0) * (p.value / reach) as f32;
+            Pos2::new(x, y)
+        })
+        .collect();
+    let accent = crate::kit::element::PIANO_NOTE.attr(crate::kit::element::Attr::Selected, true).look().accent();
+    painter.add(egui::Shape::line(
+        line,
+        egui::Stroke::new(1.5, if accent == egui::Color32::TRANSPARENT { ink } else { accent }),
+    ));
+}
+
+/// The `note.lfoExpression` params from the MPE LFO's settings, a bar `bar_beats` long, over the
+/// time selected (`span`, the clip's beats) when there is one.
+fn lfo_params(
+    params: &mut serde_json::Value,
+    settings: &crate::detail::midi_tools::ToolSettings,
+    bar_beats: f64,
+    span: Option<(f64, f64)>,
+) {
+    use crate::detail::midi_tools::{LFO_TARGETS, LFO_WAVES};
+    let (_, lfo, mode) = settings.lfo(bar_beats);
+    params["kind"] = json!(LFO_TARGETS.get(settings.lfo_target).map_or("pitch", |(name, _)| *name));
+    params["wave"] = json!(LFO_WAVES.get(settings.lfo_wave).map_or("sine", |(name, _)| *name));
+    params["period"] = json!(lfo.period);
+    params["shape"] = json!(lfo.shape);
+    params["shift"] = json!(lfo.shift);
+    params["amount"] = json!(lfo.amount);
+    params["base"] = json!(lfo.base);
+    params["attack"] = json!(lfo.attack);
+    params["decay"] = json!(lfo.decay);
+    params["seed"] = json!(lfo.seed);
+    params["mode"] = json!(mode.param());
+    if let Some((from, to)) = span.filter(|(from, to)| to > from) {
+        params["from"] = json!(from);
+        params["to"] = json!(to);
     }
 }
 

@@ -2,8 +2,8 @@
 # Copyright (C) 2026 The Suhina contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Checks that a release's folder holds every platform's package and its checksum before the
-# release workflow publishes it (.github/workflows/release.yml).
+# Checks that a release's folder holds every platform's package and installers, each with its
+# checksum, before the release workflow publishes it (.github/workflows/release.yml).
 #
 #   scripts/release_packages_check.sh DIST NAME
 #
@@ -19,11 +19,19 @@ fi
 dist=$1
 name=$2
 
-# One per platform the build job's matrix makes.
+# One package per platform the build job's matrix makes, and the installers made from them
+# (docs/releasing.md › Installers): the build job's for Windows and macOS, linux-installers' for
+# Linux. The installers' names never begin like a package's, `suhina-NAME-<platform>.`, which
+# an older updater picks its package by.
 expected=(
   "suhina-$name-linux-x86_64.tar.gz"
   "suhina-$name-windows-x86_64.zip"
   "suhina-$name-macos-universal.tar.gz"
+  "suhina-$name-windows-x86_64-setup.exe"
+  "Suhina-$name-macos-universal.dmg"
+  "suhina_${name}_amd64.deb"
+  "Suhina-$name-x86_64.AppImage"
+  "Suhina-$name-x86_64.flatpak"
 )
 
 missing=0

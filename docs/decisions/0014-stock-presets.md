@@ -4,7 +4,7 @@ read_when: preset, stock preset, factory preset, preset contribution, CC0, prese
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-11-12
+last_verified: 2026-12-02
 covers:
   - presets/**
   - .github/PULL_REQUEST_TEMPLATE/preset.md
@@ -142,3 +142,12 @@ file's own page say what a preset may carry, the commands and the library's fold
 - Where the user's own presets save is [ADR 0036](0036-library-and-shipped-content.md)'s:
   the library's `Presets/<device>/`, which `device.savePreset` writes.
 - CLAP preset discovery and VST3 presets for plug-ins.
+
+## Amendment: preset version 2 (2026-11-29)
+
+A preset file is written as version 2 from the built-in EQ's cut slopes on (#1745), and a reader
+takes versions 1 and 2. Only the EQ's values differ between them: its cuts were four types of
+fixed steepness, and an EQ preset of version 1 holds those types, which the reader moves onto
+the types as they are now and the cuts' `Slope` (`docs/spec/eq.md` › Projects saved before the cut
+slopes). Every other device's preset reads the same in either version; the stock presets of
+version 1 stay as they are.

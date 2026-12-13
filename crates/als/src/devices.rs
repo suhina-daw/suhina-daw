@@ -6,13 +6,191 @@
 //! the Suhina parameter it becomes. Parameter ids are the devices' stable ids
 //! (`devices/<name>` in this repository).
 
-use roxmltree::Node;
-use suhina_model::DeviceParam;
+use std::cell::Cell;
+use std::collections::HashSet;
+
+use roxmltree::{Node, NodeId};
+use suhina_model::{DeviceParam, StretchMode};
 
 use crate::{boolean, number, path, value};
 
 /// Gain at or below this (in dB) is the Suhina utility's silence.
 const SILENCE_DB: f64 = -70.0;
+
+/// One stored value of an automatable parameter: a number (`FloatEvent`, `EnumEvent`) or a
+/// switch (`BoolEvent`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Stored {
+    Number(f64),
+    Flag(bool),
+}
+
+thread_local! {
+    /// While a mapping is probed: the `Manual` elements whose values are replaced, and by what
+    /// (two at once to see whether they act on each other, [`interacting`]).
+    static PROBE: Cell<Probe> = const { Cell::new([None, None]) };
+}
+
+/// The values a probe replaces, by their `Manual` elements.
+type Probe = [Option<(NodeId, Stored)>; 2];
+
+/// Stored numbers that tell a parameter apart: across every range a mapped device stores (0 to 1,
+/// −1 to 1, choices from 0, decibels, milliseconds, hertz), at least two of them convert to
+/// different values.
+const PROBE_NUMBERS: [Stored; 10] = [
+    Stored::Number(0.0),
+    Stored::Number(1.0),
+    Stored::Number(0.5),
+    Stored::Number(-1.0),
+    Stored::Number(2.0),
+    Stored::Number(3.0),
+    Stored::Number(-12.0),
+    Stored::Number(100.0),
+    Stored::Number(1_000.0),
+    Stored::Number(10_000.0),
+];
+
+/// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
+/// element being probed.
+fn probed(node: Node, name: &str) -> Option<Stored> {
+    let element = path(node, &[name, "Manual"])?.id();
+    PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == element).map(|(_, stored)| stored)
+}
+
+/// A Suhina parameter an envelope drives: its id, and its value for each of the envelope's.
+pub(crate) type Driven = (String, Vec<Option<f64>>);
+
+/// What the built-in device at `device` makes of each value in `values` stored in its
+/// automatable parameter whose `Manual` element is `manual`: each Suhina parameter it drives, in
+/// the device's order, with one value per stored value (`None` where that one gives it none),
+/// converted exactly as the device's own value is (`docs/spec/als-format.md` › Automation ›
+/// Suhina), and the warnings converting them gave (once each). Most drive one; an EQ's filter type
+/// drives the band's Type and a cut's Slope. `None` when the device has no counterpart or the
+/// parameter drives none of its counterpart's parameters. A Simpler or Sampler is read as
+/// [`sampler`] reads it with its filter moving; one of its parameters that drives several of
+/// Suhina's, or one that is only there at some values (a loop switch, a glide mode), has no lane
+/// of its own and is `None` too.
+pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(Vec<Driven>, Vec<String>)> {
+    let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
+        PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
+        let params = if plays_in_sampler(device) {
+            sampler(device, true, warn).map(|import| import.params)
+        } else {
+            builtin(device, warn).map(|(_, _, params)| params)
+        };
+        PROBE.with(|p| p.set([None, None]));
+        params
+    };
+    // The fixed test values are not the file's: what they warn about is nobody's concern.
+    let read = |stored: Stored| convert(stored, &mut |_| {});
+    // The parameters this one drives are those that change between fixed test values, never
+    // the envelope's own: those can all convert alike (a constant envelope at a limit).
+    let probes = probes(*values.first()?);
+    let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| read(*probe)).collect();
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let mut driven: Vec<Driven> = Vec::new();
+    for param in readings.iter().flatten() {
+        let moves = || readings.iter().any(|reading| find(reading, &param.id) != Some(param.value));
+        if !driven.iter().any(|(id, _)| *id == param.id) && moves() {
+            driven.push((param.id.clone(), Vec::with_capacity(values.len())));
+        }
+    }
+    if driven.is_empty() {
+        return None;
+    }
+    // A sample player's lane is one parameter that is there at every value: one that drives
+    // several, or adds or removes a group of them, is left for the warning.
+    if plays_in_sampler(device) {
+        let same_set = readings.windows(2).all(|pair| pair[0].len() == pair[1].len());
+        if driven.len() != 1 || readings.len() != probes.len() || !same_set {
+            return None;
+        }
+    }
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    for value in values {
+        let params = convert(*value, &mut |w| {
+            if seen.insert(w.clone()) {
+                warnings.push(w);
+            }
+        });
+        for (id, converted) in &mut driven {
+            converted.push(params.as_deref().and_then(|params| find(params, id)));
+        }
+    }
+    Some((driven, warnings))
+}
+
+/// The fixed test values for a parameter that stores values like `stored`.
+fn probes(stored: Stored) -> &'static [Stored] {
+    match stored {
+        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
+        Stored::Number(_) => &PROBE_NUMBERS,
+    }
+}
+
+/// The `Manual` elements among the sampler `device`'s `automated` ones (each with a value its
+/// envelope stores) whose lanes would play wrong beside another one's. Each lane is converted with
+/// the device's other values as stored, which holds only while the two act on separate
+/// parameters: not when both move one of the sampler's (the filter's switch and its type), nor
+/// when one changes what the other converts to (the region's start and length make its end).
+/// Such pairs get no lanes and stay in the warning. Probed in pairs, so a third parameter
+/// acting on both is not seen.
+pub(crate) fn interacting(device: Node, automated: &[(Node, Stored)]) -> HashSet<NodeId> {
+    let read = |probe: Probe| {
+        PROBE.with(|p| p.set(probe));
+        let params = sampler(device, true, &mut |_| {}).map(|import| import.params);
+        PROBE.with(|p| p.set([None, None]));
+        params
+    };
+    let mut found = HashSet::new();
+    let Some(stored) = read([None, None]) else { return found };
+    // Each parameter alone at each of its test values, read once.
+    let alone: Vec<Vec<Option<Vec<DeviceParam>>>> = automated
+        .iter()
+        .map(|(manual, kind)| probes(*kind).iter().map(|v| read([Some((manual.id(), *v)), None])).collect())
+        .collect();
+    for (i, (a, kind_a)) in automated.iter().enumerate() {
+        for (j, (b, kind_b)) in automated.iter().enumerate().skip(i + 1) {
+            let apart = probes(*kind_a).iter().enumerate().all(|(x, va)| {
+                probes(*kind_b).iter().enumerate().all(|(y, vb)| {
+                    let both = read([Some((a.id(), *va)), Some((b.id(), *vb))]);
+                    let one = alone.get(i).and_then(|r| r.get(x)).and_then(Option::as_deref);
+                    let other = alone.get(j).and_then(|r| r.get(y)).and_then(Option::as_deref);
+                    separate(&stored, one, other, both.as_deref())
+                })
+            });
+            if !apart {
+                found.insert(a.id());
+                found.insert(b.id());
+            }
+        }
+    }
+    found
+}
+
+/// Whether `both`, read with two parameters at test values, is what each makes alone (`one`,
+/// `other`) with the device as `stored` otherwise: no parameter moved by both, and each one's
+/// change the same with the other moved.
+fn separate(
+    stored: &[DeviceParam],
+    one: Option<&[DeviceParam]>,
+    other: Option<&[DeviceParam]>,
+    both: Option<&[DeviceParam]>,
+) -> bool {
+    let (Some(one), Some(other), Some(both)) = (one, other, both) else { return false };
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let ids: HashSet<&str> = [stored, one, other, both].into_iter().flatten().map(|p| p.id.as_str()).collect();
+    ids.into_iter().all(|id| {
+        let (given, by_one, by_other) = (find(stored, id), find(one, id), find(other, id));
+        let expected = match (by_one != given, by_other != given) {
+            (true, true) => return false,
+            (true, false) => by_one,
+            (false, _) => by_other,
+        };
+        find(both, id) == expected
+    })
+}
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default
 /// name, and the parameter values. `warn` gets notes about values that could not be read.
@@ -35,11 +213,19 @@ pub(crate) fn builtin(
 
 /// An automatable value: `<name>/Manual@Value`.
 fn manual(node: Node, name: &str) -> Option<f64> {
-    number(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v),
+        Some(Stored::Flag(on)) => Some(toggle(on)),
+        None => number(node, &[name, "Manual"]),
+    }
 }
 
 fn manual_flag(node: Node, name: &str) -> Option<bool> {
-    boolean(node, &[name, "Manual"])
+    match probed(node, name) {
+        Some(Stored::Number(v)) => Some(v != 0.0),
+        Some(Stored::Flag(on)) => Some(on),
+        None => boolean(node, &[name, "Manual"]),
+    }
 }
 
 /// A plain (not automatable) flag: `<name>@Value`.
@@ -49,6 +235,19 @@ fn plain_flag(node: Node, name: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     })
+}
+
+/// The sampler's `warp_mode` choice for a stretch mode: its choices are listed in
+/// `StretchMode`'s order.
+fn stretch_index(mode: StretchMode) -> f64 {
+    match mode {
+        StretchMode::Repitch => 0.,
+        StretchMode::Rhythmic => 1.,
+        StretchMode::Tonal => 2.,
+        StretchMode::Texture => 3.,
+        StretchMode::Smooth => 4.,
+        StretchMode::HighQuality => 5.,
+    }
 }
 
 fn toggle(on: bool) -> f64 {
@@ -224,12 +423,19 @@ fn eq(node: Node, warn: &mut dyn FnMut(String)) -> Vec<DeviceParam> {
             };
             let id = |field: &str| format!("{curve}{}{field}", band + 1);
             p.set(&id("On"), manual_flag(values, "IsOn").map(toggle));
-            p.set(&id("Type"), step(values, "Mode", 8, "EQ Eight filter type", warn));
+            // EQ Eight's types are the EQ's types before the slopes: a cut lands as a Low or High
+            // Cut with its 12 or 48 dB/octave Slope.
+            let kind = step(values, "Mode", 8, "EQ Eight filter type", warn).map(suhina_model::eq_legacy_type);
+            p.set(&id("Type"), kind.map(|(kind, _)| kind));
+            p.set(&id("Slope"), kind.and_then(|(_, slope)| slope));
             p.set(&id("Frequency"), manual(values, "Freq"));
             p.set(&id("Gain"), manual(values, "Gain"));
             p.set(&id("Q"), manual(values, "Q"));
         }
     }
+    // Curve B lands on bands 9–16 and the mode on the bands' placements (docs/spec/eq.md ›
+    // Projects saved with two curves).
+    suhina_model::eq_two_curves_to_slots(&mut p.0);
     p.0
 }
 
@@ -397,17 +603,35 @@ pub(crate) struct SamplerImport {
 /// The voices Live offers, by the index `Globals/NumVoices` stores (observed: index 5 showed 6).
 const VOICES: [f64; 14] = [1., 2., 3., 4., 5., 6., 8., 10., 12., 14., 16., 20., 24., 32.];
 
+/// Whether `node` is one of Live's two sample players, which Suhina's sampler plays.
+pub(crate) fn plays_in_sampler(node: Node) -> bool {
+    node.has_tag_name("OriginalSimpler") || node.has_tag_name("MultiSampler")
+}
+
+/// The elements that move a sampler's filter: while one of them is automated, the filter is there
+/// even where its stored values leave it open or off.
+const SAMPLER_FILTER: [&[&str]; 6] = [
+    &["Filter", "IsOn"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Type"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Freq"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Res"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Slope"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Envelope", "Amount"],
+];
+
+/// Whether `automated` says so of one of the elements that move the sampler `node`'s filter.
+pub(crate) fn sampler_filter_moves(node: Node, automated: impl Fn(Node) -> bool) -> bool {
+    SAMPLER_FILTER.iter().any(|names| path(node, names).is_some_and(&automated))
+}
+
 /// An automatable value: `<names…>/Manual@Value`.
 fn auto(node: Node, names: &[&str]) -> Option<f64> {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    number(node, &full)
+    let (name, parents) = names.split_last()?;
+    manual(path(node, parents)?, name)
 }
 
 fn auto_on(node: Node, names: &[&str]) -> bool {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    boolean(node, &full).unwrap_or(false)
+    names.split_last().and_then(|(name, parents)| manual_flag(path(node, parents)?, name)).unwrap_or(false)
 }
 
 /// A time stored in milliseconds under `base`, in seconds up to Suhina's 10.
@@ -426,8 +650,13 @@ fn level(node: Node, base: &[&str], name: &str) -> Option<f64> {
 
 /// Maps Live's Simpler (`OriginalSimpler`) or a Sampler (`MultiSampler`) with one sample onto
 /// the Suhina sampler (`docs/spec/als-format.md` › Simpler and Sampler). `None` for a Sampler
-/// with several samples, which Suhina's sampler cannot hold yet (#739).
-pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+/// with several samples, which Suhina's sampler cannot hold yet (#739). With `filter_moves`
+/// ([`sampler_filter_moves`]) the filter's values are read even while it is off, and an open
+/// low-pass stays a filter, so a lane finds it there.
+pub(crate) fn sampler(node: Node, filter_moves: bool, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+    // No automatable value changes the slices or the sample's tempo: they are not read again for
+    // every point of an envelope.
+    let probing = PROBE.with(Cell::get).iter().any(Option::is_some);
     let parts: Vec<Node> = path(node, &["Player", "MultiSampleMap", "SampleParts"])
         .map(|p| p.children().filter(|n| n.has_tag_name("MultiSamplePart")).collect())
         .unwrap_or_default();
@@ -465,7 +694,8 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 p.set("loop_start", Some((end - (end - start) * loop_length) / duration));
                 p.set("loop_end", Some(end / duration));
             }
-            if let Some(rate) = rate
+            if !probing
+                && let Some(rate) = rate
                 && number(part, &["SlicingStyle"]) == Some(3.)
             {
                 slices = path(part, &["ManualSlicePoints"])
@@ -487,14 +717,17 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
         p.set("velocity_high", part_number(&["VelocityRange", "Max"]).map(|v| (v / 127.).clamp(0., 1.)));
         if boolean(part, &["SampleWarpProperties", "IsWarped"]) == Some(true) {
             p.set("warp", Some(1.));
-            match value(part, &["SampleWarpProperties", "WarpMode"]) {
-                // Observed on clips: WarpMode 4 is Complex, Suhina's Smooth (index 4).
-                Some("4") => p.set("warp_mode", Some(4.)),
-                other => warn(format!("sampler warp mode {other:?} is not mapped yet; using the default")),
+            // The clips' codes (docs/spec/als-format.md › Warp modes); `warp_mode`'s choices are in
+            // `StretchMode`'s order.
+            let code = value(part, &["SampleWarpProperties", "WarpMode"]);
+            match code.and_then(crate::stretch_mode) {
+                Some(mode) => p.set("warp_mode", Some(stretch_index(mode))),
+                None => warn(format!("sampler warp mode {code:?} is not mapped yet; using the default")),
             }
             // The sample's own tempo, from its first and last warp markers; without them the
             // tempo the file itself says is used when it loads.
             let markers: Vec<(f64, f64)> = path(part, &["SampleWarpProperties", "WarpMarkers"])
+                .filter(|_| !probing)
                 .map(|m| {
                     m.children()
                         .filter(|n| n.has_tag_name("WarpMarker"))
@@ -571,7 +804,8 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
     };
     let kind = field("Type").unwrap_or(0.) as i64;
     let open_low_pass = kind == 0 && cutoff >= 20000. && env_amount.unwrap_or(0.) == 0.;
-    if !auto_on(node, &["Filter", "IsOn"]) || open_low_pass {
+    let filter_on = auto_on(node, &["Filter", "IsOn"]);
+    if !filter_moves && (!filter_on || open_low_pass) {
         // Off, or a low-pass open above hearing: the same sound with no filter.
         p.set("filter", Some(0.));
     } else {
@@ -582,7 +816,7 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 1.
             }
         };
-        p.set("filter", Some(mapped));
+        p.set("filter", Some(if filter_on { mapped } else { 0. }));
         p.set("cutoff", Some(cutoff.clamp(20., 20000.)));
         p.set("filter_slope", Some(toggle(auto_on(node, &[&filter[..], &["Slope"]].concat()))));
         // Resonance 0 … 1.25 onto a Q from 0.707 (none) to about 10 at 1.

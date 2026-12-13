@@ -83,17 +83,44 @@ fn the_cue_renders_beside_the_main_mix() {
     let (main_path, cue_path) = (temp_wav("cue-main"), temp_wav("cue-bus"));
     let mut song = scene_as_arrangement(&project(), 0).unwrap();
     let alone = temp_wav("cue-alone");
-    render_wav(&song, &AudioPool::new(), &suhina_engine::DeviceAssets::new(), &alone, SR, None).unwrap();
+    render_wav(
+        &song,
+        &AudioPool::new(),
+        &suhina_engine::DeviceAssets::new(),
+        &alone,
+        SR,
+        None,
+        &FrozenFiles::default(),
+    )
+    .unwrap();
     // Nothing cued: the cue file is silent and the main mix the same.
-    render_wavs(&song, &AudioPool::new(), &suhina_engine::DeviceAssets::new(), &main_path, Some(&cue_path), SR, None)
-        .unwrap();
+    render_wavs(
+        &song,
+        &AudioPool::new(),
+        &suhina_engine::DeviceAssets::new(),
+        &main_path,
+        Some(&cue_path),
+        SR,
+        None,
+        &FrozenFiles::default(),
+    )
+    .unwrap();
     assert_eq!(samples(&main_path), samples(&alone));
     assert!(samples(&cue_path).iter().all(|s| *s == 0.0));
     assert_eq!(samples(&cue_path).len(), samples(&main_path).len());
     // The track cued: on the cue as in the mix.
     song.channels[0].cue = true;
-    render_wavs(&song, &AudioPool::new(), &suhina_engine::DeviceAssets::new(), &main_path, Some(&cue_path), SR, None)
-        .unwrap();
+    render_wavs(
+        &song,
+        &AudioPool::new(),
+        &suhina_engine::DeviceAssets::new(),
+        &main_path,
+        Some(&cue_path),
+        SR,
+        None,
+        &FrozenFiles::default(),
+    )
+    .unwrap();
     let same = samples(&main_path).iter().zip(samples(&alone)).all(|(a, b)| (a - b).abs() < 1e-6);
     assert!(same && samples(&main_path).len() == samples(&alone).len());
     let (main, cue) = (samples(&main_path), samples(&cue_path));

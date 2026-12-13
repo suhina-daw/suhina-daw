@@ -127,6 +127,7 @@ pub(crate) struct Updater {
     audio: Arc<AudioPool>,
     /// The file-backed devices' files ([docs/spec/nam-amp-and-cab.md]), for every graph built.
     assets: Arc<crate::DeviceAssets>,
+    frozen: crate::FrozenTracks,
     /// What makes the devices of every graph built (#1147).
     devices: crate::Devices,
     sample_rate: u32,
@@ -216,6 +217,7 @@ impl Renderer {
             retired,
             audio: Arc::clone(&self.audio),
             assets: Arc::clone(&self.assets),
+            frozen: self.frozen.clone(),
             devices: Arc::clone(&self.devices),
             sample_rate: self.sample_rate,
             stretch: None,
@@ -384,9 +386,23 @@ impl Renderer {
                 .map(|e| position + (e.end - time))
                 .max()
         };
+        let (curves, map) = (graph.curves.as_slice(), &*graph.tempo);
         for (index, chain) in graph.chains.iter_mut().enumerate() {
             let bus = u32::try_from(index + 1).unwrap_or(u32::MAX);
             chain.follow_arranged(0, |key| wanted(bus, key));
+            // A note sounding on an MPE member channel follows its curves in the new graph, from
+            // where they are now (an edit to the points is heard at once).
+            for key in 0..=127u8 {
+                if !chain.mpe.sounds(key) {
+                    continue;
+                }
+                let note = started
+                    .iter()
+                    .rfind(|e| e.bus == bus && e.key == key && e.end > time && !launcher.overrides(e.column));
+                if let Some(curve) = note.and_then(|e| e.curve_at(time, position)) {
+                    chain.rebind_curve(0, position, key, crate::chain::mpe::StartCurve { curve, list: curves, map });
+                }
+            }
         }
         for voice in voices.iter_mut().filter(|v| v.active && v.arranged) {
             match wanted(voice.bus, voice.key) {
@@ -423,6 +439,15 @@ impl Renderer {
         if !was_on_map && self.graph.launcher.follows_map() {
             self.clock_to_map();
         }
+        // A track that plays its file from this graph on has it in its delays too; where the
+        // old graph's delay was as long, that one carries on below.
+        if self.transport.running {
+            let time = self.time();
+            let Graph { chains, launcher, .. } = &mut *self.graph;
+            for chain in chains.iter_mut().filter(|c| !launcher.overrides(c.column)) {
+                chain.prime_frozen(time);
+            }
+        }
         // A chain with the same devices on the same track keeps them running, so held notes,
         // envelopes and tails carry on; the new parameter values apply (ADR 0004).
         for chain in &mut self.graph.chains {
@@ -432,6 +457,8 @@ impl Renderer {
                 }
             }
         }
+        // A MIDI output that changed lets go of what it held where it went (midi-output.md).
+        self.midi_routes_changed(&old);
         // Running plug-ins carry over to their slots in the new graph wherever the chain around
         // them changed, and waiting ones take theirs if it has them now.
         for chain in &mut self.graph.chains {
@@ -693,7 +720,14 @@ impl Taken {
     fn take_graph(&mut self, graph: &mut Graph) {
         for chain in &mut graph.chains {
             for slot in chain.plugin_slots() {
-                self.info.insert(slot.key, PluginSlotInfo { instrument: slot.instrument, latency: slot.latency });
+                self.info.insert(
+                    slot.key,
+                    PluginSlotInfo {
+                        instrument: slot.instrument,
+                        note_instances: slot.note_instances,
+                        latency: slot.latency,
+                    },
+                );
                 if let Some(processor) = slot.processor.take() {
                     self.processors.insert(slot.key, processor);
                 }
@@ -756,6 +790,13 @@ fn live_sends(chains: &[crate::chain::Chain]) -> Vec<(TrackId, TrackId)> {
 }
 
 fn apply_param(graph: &mut Graph, change: ParamChange) {
+    // The crossfader scales every chain that carries an assign of its own.
+    if change.device == crate::MIXER_CROSSFADE {
+        for chain in &mut graph.chains {
+            chain.set_live_crossfade(change.value);
+        }
+        return;
+    }
     // The main fader of a main channel with no chain scales the whole mix.
     if change.track == TrackId::MAIN
         && change.device == crate::MIXER_VOLUME
@@ -780,6 +821,9 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
             }
         } else if change.device == crate::MIXER_SEND {
             chain.set_live_send(TrackId(u32::try_from(change.param).unwrap_or(u32::MAX)), change.value);
+        } else if change.device == crate::MIXER_NESTED {
+            let (group, branch, device, param) = crate::nested_of_param(change.param);
+            chain.set_nested_param(group, branch, device, param, change.value);
         } else {
             chain.set_param(change.device, change.param, change.value);
         }
@@ -820,6 +864,7 @@ impl Controller {
             updater.sample_rate,
             &mut plugins,
             None,
+            &updater.frozen,
         )
         .map_err(crate::ControlError::Build)?;
         crate::build_report::add(&format!("old graphs dropped {:.1} ms", collect_took.as_secs_f64() * 1000.0));
@@ -907,6 +952,7 @@ impl Controller {
         if device == crate::MIXER_PAN && (!updater.live_pans.contains(&track) || !value.is_finite()) {
             return Err(crate::ControlError::NeedsGraph("the track's pan"));
         }
+        // The crossfader reaches every chain on its own assign; it needs no new graph.
         let seq = updater.param_seq + 1;
         updater
             .params
@@ -960,11 +1006,16 @@ impl Controller {
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
     /// it plays from the next block in which a graph has its slot, replacing any processor
-    /// there (a restarted plug-in replaces its crashed one). Fails if the queue is full.
-    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::ControlError> {
+    /// there (a restarted plug-in replaces its crashed one). When the queue is full (it holds
+    /// `PLUGIN_QUEUE`, and the audio thread empties it block by block) the processor comes
+    /// back, to be sent again later: a full queue passes, and the plug-in runs meanwhile.
+    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::PluginNotTaken> {
         let updater = &mut self.updater;
         updater.collect();
-        updater.plugins.push((key, processor)).map_err(|_| crate::ControlError::Full("plug-ins"))
+        updater
+            .plugins
+            .push((key, processor))
+            .map_err(|rtrb::PushError::Full((_, processor))| crate::PluginNotTaken(processor))
     }
 
     /// Drops processors the audio thread has given back (replaced, or of removed devices), and
@@ -991,6 +1042,13 @@ impl Controller {
     /// next [`Controller::update`].
     pub fn set_assets(&mut self, assets: Arc<crate::DeviceAssets>) {
         self.updater.assets = assets;
+    }
+
+    /// Builds the graphs from now on with `frozen`, the sounds of the frozen tracks
+    /// (`docs/spec/track-freeze.md` › The player). Takes effect with the next
+    /// [`Controller::update`].
+    pub fn set_frozen(&mut self, frozen: crate::FrozenTracks) {
+        self.updater.frozen = frozen;
     }
 
     /// The files the graphs are built with.

@@ -301,6 +301,11 @@ impl Library {
         }
     }
 
+    /// The settings folder the library is kept in, where other caches have folders of their own.
+    pub fn settings(&self) -> Option<&Path> {
+        self.settings.as_deref()
+    }
+
     /// Where the indexes are kept: `library/` in the settings folder.
     pub fn data_folder(&self) -> Option<PathBuf> {
         self.settings.as_ref().map(|s| s.join(INDEX_FOLDER))

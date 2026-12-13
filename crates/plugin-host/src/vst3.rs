@@ -140,7 +140,9 @@ fn binary(path: &Path) -> Result<PathBuf, String> {
     let stem = path.file_stem().ok_or("not a VST3 bundle")?;
     let contents = path.join("Contents");
     let inner = if cfg!(windows) {
-        contents.join("x86_64-win").join(name)
+        // The 32-bit host (the bridge) loads a bundle's 32-bit code.
+        let folder = if cfg!(target_arch = "x86") { "x86-win" } else { "x86_64-win" };
+        contents.join(folder).join(name)
     } else if cfg!(target_os = "linux") {
         contents.join("x86_64-linux").join(stem).with_extension("so")
     } else {
@@ -489,8 +491,17 @@ pub(crate) fn describe(spec: &str) -> Result<Vec<PluginInfo>, String> {
     if let Some(list) = module.compatibility() {
         suhina_plugins::scan::apply_compatibility_text(&mut plugins, &list);
     }
-    suhina_plugins::scan::pair_ara(&mut plugins, &module.ara_classes());
+    pair_ara(&mut plugins, &module.ara_classes());
     Ok(plugins)
+}
+
+/// Marks the classes the module's ARA factories pair with ([`suhina_plugins::scan::pair_ara`]),
+/// when this host binds ARA documents ([`crate::ara::AVAILABLE`]); the 32-bit host marks none,
+/// so the engine loads such a plug-in without a document, as an ordinary VST3 plug-in.
+fn pair_ara(plugins: &mut [PluginInfo], ara_classes: &[String]) {
+    if crate::ara::AVAILABLE {
+        suhina_plugins::scan::pair_ara(plugins, ara_classes);
+    }
 }
 
 // ---- What the host gives the plug-in -------------------------------------------------------

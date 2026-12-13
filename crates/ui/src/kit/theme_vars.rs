@@ -122,7 +122,7 @@ pub fn token_property(key: &str) -> String {
 
 /// The colors Suhina's base sheet (`suhina_theme_package::BASE_SHEET`) reads beyond the
 /// color tokens, with Suhina Studio's values: the Arrangement's muted clips and track headers, the
-/// browser's icons by the kind of item and the sample map's sounds by kind. They are core properties a theme's sheet may set (`--sample-kick`), not
+/// browser's icons by the kind of item, the sample map's sounds by kind and an EQ's band hues. They are core properties a theme's sheet may set (`--sample-kick`), not
 /// color tokens: the model and the theme editor do not hold them.
 pub const BASE_COLORS: &[(&str, &str)] = &[
     ("--clip-mutedBackground", "#A9A6A0"),
@@ -150,6 +150,11 @@ pub const BASE_COLORS: &[(&str, &str)] = &[
     ("--sample-vocal", "#E8D0A0"),
     ("--sample-effect", "#9CC49C"),
     ("--sample-other", "#8A8680"),
+    ("--eq-band", "#5FAFFA"),
+    ("--eq-left", "#6FA8FF"),
+    ("--eq-right", "#FF7A9A"),
+    ("--eq-mid", "#F2C94C"),
+    ("--eq-side", "#B58CFF"),
 ];
 
 /// Whether `name` is one of the base sheet's own colors ([`BASE_COLORS`]).

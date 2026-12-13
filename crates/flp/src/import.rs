@@ -375,7 +375,7 @@ fn parse_project(bytes: &[u8]) -> Result<Import, FlpError> {
                     }
                     expression |= n.expression;
                     for target in targets {
-                        p.notes.entry(target).or_default().push(n.note);
+                        p.notes.entry(target).or_default().push(n.note.clone());
                     }
                 }
             }
@@ -1177,14 +1177,15 @@ fn mixer_eq(bands: [[f64; 3]; 3]) -> Result<Device, FlpError> {
             if term <= 0. { 18. } else { 1. / term.sqrt() }
         };
         for (suffix, value) in [
+            // A low shelf, a bell and a high shelf (the EQ's types: 1, 2 and 4).
             (
                 "Type",
                 if i == 0 {
-                    2.
+                    1.
                 } else if i == 1 {
-                    3.
+                    2.
                 } else {
-                    5.
+                    4.
                 },
             ),
             ("Gain", db.clamp(-15., 15.)),

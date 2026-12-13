@@ -45,6 +45,8 @@ fn project() -> Project {
 fn project_built() -> Project {
     let track = Track {
         folder: false,
+        crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(1),
         name: "Keys".into(),
         color: None,
@@ -52,6 +54,7 @@ fn project_built() -> Project {
         channel: None,
         parent: None,
         extensions: Extensions::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     };
@@ -64,13 +67,14 @@ fn project_built() -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     let content = |id: u32| ClipContent {
         linked: false,
         id: ContentId(id),
         name: format!("C{id}"),
         length: 4.0,
-        lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![note].into()) }].into(),
+        lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![note.clone()].into()) }].into(),
         extensions: Extensions::default(),
         scale: None,
     };

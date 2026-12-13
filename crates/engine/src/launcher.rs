@@ -217,6 +217,14 @@ pub enum LaunchCommand {
     SetRecording {
         on: bool,
     },
+    /// The track behind `column` records into the arrangement (`on`), or no longer does: while it
+    /// records, its arrangement clips are silent, as the take will replace what it covers, and
+    /// the notes they sound are released (`docs/spec/recording.md`). A stop ends it for every
+    /// column. Out of range is ignored.
+    RecordArrangement {
+        column: usize,
+        on: bool,
+    },
     /// With the transport stopped, counts `beats` beats (up to 64, bars of `bar_beats`) with
     /// the metronome's click, then starts the transport; with nothing to count, starts it at
     /// once. Ignored while running. A stop cancels the count and leaves the transport stopped.
@@ -570,6 +578,8 @@ pub struct Controller {
     live: Option<crate::live::LiveSender>,
     /// The recording rings' reading end, until taken (`docs/spec/recording.md`).
     recorder: Option<crate::record::RecordReceiver>,
+    /// The MIDI output queue's reading end, until taken (`docs/spec/midi-output.md`).
+    midi_out: Option<crate::MidiOutReceiver>,
 }
 
 impl Controller {
@@ -583,6 +593,12 @@ impl Controller {
     /// back on; `None` once taken.
     pub fn take_live_input(&mut self) -> Option<crate::live::LiveSender> {
         self.live.take()
+    }
+
+    /// The reading end of the renderer's MIDI output queue (`docs/spec/midi-output.md`), for
+    /// the thread that writes the ports; `None` once taken.
+    pub fn take_midi_out(&mut self) -> Option<crate::MidiOutReceiver> {
+        self.midi_out.take()
     }
 
     /// Queues a command for the start of the next audio block. Fails only if the queue is full,
@@ -620,14 +636,15 @@ impl Controller {
 }
 
 /// A note of a launch clip, in content beats, with its mix resolved.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PlanNote {
     time: f64,
     duration: f64,
     frequency: f64,
     key: u8,
     /// The note as the clip holds it: its velocity and velocity range, rolled where it starts
-    /// (ADR 0037).
+    /// (ADR 0037). Without its expression curves, so the plan the audio thread holds owns no
+    /// shared curve data (ADR 0039 › 6).
     note: suhina_model::Note,
     track: suhina_model::TrackId,
     /// The track's gains, which the played velocity multiplies.
@@ -639,6 +656,8 @@ struct PlanNote {
     meter: u32,
     /// The scale of the clip.
     scale: Option<suhina_device_api::MusicalScale>,
+    /// Its expression curves in the plan's [`ClipPlan::curves`], prepared with the plan.
+    curve: crate::chain::mpe::CurveRange,
 }
 
 struct PlanAudio {
@@ -670,6 +689,9 @@ struct ClipPlan {
     loop_range: Option<(f64, f64)>,
     /// Sorted by time.
     notes: Vec<PlanNote>,
+    /// The notes' expression curves ([`crate::chain::mpe`]): prepared here, read on the audio
+    /// thread, freed with the plan.
+    curves: Vec<crate::chain::mpe::CurveChange>,
     audio: Vec<PlanAudio>,
     follow: Option<FollowPlan>,
 }
@@ -756,6 +778,9 @@ pub(crate) struct Pending {
 }
 
 pub(crate) struct Column {
+    /// The track the column belongs to, which a graph swap follows for what belongs to the
+    /// track rather than to the column's place ([`ClipLauncher::adopt`]).
+    track: suhina_model::TrackId,
     slots: Vec<SlotPlan>,
     pub(crate) playing: Option<Playing>,
     pub(crate) fading: Option<Playing>,
@@ -765,6 +790,12 @@ pub(crate) struct Column {
     held: Option<usize>,
     /// The frame from which the track plays launched clips instead of its arrangement.
     overrides_since: Option<u64>,
+    /// The frame from which the track records into the arrangement, its arrangement silent
+    /// meanwhile ([`LaunchCommand::RecordArrangement`]).
+    recording_since: Option<u64>,
+    /// The track is frozen: none of its slots launches, and a scene leaves it as it is
+    /// (`docs/spec/track-freeze.md` › What is frozen).
+    frozen: bool,
 }
 
 pub(crate) struct ClipLauncher {
@@ -805,16 +836,19 @@ impl ClipLauncher {
             .launcher
             .columns
             .iter()
-            .map(|column| Column {
+            .map(|column| (column, project.track(column.track).is_some_and(|t| t.frozen)))
+            .map(|(column, frozen)| Column {
+                track: column.track,
+                frozen,
                 slots: column
                     .slots
                     .iter()
                     .map(|slot| SlotPlan {
-                        clip: slot.clip.as_ref().filter(|c| c.enabled).and_then(|c| {
+                        clip: slot.clip.as_ref().filter(|c| c.enabled && !frozen).and_then(|c| {
                             plan_clip(project, audio, chains, c, column.track, frames_per_beat, sample_rate)
                         }),
                         launch: slot.clip.as_ref().map(|c| SlotLaunch::new(&c.launch)).unwrap_or_default(),
-                        has_clip: slot.clip.is_some(),
+                        has_clip: frozen || slot.clip.is_some(),
                         has_stop: slot.has_stop,
                     })
                     .collect(),
@@ -823,6 +857,7 @@ impl ClipLauncher {
                 pending: None,
                 held: None,
                 overrides_since: None,
+                recording_since: None,
             })
             .collect();
         // Every stretch voice gets its number; they are built later, off the audio thread.
@@ -891,7 +926,17 @@ impl ClipLauncher {
         let map = |slot: usize| shift.map_or(Some(slot), |s| s.map(slot));
         self.take_voices(old, map);
         let voices = &self.voices;
+        // A track records into the arrangement whatever place its column moves to: a track
+        // deleted or added before it while it records does not hand its silence to another.
+        for new in self.columns.iter_mut() {
+            new.recording_since = old.columns.iter().find(|c| c.track == new.track).and_then(|c| c.recording_since);
+        }
         for (new, old) in self.columns.iter_mut().zip(old.columns.iter_mut()) {
+            // A track frozen while a launched clip played goes back to its arrangement: the clip
+            // cannot play on, and the file holds the arrangement.
+            if new.frozen && !old.frozen {
+                continue;
+            }
             new.overrides_since = old.overrides_since;
             new.held = old.held;
             new.pending = old.pending.and_then(|p| match p.action {
@@ -907,14 +952,43 @@ impl ClipLauncher {
         self.publish();
     }
 
-    /// Whether the track behind `column` plays launched clips instead of its arrangement.
+    /// The prepared expression curves of the clip playing in `column`, while it plays from
+    /// `slot`. Never allocates.
+    pub(crate) fn curves(&self, column: u32, slot: u32) -> Option<&[crate::chain::mpe::CurveChange]> {
+        let column = self.columns.get(column as usize)?;
+        let playing = column.playing.as_ref().filter(|p| p.slot == slot as usize)?;
+        column.slots.get(playing.slot)?.clip.as_ref().map(|plan| plan.curves.as_slice())
+    }
+
+    /// The buses (1 + a chain's index) whose launch clips hold a note with expression curves.
+    pub(crate) fn curved_buses(&self) -> impl Iterator<Item = u32> + '_ {
+        self.columns
+            .iter()
+            .flat_map(|c| c.slots.iter())
+            .filter_map(|s| s.clip.as_ref())
+            .flat_map(|plan| plan.notes.iter())
+            .filter(|n| !n.curve.is_empty())
+            .map(|n| n.bus)
+    }
+
+    /// Whether the track behind `column` does not play its arrangement: it plays launched clips
+    /// instead, or it records into the arrangement.
     pub(crate) fn overrides(&self, column: u32) -> bool {
-        self.columns.get(column as usize).is_some_and(|c| c.overrides_since.is_some())
+        self.columns.get(column as usize).is_some_and(|c| c.overrides_since.is_some() || c.recording_since.is_some())
     }
 
     /// Like [`ClipLauncher::overrides`], at frame `position` of the block just rendered.
     pub(crate) fn overrides_at(&self, column: u32, position: u64) -> bool {
-        self.columns.get(column as usize).and_then(|c| c.overrides_since).is_some_and(|since| since <= position)
+        self.columns.get(column as usize).is_some_and(|c| {
+            [c.overrides_since, c.recording_since].into_iter().flatten().any(|since| since <= position)
+        })
+    }
+
+    /// Ends every column's recording into the arrangement: their arrangements play again.
+    pub(crate) fn end_arrangement_recording(&mut self) {
+        for column in &mut self.columns {
+            column.recording_since = None;
+        }
     }
 
     /// The tempo playing now.
@@ -1118,6 +1192,7 @@ fn plan_clip(
         .filter(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start)
         .map(|r| (r.start, r.end));
     let mut notes = Vec::new();
+    let mut curves = crate::chain::mpe::Curves::default();
     let mut audio_plans = Vec::new();
     for lane in &content.lanes {
         let lane_track = lane.target.unwrap_or(track);
@@ -1133,18 +1208,20 @@ fn plan_clip(
                     // The end swings as the start does, so notes that touch keep touching.
                     let time = suhina_model::swung(note.time, swing);
                     let end = suhina_model::swung(note.time + note.duration.max(0.0), swing);
+                    let curve = curves.add(note.expression.as_ref(), (end - time).max(0.0));
                     notes.push(PlanNote {
                         time,
                         duration: (end - time).max(0.0),
                         frequency: 440.0 * 2f64.powf((f64::from(note.key) - 69.0) / 12.0),
                         key: note.key.min(127),
-                        note: *note,
+                        note: suhina_model::Note { expression: None, ..note.clone() },
                         track: lane_track,
                         gain_left,
                         gain_right,
                         bus,
                         meter,
                         scale: crate::musical_scale(content.scale),
+                        curve,
                     });
                 }
             }
@@ -1218,6 +1295,7 @@ fn plan_clip(
         length: clip.length,
         loop_range,
         notes,
+        curves: curves.changes,
         audio: audio_plans,
         follow: FollowPlan::new(clip),
     })
@@ -1225,7 +1303,9 @@ fn plan_clip(
 
 impl Renderer {
     /// A controller for sending launch commands from another thread. The renderer applies them
-    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue.
+    /// at the start of each [`Renderer::process`] call. Calling this again replaces the queue,
+    /// and the MIDI output queue too: the receiver an earlier controller handed out
+    /// ([`Controller::take_midi_out`]) gets nothing more and reports itself abandoned.
     pub fn controller(&mut self) -> Controller {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         self.graph.launcher.control = Some(consumer);
@@ -1240,6 +1320,7 @@ impl Renderer {
             meter_monitor: Arc::clone(&self.meters.monitor),
             live: Some(self.live.sender()),
             recorder: Some(self.recorder.receiver()),
+            midi_out: Some(self.midi_out_receiver()),
         }
     }
 
@@ -1267,9 +1348,11 @@ impl Renderer {
                 }
             }
             // A stop during the count-in only ends the count: the transport never started, so
-            // the play start marker stays where it is.
+            // the play start marker stays where it is. The take it counted in for ends with it,
+            // so its tracks play their arrangements at the next start.
             LaunchCommand::Stop | LaunchCommand::StopHere if self.transport.count_in.is_some() => {
-                self.cancel_count_in()
+                self.cancel_count_in();
+                self.graph.launcher.end_arrangement_recording();
             }
             // A stop before the waiting start rolled: it never did.
             LaunchCommand::Stop | LaunchCommand::StopHere if self.transport.start_waiting.is_some() => {
@@ -1288,7 +1371,31 @@ impl Renderer {
                 self.pending_jump = None;
                 self.stop_transport(true);
             }
-            LaunchCommand::SetRecording { on } => self.recorder.set(on),
+            LaunchCommand::SetRecording { on } => {
+                self.recorder.set(on);
+                // Nothing records any more: no track records into the arrangement either, even
+                // when the command that said so for its column did not reach the engine.
+                if !on {
+                    self.graph.launcher.end_arrangement_recording();
+                }
+            }
+            LaunchCommand::RecordArrangement { column, on } => {
+                let position = self.transport.position;
+                let Some(target) = self.graph.launcher.columns.get_mut(column) else { return };
+                if on {
+                    if target.recording_since.is_none() {
+                        target.recording_since = Some(position);
+                        // The arrangement's notes stop; a launched clip playing instead keeps its
+                        // own, since it is not affected.
+                        let arrangement_sounding = target.overrides_since.is_none_or(|since| since > position);
+                        if arrangement_sounding {
+                            self.release_column(column);
+                        }
+                    }
+                } else {
+                    target.recording_since = None;
+                }
+            }
             LaunchCommand::CountIn { beats, bar_beats } => self.start_count_in(beats, bar_beats),
             LaunchCommand::SetPosition { beat } => {
                 self.pending_jump = None;
@@ -1730,6 +1837,7 @@ impl Renderer {
         let beat = plan.clip_beat(p.elapsed_beats);
         let song_beat = launcher.beat;
         let scene = p.slot as u64;
+        let source = crate::chain::mpe::CurveSource::Launched { column: column_id, slot: p.slot as u32 };
         // Rolled where it starts (ADR 0037): integer arithmetic, nothing allocated or locked.
         let mut start = |note: &PlanNote, pass: u64| {
             let place = suhina_model::RollPlace { track: note.track.0, clip: scene, pass };
@@ -1753,8 +1861,18 @@ impl Renderer {
                 meter: note.meter,
                 scale: note.scale,
                 arranged: false,
+                curve: (!note.curve.is_empty()).then(|| crate::chain::mpe::NoteCurve {
+                    source,
+                    range: note.curve,
+                    timing: if on_map {
+                        crate::chain::mpe::Timing::Map { beat: song_beat, time, position: *position }
+                    } else {
+                        crate::chain::mpe::Timing::Rate { frames_per_beat: 1.0 / beats_per_frame, position: *position }
+                    },
+                }),
             };
-            start_note(voices, chains, frame, *position, *sample_rate, end, start, *implicit_tones);
+            let curves = (plan.curves.as_slice(), &**map);
+            start_note(voices, chains, frame, *position, *sample_rate, end, start, *implicit_tones, curves);
         };
         if let Some((loop_start, loop_end)) = plan.loop_range
             && beat < p.last_clip_beat

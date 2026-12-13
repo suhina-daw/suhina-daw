@@ -35,6 +35,7 @@
 
 mod crash_log;
 mod data_folder;
+mod gpu_watch;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 #[cfg(target_os = "macos")]
@@ -86,6 +87,9 @@ Options > Settings > Theme > Themes folder, or SUHINA_THEMES=<folder>, which win
 const APP_ID: &str = "Suhina";
 /// The app id before the program was renamed: where its settings were kept.
 const OLD_APP_ID: &str = "Loopwerk"; // rename_suhina: keep
+/// The window's app id on Linux: the name of the desktop entry and the Flatpak's id
+/// (`packaging/linux/`, ADR 0042 › 5).
+const LINUX_APP_ID: &str = "io.github.suhina_daw.Suhina";
 /// How long the process may take to end once quitting has let go of the projects (#823): what
 /// still runs then (plug-ins unloading in their hosts, one after another) is left to the hosts,
 /// which end on their own once this process is gone.
@@ -175,6 +179,13 @@ fn main() -> ExitCode {
     // One app per build: a second start hands its project to the first and exits.
     let repaint = std::sync::Arc::new(std::sync::OnceLock::new());
     let Ok(agents) = endpoints(&args, &repaint) else { return ExitCode::SUCCESS };
+    // macOS sends the projects Finder opens as an Apple event, from launch on (ADR 0042 › 4).
+    let finder_repaint = std::sync::Arc::clone(&repaint);
+    suhina_mac_open::install(Box::new(move || {
+        if let Some(ctx) = finder_repaint.get() {
+            ctx.request_repaint();
+        }
+    }));
     // Settings kept under the program's old name are copied to the new one on the first start.
     let old_folders = [
         (suhina_plugins::library::old_settings_folder(), suhina_plugins::library::new_settings_folder()),
@@ -254,6 +265,7 @@ fn main() -> ExitCode {
     window.app.projects_mut().set_device_inputs(settings.device_inputs());
     // The MIDI controllers, every port on but the ones the settings turn off (Settings › MIDI,
     // `midi.*`, ADR 0017).
+    window.app.projects_mut().set_midi_mpe(settings.midi_mpe.clone());
     window.app.projects_mut().set_midi_inputs_off(settings.midi_inputs_off.clone());
     let midi_warnings = window.app.projects_mut().set_midi_system(std::sync::Arc::new(suhina_midi::Midi::new()));
     if let Some(start_up) = window.start_up.as_mut() {
@@ -283,8 +295,13 @@ fn main() -> ExitCode {
     let keep = [window.app.nam_models_folder(), window.app.ir_folder()];
     let old_warnings = pack_materialize::migrate_old_folders(&nam_base, &nam_sounds, &keep);
     pack_materialize::unpack_pack(&nam_sounds);
+    // The shipped surface programs unpack into the library's Scripts/MIDI folder beside the
+    // pack's files: each file only when it is missing, and a script that could not be written
+    // joins the start-up warnings (docs/spec/shipped-scripts.md, issue 1676).
+    let (_, script_warnings) = suhina_session::shipped_scripts::unpack(&nam_base.join("Scripts").join("MIDI"));
     if let Some(start_up) = window.start_up.as_mut() {
         start_up.warnings.extend(old_warnings);
+        start_up.warnings.extend(script_warnings);
     }
     // The user's own presets save into the library's Presets folders (`device.savePreset`,
     // docs/decisions/0036-library-and-shipped-content.md › 5), and the browser lists them
@@ -309,11 +326,21 @@ fn main() -> ExitCode {
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
     }
+    // On Linux the window's app id names the desktop entry the packages install, so the
+    // desktop shows its icon and name (ADR 0042 › 5). eframe would keep its storage in a folder
+    // named after it: the storage file stays where it was.
+    let persistence_path = if cfg!(target_os = "linux") {
+        viewport = viewport.with_app_id(LINUX_APP_ID);
+        default_data_dir().map(|d| d.join("app.ron"))
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport,
         renderer,
         wgpu_options: wgpu_options(),
         event_loop_builder: x11_first(),
+        persistence_path,
         ..Default::default()
     };
     let animations = args.animations;
@@ -324,6 +351,12 @@ fn main() -> ExitCode {
             // Agents' work and later starts' projects ask the window for a frame through it.
             let _ = repaint.set(cc.egui_ctx.clone());
             suhina_ui::kit::theme::install(&cc.egui_ctx);
+            // The graphics card's adapter, a lost device and its errors, and each frame's size, in
+            // the trace; a lost device leaves the window blank instead of closing it.
+            if let Some(gpu) = cc.wgpu_render_state.as_ref() {
+                gpu_watch::watch(gpu);
+            }
+            gpu_watch::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref().map(|gpu| gpu.device.clone()));
             let owner = native_window(cc);
             window.editors_embeddable = owner.is_some();
             window.app.set_editor_owner(owner);
@@ -398,6 +431,8 @@ fn parse_args(args: &[String]) -> Result<Option<Args>, String> {
                 };
                 continue;
             }
+            // The process serial number older macOS versions give an app Finder starts.
+            flag if flag.starts_with("-psn_") => continue,
             flag if flag.starts_with('-') => return Err(format!("unknown argument: {flag}")),
             path => Source::Als(PathBuf::from(path)),
         };
@@ -559,6 +594,7 @@ impl Window {
             return;
         }
         self.serve_agents(ui.ctx());
+        self.open_finder_files(ui.ctx());
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.mac_menu {
             for id in menu.take() {
@@ -703,6 +739,33 @@ impl Window {
         }
     }
 
+    /// The projects Finder asked Suhina to open while it runs (macOS; ADR 0042 › 4): the window
+    /// comes forward and each opens in a tab of its own, as a later start's project does.
+    fn open_finder_files(&mut self, ctx: &eframe::egui::Context) {
+        let taken = suhina_mac_open::take();
+        if taken.files.is_empty() && taken.left_out == 0 {
+            return;
+        }
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+        self.open_taken(taken);
+    }
+
+    /// Opens what Finder asked for, each in a tab of its own, and says when it asked for more
+    /// than Suhina opens at once.
+    fn open_taken(&mut self, taken: suhina_mac_open::Taken) {
+        for path in taken.files {
+            self.open(&path, OpenAs::NewTab);
+        }
+        if taken.left_out > 0 {
+            self.app.set_status(Status::Error(format!(
+                "{} more projects were not opened: Suhina opens up to {} at once",
+                taken.left_out,
+                suhina_mac_open::MOST
+            )));
+        }
+    }
+
     /// After drawing: the person's answers to agents and the agents they disconnected.
     fn answer_agents(&mut self) {
         let Some(agents) = self.agents.as_ref() else { return };
@@ -725,6 +788,16 @@ impl Window {
             warnings.push(e);
         }
         self.app.set_file_library(library);
+        // The extensions store lives beside the library's indexes (ADR 0015), unless
+        // SUHINA_EXTENSIONS named another root at start-up.
+        if let Some(settings) = data_dir() {
+            self.app.projects_mut().set_extensions_root(&settings.join("extensions"));
+            // The shipped surface programs install into the store when it does not hold them,
+            // so the port scan runs them without the user adding anything
+            // (docs/spec/shipped-scripts.md, issue 1676); a failure joins the start-up
+            // warnings.
+            warnings.extend(self.app.projects_mut().install_shipped_scripts());
+        }
         // The sample map analyses the library's samples in the background (ADR 0013).
         self.app.projects_mut().start_sound_map();
         // What a crash left in the backups folder is offered (`docs/spec/backups.md`).
@@ -733,9 +806,15 @@ impl Window {
         if let Some(warning) = warnings.first() {
             self.app.set_status(Status::Hint(warning.clone()));
         }
+        // The projects Finder launched Suhina to open (macOS) take the place of the startup
+        // project; they open below, after the one given on the command line, if any.
+        let finder = suhina_mac_open::take();
         match source {
             // What Settings › Projects and backups › Startup project says; the last project is the newest recent one.
-            Source::Nothing => self.app.open_at_start(self.recent.existing().into_iter().next()),
+            Source::Nothing if finder.files.is_empty() => {
+                self.app.open_at_start(self.recent.existing().into_iter().next());
+            }
+            Source::Nothing => {}
             Source::Demo => {
                 self.app.projects_mut().close_preview_output();
                 let session = Session::new(suhina_ui::demo::demo_project());
@@ -744,6 +823,7 @@ impl Window {
             }
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
+        self.open_taken(finder);
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its
@@ -841,7 +921,10 @@ impl Window {
         }
         let from = data_dir().unwrap_or_else(|| default.clone());
         let pointer = (!chosen.is_empty()).then_some(to.as_path());
-        let moved = data_folder::move_data(&from, &to, false)
+        // The extension store rides when it is the settings folder's own: an independent
+        // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
+        let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
+        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
             .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
         match moved {
             Ok((backup, count)) => {
@@ -851,6 +934,11 @@ impl Window {
                 self.recent.set_file(Some(to.join(RECENT_FILE)));
                 self.app.projects_mut().set_backup_folder(Some(to.join(suhina_session::backup::SETTINGS_SUBFOLDER)));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
+                // The extension store reads the new folder's from now on; an independent
+                // `SUHINA_EXTENSIONS` root was not moved and the session keeps it.
+                if extensions_rides {
+                    self.app.projects_mut().set_extensions_root(&to.join("extensions"));
+                }
                 // The settings were moved with the rest; they are written there whole now.
                 let settings = self.app.settings().clone();
                 if let Err(e) = save_settings(&settings) {
@@ -883,7 +971,7 @@ impl Window {
             && from != to
             && from.is_dir()
         {
-            match data_folder::move_data(&from, &to, true) {
+            match data_folder::move_data(&from, &to, true, false) {
                 Ok((backup, count)) => self.app.set_status(Status::Done(format!(
                     "Moved {count} theme files to {}; a backup of them is in {}",
                     to.display(),
@@ -1048,9 +1136,7 @@ fn data_dir() -> Option<PathBuf> {
         return Some(moved);
     }
     static RESOLVED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    RESOLVED
-        .get_or_init(|| data_override().or_else(|| default_data_dir().map(|d| data_folder::pointed(&d).unwrap_or(d))))
-        .clone()
+    RESOLVED.get_or_init(|| suhina_plugins::library::resolve_data_folder(data_override(), default_data_dir())).clone()
 }
 
 /// The folder Suhina's data was moved to while it runs (Settings › Projects and backups › Settings folder).
@@ -1061,7 +1147,9 @@ fn data_override() -> Option<PathBuf> {
     DATA_DIR.get().cloned().or_else(|| std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// Suhina's folder of the user's app data, where the chosen folder is named.
+/// Suhina's folder of the user's app data, where the chosen folder is named: the folder eframe
+/// keeps the window's storage in (`app_id`), which the CLI finds through
+/// `suhina_plugins::library::default_data_folder`.
 fn default_data_dir() -> Option<PathBuf> {
     eframe::storage_dir(app_id())
 }
@@ -1168,16 +1256,46 @@ fn native_window(cc: &eframe::CreationContext<'_>) -> Option<u64> {
 }
 
 /// eframe's wgpu settings: on Windows the DX12 swapchain is made from a DirectComposition visual,
-/// the kind that hands the window's alpha to the compositor.
+/// the kind that hands the window's alpha to the compositor, and only DX12 and GL are started.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     #[allow(unused_mut)]
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     #[cfg(target_os = "windows")]
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_setup {
+        create.instance_descriptor.backends = windows_backends(eframe::wgpu::Backends::from_env());
         create.instance_descriptor.backend_options.dx12.presentation_system =
             eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual;
     }
     options
+}
+
+/// The wgpu backends Suhina starts on Windows: the ones `WGPU_BACKEND` names, else DX12 with GL
+/// as the fallback. Vulkan is left out because wgpu lists the adapters of every backend it is
+/// given, and starting Vulkan loads the GPU's Vulkan driver and the layers installed on the
+/// machine even though the window is drawn with DX12. A faulty one crashes the app at launch:
+/// Intel's driver 31.0.101.2135 for UHD Graphics 620 does, with no layer loaded.
+#[cfg(any(target_os = "windows", test))]
+fn windows_backends(from_env: Option<eframe::wgpu::Backends>) -> eframe::wgpu::Backends {
+    from_env.unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL)
+}
+
+#[cfg(test)]
+mod wgpu_backend_tests {
+    use super::windows_backends;
+    use eframe::wgpu::Backends;
+
+    #[test]
+    fn windows_starts_dx12_and_gl_but_not_vulkan() {
+        let backends = windows_backends(None);
+        assert!(backends.contains(Backends::DX12));
+        assert!(backends.contains(Backends::GL));
+        assert!(!backends.contains(Backends::VULKAN));
+    }
+
+    #[test]
+    fn wgpu_backend_from_the_environment_wins() {
+        assert_eq!(windows_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+    }
 }
 
 /// The height of macOS's title bar and the radius of a window's corners, in points: 32 and 16
@@ -1360,6 +1478,9 @@ mod tests {
         assert!(matches!(parse(&["--help"]), Ok(None)));
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["a.als", "b.als"]).is_err());
+        // The process serial number older macOS versions give an app Finder starts is no project.
+        let psn = parse(&["-psn_0_12345", "Song.suhina"]).ok().flatten().map(|a| a.source);
+        assert_eq!(psn, Some(Source::Als("Song.suhina".into())));
     }
 
     #[test]

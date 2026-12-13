@@ -137,6 +137,8 @@ fn settings_survive_a_round_trip() {
         default_scale_root: 9,
         default_scale_mode: suhina_engine::model::ScaleMode::Dorian,
         highlight_scale: false,
+        bent_notes: false,
+        bent_width: 100,
         animations: false,
         drag_hides_pointer: false,
         setting_descriptions: crate::settings::Descriptions::Icon,
@@ -157,6 +159,8 @@ fn settings_survive_a_round_trip() {
         toolbar_size: ToolbarSize::Larger,
         mixer_controls: MixerControls::Knob,
         plugin_editors: EditorPlacement::DeviceView,
+        plugin_editor_on_add: true,
+        plugin_window_shortcuts: false,
         theme: "Night blue".into(),
         background_image: "C:/Pictures/background.png".into(),
         projects_folder: "C:/Music/Songs = mine".into(),
@@ -193,6 +197,16 @@ fn settings_survive_a_round_trip() {
         ]
         .into(),
         midi_inputs_off: vec!["Keys, port 1".into(), "Pads:Pads MIDI 1 20:0".into()],
+        midi_mpe: [(
+            "Keys, port 1 = notes".into(),
+            suhina_session::MpeConfig {
+                mode: suhina_session::MpeMode::Manual,
+                lower_members: 8,
+                upper_members: 6,
+                ..Default::default()
+            },
+        )]
+        .into(),
         zoom: 130,
         map_window: true,
         map_window_rect: Some([-1600, 40, 900, 700]),
@@ -209,9 +223,31 @@ fn settings_survive_a_round_trip() {
         auto_arm: true,
         implicit_tones: true,
         render_threads: 4,
+        freeze_space: FreezeSpace::Custom,
+        freeze_space_custom: 35,
     };
     assert_eq!(Settings::from_text(&settings.to_text()), (settings, Vec::new()));
     assert_eq!(Settings::from_text(&Settings::default().to_text()).0, Settings::default());
+}
+
+#[test]
+fn the_space_for_frozen_tracks_is_a_choice_or_a_custom_number() {
+    assert_eq!(Settings::default().freeze_limit(), Some(5_000_000_000));
+    for (text, limit) in [
+        ("freeze_space = 2\n", Some(2_000_000_000)),
+        ("freeze_space = 10\nfreeze_space_custom = 70\n", Some(10_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 70\n", Some(70_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 0\n", Some(1_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 4294967295\n", Some(1_000_000_000_000)),
+        ("freeze_space = none\n", None),
+    ] {
+        let (settings, warnings) = Settings::from_text(text);
+        assert_eq!((settings.freeze_limit(), warnings.len()), (limit, 0), "{text}");
+    }
+    for text in ["freeze_space = 3\n", "freeze_space = lots\n", "freeze_space_custom = -1\n"] {
+        let (settings, warnings) = Settings::from_text(text);
+        assert_eq!((settings, warnings.len()), (Settings::default(), 1), "{text}");
+    }
 }
 
 #[test]
@@ -498,4 +534,23 @@ fn the_plug_in_managers_saved_table_reads_only_what_it_can_use() {
     assert!(Settings::from_text("plugin_manager_columns = 1, x\n").0.plugin_manager_columns.is_empty());
     let kept = Settings { plugin_manager_columns: vec![28, 0, 140], ..Settings::default() };
     assert_eq!(Settings::from_text(&kept.to_text()).0.plugin_manager_columns, [28, 0, 140], "a 0 round-trips");
+}
+
+#[test]
+fn a_rejected_midi_mpe_line_is_warned_about_and_the_rest_still_loads() {
+    let text = concat!(
+        "midi_mpe = {\"port\":\"Keys\",\"config\":{\"mode\":\"manul\"}}\n",
+        "midi_mpe = not json\n",
+        "midi_mpe = {\"config\":{\"mode\":\"manual\"}}\n",
+        "midi_mpe = {\"port\":\"Pads\",\"config\":{\"mode\":\"automatic\"}}\n",
+        "midi_input_off = Drums\n",
+    );
+    let (settings, warnings) = Settings::from_text(text);
+    println!("{warnings:#?}");
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings[0].starts_with("settings line 1: midi_mpe has a config that is not a valid MPE configuration"));
+    assert!(warnings[1].starts_with("settings line 2: midi_mpe is not JSON"));
+    assert!(warnings[2].starts_with("settings line 3: midi_mpe needs a port name"));
+    assert_eq!(settings.midi_mpe.keys().collect::<Vec<_>>(), ["Pads"]);
+    assert_eq!(settings.midi_inputs_off, ["Drums"]);
 }

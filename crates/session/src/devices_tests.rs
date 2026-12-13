@@ -1,7 +1,9 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use suhina_model::{AutomationLane, AutomationPoint, Channel, ChannelId, Device, DeviceKind, Project, Track, TrackId};
+use suhina_model::{
+    AutomationLane, AutomationPoint, Channel, ChannelId, Device, DeviceKind, DeviceParam, Project, Track, TrackId,
+};
 
 use super::*;
 
@@ -10,11 +12,81 @@ fn project() -> Project {
     let mut project = Project::default();
     let mut track = Track::new(TrackId(1), "Synth");
     track.content.notes = true;
+    track.channel = Some(ChannelId(1));
     let mut channel = Channel::new(ChannelId(1), "Synth");
     channel.devices.push(Device::new("Serum", DeviceKind::Vst3 { id: "AABBCCDDEEFF0011AABBCCDDEEFF0011".into() }));
     project.tracks.push(track);
     project.channels.push(channel);
     project
+}
+
+#[test]
+fn a_plugins_generated_panel_gives_its_sliders_to_the_knobs() {
+    let mut project = project();
+    // The project's own value for the Cutoff wins over the one the plug-in listed; a duplicate
+    // parameter id takes its last value, as the engine does.
+    project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.25));
+    project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.4));
+    let param =
+        |id: u32, name: &str, min: f64, max: f64, value: f64, steps: u32, list: bool| suhina_plugins::ParamInfo {
+            id,
+            name: name.into(),
+            group: String::new(),
+            min,
+            max,
+            default: value,
+            value,
+            text: String::new(),
+            steps,
+            list,
+            automatable: true,
+            read_only: false,
+            hidden: false,
+        };
+    let mut hidden = param(4, "Hidden", 0.0, 1.0, 0.0, 0, false);
+    hidden.hidden = true;
+    let mut read_only = param(5, "Read only", 0.0, 1.0, 0.0, 0, false);
+    read_only.read_only = true;
+    let mut cutoff = param(2, "Cutoff", 0.0, 1.0, 0.1, 0, false);
+    cutoff.text = "0.1".into();
+    let mut shape = param(3, "Shape", 0.0, 3.0, 1.0, 3, true);
+    shape.text = "1".into();
+    let list = vec![
+        param(1, "Bypass", 0.0, 1.0, 0.0, 1, false),
+        cutoff,
+        shape,
+        hidden,
+        read_only,
+        param(6, "Flat", 0.5, 0.5, 0.5, 0, false),
+        param(7, "", 0.0, 1.0, 0.0, 0, false),
+    ];
+    let (params, dials) = plugin_panel_params(&project.channels[0].devices[0], &list);
+    // The panel's order, at most its parameters, with the hidden and read-only ones and an
+    // empty range left out.
+    let params = params.as_array().unwrap();
+    let ids: Vec<u64> = params.iter().filter_map(|p| p["id"].as_u64()).collect();
+    assert_eq!(ids, [1, 2, 3, 7]);
+    assert_eq!(params[1]["value"], 0.4, "the project's last value: {}", params[1]);
+    assert_eq!(params[0]["kind"], "toggle", "{}", params[0]);
+    assert_eq!(params[1]["kind"], "continuous", "{}", params[1]);
+    assert_eq!(params[2]["kind"], "continuous", "a list drawn as a slider: {}", params[2]);
+    assert_eq!(params[1]["text"], "", "the plug-in's text is for its own value: {}", params[1]);
+    assert_eq!(params[2]["text"], "1", "an unchanged value keeps its text: {}", params[2]);
+    assert_eq!(params[3]["name"], "7", "an unnamed parameter names its id: {}", params[3]);
+    // A switch stays on the panel; every slider is a dial, in the same order.
+    assert_eq!(dials, json!([2, 3, 7]));
+}
+
+#[test]
+fn setting_a_duplicate_plugin_parameter_updates_the_value_that_plays() {
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.25));
+    project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.4));
+    let mut session = Session::new(project);
+    set_plugin_param(&mut session, &json!({ "track": 1, "device": 0 }), TrackId(1), &[0], "2", 0.75).unwrap();
+    let values: Vec<f64> =
+        session.project().channels[0].devices[0].params.iter().filter(|p| p.id == "2").map(|p| p.value).collect();
+    assert_eq!(values, [0.25, 0.75], "the last value, which the engine plays, is the one set");
 }
 
 #[test]
@@ -44,6 +116,51 @@ fn edits_for_devices_the_project_no_longer_holds_are_left_out() {
     let other = key ^ 1;
     assert!(!take_in_param_edits(&mut project, &[(other, 0, 0.125)], None, &[]).0);
     assert!(project.channels[0].devices[0].params.is_empty());
+}
+
+/// An AUv3 host reports only the unit editor's moves, so a value inside its lane's recent
+/// range is still a move by hand and turns the lane off (#1205).
+#[test]
+fn an_au3_editors_move_inside_its_lanes_range_turns_the_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    // Stopped at beat 4 the lane plays 0.5; 0.75 is inside its 0..1 range, which an AUv3
+    // reports only for a user's move.
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (true, true));
+    assert!(!enabled(&project));
+    assert_eq!(project.channels[0].devices[0].params[0].value, 0.75);
+}
+
+/// A stale echo of the value the project already keeps changes nothing, so it cannot turn the
+/// lane off even when it comes from an AUv3 whose reports are otherwise trusted.
+#[test]
+fn a_report_of_the_stored_value_does_not_turn_its_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    project.channels[0].devices[0].params.push(DeviceParam::new("0", 0.75));
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (false, false));
+    assert!(enabled(&project));
+}
+
+/// Other formats report their own moves, so a report equal to the stored value is still a move
+/// by hand there: it turns the lane off, unlike an AUv3's stale sync.
+#[test]
+fn a_vst3_report_of_the_stored_value_still_turns_its_lane_off() {
+    let enabled = |p: &Project| p.channels[0].devices[0].automation[0].enabled;
+    let mut project = with_lane();
+    project.channels[0].devices[0].params.push(DeviceParam::new("0", 0.75));
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    assert_eq!(
+        touched_by_hand(&project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]),
+        [(TrackId(1), 0, 0)],
+        "the move is shown for its lane"
+    );
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.75)], Some((false, 4.0)), &[]), (false, true));
+    assert!(!enabled(&project));
 }
 
 /// A plug-in project whose device has an enabled lane on parameter 0: 0 at beat 0 up to 1 at beat 8.
@@ -149,4 +266,133 @@ fn what_the_project_plays_on_a_plug_in_parameter_now() {
     assert_eq!(session.plugin_param_now(TrackId(1), 0, 3, 4.0, false), Some(0.25), "no lane: the value set");
     assert_eq!(session.plugin_param_now(TrackId(1), 0, 7, 4.0, false), None);
     assert_eq!(session.plugin_param_now(TrackId(1), 5, 0, 4.0, false), None, "no such device");
+}
+
+/// A parameter of a device inside a group reaches a playing engine as a message, through its
+/// group's number, its branch and its place there (`MIXER_NESTED`), as one on the chain's top
+/// level does: no new graph, so a band moved while it is heard alone stays heard alone.
+#[test]
+fn a_grouped_devices_parameter_is_a_message_not_a_new_graph() {
+    let mut project = project();
+    project.channels[0].devices.clear();
+    let mut session = Session::new(project);
+    session.execute("device.add", &json!({ "track": "Synth", "id": "eq" })).unwrap();
+    session.execute("device.group", &json!({ "track": "Synth", "device": 0 })).unwrap();
+    let info = suhina_device_registry::info("eq").unwrap();
+    let gain = info.param_index("a3Gain").unwrap();
+    session.sync.param_edits.clear();
+    set_param(&mut session, &json!({ "track": "Synth", "device": "0/0/0", "param": "a3Gain", "value": -6.0 })).unwrap();
+    let group = suhina_engine::group_number(&session.project.channels[0].devices, &[0]).unwrap();
+    let sent: Vec<(usize, usize, f64)> =
+        session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
+    assert_eq!(
+        sent,
+        [(suhina_engine::MIXER_NESTED, suhina_engine::nested_param(group, 0, 0, gain), -6.0)],
+        "one message for the grouped EQ's band"
+    );
+    // On the chain's top level, by its index, as before.
+    session.execute("device.add", &json!({ "track": "Synth", "id": "eq" })).unwrap();
+    session.sync.param_edits.clear();
+    set_param(&mut session, &json!({ "track": "Synth", "device": 1, "param": "a3Gain", "value": -3.0 })).unwrap();
+    let sent: Vec<(usize, usize, f64)> =
+        session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
+    assert_eq!(sent, [(1, gain, -3.0)]);
+}
+
+#[test]
+fn a_commented_role_is_not_a_role() {
+    assert!(!faust_instrument_text("/*\ndeclare role \"instrument\";\n*/\nprocess = _;"));
+    assert!(!faust_instrument_text("/* declare role \"instrument\"; */\nprocess = _;"));
+    assert!(faust_instrument_text("declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("/* note */ declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("process = \"/* not a comment */\";"));
+    assert!(!faust_instrument_text("process = \"declare role \\\"instrument\\\";\";"));
+}
+
+#[test]
+fn a_role_declaration_takes_any_whitespace_and_any_place() {
+    assert!(faust_instrument_text("declare  role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("declare\trole \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("\u{feff}declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("import(\"stdfaust.lib\"); declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("declare\trole \"effect\";\nprocess = _;"));
+}
+
+#[test]
+fn faust_metadata_reads_the_standard_declarations() {
+    let source = "\
+        // A comment says declare name \"Not this\";\n\
+        declare  name \"Ember Poly\";\n\
+        declare\tauthor \"A person\";\n\
+        declare version \"1.0.0\";\n\
+        declare license \"MIT\";\n\
+        declare copyright \"(c) A person\";\n\
+        declare description \"A two-oscillator synth.\";\n\
+        declare role \"instrument\";\n\
+        process = _;\n";
+    let metadata = faust_metadata(source);
+    assert_eq!(metadata.name, "Ember Poly");
+    assert_eq!(metadata.author, "A person");
+    assert_eq!(metadata.version, "1.0.0");
+    assert_eq!(metadata.license, "MIT");
+    assert_eq!(metadata.copyright, "(c) A person");
+    assert_eq!(metadata.description, "A two-oscillator synth.");
+    assert_eq!(metadata.role, Some(true));
+    assert_eq!(metadata.json()["role"], serde_json::json!("instrument"), "the editor can show the role");
+    assert_eq!(metadata.json()["name"], serde_json::json!("Ember Poly"));
+    let effect = faust_metadata("declare  role \"effect\";\nprocess = _;");
+    assert_eq!(effect.role, Some(false));
+    assert_eq!(effect.json()["role"], serde_json::json!("effect"));
+}
+
+#[test]
+fn a_faust_source_over_one_mib_is_refused() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-big", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("big.dsp");
+    std::fs::write(&path, vec![b' '; MAX_FAUST_SOURCE_BYTES + 1]).unwrap();
+    let error = faust_text(&path).unwrap_err();
+    assert!(error.message().contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_faust_source_that_is_not_a_plain_file_is_refused_at_once() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-pipe", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let pipe = folder.join("source.dsp");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // The read is bounded: a named pipe with no writer is refused at once, not waited on.
+    let error = faust_text(&pipe).unwrap_err();
+    assert!(error.message().contains("not a file"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_source_save_leaves_the_old_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-save-fail", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("gain.dsp");
+    let old = "process = _ * 0.5;\n";
+    let new = "process = _ * 0.25;\n";
+    std::fs::write(&source, old).unwrap();
+    let mut session = Session::new(project());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": source })).unwrap();
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o500);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    let result = session.execute("device.setFaustSource", &json!({ "track": 1, "device": 0, "source": new }));
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    assert!(result.is_err(), "the save should fail in a read-only folder");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
+    let _ = std::fs::remove_dir_all(&folder);
 }

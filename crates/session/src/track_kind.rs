@@ -21,6 +21,12 @@ pub(crate) fn is_empty(p: &Project, track: TrackId) -> bool {
     lane && takes && slots
 }
 
+/// Whether a drop on `track` turns it to the kind of its first file: it plays notes or audio and
+/// holds no clip ([`fit_empty`]'s rule, for a window drawing where a drop will land).
+pub fn takes_any_kind(p: &Project, track: TrackId) -> bool {
+    p.track(track).is_some_and(|t| t.content.notes || t.content.audio) && is_empty(p, track)
+}
+
 /// Makes the empty `track` hold notes (`notes`) or audio when it holds the other kind, for a clip
 /// of that kind dropped on it. Returns whether it changed; a track that holds clips, already
 /// takes the kind, or is a return or a group, is left alone.

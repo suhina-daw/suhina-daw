@@ -88,7 +88,11 @@ fn allocations(threads: usize) -> u64 {
     project.channel_mut(ChannelId(1)).unwrap().devices.push(group(vec![group(vec![plug()]), plug()]));
     let mut plugins = Plugins::new();
     for found in suhina_engine::plugin_devices(&project) {
-        plugins.insert(found.key, PluginSlotInfo { instrument: false, latency: 0 }, Box::new(Pass([0.0; BLOCK * 2])));
+        plugins.insert(
+            found.key,
+            PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
+            Box::new(Pass([0.0; BLOCK * 2])),
+        );
     }
     let mut renderer = Renderer::build(
         &project,

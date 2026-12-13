@@ -30,6 +30,7 @@ const MAX_HOPS: usize = 64;
 /// brought up to. With `source`, a source render: the node has a chain even without devices
 /// and every track that plays into it targets it, so the render can read the sum at the node.
 /// Allocates: call it off the audio thread.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     project: &Project,
     audio: &crate::AudioPool,
@@ -38,6 +39,7 @@ pub(crate) fn build(
     column_of: impl Fn(TrackId) -> u32,
     assets: (&crate::DeviceAssets, &dyn suhina_device_sdk::DeviceFactory),
     source: Option<TrackId>,
+    frozen: &std::collections::HashMap<TrackId, std::sync::Arc<crate::FrozenAudio>>,
 ) -> Result<(Vec<Chain>, u32), RenderError> {
     // Every track with devices has a chain, a silent one too (muted, or not soloed): its
     // devices keep running at a gain of zero, so a plug-in keeps its state and its process,
@@ -47,6 +49,10 @@ pub(crate) fn build(
         .tracks
         .iter()
         .filter_map(|track| {
+            // A frozen track's file plays in place of its devices.
+            if let Some(audio) = frozen.get(&track.id) {
+                return Some(Chain::frozen(track.id, column_of(track.id), sample_rate, std::sync::Arc::clone(audio)));
+            }
             Chain::build(project, audio, track.id, column_of(track.id), (0.0, 0.0), sample_rate, plugins, assets)
         })
         .collect();
@@ -148,9 +154,15 @@ pub(crate) fn build(
             .chain(planned.iter().filter(|p| p.source == c.track).map(|p| p.target))
             // A key's source before the chain that reads it.
             .chain(keys.iter().filter(|k| k.2 == c.track && k.0 != c.track).map(|k| k.0))
+            // A track's MIDI output before the track it plays.
+            .chain(c.midi_out.as_ref().and_then(|out| match out.to {
+                crate::midi_out::OutTarget::Track(to) if to != c.track => Some(to),
+                _ => None,
+            }))
             .collect()
     });
     let mut chains = chains;
+    let chained: Vec<TrackId> = chains.iter().map(|chain| chain.track).collect();
 
     let targets: Vec<Option<(usize, ChannelId)>> = chains
         .iter()
@@ -190,6 +202,12 @@ pub(crate) fn build(
         let post =
             gains_until(project, chain.track, target.map(|(_, ch)| ch), live_pan.is_none()).unwrap_or((0.0, 0.0));
         chain.set_post(post);
+        // Every path is scaled once by its governing assign. A track's own chain takes it when
+        // no group above it is assigned; an assigned group's chain takes its own. A chain inside
+        // an assigned group waits for the group's chain, unless that group has no chain, where
+        // the last chain before its output takes the fade.
+        let assign = crossfade_chain_assign(project, chain.track, &chained);
+        chain.set_crossfade_assign(assign, project.crossfader.0);
         // A key hears this channel's fader, not the gains of later buses that happen to be
         // folded into its audible output. In particular a zero-level output is not a mute.
         chain.set_key_post(cue_gains(project, chain.track, live_pan.is_none()).unwrap_or((0.0, 0.0)));
@@ -228,6 +246,13 @@ pub(crate) fn build(
     let mut input = vec![0u32; chains.len()];
     for i in 0..chains.len() {
         let own = chains.get(i).map_or(0, |c| c.latency);
+        // A frozen track's file starts at the project's first frame, however late what plays
+        // into the track is: that is in the file.
+        if chains.get(i).is_some_and(|c| c.frozen.is_some())
+            && let Some(slot) = input.get_mut(i)
+        {
+            *slot = 0;
+        }
         let at = input.get(i).copied().unwrap_or(0).saturating_add(own);
         if at > max_latency {
             return Err(RenderError::LatencyLimit {
@@ -268,10 +293,9 @@ pub(crate) fn build(
         };
         chain.delay = Delay::new(to.saturating_sub(arrived) as usize);
         // The sound coming into it is as late as its input: its plug-ins hear the song that late.
+        // Its mixer lanes are read as late as the sound at its fader and after its delay
+        // (`Chain::automate_mix`), from these fields.
         chain.input_latency = input.get(i).copied().unwrap_or(0);
-        if let Some(mix) = chain.mix.as_mut() {
-            mix.set_latency(to);
-        }
         let sends = send_targets
             .get(i)
             .into_iter()
@@ -329,6 +353,19 @@ pub(crate) fn build(
         if let Some(chain) = chains.get_mut(i) {
             chain.key_reads.push(crate::chain::KeyRead::new(slot, j, tap, gain, delay));
             chain.mark_keyed(slot);
+        }
+    }
+    // Each MIDI output to a track: the chain that plays it takes its notes in the same block,
+    // once the sender is done, through its track input's channel filter (midi-output.md).
+    for j in 0..chains.len() {
+        let Some(crate::midi_out::OutTarget::Track(to)) = chains.get(j).and_then(|c| c.midi_out.as_ref()).map(|o| o.to)
+        else {
+            continue;
+        };
+        let filter = project.track(to).and_then(|t| t.midi_input.channel).and_then(|c| c.checked_sub(1));
+        let Some(i) = chains.iter().position(|c| c.track == to && c.instrument).filter(|&i| i != j) else { continue };
+        if let Some(chain) = chains.get_mut(j) {
+            chain.midi_readers.push((i, filter));
         }
     }
     // When each chain runs in a block, and with how much of the deadline (#1261).
@@ -439,6 +476,104 @@ pub(crate) fn cue_gains(project: &Project, track: TrackId, pan: bool) -> Option<
     let (left, right) = suhina_dsp::pan::gains(pan);
     let scale = volume * std::f64::consts::SQRT_2 * 0.25;
     Some(((left * scale) as f32, (right * scale) as f32))
+}
+
+/// The assign that governs a track and the track that carries it: the outermost assigned group
+/// above it, or the track itself when no group above it is assigned. `None` for off
+/// (`docs/spec/crossfader.md`).
+fn crossfade_governing(project: &Project, track: TrackId) -> Option<(suhina_model::CrossfadeAssign, TrackId)> {
+    use suhina_model::CrossfadeAssign;
+    // A presentation folder plays nothing, so its assign has no effect and never governs a
+    // child (`docs/spec/crossfader.md` › The assign).
+    let mut assign = project.track(track).filter(|t| !t.folder)?.crossfade_assign;
+    let mut owner = track;
+    let mut parent = project.track(track).and_then(|t| t.parent);
+    let mut hops = 0;
+    while let Some(group) = parent {
+        if hops > suhina_model::MAX_GROUP_DEPTH {
+            break;
+        }
+        if let Some(found) = project.track(group).filter(|t| !t.folder).map(|t| t.crossfade_assign)
+            && found != CrossfadeAssign::Off
+        {
+            assign = found;
+            owner = group;
+        }
+        parent = project.track(group).and_then(|t| t.parent);
+        hops += 1;
+    }
+    (assign != CrossfadeAssign::Off).then_some((assign, owner))
+}
+
+/// The assign the chain for `track` applies, if this chain is where its governing fade happens.
+/// It is, at the track or group that owns the assign itself. A chain inside that owner waits
+/// only when a chain for the owner, or for a group between the two, will scale the summed sound
+/// (`chained`); otherwise the last chain before the owner's output takes it.
+fn crossfade_chain_assign(
+    project: &Project,
+    track: TrackId,
+    chained: &[TrackId],
+) -> Option<suhina_model::CrossfadeAssign> {
+    let (assign, owner) = crossfade_governing(project, track)?;
+    // The track's own governing chain: itself, or its parents up to the assigned group that
+    // governs it. Those channels are where this assign belongs, so they do not count as a
+    // later assign.
+    let mut governing = vec![owner];
+    let mut parent = project.track(track).and_then(|t| t.parent);
+    let mut hops = 0;
+    while let Some(group) = parent {
+        governing.push(group);
+        if group == owner || hops > suhina_model::MAX_GROUP_DEPTH {
+            break;
+        }
+        parent = project.track(group).and_then(|t| t.parent);
+        hops += 1;
+    }
+    // A track routed into an assigned bus is faded by that bus, not twice: when a channel later
+    // in its output chain is a track with an assign of its own (or one of a group above it), the
+    // fade belongs there, whether or not the track's parent group feeds it.
+    let channel = project.track(track).and_then(|t| t.channel)?;
+    let routed = project.output_chain(channel).any(|later| {
+        project.tracks.iter().any(|track| {
+            track.channel == Some(later)
+                && !governing.contains(&track.id)
+                && crossfade_governing(project, track.id).is_some()
+        })
+    });
+    if routed {
+        return None;
+    }
+    if owner == track {
+        return Some(assign);
+    }
+    // A group's chain scales a track only when the track's output reaches it: a track routed
+    // past its parent is not part of that group's summed sound, so the fade belongs to the last
+    // chain before its own output instead.
+    let feeds = |group: TrackId| {
+        let Some(channel) = project.track(track).and_then(|t| t.channel) else {
+            return false;
+        };
+        let Some(group_channel) = project.track(group).and_then(|t| t.channel) else {
+            return false;
+        };
+        project.output_chain(channel).any(|id| id == group_channel)
+    };
+    let mut parent = project.track(track).and_then(|t| t.parent);
+    let mut hops = 0;
+    while let Some(group) = parent {
+        if hops > suhina_model::MAX_GROUP_DEPTH {
+            return None;
+        }
+        if chained.contains(&group) && feeds(group) {
+            return None;
+        }
+        if group == owner {
+            break;
+        }
+        parent = project.track(group).and_then(|t| t.parent);
+        hops += 1;
+    }
+    Some(assign)
 }
 
 /// A track's equal-power pan (when `pan`) and the volume of every channel from its own up to,

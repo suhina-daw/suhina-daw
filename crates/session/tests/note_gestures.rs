@@ -24,6 +24,7 @@ fn note(time: f64, key: u8) -> Note {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     }
 }
 
@@ -72,6 +73,8 @@ fn project() -> Project {
 fn project_built() -> Project {
     let track = |id: u32, name: &str| Track {
         folder: false,
+        crossfade_assign: Default::default(),
+        frozen: false,
         id: TrackId(id),
         name: name.into(),
         color: None,
@@ -79,6 +82,7 @@ fn project_built() -> Project {
         channel: None,
         parent: None,
         extensions: Extensions::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     };

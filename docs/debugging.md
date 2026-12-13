@@ -3,7 +3,7 @@ description: How to find out what the running app does around a bug: the trace l
 read_when: debugging, bug hunting, trace, SUHINA_TRACE, --trace, diagnostic log, live debugging, UI lag, slow frame, frame time, stutter, plug-in host log, ARA, Melodyne, playhead jumps, flicker, timing, latency, screen recording, video frames, contact sheet, tester, hang, freeze, working a bug through
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-09
 covers:
   - crates/ui-gpu/src/liquid.rs
   - apps/suhina/src/main.rs
@@ -71,10 +71,13 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `placement sent …` / `placement waits` | app | an embedded editor's placement going to its host |
 | `app gets ara notes for clip-N: count` | app | notes an ARA plug-in found, taken in |
 | `app: ara position S -> beat B` | app | an ARA plug-in's click in its timeline, as the transport takes it |
-| `midi in <port>: [bytes] read as …` | app (`crates/midi`) | every MIDI message from a controller but notes (wheels, knobs, pedals, pressure), and what it was read as (`None`: ignored) |
+| `midi in <port>: [bytes] read as …` | app (`crates/midi`, MIDI driver thread) | controller messages and resolved MPE expression (note-on/off events are omitted). `None` means no outgoing event: ignored input, a latched configuration/control, or a deferred release. Diagnostics remain opt-in and never run on the audio render thread. |
 | `vst3 midi mapping: …` | host (`vst3/events.rs`) | a VST3 plug-in starting: how many controllers its `IMidiMapping` maps and to which parameter the mod wheel, aftertouch and pitch bend go, or that it has none (then it cannot be sent controllers at all) |
 | `vst3 events N: notes …, controllers …, bends …, pressure …; mapped …, last …` | host (`vst3.rs`) | once a second of audio, when instance N was given any: how many notes, controllers, pitch bends and pressure messages reached it, how many its `IMidiMapping` turned into parameter changes, and the last of those (id, value) |
 | `host up, connecting` / `host connected` | host | the host process starting |
+| `app memory: <total> in all, the app <own>, <n> hosts <theirs>` | app | the RAM the control bar shows, split into the window's own and the hosts' together: at first, once a minute, and when the total moved by more than a tenth. Each host's own share is its `host sends Memory` line, by the same rule |
+| `app memory parts: <n> projects, audio <n> files <size>, plug-in states <n> copies <size>, textures <n> in <size>, undo <n> steps[, committed <size>]` | app (`ui/src/app/memory_trace.rs`) | with each `app memory:` line, what the window can count of its own share: the open projects' decoded audio (32-bit float samples, a file kept under two names once), the copies of plug-in states their racks hold, the textures the window made (theme artwork, text, waveforms) before the graphics driver's own copy, the undo steps, and on Windows the memory committed to the process. The own share less these parts is the graphics driver, the browser's library and the rest of the heap |
+| `loaded plug-ins: <n> plug-ins in <n> host processes`, then one `loaded plug-ins: host <pid>, <size>: <name> [<format>, <how>] on "<track>"; ...` for each process and a `loaded plug-ins: no host process known: ...` for the rest | app (`ui/src/app/memory_trace.rs`) | the open projects' plug-ins by the host process that runs them, so the list does not have to be pieced together from the `host gets Load` lines: each process's id and memory, and for each plug-in its name, format, how the installed plug-in was matched (`same`, `declared`, `vst2-id`, `same-name`, `newer-version`, `itself`: `crates/plugins/src/matching.rs`) and the track or channel it is on. A plug-in with no process (still loading, missing, failed) is listed with its status. Written when the list changes (a plug-in added, taken off, moved to another process, a process's first memory report) and with each `app memory:` line. `grep "loaded plug-ins:"` shows it alone; [`guide/memory-report.md`](guide/memory-report.md) is the guide for a tester |
 | `host gets <message>` / `host sends <message>` | host (`plugin-host/src/main.rs`) | every control message in and out, cut to 300–400 characters |
 | `host unloads N` / `host unloaded N in …` | host | an instance let go of, and how long it took |
 | `vst3 unload: …` / `vst3 drop: …` / `vst3 audio: …` | host (`vst3.rs`) | each step of a VST3 plug-in's teardown, to find the call that hangs |
@@ -86,6 +89,10 @@ host process have their own id, so `grep "\[12345\]"` shows one process. To foll
 | `ara musical context changed` | host | the tempo map or time signatures sent to the plug-in again |
 | `slow frame N ms: part ms, …; what was shown` | app (`kit/frame_trace.rs`) | a frame whose drawing took 25 ms or more, part by part (› UI time) |
 | `frames: N in 1.0 s …` | app | once a second while the window draws: frames, drawing time on average and the longest, the longest wait between frames |
+| `gpu: NAME (BACKEND, TYPE), driver …` | app (`apps/suhina/src/gpu_watch.rs`) | once at the start: the graphics adapter the window draws with |
+| `gpu: the device was lost after N s (REASON): …` | app | the graphics device was lost (a driver reset, the card gone); from then on the window draws nothing instead of closing (`gpu: the device is lost: …`). egui-wgpu would otherwise panic on its next frame with "Failed to create staging buffer for index data" (egui issues 8265, 8450), the one wgpu error that is passed over silently |
+| `gpu: error: …` | app | any other error wgpu reports (validation, out of memory), which its own handler would turn into a panic |
+| `frames drawn: N in 5.0 s, the largest about N indices (N over 200000); its heaviest parts:`, then `frames drawn:   x,y–x,y: N indices — lines N (N), meshes N (N), circles N (N), text N (N), …; heaviest a line of N points: N, …; text "…"` | app | every 5 s while tracing: the largest frame's triangle indices, estimated from its shapes, then its eight heaviest clip rectangles, each by kind of shape (how many, how many indices), its three heaviest shapes, and the first text drawn in it to tell which panel or view it is |
 | `audio: device underruns N (+n), input underruns N (+n), stretched frames late N (+n), … plug-in blocks late N (+n, most <plug-in on track>: n), not sent N (+n), longest trip N µs, longest plug-in time N µs, engine load …` | app | once a second while playing (including clean intervals); while stopped, when sound went missing since the last look or the engine's load is 70 % or more (› Audio dropouts) |
 | `slow engine update: N ms (graph …)` | app (`session/src/lib.rs`) | a project change whose new engine graph took 25 ms or more to make, part by part |
 | `slow <work>: N ms` | app | library listings, browser rows, the sample map and its cache, a drop, adding to a track: anything that took 5 ms or more |
@@ -306,12 +313,18 @@ Start with the summary, which sums up what was heard and seen and says when:
 python scripts/trace-summary.py trace.log            # the whole session
 python scripts/trace-summary.py trace.log --since 120  # its last two minutes
 python scripts/trace-summary.py trace.log --follow     # live, only the lines worth acting on
+python scripts/trace-summary.py trace.log --memory     # only the memory: who holds it, and how it moved
 ```
 
 It lists the processes and the plug-ins each host runs, the audio counters with their times and
 the plug-in most often late, the slowest frames by the part that took the time, the slow engine
 updates, plug-ins loaded twice, failed, slow to let go or never let go, the ARA documents and
 notes, and the last actions. Then read the log around the times it names.
+
+`--memory` leaves the rest out: the loaded plug-ins by host process as the app last listed them,
+each host's memory from its first report to its last with its highest, and each `app memory:`
+reading with its parts. It is the report to ask a tester's log for when the RAM is in question
+([`guide/memory-report.md`](guide/memory-report.md)).
 
 - **Order and gaps:** the timestamps show what came before what, and how long each step took. A
   plug-in that stayed "Loading" showed as `host unloads 1` with no `host unloaded 1` after it, for

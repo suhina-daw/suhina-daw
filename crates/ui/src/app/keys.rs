@@ -17,6 +17,7 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.missing.open
             || !self.agent_asks.is_empty();
         let session_view = self.shown == View::Session && !self.sample_map.view.large;
@@ -84,10 +85,12 @@ impl App {
             || self.unsaved_prompt.is_some()
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
+            || self.unfreeze.is_some()
             || self.missing.open
             || self.audio_reset_shown
             || self.about_open
             || self.theme_import.is_some()
+            || self.source_editor.is_some()
             || !self.agent_asks.is_empty()
             || self.updates.open
     }
@@ -164,6 +167,30 @@ impl App {
         for action in pressed {
             self.do_action(&action, actions);
         }
+    }
+}
+
+/// The shortcuts pressed in plug-in editor windows (`shortcut_key`), put in this frame's input
+/// as the keys they are, so the key map runs them as if they had been pressed in the window: the
+/// window never sees a key pressed in another process's window. A key the key map has no name
+/// for is passed over.
+pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins::protocol::ShortcutPress>) {
+    let events: Vec<egui::Event> = presses
+        .into_iter()
+        .filter_map(|press| {
+            let key = egui::Key::from_name(&press.key)?;
+            let modifiers = egui::Modifiers {
+                alt: press.alt,
+                ctrl: press.ctrl,
+                shift: press.shift,
+                mac_cmd: false,
+                command: press.ctrl,
+            };
+            Some(egui::Event::Key { key, physical_key: None, pressed: true, repeat: press.repeat, modifiers })
+        })
+        .collect();
+    if !events.is_empty() {
+        ctx.input_mut(|i| i.events.extend(events));
     }
 }
 

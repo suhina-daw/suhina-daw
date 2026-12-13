@@ -94,6 +94,10 @@ impl Drop for Interface {
     }
 }
 
+/// Whether this host binds ARA documents: this one does (the 32-bit host, `ara_off.rs`, does
+/// not), so a scan marks the classes an ARA factory pairs with.
+pub(crate) const AVAILABLE: bool = true;
+
 /// Whether `component` supports ARA: it answers `IPlugInEntryPoint`. Asking makes no document
 /// and binds nothing.
 pub(crate) fn supported(component: &ComPtr<IComponent>) -> bool {

@@ -15,10 +15,13 @@ pub mod automation;
 mod build;
 mod clip_audio;
 mod comping;
+mod eq_slots;
+pub mod expression;
 mod groups;
 mod id_list;
 mod ids;
 mod lane_layout;
+pub mod lfo;
 pub mod names;
 mod tempo;
 
@@ -33,11 +36,16 @@ pub use clip_audio::{
     MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
     envelope_db_at, gain_to_db, max_clip_gain,
 };
+pub use expression::{
+    ExpressionError, ExpressionKind, ExpressionPoint, JoinError, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS,
+    MAX_PITCH_SEMITONES, NoteExpression,
+};
 pub use groups::{
     Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
     MacroMapping, MappedDevice, count_devices, device_at, device_at_mut, group_depth as device_group_depth, has_groups,
     visit_devices_mut, walk_devices,
 };
+pub use lfo::{Lfo, MAX_NOTE_LFOS, NoteLfo, Wave as LfoWave};
 
 /// The extension of a Suhina project file, without the dot.
 pub const PROJECT_EXTENSION: &str = "suhina";
@@ -53,6 +61,10 @@ pub fn is_project_file(path: &std::path::Path) -> bool {
 pub fn is_preset_file(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".preset.suhina"))
 }
+pub use eq_slots::{
+    EQ_PASSING, eq_device_legacy_types, eq_device_to_slots, eq_drop_passing, eq_legacy_type, eq_legacy_types,
+    eq_slot_id, eq_two_curves_to_slots,
+};
 pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};
 pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
@@ -100,6 +112,9 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub transport: Transport,
+    /// The mixer's crossfader: 0 at the A end, 1 at the B end, centered by default
+    /// (`docs/spec/crossfader.md`).
+    pub crossfader: Crossfader,
     pub tracks: Vec<Track>,
     pub channels: Vec<Channel>,
     /// Shared pool of clip contents; clips refer to these by id.
@@ -120,6 +135,10 @@ pub struct Project {
     /// the lanes that have points; a layout of a channel that is gone stays, unused, so an undo
     /// brings it back.
     pub lane_layouts: Vec<LaneLayout>,
+    /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
+    /// look, saved with the project, nothing the engine plays. A device that is gone stays,
+    /// unused, so an undo of its removal brings it back folded.
+    pub collapsed_devices: Vec<DeviceId>,
     /// The next id a clip, an arrangement lane or a scene gets: the three kinds share this
     /// counter, and a value is never handed out twice, deleted objects' included
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with
@@ -197,11 +216,20 @@ pub struct Track {
     pub parent: Option<TrackId>,
     /// Which MIDI controllers the track hears while it is armed (ADR 0017).
     pub midi_input: MidiInput,
+    /// Where the notes the track plays also go: nowhere, a MIDI output port, or another track
+    /// (`docs/spec/midi-output.md`).
+    pub midi_output: MidiOutput,
     /// Which channels of the audio input the track hears, and when (ADR 0017).
     pub audio_input: AudioInput,
     /// A presentation folder: a track without a channel that only gathers the tracks inside it
     /// (`parent`) in view, playing nothing and changing nothing they play (#1416).
     pub folder: bool,
+    /// Which side of the mixer's crossfader this track is on: A, B, or off (heard on both).
+    /// A group's assign governs its children until it is off (`docs/spec/crossfader.md`).
+    pub crossfade_assign: CrossfadeAssign,
+    /// Frozen: its chain before the fader plays from a render kept outside the project instead of
+    /// running its devices (`docs/spec/track-freeze.md`). The project records only this flag.
+    pub frozen: bool,
     pub extensions: Extensions,
 }
 
@@ -261,6 +289,35 @@ pub enum MidiPort {
     Nothing,
 }
 
+/// Where a track's notes go besides its own instrument (`docs/spec/midi-output.md`): the notes
+/// after its MIDI effects, its clips' and the ones played through it, on one channel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MidiOutput {
+    pub target: MidiTarget,
+    /// 1 to 16, or `None` for every channel: a port then gets channel 1, and a track takes the
+    /// notes whatever channel its input listens to.
+    pub channel: Option<u8>,
+}
+
+/// The destination of a track's MIDI output.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MidiTarget {
+    /// The notes go nowhere else.
+    #[default]
+    Nothing,
+    /// A MIDI output port, by the name the system gives it; a port that is not there gets nothing.
+    Port(String),
+    /// Another track's input, as if played on it (its input's channel filter applies).
+    Track(TrackId),
+}
+
+impl MidiOutput {
+    /// The MIDI channel a port gets, 0 to 15: the chosen one, or channel 1 for every channel.
+    pub fn port_channel(&self) -> u8 {
+        self.channel.and_then(|c| c.checked_sub(1)).unwrap_or(0).min(15)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -283,6 +340,42 @@ impl Project {
         for (place, track) in self.tracks.iter_mut().enumerate() {
             track.color.get_or_insert(LEGACY_TRACK_COLORS[place % LEGACY_TRACK_COLORS.len()]);
         }
+    }
+}
+
+/// Which side of the mixer's crossfader a track is assigned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossfadeAssign {
+    A,
+    B,
+    /// Heard on both sides; the default.
+    #[default]
+    Off,
+}
+
+impl CrossfadeAssign {
+    /// The next assign a strip's A/B/off button cycles to: A to B to off to A.
+    pub fn next(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::Off,
+            Self::Off => Self::A,
+        }
+    }
+}
+
+/// The mixer's crossfader value: 0 at the A end, 1 at the B end, centered by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossfader(pub f64);
+
+impl Crossfader {
+    /// The centered value a new project and a double-clicked crossfader have.
+    pub const CENTER: f64 = 0.5;
+}
+
+impl Default for Crossfader {
+    fn default() -> Self {
+        Self(Self::CENTER)
     }
 }
 
@@ -335,6 +428,11 @@ pub enum DeviceKind {
     Builtin(String),
     /// A data-only effect graph, stored as `.sd` JSON in `Device::state`.
     Sd,
+    /// A user-authored Faust device (`ADR 0043`), run by the plug-in host: the `.dsp` source's
+    /// path as the project stores it.
+    Faust {
+        path: String,
+    },
     Clap {
         id: String,
     },
@@ -345,6 +443,16 @@ pub enum DeviceKind {
     /// `id` is the plug-in's 32-bit unique id.
     Vst2 {
         id: u32,
+    },
+    /// An Audio Unit (AUv2), by its component triple (`aufx/lpas/appl`): the type, subtype and
+    /// manufacturer codes.
+    Au {
+        id: String,
+    },
+    /// An Audio Unit v3 app extension, by its component triple prefixed `au3:`: the type,
+    /// subtype and manufacturer codes.
+    Au3 {
+        id: String,
     },
     /// A device native to another DAW that Suhina cannot run, kept as a placeholder so the
     /// chain keeps its shape. `format` names the source format (`"als"`), `id` the device type.
@@ -476,13 +584,28 @@ impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
     pub fn is_external_instrument(&self) -> bool {
-        matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. })
-            && self.instrument
+        matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) && self.instrument
     }
 
     /// Retain the source's instrument role independently of the installed plugin catalog.
     pub fn mark_external_instrument(&mut self) {
-        if matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. }) {
+        if matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) {
             self.instrument = true;
         }
     }
@@ -695,7 +818,7 @@ pub enum LaneData {
 /// no clash, since a note is always named with its clip.
 pub type Notes = IdList<NoteId, Note>;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     /// Start in beats from the start of the content.
     pub time: f64,
@@ -717,6 +840,30 @@ pub struct Note {
     /// 127: rolled each time it starts, the played velocity kept within 1 to 127; 0 plays the
     /// velocity exactly ([ADR 0037](../../docs/decisions/0037-rolled-note-values.md)).
     pub velocity_range: i8,
+    /// The note's own pitch, pressure and timbre curves, if it has any
+    /// ([ADR 0039](../../docs/decisions/0039-per-note-expression.md) › 6). Shared between copies
+    /// of the project until one of them changes it.
+    pub expression: Option<Shared<NoteExpression>>,
+}
+
+impl Note {
+    /// The note's curves, or `None` when it has none.
+    pub fn expression(&self) -> Option<&NoteExpression> {
+        self.expression.as_deref().filter(|expression| !expression.is_empty())
+    }
+
+    /// The note's curves to change, created empty when it has none.
+    pub fn expression_mut(&mut self) -> &mut NoteExpression {
+        self.expression.get_or_insert_with(|| Shared::new(NoteExpression::default()))
+    }
+
+    /// Drops the curves when none is left, so an emptied note compares equal to one that never
+    /// had any.
+    pub fn tidy_expression(&mut self) {
+        if self.expression.as_deref().is_some_and(NoteExpression::is_empty) {
+            self.expression = None;
+        }
+    }
 }
 
 /// An audio file a clip plays: only the source. How it is mapped onto musical time, its gain and
@@ -1310,6 +1457,9 @@ pub enum ValidationError {
     BadMidiInput(TrackId),
     /// The track's audio input names a channel outside 1 … 256.
     BadAudioInput(TrackId),
+    /// The track's MIDI output names an empty port, a channel outside 1 … 16, itself, or a
+    /// track whose MIDI output leads back to it.
+    BadMidiOutput(TrackId),
     /// The channel holds more than [`MAX_DEVICES`] devices, counting every device at every depth.
     TooManyDevices(ChannelId),
     /// The device group at this path on the channel has no branch or more than [`MAX_BRANCHES`].
@@ -1358,6 +1508,21 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
+    /// The note at this index of this lane of the content has a curve the file refuses: a point
+    /// outside the note or its kind's range, out of order, or more than [`MAX_CURVE_POINTS`]
+    /// points ([ADR 0039](../../docs/decisions/0039-per-note-expression.md) › 6).
+    BadExpression {
+        content: ContentId,
+        lane: usize,
+        note: usize,
+        error: ExpressionError,
+    },
+    /// The content's notes have this many curve points together, more than
+    /// [`MAX_CONTENT_EXPRESSION_POINTS`].
+    TooManyExpressionPoints {
+        content: ContentId,
+        count: usize,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -1388,6 +1553,12 @@ impl fmt::Display for ValidationError {
             Self::BadMidiInput(id) => {
                 write!(f, "track {} has a MIDI input with an empty port name or a channel outside 1 to 16", id.0)
             }
+            Self::BadMidiOutput(id) => write!(
+                f,
+                "track {} has a MIDI output with an empty port name, a channel outside 1 to 16, \
+                 or itself, or a track that sends its notes back to it",
+                id.0
+            ),
             Self::BadFades { lane, clip } => {
                 write!(
                     f,
@@ -1447,6 +1618,14 @@ impl fmt::Display for ValidationError {
             Self::MappedTwice { channel, device } => {
                 write!(f, "device group {} on channel {} maps a parameter twice", path(device), channel.0)
             }
+            Self::BadExpression { content, lane, note, error } => {
+                write!(f, "note {note} of lane {lane} in content {}: {error}", content.0)
+            }
+            Self::TooManyExpressionPoints { content, count } => write!(
+                f,
+                "the notes of content {} have {count} expression points, more than {MAX_CONTENT_EXPRESSION_POINTS}",
+                content.0
+            ),
         }
     }
 }
@@ -1592,6 +1771,15 @@ impl Project {
             if bad_port || track.midi_input.channel.is_some_and(|c| !(1..=16).contains(&c)) {
                 errors.push(ValidationError::BadMidiInput(track.id));
             }
+            let output_ok = match &track.midi_output.target {
+                MidiTarget::Nothing => true,
+                MidiTarget::Port(name) => !name.trim().is_empty(),
+                // A track since deleted plays nothing, like a port that is not there.
+                MidiTarget::Track(to) => !self.midi_route_cycles(track.id, *to),
+            };
+            if !output_ok || track.midi_output.channel.is_some_and(|c| !(1..=16).contains(&c)) {
+                errors.push(ValidationError::BadMidiOutput(track.id));
+            }
             let audio_ok = match track.audio_input.channels {
                 InputChannels::None => true,
                 InputChannels::Mono(c) => (1..=MAX_INPUT_CHANNEL).contains(&c),
@@ -1621,10 +1809,28 @@ impl Project {
             }
         }
         for content in &self.contents {
-            for lane in &content.lanes {
+            // Each note's curves and the content's total of points, as the file reader checks them.
+            let mut points = 0usize;
+            for (lane_index, lane) in content.lanes.iter().enumerate() {
                 if let Some(target) = lane.target {
                     track_ref(target, &mut errors);
                 }
+                let LaneData::Notes(notes) = &lane.data else { continue };
+                for (note_index, note) in notes.iter().enumerate() {
+                    let Some(expression) = note.expression() else { continue };
+                    points = points.saturating_add(expression.point_count());
+                    if let Err(error) = expression.validate(note.duration) {
+                        errors.push(ValidationError::BadExpression {
+                            content: content.id,
+                            lane: lane_index,
+                            note: note_index,
+                            error,
+                        });
+                    }
+                }
+            }
+            if points > MAX_CONTENT_EXPRESSION_POINTS {
+                errors.push(ValidationError::TooManyExpressionPoints { content: content.id, count: points });
             }
         }
         for lane in &self.arrangement.lanes {
@@ -1676,6 +1882,24 @@ impl Project {
             next = self.track(id).and_then(|t| t.parent);
         }
         out
+    }
+
+    /// Whether sending `from`'s MIDI output to track `to` makes a loop: `to` is `from` itself,
+    /// or `to`'s output leads back to `from` through other tracks (A to B to A). A loop that
+    /// does not pass `from` (a malformed project) also counts. Bounded by the track count.
+    pub fn midi_route_cycles(&self, from: TrackId, to: TrackId) -> bool {
+        let mut next = Some(to);
+        for _ in 0..=self.tracks.len() {
+            let Some(id) = next else { return false };
+            if id == from {
+                return true;
+            }
+            next = match self.track(id).map(|t| &t.midi_output.target) {
+                Some(MidiTarget::Track(after)) => Some(*after),
+                _ => None,
+            };
+        }
+        true
     }
 
     /// How many groups `track` is inside (0 at the top level); `None` when its parents lead

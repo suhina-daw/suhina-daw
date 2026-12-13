@@ -82,6 +82,7 @@ fn project(chains: &[usize]) -> Project {
                         channel: 0,
                         muted: false,
                         velocity_range: 0,
+                        expression: None,
                     }]
                     .into(),
                 ),
@@ -96,6 +97,8 @@ fn project(chains: &[usize]) -> Project {
         let id = n as u32 + 1;
         p.tracks.push(Track {
             folder: false,
+            crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("T{id}"),
             color: None,
@@ -103,6 +106,7 @@ fn project(chains: &[usize]) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });

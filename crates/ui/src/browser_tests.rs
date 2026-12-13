@@ -169,3 +169,55 @@ fn the_same_item_listed_twice_has_two_row_ids() {
     assert_ne!(row_id("C:/Samples/2 - Kick.wav", 3), row_id("C:/Samples/2 - Kick.wav", 9));
     assert_eq!(row_id("C:/Samples/2 - Kick.wav", 3), row_id("C:/Samples/2 - Kick.wav", 3));
 }
+
+/// A MIDI file's tracks are read with their names and ends, for a carry to draw one clip of each
+/// as the drop makes them.
+#[test]
+fn a_midi_files_tracks_are_read_one_by_one() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("suhina-browser-midi-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.mid");
+    // Format 1, two tracks at 96 ticks a beat: a named one of one beat, an unnamed one of four.
+    let mut file = b"MThd      `".to_vec();
+    let named = [
+        0x00, 0xFF, 0x03, 0x04, b'B', b'a', b's', b's', 0x00, 0x90, 40, 100, 0x60, 0x80, 40, 0, 0x00, 0xFF, 0x2F, 0x00,
+    ];
+    let plain = [0x00, 0x90, 60, 100, 0x83, 0x00, 0x80, 60, 0, 0x00, 0xFF, 0x2F, 0x00];
+    for track in [&named[..], &plain[..]] {
+        file.extend_from_slice(b"MTrk");
+        file.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        file.extend_from_slice(track);
+    }
+    std::fs::write(&path, file).unwrap();
+    let info = read_info(&path, false);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(info.midi_tracks, [(Some("Bass".to_string()), 1.0), (None, 4.0)], "{:?}", info.error);
+}
+
+/// A drop finds a long sample's tempo too, which the browser's own detection leaves out: the
+/// carry asks for it so its clip is drawn at the length it will have.
+#[test]
+fn a_drop_finds_the_tempo_of_a_sample_longer_than_the_browser_detects() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("suhina-browser-drop-tempo-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.wav");
+    let rate = 22_050u32;
+    let spec =
+        hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    // 16 bars of clicks at 60 BPM, 64 seconds: longer than the browser detects.
+    for i in 0..(rate * 64) {
+        let since_beat = i % rate;
+        let s = if since_beat < 200 { ((since_beat as f32 * 0.6).sin() * 20_000.0) as i16 } else { 0 };
+        writer.write_sample(s).unwrap();
+    }
+    writer.finalize().unwrap();
+    let browsed = read_info(&path, true).tempo;
+    let tempo = drop_tempo(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(browsed.is_none(), "the browser leaves it: {browsed:?}");
+    let tempo = tempo.expect("the drop's tempo");
+    assert!((tempo.bpm - 60.0).abs() < 1.0, "{}", tempo.bpm);
+}

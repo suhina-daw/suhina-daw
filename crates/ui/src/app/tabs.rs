@@ -33,7 +33,14 @@ impl App {
         let returns_hidden = self.arrangement.returns_hidden;
         let waveform_zoom = self.arrangement.waveform_zoom;
         self.view = stash.view;
+        let first_shown = stash.arrangement.is_none();
         self.arrangement = stash.arrangement.unwrap_or_default();
+        // A project shown for the first time (new, opened, imported) starts on the default grid
+        // of Settings, not the built-in one.
+        if first_shown {
+            self.arrangement.grid =
+                crate::detail::piano_roll_grid::PianoGrid::from_setting(self.settings.view.default_grid);
+        }
         self.arrangement.headers_left = headers_left;
         self.arrangement.returns_hidden = returns_hidden;
         self.arrangement.waveform_zoom = waveform_zoom;
@@ -51,6 +58,11 @@ impl App {
     /// Follows a change of the active project (a tab switched or closed): swaps the view state
     /// and asks the app for an audio output when the newly active project has none.
     pub(super) fn follow_active(&mut self, ctx: &egui::Context) {
+        // A source editor belongs to the project it was opened from: it goes with that project.
+        if self.source_editor.as_ref().is_some_and(|editor| self.projects.get(editor.project).is_none()) {
+            self.source_editor = None;
+            self.quit_after_source_editor = false;
+        }
         let active = self.projects.active();
         if active == self.shown_project {
             return;
@@ -249,16 +261,18 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(PAD, 6.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(egui::RichText::new(format!("Open {name}:")).color(crate::kit::element::name_ink()));
-                if ui.button("In a new tab").clicked() {
+                if crate::kit::controls::button(ui, "In a new tab").clicked() {
                     choice = Some(OpenAs::NewTab);
                 }
-                if ui.button(format!("In place of {current}")).clicked() {
+                if crate::kit::controls::button(ui, &format!("In place of {current}")).clicked() {
                     choice = Some(OpenAs::Replace);
                 }
-                if ui.button("Cancel").clicked() {
+                if crate::kit::controls::button(ui, "Cancel").clicked() {
                     cancel = true;
                 }
-                ui.checkbox(&mut self.remember_choice, "Remember");
+                if crate::kit::controls::check_box(ui, "Remember", self.remember_choice).clicked() {
+                    self.remember_choice = !self.remember_choice;
+                }
             });
         });
         if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -300,10 +314,10 @@ impl App {
                 if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     unpack = true;
                 }
-                if ui.button("Unpack and open").clicked() {
+                if crate::kit::controls::button(ui, "Unpack and open").clicked() {
                     unpack = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if crate::kit::controls::button(ui, "Cancel").clicked() {
                     cancel = true;
                 }
             });

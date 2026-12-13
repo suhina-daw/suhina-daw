@@ -41,6 +41,8 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
+    pub faust: bool,
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
@@ -430,6 +432,10 @@ pub struct Picked {
     /// A device panel was clicked: the track and where the device is, to select (one inside a
     /// group too).
     pub clicked: Option<(TrackId, DeviceAt)>,
+    /// A device panel was pressed this frame anywhere in it, its controls included (a knob, the
+    /// header's buttons, a display): the device takes the edit keys, as a click on its
+    /// background does (#1355). The press of a click, or of a drag, a control keeps for itself.
+    pub pressed: Option<(TrackId, DeviceAt)>,
     /// How tall the device chain's panels are, in points, when the area shows only the chain:
     /// the detail area is kept no taller.
     pub content_height: Option<u32>,
@@ -537,6 +543,10 @@ pub struct Chain {
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
+    /// The devices folded to a strip (#1082), by id: the project's `collapsed_devices`.
+    pub collapsed: Vec<suhina_engine::model::DeviceId>,
+    /// The track is frozen: its devices are shown under a veil that takes every click.
+    pub frozen: bool,
 }
 
 /// What the detail area shows: a selected clip comes with its track's chain, since that chain
@@ -893,7 +903,8 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
-    Chain { track: id, name: track_name, devices, hosts, nam }
+    let frozen = project.track(id).is_some_and(|t| t.frozen);
+    Chain { track: id, name: track_name, devices, hosts, nam, collapsed: project.collapsed_devices.clone(), frozen }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a
@@ -933,23 +944,44 @@ pub(super) fn device_box(
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
 ) -> DeviceBox {
-    let report = matches!(d.kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
-        .then(|| plugins(id, path));
+    let report = matches!(
+        d.kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
+    )
+    .then(|| plugins(id, path));
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
+        faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
-            DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } => "plugin".into(),
+            DeviceKind::Faust { .. } => "faust".into(),
+            DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. } => "plugin".into(),
             _ => "unsupported".into(),
         },
         kind: match &d.kind {
             DeviceKind::Builtin(_) => "Suhina".into(),
+            DeviceKind::Faust { .. } => {
+                if d.instrument {
+                    "Faust instrument".into()
+                } else {
+                    "Faust effect".into()
+                }
+            }
             DeviceKind::Sd => d
                 .state
                 .as_deref()
@@ -967,6 +999,8 @@ pub(super) fn device_box(
             DeviceKind::Clap { .. } => "CLAP".into(),
             DeviceKind::Vst3 { .. } => "VST3".into(),
             DeviceKind::Vst2 { .. } => "VST2".into(),
+            DeviceKind::Au { .. } => "AU".into(),
+            DeviceKind::Au3 { .. } => "AUv3".into(),
             DeviceKind::Foreign { format, .. } => format!("Not supported ({format})"),
             DeviceKind::Group(_) => "Group".into(),
         },
@@ -1056,7 +1090,8 @@ pub(super) fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plug
         .take(suhina_device_sdk::MAX_PARAMETERS)
         .map(|p| {
             let id = p.id.to_string();
-            let stored = d.params.iter().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
+            // The last value wins, as the engine reads a duplicate parameter id.
+            let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
             let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
             let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
             if p.steps > 1 {

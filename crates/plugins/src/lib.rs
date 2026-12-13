@@ -25,7 +25,8 @@
 //! `host_memory` reads the running hosts' reports for the control bar). A host that exits is
 //! *crashed*; one that leaves 32 blocks in a row unanswered is *hung*; `restart` brings it back
 //! with its last saved state. `scan` and `scan_pool` find installed CLAP and VST3 plug-ins
-//! (standard folders, `CLAP_PATH`, folders the user adds), read VST3 bundles' `moduleinfo.json`
+//! (standard folders, `CLAP_PATH`, folders the user adds), the Audio Units macOS registers, read
+//! VST3 bundles' `moduleinfo.json`
 //! without loading them and load the rest in a few long-lived `--scan-worker` processes with
 //! per-file timeouts, into a catalog that can be saved. `PluginAudio::process_with_events` sends an
 //! instrument its notes. `offline::render` runs audio (and `render_with_events` notes) through a
@@ -34,12 +35,14 @@
 //! project's plug-ins with it and hands their audio halves to the engine.
 
 pub mod arch;
+pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod surface;
 pub mod trace;
 pub mod vst2;
 
@@ -156,6 +159,9 @@ pub struct PluginAudio {
     sample_rate: Arc<AtomicU64>,
     link: Link,
     unanswered: Arc<AtomicU32>,
+    /// Blocks its host has answered, ever: shared with the control half, which tells by it a host
+    /// that answered between two looks at its health from one that never did.
+    answered: Arc<AtomicU64>,
     /// The instance's number in its host process.
     instance: u32,
     /// The host process it was loaded into (its group's generation then).
@@ -246,11 +252,26 @@ impl PluginAudio {
         timeout: Duration,
     ) -> Outcome {
         if self.link.ready() {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         }
         let outcome = self.link.process_with_events(input, events, output, timeout);
         self.note(outcome);
         outcome
+    }
+
+    /// An audio half on a link of `channels` and `max_frames` that no host process serves: a
+    /// block sent through it is never answered. For tests of what the engine hands a plug-in.
+    #[doc(hidden)]
+    pub fn unhosted(channels: u32, max_frames: u32) -> Result<Self, PluginError> {
+        Ok(Self {
+            group: Weak::new(),
+            sample_rate: Arc::new(AtomicU64::new(48_000f64.to_bits())),
+            link: Link::create(channels, max_frames)?,
+            unanswered: Arc::new(AtomicU32::new(0)),
+            answered: Arc::new(AtomicU64::new(0)),
+            instance: 0,
+            process: 0,
+        })
     }
 
     /// How many channels the link carries: 2 (the plug-in's main input and output), or 4 when
@@ -273,7 +294,7 @@ impl PluginAudio {
         if sent {
             // Accepting a new request proves the previous one was answered, even
             // if its reply arrived too late to be used for audio.
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.note(Outcome::Busy);
         }
@@ -305,7 +326,7 @@ impl PluginAudio {
             sent = self.link.send_joint(input, events, followers, room);
         }
         if sent {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.note(Outcome::Busy);
         }
@@ -319,7 +340,7 @@ impl PluginAudio {
         // A missed joint request was accepted, so the previous joint request
         // finished. Busy means no new request could go and keeps the hang count.
         if outcome == Outcome::Missed {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         }
         self.note(outcome);
     }
@@ -380,10 +401,17 @@ impl PluginAudio {
 
     fn note(&self, outcome: Outcome) {
         if outcome == Outcome::Done {
-            self.unanswered.store(0, Ordering::Relaxed);
+            self.answer();
         } else {
             self.unanswered.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Notes that the host answered a block: its run of unanswered blocks ends, and the count of
+    /// answers the control half reads grows. Real-time safe.
+    fn answer(&self) {
+        self.unanswered.store(0, Ordering::Relaxed);
+        self.answered.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -629,6 +657,17 @@ impl HostProcess {
     }
 }
 
+/// What a group's host process is read as without the group's lock, which a request holds for
+/// as long as the host takes to answer (a plug-in loading can take seconds).
+#[derive(Default)]
+struct HostReport {
+    /// The running process's id (0: none runs).
+    id: AtomicU32,
+    /// Its resident memory, in bytes, as the host last reported (0: none yet); gone once the
+    /// process ends, so a dead host is never counted.
+    ram: AtomicU64,
+}
+
 /// The host process a group of instances share (or one instance alone), and which of the
 /// processes started for the group it is.
 struct Group {
@@ -648,10 +687,16 @@ struct Group {
     ara_notes: Vec<(u32, String, Vec<protocol::AraNote>)>,
     /// How far each ARA instance's analysis has come, as last said, not yet taken in.
     ara_analysis: Vec<(u32, Option<f32>)>,
-    /// The process's resident memory, in bytes, the host last reported; gone once the
-    /// process ends, so a dead host is never counted.
-    ram: Option<u64>,
+    /// What is read of the process without the group's lock ([`HostReport`]). Shared with the
+    /// register and the group's instances, so the control bar and the trace read it while a
+    /// request holds the group ([`host_processes`]).
+    report: Arc<HostReport>,
     next_ping: u64,
+    /// How the editors' windows look, as last sent to the current process (`window_look`).
+    look_sent: Option<protocol::WindowLook>,
+    /// The app's shortcuts the editors' windows pass on, as last sent to the current process
+    /// (`editor_keys`).
+    keys_sent: Option<Vec<protocol::KeyChord>>,
 }
 
 impl Group {
@@ -664,8 +709,41 @@ impl Group {
             latencies: Vec::new(),
             ara_notes: Vec::new(),
             ara_analysis: Vec::new(),
-            ram: None,
+            report: Arc::default(),
             next_ping: 0,
+            look_sent: None,
+            keys_sent: None,
+        }
+    }
+
+    /// Sends the process `look` for its editors' windows unless it has it already. Never waits
+    /// for an answer (there is none); a line that cannot be written is sent again next time.
+    fn send_look(&mut self, look: protocol::WindowLook) {
+        if self.look_sent == Some(look) {
+            return;
+        }
+        let Some(process) = &self.process else { return };
+        let mut line = Message::WindowLook(look).encode();
+        line.push('\n');
+        let mut writer = lock(&process.control);
+        if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
+            self.look_sent = Some(look);
+        }
+    }
+
+    /// Sends the process the app's shortcuts its editors' windows pass on unless it has them
+    /// already. Never waits for an answer (there is none); a line that cannot be written is sent
+    /// again next time.
+    fn send_keys(&mut self, keys: &[protocol::KeyChord]) {
+        if self.keys_sent.as_deref() == Some(keys) {
+            return;
+        }
+        let Some(process) = &self.process else { return };
+        let mut line = Message::EditorKeys { keys: keys.to_vec() }.encode();
+        line.push('\n');
+        let mut writer = lock(&process.control);
+        if writer.write_all(line.as_bytes()).and_then(|()| writer.flush()).is_ok() {
+            self.keys_sent = Some(keys.to_vec());
         }
     }
 
@@ -682,14 +760,19 @@ impl Group {
         self.resized_editors.clear();
         self.latencies.clear();
         self.ara_notes.clear();
-        self.ram = None;
+        self.report.id.store(0, Ordering::Relaxed);
+        self.report.ram.store(0, Ordering::Relaxed);
+        // A new process has not been told how its windows look.
+        self.look_sent = None;
     }
 
     /// Ends the current process and starts a new one for the group.
     fn spawn(&mut self, launch: &Launch) -> Result<(), PluginError> {
         self.end();
         self.generation = next_generation();
-        self.process = Some(HostProcess::start(launch)?);
+        let process = HostProcess::start(launch)?;
+        self.report.id.store(process.child.id(), Ordering::Relaxed);
+        self.process = Some(process);
         let hello = self.request(None, &Message::Hello { version: VERSION }, "hello", launch.timeout, |m| {
             matches!(m, Message::Hello { .. })
         });
@@ -738,11 +821,15 @@ impl Group {
                     self.ara_analysis.push((*instance, *progress));
                 }
             }
-            Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_) => take_in_transport(message),
+            Message::TransportKey
+            | Message::TypedKey { .. }
+            | Message::ShortcutKey(_)
+            | Message::ShortcutsToggled { .. }
+            | Message::AraPlayback(_) => take_in_transport(message),
             Message::Memory { bytes } => {
                 // Only a process that is still there reports; the host sends it once a second,
                 // so the latest is what the control bar adds.
-                self.ram = Some(*bytes);
+                self.report.ram.store(*bytes, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -888,29 +975,47 @@ impl Drop for Group {
 /// A group's key: the host executable and the group's name.
 type GroupKey = (PathBuf, String);
 
+/// A group in the register, and what is read of its host process without the group's lock
+/// (`Group::report`).
+struct Registered {
+    group: Weak<Mutex<Group>>,
+    report: Arc<HostReport>,
+}
+
+impl Registered {
+    /// A new group and its entry for the register.
+    fn new() -> (Arc<Mutex<Group>>, Self) {
+        let group = Group::new();
+        let report = Arc::clone(&group.report);
+        let group = Arc::new(Mutex::new(group));
+        let entry = Self { group: Arc::downgrade(&group), report };
+        (group, entry)
+    }
+}
+
 /// The groups whose process is shared, while any instance in them lives.
-static GROUPS: Mutex<BTreeMap<GroupKey, Weak<Mutex<Group>>>> = Mutex::new(BTreeMap::new());
+static GROUPS: Mutex<BTreeMap<GroupKey, Registered>> = Mutex::new(BTreeMap::new());
 
 /// The group `launch` asks for: the shared one for its host and group name, or one of its own.
 fn group_for_launch(launch: &Launch) -> Arc<Mutex<Group>> {
     let mut groups = lock(&GROUPS);
-    groups.retain(|_, group| group.strong_count() > 0);
+    groups.retain(|_, entry| entry.group.strong_count() > 0);
     let Some(name) = &launch.group else {
         // A group of its own is still one host process whose RAM the control bar counts, so it
         // is tracked like the named ones, under a key no other group takes. The last instance
         // dropping its half drops the entry with it (the register keeps weak references).
         static UNNAMED: AtomicU64 = AtomicU64::new(0);
         let key = (launch.host.clone(), format!("instance:{}", UNNAMED.fetch_add(1, Ordering::Relaxed)));
-        let group = Arc::new(Mutex::new(Group::new()));
-        groups.insert(key, Arc::downgrade(&group));
+        let (group, entry) = Registered::new();
+        groups.insert(key, entry);
         return group;
     };
     let key = (launch.host.clone(), name.clone());
-    if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
+    if let Some(group) = groups.get(&key).and_then(|entry| entry.group.upgrade()) {
         return group;
     }
-    let group = Arc::new(Mutex::new(Group::new()));
-    groups.insert(key, Arc::downgrade(&group));
+    let (group, entry) = Registered::new();
+    groups.insert(key, entry);
     group
 }
 
@@ -932,10 +1037,14 @@ pub struct Plugin {
     sample_rate: Arc<AtomicU64>,
     launch: Launch,
     group: Arc<Mutex<Group>>,
+    /// The group's process as read without its lock ([`Plugin::host_process`]).
+    report: Arc<HostReport>,
     instance: u32,
     /// The group's generation this instance was loaded into.
     generation: u64,
     unanswered: Arc<AtomicU32>,
+    /// Blocks its audio half's host has answered ([`Plugin::answered`]).
+    answered: Arc<AtomicU64>,
     latency: u32,
     /// The plug-in supports ARA, as the host found when it loaded it.
     edits_clips: bool,
@@ -959,24 +1068,30 @@ impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
-    pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+    pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
+        // is then that host's ([`bridge`]).
+        launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
         let group = group_for_launch(&launch);
         let instance = next_instance();
-        let (generation, latency, edits_clips, link, edits) = {
+        let (generation, latency, edits_clips, link, edits, report) = {
             let mut locked = lock(&group);
             let (generation, latency, edits_clips, link) = locked.load(&launch, instance)?;
-            (generation, latency, edits_clips, link, locked.edit_inbox())
+            (generation, latency, edits_clips, link, locked.edit_inbox(), Arc::clone(&locked.report))
         };
         let unanswered = Arc::new(AtomicU32::new(0));
+        let answered = Arc::new(AtomicU64::new(0));
         let sample_rate = Arc::new(AtomicU64::new(launch.sample_rate.to_bits()));
         let audio_group = Arc::downgrade(&group);
         let plugin = Self {
             sample_rate: Arc::clone(&sample_rate),
             launch,
             group,
+            report,
             instance,
             generation,
             unanswered: unanswered.clone(),
+            answered: answered.clone(),
             latency,
             edits_clips,
             kept: KeptState::default(),
@@ -986,7 +1101,10 @@ impl Plugin {
             editor_size: None,
             last_health: Health::Running,
         };
-        Ok((plugin, PluginAudio { link, unanswered, instance, process: generation, group: audio_group, sample_rate }))
+        Ok((
+            plugin,
+            PluginAudio { link, unanswered, answered, instance, process: generation, group: audio_group, sample_rate },
+        ))
     }
 
     /// Delay the plug-in adds, in frames, as it last reported: when it loaded, or since (see
@@ -1052,6 +1170,13 @@ impl Plugin {
         group.take_ara_notes(self.instance)
     }
 
+    /// The id of the host process its group runs in now, `None` when none runs. Never waits for
+    /// the group, so the window can ask while a sibling loads; after a crash it names the
+    /// group's new process once a restart has started one.
+    pub fn host_process(&self) -> Option<u32> {
+        Some(self.report.id.load(Ordering::Relaxed)).filter(|id| *id != 0)
+    }
+
     /// The host process's id (0 when it has none running), for tests and diagnostics.
     pub fn process_id(&self) -> u32 {
         lock(&self.group).process.as_ref().map_or(0, |p| p.child.id())
@@ -1075,6 +1200,13 @@ impl Plugin {
             Health::Running
         };
         self.last_health
+    }
+
+    /// How many blocks its host has answered since the plug-in started (or restarted); it only
+    /// grows. A plug-in [`Health::Hung`] at two looks whose host answered in between (it
+    /// recovered and stalled again) shows a larger count at the second. Never waits.
+    pub fn answered(&self) -> u64 {
+        self.answered.load(Ordering::Relaxed)
     }
 
     /// Whether the host's control thread answers within the launch timeout.
@@ -1142,6 +1274,13 @@ impl Plugin {
     /// The state last read from or given to the plug-in, without asking it.
     pub fn last_state(&self) -> Option<&SavedState> {
         self.kept.get()
+    }
+
+    /// Forgets the state kept for a restart, and the parameters set since it: for a Faust
+    /// device whose source changed, where the old state no longer belongs to the program.
+    pub fn forget_state(&mut self) {
+        self.kept = KeptState::default();
+        lock(&self.params_since).clear();
     }
 
     /// Reads the plug-in's state and keeps it for a restart. Right after it was given a state, a
@@ -1535,12 +1674,14 @@ impl Plugin {
         self.editor_open = false;
         self.editor_size = None;
         self.unanswered = Arc::new(AtomicU32::new(0));
+        self.answered = Arc::new(AtomicU64::new(0));
         // What `health` says while the group is busy (#188): the new instance, not the old one's
         // `Crashed` or `Hung`.
         self.last_health = Health::Running;
         let audio = PluginAudio {
             link,
             unanswered: self.unanswered.clone(),
+            answered: self.answered.clone(),
             instance,
             process: generation,
             group: Arc::downgrade(&self.group),
@@ -1657,6 +1798,19 @@ pub fn take_typed_keys() -> Vec<(u8, bool)> {
     std::mem::take(&mut *lock(&TYPED_KEYS))
 }
 
+/// Shortcuts pressed in plug-in editor windows that the window has not taken yet.
+static SHORTCUT_KEYS: Mutex<Vec<protocol::ShortcutPress>> = Mutex::new(Vec::new());
+/// At most this many wait; more are dropped.
+const MAX_SHORTCUT_KEYS: usize = 32;
+
+/// The app's shortcuts pressed in plug-in editor windows since the last call, oldest first: the
+/// window runs each as if it had been pressed there. Takes in what the hosts sent without waiting
+/// for any of them.
+pub fn take_shortcut_keys() -> Vec<protocol::ShortcutPress> {
+    drain_groups();
+    std::mem::take(&mut *lock(&SHORTCUT_KEYS))
+}
+
 pub fn take_transport_keys() -> u32 {
     drain_groups();
     TRANSPORT_KEYS.swap(0, std::sync::atomic::Ordering::Relaxed)
@@ -1664,38 +1818,98 @@ pub fn take_transport_keys() -> u32 {
 
 /// Takes in what every host sent, without waiting for a group that is busy.
 fn drain_groups() {
+    let look = *lock(&WINDOW_LOOK);
+    let keys = lock(&EDITOR_KEYS).clone();
     let groups = lock(&GROUPS);
-    for group in groups.values().filter_map(Weak::upgrade) {
+    for group in groups.values().filter_map(|entry| entry.group.upgrade()) {
         if let Some(mut group) = try_lock(&group) {
             group.drain();
+            // Each process is told how its editors' windows look once it runs, and again when
+            // that changes; a process busy with a request is told on a later call.
+            if let Some(look) = look {
+                group.send_look(look);
+            }
+            if let Some(keys) = &keys {
+                group.send_keys(keys);
+            }
         }
     }
 }
 
-/// The resident memory, in bytes, of every host process that has reported it and still runs,
-/// once per process (the instances of one group share a process). Reads what the hosts sent;
-/// never waits: a group busy with a sibling's load keeps its last report for next time. The
-/// control bar adds these to the program's own RAM.
-pub fn host_memory() -> Vec<u64> {
+/// How the editors' own windows look and whether the app's shortcuts pressed there go to the
+/// app, as the window last said ([`set_window_look`]).
+static WINDOW_LOOK: Mutex<Option<protocol::WindowLook>> = Mutex::new(None);
+
+/// Sets how the editors' own windows look (the title bar Suhina draws over each editor) and
+/// whether the app's shortcuts pressed there go to the app: every host process running is told
+/// now or, while it is busy, on a later call that takes in what the hosts sent; one started
+/// later is told once it runs. The window calls it on every frame; only a change is sent.
+pub fn set_window_look(look: protocol::WindowLook) {
+    *lock(&WINDOW_LOOK) = Some(look);
+    drain_groups();
+}
+
+/// The app's shortcuts the editors' windows pass on to the app, as the window last said
+/// ([`set_editor_keys`]).
+static EDITOR_KEYS: Mutex<Option<Vec<protocol::KeyChord>>> = Mutex::new(None);
+
+/// Sets which of the app's shortcuts the editors' windows pass on to the app (those that act on
+/// the project or the window as a whole); every other key stays with the plug-in. Every host
+/// process running is told now or on a later call, one started later once it runs. The window
+/// calls it when its key map changes; only a change is sent.
+pub fn set_editor_keys(keys: Vec<protocol::KeyChord>) {
+    *lock(&EDITOR_KEYS) = Some(keys);
+    drain_groups();
+}
+
+/// What the button on an editor window's title bar last switched the app's shortcuts to there, since
+/// the last call: the window keeps it as its setting.
+static SHORTCUTS_TOGGLED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether the app's shortcuts go to the app from the editors' windows, as the button on one of
+/// their panels last set it since the last call; `None` when it was not pressed. Takes in what
+/// the hosts sent without waiting for any of them.
+pub fn take_shortcuts_toggled() -> Option<bool> {
+    drain_groups();
+    lock(&SHORTCUTS_TOGGLED).take()
+}
+
+/// Every host process that has reported its resident memory and still runs: its process id and
+/// those bytes, once per process (the instances of one group share a process). Reads what the
+/// hosts sent; never waits: a group busy with a request (a plug-in loading, a state read) counts
+/// with its last report, which the request takes in as the host sends it, so a busy host's share
+/// never drops out of the total.
+pub fn host_processes() -> Vec<(u32, u64)> {
     let mut groups = lock(&GROUPS);
-    groups.retain(|_, group| group.strong_count() > 0);
+    groups.retain(|_, entry| entry.group.strong_count() > 0);
     groups
         .values()
-        .filter_map(Weak::upgrade)
-        .filter_map(|group| {
-            let mut group = try_lock(&group)?;
-            // What is waiting is taken in here and now, so an editor's events still reach the
-            // instances on their next request.
-            group.drain();
-            // A process that has gone may have reported before it did; its report is stale.
-            if group.alive() {
-                group.ram
-            } else {
-                group.ram = None;
-                None
+        .filter_map(|entry| {
+            let group = entry.group.upgrade()?;
+            if let Some(mut group) = try_lock(&group) {
+                // What is waiting is taken in here and now, so an editor's events still reach
+                // the instances on their next request.
+                group.drain();
+                // A process that has gone may have reported before it did; its report is stale,
+                // and so is its id: no instance runs in it, and the system may give the number
+                // to another process.
+                if !group.alive() {
+                    group.report.id.store(0, Ordering::Relaxed);
+                    group.report.ram.store(0, Ordering::Relaxed);
+                }
+            }
+            match entry.report.ram.load(Ordering::Relaxed) {
+                0 => None,
+                bytes => Some((entry.report.id.load(Ordering::Relaxed), bytes)),
             }
         })
         .collect()
+}
+
+/// The resident memory, in bytes, of every host process that has reported it and still runs
+/// ([`host_processes`]). The control bar adds these to the program's own RAM.
+pub fn host_memory() -> Vec<u64> {
+    host_processes().into_iter().map(|(_, bytes)| bytes).collect()
 }
 
 /// What wakes the window when a host sends something it shows unasked (#714): Space in a
@@ -1725,6 +1939,13 @@ fn take_in_transport(message: &Message) {
                 keys.push((*key, *pressed));
             }
         }
+        Message::ShortcutKey(press) => {
+            let mut keys = lock(&SHORTCUT_KEYS);
+            if keys.len() < MAX_SHORTCUT_KEYS {
+                keys.push(press.clone());
+            }
+        }
+        Message::ShortcutsToggled { on } => *lock(&SHORTCUTS_TOGGLED) = Some(*on),
         Message::AraPlayback(request) => {
             let mut requests = lock(&ARA_PLAYBACK);
             // A newer position or loop replaces one not taken yet (a loop dragged in the editor
@@ -1770,8 +1991,10 @@ fn take_in_edit(edits: &EditInbox, instance: u32, id: u32, value: f64) {
     }
 }
 
-/// Wakes the control window after asynchronous host or retained-engine work completes.
-/// Control threads only: this reads the registered callback under a lock.
+/// Wakes the control window after asynchronous host or retained-engine work completes, or when
+/// a surface program's event (a controller's command, a send-back) arrived for the next look.
+/// Control threads only: this reads the registered callback under a lock. A no-op when nothing
+/// installed a waker (the tests).
 pub fn wake() {
     if let Some(waker) = lock(&WAKER).clone() {
         waker();
@@ -1804,14 +2027,22 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                             message,
                             Message::TransportKey
                                 | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
+                                | Message::ShortcutsToggled { .. }
                                 | Message::AraPlayback(_)
                                 | Message::AraNotes { .. }
                                 | Message::AraAnalysis { .. }
                                 | Message::EditorClosed { .. }
                                 | Message::ParamChanged { .. }
                         );
-                        if matches!(message, Message::TransportKey | Message::TypedKey { .. } | Message::AraPlayback(_))
-                        {
+                        if matches!(
+                            message,
+                            Message::TransportKey
+                                | Message::TypedKey { .. }
+                                | Message::ShortcutKey(_)
+                                | Message::ShortcutsToggled { .. }
+                                | Message::AraPlayback(_)
+                        ) {
                             take_in_transport(&message);
                             wake();
                             continue;

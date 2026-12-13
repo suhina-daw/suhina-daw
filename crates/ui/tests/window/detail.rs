@@ -38,6 +38,47 @@ fn a_devices_menu_removes_it_and_undo_brings_it_back() {
     assert_eq!(device_count(&harness), 1, "the device is back");
 }
 
+/// Removing a selected device and undoing it brings the device back without selecting it
+/// again: the selection is not an edit. A later click selects it as any click does.
+#[test]
+fn undoing_a_removed_selected_device_does_not_select_it_again() {
+    let selected = |h: &Harness<'static, App>| h.state().session().and_then(Session::selected_device_path);
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    harness.get_by_label("Device Utility").click();
+    harness.run();
+    assert_eq!(selected(&harness), Some(vec![0]));
+    harness.get_by_label("Device Utility").click_secondary();
+    harness.run();
+    harness.get_by_label("Remove device").click();
+    harness.run();
+    assert_eq!(selected(&harness), None, "the removed device left the selection");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some(), "undo brought the device back");
+    assert_eq!(selected(&harness), None, "undo did not select the restored device");
+    harness.get_by_label("Device Utility").click();
+    harness.run();
+    assert_eq!(selected(&harness), Some(vec![0]), "a click selects it");
+}
+
+/// A header clicked with no device picked gives Delete to its track: following the session's
+/// first device does not turn Delete into a device removal.
+#[test]
+fn a_header_click_alone_gives_delete_to_the_track() {
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(!names(&harness).iter().any(|n| n == "Drums"), "Delete removed the track: {:?}", names(&harness));
+}
+
 /// Save as preset… on the device's menu (`device.savePreset`, docs/decisions/
 /// 0036-library-and-shipped-content.md › 5): the field comes with the device's name, a typed
 /// name saves the device's values into the library, and the status bar says where.
@@ -450,6 +491,113 @@ fn a_launcher_header_click_after_a_device_pick_gives_delete_to_the_track() {
     harness.run();
     assert!(!names(&harness).iter().any(|n| n == "Bass"), "Delete removed the track: {:?}", names(&harness));
     assert_eq!(devices(&harness), 1, "the device picked before the header click stays");
+}
+
+/// `project` with every device of Drums' channel folded to a strip, so the whole chain shows in the
+/// window: a Utility's panel is wide enough that only two fit.
+#[allow(clippy::expect_used)] // a test helper outside #[test] functions
+fn folded(mut project: suhina_engine::model::Project) -> suhina_engine::model::Project {
+    project.assign_ids().expect("the demo's ids");
+    project.collapsed_devices = project.channels[0].devices.iter().map(|d| d.id).collect();
+    project
+}
+
+/// Delete on the last device picks the one before it, so Delete again takes that one; on one with
+/// a device after it, that device, now in its place.
+#[test]
+fn delete_picks_the_device_beside_the_one_removed() {
+    use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};
+    let devices = |h: &Harness<'static, App>| {
+        h.state()
+            .session()
+            .map(|s| s.project().channels[0].devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let mut project = project_with_a_device();
+    for name in ["Utility 2", "Utility 3", "Utility 4"] {
+        project.channels[0].devices.push(Device {
+            instrument: false,
+            inputs: Vec::new(),
+            id: Default::default(),
+            name: name.into(),
+            kind: DeviceKind::Builtin("utility".into()),
+            enabled: true,
+            state: None,
+            params: vec![DeviceParam::new("gain", -3.5)],
+            automation: Vec::new(),
+            clip_host: false,
+            extensions: Extensions::default(),
+        });
+    }
+    let mut app = App::new();
+    app.set_session(Session::new(folded(project)), &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let names = devices(&harness);
+    // The last one: Delete takes it, and the one before is picked, so Delete takes it next.
+    harness.get_by_label(&format!("Device {}", names[names.len() - 1])).click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 1], "the last went");
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 2], "then the one before it");
+    // The first one: the device after it, now first, is picked next.
+    let left = devices(&harness);
+    harness.get_by_label(&format!("Device {}", left[0])).click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), left[1..], "the first went");
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(devices(&harness), left[2..], "then the one after it");
+}
+
+/// Ctrl+X on the last device cuts it and picks the one before, once the cut has run, so Ctrl+X
+/// again cuts that one: the pick moves as the panel goes, not a frame before it (the device beside
+/// was lit while the cut panel and the chain's scroll still stood).
+#[test]
+fn a_cut_picks_the_device_beside_once_it_has_run() {
+    use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions};
+    let devices = |h: &Harness<'static, App>| {
+        h.state()
+            .session()
+            .map(|s| s.project().channels[0].devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let mut project = project_with_a_device();
+    for name in ["Utility 2", "Utility 3"] {
+        project.channels[0].devices.push(Device {
+            instrument: false,
+            inputs: Vec::new(),
+            id: Default::default(),
+            name: name.into(),
+            kind: DeviceKind::Builtin("utility".into()),
+            enabled: true,
+            state: None,
+            params: vec![DeviceParam::new("gain", -3.5)],
+            automation: Vec::new(),
+            clip_host: false,
+            extensions: Extensions::default(),
+        });
+    }
+    let mut app = App::new();
+    app.set_session(Session::new(folded(project)), &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let names = devices(&harness);
+    harness.get_by_label(&format!("Device {}", names[names.len() - 1])).click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 1], "the last was cut");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!(devices(&harness), names[..names.len() - 2], "then the one before it, picked once the cut ran");
 }
 
 #[test]
@@ -1102,4 +1250,57 @@ fn the_transient_commands_take_the_note_starts_found_in_the_background() {
     // A list of its own is kept.
     let own = Action::new("clip.addWarpMarkersAtTransients", json!({ "track": 30, "clip": id, "transients": [0.5] }));
     assert_eq!(harness.state_mut().with_transients(&ctx, vec![own.clone()]), [own]);
+}
+
+/// The duplicate key of each keymap preset (Ctrl+D, Ctrl+B in Draw-first) duplicates the device
+/// the user is working on: one clicked on its panel's background, and one whose panel had a
+/// control pressed (a knob takes the press for itself, so no click reaches the panel). Each is
+/// one undo step (#1355).
+#[test]
+fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it() {
+    use suhina_ui::settings::keymap::{Keymap, Preset};
+    let device_count =
+        |h: &Harness<'static, App>| h.state().session().map(|s| s.project().channels[0].devices.len()).unwrap_or(0);
+    for (preset, key) in [(Preset::SelectFirst, Key::D), (Preset::DrawFirst, Key::B)] {
+        let mut app = App::new();
+        app.set_session(Session::new(project_with_a_device()), &[]);
+        let mut keymap = Keymap::default();
+        keymap.set_preset(preset);
+        app.set_keymap(keymap);
+        let mut harness = window(app);
+        harness.get_by_label("Track Drums").click();
+        harness.run();
+
+        harness.get_by_label("Device Utility").click();
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, key);
+        harness.run();
+        assert_eq!(device_count(&harness), 2, "{preset:?}: a click on the panel, then the duplicate key");
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run();
+        assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
+
+        // A header click gives the keys to the tracks; a press on one of the panel's controls
+        // takes them back for the device.
+        harness.get_by_label("Track Drums").click();
+        harness.run();
+        let panel = harness.get_by_label("Device Utility").rect();
+        let control = [egui::accesskit::Role::Slider, egui::accesskit::Role::SpinButton]
+            .into_iter()
+            .flat_map(|role| harness.query_all_by_role(role).map(|n| n.rect()).collect::<Vec<_>>())
+            .find(|rect| panel.contains_rect(*rect))
+            .expect("a control on the Utility's panel");
+        harness.hover_at(control.center());
+        harness.run();
+        harness.drag_at(control.center());
+        harness.run();
+        harness.drop_at(control.center());
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, key);
+        harness.run();
+        assert_eq!(device_count(&harness), 2, "{preset:?}: a press on a control, then the duplicate key");
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run();
+        assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
+    }
 }

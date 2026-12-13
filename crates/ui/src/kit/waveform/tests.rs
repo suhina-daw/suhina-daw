@@ -183,8 +183,11 @@ fn geometry_follows_the_zoom() {
     }
 }
 
+/// A waveform is painted as meshes alone, its peaks' edges faded inside their own mesh: no
+/// stroked line along them, so a stereo clip 100 columns wide costs a frame about 24 indices a
+/// column for each channel, not the 60 its edges' lines took (#1745).
 #[test]
-fn painting_makes_meshes_and_lines() {
+fn painting_makes_meshes_only() {
     let ctx = egui::Context::default();
     let p = peaks(&stereo());
     let out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -195,8 +198,33 @@ fn painting_makes_meshes_and_lines() {
     let shapes = out.shapes.len();
     let mut textures = out.textures_delta;
     textures.clear();
-    // Two lanes, each a peak band, an RMS band and two edges.
-    assert!(shapes >= 8, "{shapes}");
+    // Two lanes, each a peak band with its faded edges and an RMS band.
+    assert!(shapes >= 4, "{shapes}");
+    assert!(out.shapes.iter().all(|c| matches!(c.shape, egui::Shape::Mesh(_))), "meshes only");
+    let indices: usize = out
+        .shapes
+        .iter()
+        .map(|c| match &c.shape {
+            egui::Shape::Mesh(mesh) => mesh.indices.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(indices <= 2 * 100 * 24, "{indices} indices for two lanes of 100 columns");
+}
+
+/// The peaks' band fades to clear a point outside each edge: four vertices a column, the outer
+/// two clear, three quads between columns.
+#[test]
+fn the_peaks_band_fades_its_edges() {
+    let run: Vec<Span> =
+        (0..3).map(|i| Span { x: i as f32, top: 10.0, bottom: 20.0, rms_top: 14.0, rms_bottom: 16.0 }).collect();
+    let mesh = feathered_band(&run, Color32::WHITE);
+    assert_eq!(mesh.vertices.len(), 12);
+    assert_eq!(mesh.indices.len(), 2 * 18);
+    assert_eq!(mesh.vertices[0].pos.y, 10.0 - FEATHER);
+    assert_eq!(mesh.vertices[0].color, Color32::TRANSPARENT);
+    assert_eq!(mesh.vertices[1].color, Color32::WHITE);
+    assert_eq!(mesh.vertices[3].pos.y, 20.0 + FEATHER);
 }
 
 /// A ten-minute stereo file at 44.1 kHz, drawn 2000 columns wide at every zoom from the whole

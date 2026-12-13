@@ -76,6 +76,53 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy { after: After::Recent(Recent::SdFile), ..Policy::DEFAULT },
     },
     CommandSpec {
+        id: "device.addFaust",
+        label: "Load a Faust .dsp effect or instrument and add it to a track; an instrument plays the track's notes, an effect goes last; the plug-in host compiles it and reports its parameters",
+        params: &[
+            DEVICE_TRACK,
+            param("path", ParamType::Path(PathKind::File), "path to a .dsp file"),
+            optional(
+                "position",
+                ParamType::DevicePath,
+                "where in the chain, from 0 (default: last), or inside a group as a path such as \"2/1/3\"",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::add_faust,
+        policy: Policy { after: After::Recent(Recent::SdFile), ..Policy::DEFAULT },
+    },
+    CommandSpec {
+        id: "device.faustSource",
+        label: "Read a Faust device's .dsp source, declared name, author, version, license, copyright and description",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::READ,
+        run: devices::faust_source,
+        policy: Policy {
+            agents: Agents::Denied("the .dsp path comes from the project, so an agent's roots cannot check it"),
+            ..Policy::DEFAULT
+        },
+    },
+    CommandSpec {
+        id: "device.setFaustSource",
+        label: "Write a Faust device's .dsp source and restart it; its role cannot change, and the id read with the source is checked",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("source", ParamType::Text, "the .dsp text, at most 1 MiB"),
+            optional(
+                "id",
+                ParamType::Integer,
+                "the device id read with the source, so a changed chain cannot write another device",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_faust_source,
+        policy: Policy {
+            agents: Agents::Denied("the .dsp path comes from the project, so an agent's roots cannot check it"),
+            ..Policy::DEFAULT
+        },
+    },
+    CommandSpec {
         id: "device.updateSd",
         label: "Update an embedded .sd device to a newer revision and migrate its saved parameter values",
         params: &[
@@ -218,6 +265,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::CRITICAL,
     },
     CommandSpec {
+        id: "device.read",
+        label: "Read one device on a track: the entry project.selection gives the selected device — its parameters, dials and a running plug-in's generated panel — for a controller locked to it; null when the track or device is gone",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::READ,
+        run: devices::read_device,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "device.rename",
         label: "Rename a device: the name its panel, the menus and its editor's window show; a plug-in is still found by its own name",
         params: &[
@@ -227,6 +282,18 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::rename,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.setCollapsed",
+        label: "Fold a device to a thin strip in its chain, or open it again: how the chain looks, saved with the project; the device plays on as it was",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("collapsed", ParamType::Bool, "true folds the device to a strip, false opens its panel again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_collapsed,
         policy: Policy::UNHEARD,
     },
     CommandSpec {
@@ -346,7 +413,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.setParam",
-        label: "Set a parameter of a device on a track, heard from the next block; the value is limited to the parameter's range",
+        label: "Set a parameter of a device on a track, heard from the next block, by its value or a dial's normalized position; either is limited to the parameter's range",
         params: &[
             DEVICE_TRACK,
             DEVICE,
@@ -355,15 +422,56 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Text,
                 "parameter id: a built-in effect or instrument's from device.list, an .sd device's stable id, or a plug-in's number from device.pluginParams",
             ),
-            param(
+            optional(
                 "value",
                 ParamType::Number,
                 "value in the parameter's unit (dB, Hz, 0..1 for percentages, option index for choices); a plug-in's in its own range, from device.pluginParams",
+            ),
+            optional(
+                "normalized",
+                ParamType::Number,
+                "0 to 1, where the panel's dial sits, from the selection reading's normalized; it follows the parameter's curve (logarithmic, gain), so a controller's knob moves a time smoothly; not a plug-in's",
             ),
             GESTURE,
         ],
         kind: CommandKind::EDIT,
         run: devices::set_param,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setParams",
+        label: "Set several parameters of one device at once, as device.setParam sets each, in one undo step; a playing engine hears them from the next block",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("ids", ParamType::Texts, "parameter ids, as device.setParam takes them; at most 512"),
+            param("values", ParamType::Numbers, "one value for each id, in the same order"),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_params,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.audition",
+        label: "Listen to one band of an EQ alone (inside a device group too): the range it works on without its boost or cut, what its detector hears, or what it removes, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("band", ParamType::Number, "the band to hear, 1 to 24, or 0 to hear the whole EQ again"),
+            optional(
+                "level",
+                ParamType::Number,
+                "the level the band plays at, in dB, -30 to +12 (kept until another is given)",
+            ),
+            optional(
+                "listen",
+                ParamType::Text,
+                "what the band plays: range (its range, at first), detector (what its detector hears) or delta (what it removes); a Static band plays its range (kept until another is given)",
+            ),
+        ],
+        kind: CommandKind::TRANSPORT,
+        run: devices::audition,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

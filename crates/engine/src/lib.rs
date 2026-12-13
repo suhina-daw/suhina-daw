@@ -20,7 +20,7 @@
 
 mod ahead;
 pub use assets::DeviceAssets;
-pub use control_error::ControlError;
+pub use control_error::{ControlError, PluginNotTaken};
 /// What a plug-in's link waits for, handed to the engine to wait for several at once (#1256).
 pub use suhina_ipc::Watch;
 mod control_error;
@@ -40,6 +40,8 @@ mod clock;
 mod count_in;
 mod cpu;
 mod crossfade;
+#[cfg(test)]
+mod crossfade_mixer_tests;
 mod cue;
 #[cfg(test)]
 mod cue_tests;
@@ -55,6 +57,8 @@ mod follow;
 mod follow_tests;
 mod graph;
 pub(crate) use graph::Graph;
+mod freeze;
+mod frozen;
 mod group;
 #[cfg(test)]
 mod group_tests;
@@ -63,6 +67,8 @@ mod input;
 mod input_tests;
 mod launcher;
 mod live;
+#[cfg(test)]
+mod live_mpe_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -73,6 +79,9 @@ mod meters_tests;
 mod metronome;
 #[cfg(test)]
 mod midi_effect_tests;
+mod midi_out;
+#[cfg(test)]
+mod midi_out_tests;
 mod missing_instrument;
 #[cfg(test)]
 mod node_tests;
@@ -91,6 +100,8 @@ mod preview_tests;
 mod record;
 #[cfg(test)]
 mod record_tests;
+#[cfg(any(test, feature = "render-path-prototype"))]
+pub mod render_path_probe;
 mod sends;
 #[cfg(test)]
 mod sends_tests;
@@ -117,6 +128,8 @@ use audio::{AudioEvent, Fades};
 use chain::{CHAIN_INPUT_GAIN, Chain, MAX_BLOCK};
 pub use cpu::CpuMonitor;
 pub use cue::MAX_CUE_GAIN;
+pub use freeze::{FreezeRender, freeze_project};
+pub use frozen::{FrozenAudio, FrozenTracks};
 pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;
@@ -130,6 +143,7 @@ pub use live::{
 };
 pub use meters::{Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS};
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
+pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};
 pub use plugin::{
     Followed, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginProcessor, PluginSlotInfo, PluginSteps, Plugins,
@@ -187,6 +201,30 @@ pub const MIXER_PAN: usize = usize::MAX - 2;
 /// [`branch_param`], the value the branch's new linear volume, pan (-1 to 1), or mute or solo
 /// (1 on, 0 off) (#763 › 4).
 pub const MIXER_BRANCH: usize = usize::MAX - 3;
+/// The device index of a parameter message that moves the mixer's crossfader
+/// ([`Controller::set_device_param`]): the parameter is unused, the value is 0 at A and 1 at B;
+/// every chain with its own assign takes it, smoothed, without a new graph.
+pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
+/// The device index of a parameter message to a device inside a device group
+/// ([`Controller::set_device_param`]): the parameter is [`nested_param`], naming the group by its
+/// number ([`group_number`]), the branch, the device's index in the branch and the device's
+/// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
+/// EQ's Audition, which no project holds, reaches a grouped EQ this way).
+pub const MIXER_NESTED: usize = usize::MAX - 5;
+
+/// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
+/// assign of off, or no assign, is heard at unity.
+pub fn crossfade_gain(assign: Option<suhina_model::CrossfadeAssign>, value: f64) -> f32 {
+    use suhina_model::CrossfadeAssign;
+    let Some(assign) = assign else { return 1.0 };
+    let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { suhina_model::Crossfader::CENTER };
+    let angle = value * std::f64::consts::FRAC_PI_2;
+    match assign {
+        CrossfadeAssign::A => angle.cos() as f32,
+        CrossfadeAssign::B => angle.sin() as f32,
+        CrossfadeAssign::Off => 1.0,
+    }
+}
 
 /// What a [`MIXER_BRANCH`] message moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +244,30 @@ pub fn branch_param(group: usize, branch: usize, value: BranchValue) -> usize {
 
 const BRANCH_PARAM_BRANCHES: usize = 4 * 1024;
 const BRANCH_PARAM_GROUPS: usize = 1 << 20;
+
+/// The parameter of a [`MIXER_NESTED`] message: parameter `param` of the device at index `device`
+/// in branch `branch` of the group numbered `group` ([`group_number`]). Each part is held to its
+/// field (20 bits for the group, 12 for the branch and the device, 16 for the parameter).
+pub fn nested_param(group: usize, branch: usize, device: usize, param: usize) -> usize {
+    (group.min(NESTED_GROUPS - 1) << 40)
+        | (branch.min(NESTED_ITEMS - 1) << 28)
+        | (device.min(NESTED_ITEMS - 1) << 16)
+        | param.min(NESTED_PARAMS - 1)
+}
+
+const NESTED_GROUPS: usize = 1 << 20;
+const NESTED_ITEMS: usize = 1 << 12;
+const NESTED_PARAMS: usize = 1 << 16;
+
+/// The group, branch, device and parameter a [`MIXER_NESTED`] parameter names.
+pub(crate) fn nested_of_param(param: usize) -> (usize, usize, usize, usize) {
+    (
+        (param >> 40) & (NESTED_GROUPS - 1),
+        (param >> 28) & (NESTED_ITEMS - 1),
+        (param >> 16) & (NESTED_ITEMS - 1),
+        param & (NESTED_PARAMS - 1),
+    )
+}
 
 /// The group, branch and value a [`MIXER_BRANCH`] parameter names; `None` for one no
 /// [`branch_param`] gives.
@@ -440,6 +502,21 @@ struct ArrangedNote {
     meter: u32,
     /// The scale of the note's clip, for the MIDI effects that follow it.
     scale: Option<MusicalScale>,
+    /// Where it starts, in the arrangement's beats: its curves' beats are counted from here.
+    start_beat: f64,
+    /// Its expression curves in [`graph::Graph::curves`].
+    curve: chain::mpe::CurveRange,
+}
+
+impl ArrangedNote {
+    /// Its curves for a start at arrangement frame `time`, renderer frame `position`.
+    fn curve_at(&self, time: u64, position: u64) -> Option<chain::mpe::NoteCurve> {
+        (!self.curve.is_empty()).then_some(chain::mpe::NoteCurve {
+            source: chain::mpe::CurveSource::Arrangement,
+            range: self.curve,
+            timing: chain::mpe::Timing::Map { beat: self.start_beat, time, position },
+        })
+    }
 }
 
 /// A clip's scale as the devices get it.
@@ -512,6 +589,12 @@ enum ClickPath {
 /// (see [`Renderer::handle`]). Build it once, then call [`Renderer::process`] block by block.
 pub struct Renderer {
     sample_rate: u32,
+    /// The tracks' MIDI output (`docs/spec/midi-output.md`): the queue to the thread that
+    /// writes the ports, once a controller has been made; the notes tracks send other tracks,
+    /// for the next block, and the ones being played in this block; and the output's latency
+    /// in frames, which a port's messages wait so they are heard with the block.
+    midi_out: Option<rtrb::Producer<MidiOutMessage>>,
+    output_latency: u32,
     graph: Box<Graph>,
     /// Where the arrangement plays and whether it rolls (`transport.rs`).
     transport: transport::Transport,
@@ -547,6 +630,8 @@ pub struct Renderer {
     audio: Arc<AudioPool>,
     /// The file-backed devices' files, for the next graph (docs/spec/nam-amp-and-cab.md).
     assets: Arc<DeviceAssets>,
+    /// The frozen tracks' sounds it was built with, which a controller's graphs start from.
+    frozen: FrozenTracks,
     /// What makes the devices of the next graph (#1147).
     devices: Devices,
     swap: swap::SwapState,
@@ -609,13 +694,20 @@ pub struct RenderInputs {
     pub audio: AudioPool,
     pub assets: DeviceAssets,
     pub plugins: Plugins,
+    pub frozen: FrozenTracks,
 }
 
 impl RenderInputs {
     /// Inputs that make devices with `devices`, with no audio, files or plug-ins: notes and
     /// built-in devices only.
     pub fn new(devices: Devices) -> Self {
-        Self { devices, audio: AudioPool::default(), assets: DeviceAssets::default(), plugins: Plugins::default() }
+        Self {
+            devices,
+            audio: AudioPool::default(),
+            assets: DeviceAssets::default(),
+            plugins: Plugins::default(),
+            frozen: FrozenTracks::default(),
+        }
     }
 
     /// Inputs that play the audio clips whose files are in `audio`.
@@ -631,6 +723,12 @@ impl RenderInputs {
     /// These inputs, with plug-in devices running in `plugins`.
     pub fn with_plugins(self, plugins: Plugins) -> Self {
         Self { plugins, ..self }
+    }
+
+    /// These inputs, with the frozen tracks that still render to their sound in `frozen` playing
+    /// it (`docs/spec/track-freeze.md` › The player).
+    pub fn with_frozen(self, frozen: FrozenTracks) -> Self {
+        Self { frozen, ..self }
     }
 }
 
@@ -753,8 +851,9 @@ impl Renderer {
         sample_rate: u32,
         options: RenderOptions,
     ) -> Result<Self, RenderError> {
-        let RenderInputs { devices, audio, assets, mut plugins } = inputs;
-        let mut graph = Graph::build(project, &audio, &assets, &*devices, sample_rate, &mut plugins, options.source)?;
+        let RenderInputs { devices, audio, assets, mut plugins, frozen } = inputs;
+        let mut graph =
+            Graph::build(project, &audio, &assets, &*devices, sample_rate, &mut plugins, options.source, &frozen)?;
         if plugins.carried {
             // The old note-off schedule died with its renderer, but the retained
             // instruments did not. Release those voices before chasing notes here.
@@ -798,12 +897,15 @@ impl Renderer {
             click_path: ClickPath::default(),
             audio: Arc::new(audio),
             assets: Arc::new(assets),
+            frozen,
             devices,
             swap: swap::SwapState::default(),
             underruns_before: 0,
             metronome: metronome::Metronome::new(sample_rate),
             clicks: metronome::Clicks::new(),
             implicit_tones: true,
+            midi_out: None,
+            output_latency: 0,
             block_frame: 0,
             songs: plugin::SongHistory::new(sample_rate),
             offline: false,
@@ -1002,6 +1104,8 @@ impl Renderer {
         }
         self.live.suspend();
         self.preview.suspend();
+        // The stop's note-offs wait in chains that no longer run: the ports hear them now.
+        self.release_midi_ports();
         // The output fades the departing project while its renderer is detached.
         // A retained transport must not replay that old transition on reactivation.
         self.start_guard = declick::StartGuard::new(self.sample_rate);
@@ -1084,6 +1188,112 @@ impl Renderer {
     /// [`Renderer::process`] while a device plays; offline both are 0. Never allocates.
     pub fn set_record_latency(&mut self, output: u32, input: u32) {
         self.recorder.set_latency(output, input);
+        self.output_latency = output;
+    }
+
+    /// Makes the MIDI output queue: its reading end, for the thread that writes the ports; the
+    /// queue made before is dropped. Allocates: call it before the renderer goes to the audio
+    /// thread, as [`Renderer::controller`] does.
+    pub fn midi_out_receiver(&mut self) -> MidiOutReceiver {
+        let (producer, receiver) = midi_out::queue();
+        self.midi_out = Some(producer);
+        receiver
+    }
+
+    /// After the chains have run over the `frames` frames from renderer frame `block_start`:
+    /// each port's messages go to the MIDI output queue, stamped with when they are heard (a
+    /// muted track's note-ons stay back), and every tap is emptied for the next block; the
+    /// tracks a track plays took its notes as they started ([`sends::run`]). Never allocates.
+    fn collect_midi_out(&mut self, block_start: u64, frames: usize) {
+        let Self { graph, midi_out, live, output_latency, sample_rate, .. } = self;
+        let per_frame = 1e6 / f64::from((*sample_rate).max(1));
+        let latency = f64::from(*output_latency) * per_frame;
+        for chain in &mut graph.chains {
+            let Some(out) = chain.midi_out.as_mut() else { continue };
+            let last = frames.saturating_sub(1);
+            let tap = std::sync::Arc::clone(&out.tap);
+            tap.drain(|frame, bytes, len| {
+                let midi_out::OutTarget::Port(port) = out.to else { return };
+                // Muted, it sends no note-on, and so no note-off for a note it never sent.
+                if !out.passes(bytes) || (out.muted && !out.holds(bytes)) {
+                    return;
+                }
+                let Some(producer) = midi_out.as_mut() else { return };
+                let frame = frame.min(last);
+                let time =
+                    live.time_at(block_start + frame as u64).map_or(0, |t| (t + latency).max(1.0).round() as u64);
+                if producer.push(MidiOutMessage { port, time, bytes, len }).is_ok() {
+                    out.sent(bytes, time);
+                }
+            });
+        }
+    }
+
+    /// Ends at once every note the tracks' MIDI outputs hold on their ports, each with a
+    /// note-off and every channel the output could use with an all-notes-off, and forgets what
+    /// their taps hold: for a renderer that stops running (`suspend_project`), whose chains will
+    /// not play the stop's note-offs. Never allocates.
+    fn release_midi_ports(&mut self) {
+        for chain in &mut self.graph.chains {
+            let Some(out) = chain.midi_out.as_mut() else { continue };
+            out.tap.drain(|_, _, _| {});
+            let (midi_out::OutTarget::Port(port), Some(producer)) = (out.to, self.midi_out.as_mut()) else { continue };
+            let time = out.last_time;
+            for (key, channels) in out.held.iter().enumerate() {
+                for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
+                    let _ =
+                        producer.push(MidiOutMessage { port, time, bytes: [0x80 | channel, key as u8, 64], len: 3 });
+                }
+            }
+            for channel in out.channels() {
+                let _ = producer.push(MidiOutMessage { port, time, bytes: [0xB0 | channel, 123, 0], len: 3 });
+            }
+            out.held = [0; 128];
+        }
+    }
+
+    /// After a graph swap: every MIDI output of `old` that the new graph does not have as it
+    /// was (another port, track or channel, or none) lets go of what it held where it went, so
+    /// nothing hangs there. A port gets a note-off for each note it holds and an all-notes-off
+    /// on every channel the output could use, after the last message it was sent; a track's
+    /// instrument a note-off for each key the sender held on it. An output kept as it was
+    /// keeps what it holds. Never allocates.
+    pub(crate) fn midi_routes_changed(&mut self, old: &graph::Graph) {
+        for before in &old.chains {
+            let Some(was) = before.midi_out.as_ref() else { continue };
+            let kept = self.graph.chains.iter_mut().find_map(|c| {
+                c.midi_out
+                    .as_mut()
+                    .filter(|now| c.track == before.track && now.to == was.to && now.channel == was.channel)
+            });
+            if let Some(now) = kept {
+                now.held = was.held;
+                now.last_time = was.last_time;
+                continue;
+            }
+            match was.to {
+                midi_out::OutTarget::Port(port) => {
+                    let Some(producer) = self.midi_out.as_mut() else { continue };
+                    let time = was.last_time;
+                    for (key, channels) in was.held.iter().enumerate() {
+                        for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
+                            let bytes = [0x80 | channel, key as u8, 64];
+                            let _ = producer.push(MidiOutMessage { port, time, bytes, len: 3 });
+                        }
+                    }
+                    for channel in was.channels() {
+                        let _ = producer.push(MidiOutMessage { port, time, bytes: [0xB0 | channel, 123, 0], len: 3 });
+                    }
+                }
+                midi_out::OutTarget::Track(to) => {
+                    let sender = before.track;
+                    let channels = was.channels();
+                    for chain in self.graph.chains.iter_mut().filter(|c| c.track == to && c.instrument) {
+                        chain.release_routed(0, |h| h.sender == sender && channels.contains(&h.channel));
+                    }
+                }
+            }
+        }
     }
 
     /// The renderer frame each live note was played at, in order.
@@ -1160,6 +1370,7 @@ impl Renderer {
                 meter: event.meter,
                 scale: event.scale,
                 arranged: true,
+                curve: event.curve_at(time, self.transport.position),
             };
             let Self {
                 voices,
@@ -1169,7 +1380,8 @@ impl Renderer {
                 implicit_tones,
                 ..
             } = self;
-            start_note(voices, &mut graph.chains, frame, *position, *sample_rate, end, start, *implicit_tones);
+            let curves = (graph.curves.as_slice(), &*graph.tempo);
+            start_note(voices, &mut graph.chains, frame, *position, *sample_rate, end, start, *implicit_tones, curves);
         }
     }
 
@@ -1429,7 +1641,7 @@ impl Renderer {
         for chain in &mut self.graph.chains {
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
-            chain.automate_mix(time, frames, self.transport.running);
+            chain.automate_mix(&self.songs, frames);
         }
         let attack = (ATTACK_SECONDS * f64::from(self.sample_rate)).max(1.0);
         let release = (RELEASE_SECONDS * f64::from(self.sample_rate)).max(1.0);
@@ -1452,8 +1664,13 @@ impl Renderer {
         }
         for (frame, [out_left, out_right]) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             self.block_frame = frame;
-            for chain in self.graph.chains.iter_mut().filter(|c| c.instrument) {
-                chain.release_due(frame, self.transport.position);
+            {
+                let graph::Graph { chains, curves, launcher, tempo, .. } = &mut *self.graph;
+                let lists = chain::mpe::CurveLists { arrangement: curves, launcher, map: tempo };
+                for chain in chains.iter_mut().filter(|c| c.instrument) {
+                    chain.release_due(frame, self.transport.position);
+                    chain.express_due(frame, self.transport.position, &lists);
+                }
             }
             self.preview.frame(&mut self.graph.chains, frame, self.transport.position);
             self.live.frame(&mut self.graph.chains, &mut self.recorder, frame, self.transport.position);
@@ -1497,6 +1714,7 @@ impl Renderer {
                         meter: event.meter,
                         scale: event.scale,
                         arranged: true,
+                        curve: event.curve_at(time, self.transport.position),
                     };
                     let Self {
                         voices,
@@ -1506,7 +1724,18 @@ impl Renderer {
                         implicit_tones,
                         ..
                     } = self;
-                    start_note(voices, &mut graph.chains, frame, *position, *sample_rate, end, start, *implicit_tones);
+                    let curves = (graph.curves.as_slice(), &*graph.tempo);
+                    start_note(
+                        voices,
+                        &mut graph.chains,
+                        frame,
+                        *position,
+                        *sample_rate,
+                        end,
+                        start,
+                        *implicit_tones,
+                        curves,
+                    );
                 }
             }
 
@@ -1560,6 +1789,14 @@ impl Renderer {
             self.mix_stretched(out, block_start);
             self.host_gains(frames, block_start);
         }
+        let Graph { chains, launcher, .. } = &mut *self.graph;
+        for chain in chains {
+            let column = chain.column;
+            if let Some(frozen) = &mut chain.frozen {
+                let heard = |frame: usize| !launcher.overrides_at(column, block_start + frame as u64);
+                frozen.play(running.then_some(time), frames, heard);
+            }
+        }
         // What went straight to the output waits for the slowest chain (latency compensation).
         self.graph.direct_delay.run(out);
         // Every chain runs as soon as the chains that play into it are done, its plug-ins' blocks
@@ -1572,6 +1809,7 @@ impl Renderer {
             buffer: &mut capture.buffer,
         });
         sends::run(&mut self.graph.chains, out, &mut self.cue.bus, frames, &context, capture, self.pool.as_mut());
+        self.collect_midi_out(block_start, frames);
         // The main fader's move since the graph was built.
         if main_moving && let Some((_, fader)) = self.graph.main_fader.as_ref() {
             for (frame, [left, right]) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -1877,6 +2115,8 @@ pub(crate) struct NoteStart {
     pub(crate) scale: Option<MusicalScale>,
     /// Whether it is an arrangement note, which an edit can take away while it sounds.
     pub(crate) arranged: bool,
+    /// Its expression curves, which a chain that plays MPE sends ([`chain::mpe`]).
+    pub(crate) curve: Option<chain::mpe::NoteCurve>,
 }
 
 /// The chain behind `bus`, or `None` for the output.
@@ -1899,13 +2139,15 @@ pub(crate) fn start_note(
     end: u64,
     note: NoteStart,
     tones: bool,
+    (list, map): (&[chain::mpe::CurveChange], &TempoMap),
 ) {
     if let Some(chain) = bus_chain(chains, note.bus).filter(|c| c.instrument) {
         if chain.implicit_tones && !tones {
             return;
         }
         chain.set_scale(frame, note.scale);
-        chain.note_on(frame, position, note.key, note.velocity, end);
+        let curve = note.curve.map(|curve| chain::mpe::StartCurve { curve, list, map });
+        chain.note_on_with(frame, position, note.key, note.velocity, end, curve);
         if note.arranged {
             chain.mark_arranged(note.key);
         }
@@ -2176,7 +2418,7 @@ fn collect_notes(
     (track, gain_left, gain_right, column, bus, meter): (TrackId, f32, f32, u32, u32, u32),
     scale: Option<MusicalScale>,
     swing: f64,
-    events: &mut Vec<ArrangedNote>,
+    (events, curves): (&mut Vec<ArrangedNote>, &mut chain::mpe::Curves),
 ) {
     let LaneData::Notes(notes) = &lane.data else { return };
     if !(clip.length.is_finite() && clip.length > 0.0 && clip.start.is_finite() && clip.offset.is_finite()) {
@@ -2210,6 +2452,7 @@ fn collect_notes(
                 continue;
             }
             let end = (start + length).min(clip_end);
+            let curve = curves.add(note.expression.as_ref(), end - start);
             // A note's velocity range is rolled here, for each pass, in the one render path
             // (ADR 0037): offline and live lay out the same notes.
             let place = suhina_model::RollPlace { track: track.0, clip: clip.start.to_bits(), pass };
@@ -2227,6 +2470,8 @@ fn collect_notes(
                 bus,
                 meter,
                 scale,
+                start_beat: start,
+                curve,
             });
         }
     };

@@ -359,6 +359,9 @@ fn closing_or_quitting_with_unsaved_changes_asks_first() {
     }
     harness.run();
     assert!(harness.query_by_label("Don't save the changes").is_some());
+    // The question is there whole, to its question mark, on as many lines as it takes.
+    let question = harness.query_by_label_contains("Save the changes to").map(|q| q.rect());
+    assert!(question.is_some_and(|r| r.height() >= 40.0), "the whole question, two lines at least: {question:?}");
     harness.get_by_label("Cancel and keep the project open").click();
     harness.run();
     assert_eq!(open(&harness), 2);
@@ -411,6 +414,84 @@ fn closing_or_quitting_with_unsaved_changes_asks_first() {
 }
 
 #[test]
+fn a_dawproject_copy_does_not_complete_save_before_quit() {
+    let dir = crate::temp_dir::TempDir::new("ui-quit-dawproject");
+    let mut app = demo_app();
+    app.set_default_folders(dir.join("Projects"), dir.join("Templates"));
+    app.open_project(Session::new(demo_project()), &[], OpenAs::NewTab);
+    let mut harness = window(app);
+    harness.get_by_label("Turn Bass off").click();
+    harness.run();
+    harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    harness.run();
+    harness.get_by_label("Save the changes").click();
+    harness.run();
+    harness.get_by_label("Name").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("Name").type_text("Copy");
+    harness.run();
+    // Save As with DAWproject writes only a copy; the project still has no Suhina file, so the
+    // window must not close and the prompt must ask for one again.
+    harness.get_by_label("Type Suhina project (.suhina)").click();
+    harness.run();
+    harness.get_by_label("DAWproject (.dawproject)").click();
+    harness.run();
+    harness.get_by_label("Save").click();
+    harness.step();
+    harness.step();
+    assert!(
+        !dir.join("Projects").join("Copy.dawproject").exists(),
+        "a copy that cannot satisfy the quit is not packaged"
+    );
+    assert!(!asked_to_close(&harness), "a DAWproject copy is not a Suhina save");
+    assert_eq!(harness.state().projects().len(), 2);
+    assert!(harness.query_by_label("Type Suhina project (.suhina)").is_some(), "the prompt asks again");
+    harness.get_by_label("Cancel saving").click();
+    harness.run();
+}
+
+#[test]
+fn saving_a_dawproject_copy_packages_on_its_worker() {
+    let dir = crate::temp_dir::TempDir::new("ui-save-worker");
+    let mut app = demo_app();
+    app.set_default_folders(dir.join("Projects"), dir.join("Templates"));
+    app.open_project(Session::new(demo_project()), &[], OpenAs::NewTab);
+    let mut harness = window(app);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    harness.get_by_label("Name").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("Name").type_text("Copy");
+    harness.run();
+    harness.get_by_label("Type Suhina project (.suhina)").click();
+    harness.run();
+    harness.get_by_label("DAWproject (.dawproject)").click();
+    harness.run();
+    harness.get_by_label("Save").click();
+    // The window repaints every frame while the worker packages, so a `run` here comes to rest
+    // only when the worker beats the run's step limit, and on a busy machine it does not. A
+    // step runs a frame for each of the click's events, and the last one, the release, starts
+    // the worker: no frame after it asks for the answer before the wait below has it.
+    harness.step();
+    assert!(
+        matches!(harness.state().status(), Status::Hint(text) if text.starts_with("Saving ")),
+        "the click's last frame starts the worker: {:?}",
+        harness.state().status()
+    );
+    // The wait is the barrier (AGENTS.md rule 7); the frame after it takes the answer in.
+    harness.state_mut().wait_for_workers();
+    harness.run();
+    assert!(dir.join("Projects").join("Copy.dawproject").is_file(), "{:?}", harness.state().status());
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) | Status::Hint(text) if text.starts_with("Saved a copy ")),
+        "the status says what the worker wrote: {:?}",
+        harness.state().status()
+    );
+}
+
+#[test]
 fn each_project_tab_keeps_its_own_launch_quantisation() {
     let mut harness = two_projects();
     // The browser has tests of its own; the views get the whole width.
@@ -431,4 +512,26 @@ fn each_project_tab_keeps_its_own_launch_quantisation() {
     harness.run();
     harness.run();
     assert_eq!(grid_of(&harness), Some(suhina_engine::Quantization::Beats(0.25)));
+}
+
+/// A project opened in a new tab starts on the default grid of Settings, not on the grid the
+/// project before it was left on, nor the built-in one.
+#[test]
+fn a_new_project_starts_on_the_default_grid_of_settings() {
+    let mut harness = arrangement_app();
+    let mut settings = suhina_ui::settings::Settings::default();
+    settings.view.default_grid = "1/16";
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16");
+    // The first project's grid changed by hand stays its own.
+    let bar = suhina_ui::detail::piano_roll_grid::PianoGrid::from_setting("1 bar");
+    harness.state_mut().set_arrangement_grid(bar);
+    harness.run();
+    let session = suhina_session::Session::new(suhina_session::blank_project());
+    harness.state_mut().open_project(session, &[], suhina_ui::OpenAs::NewTab);
+    harness.run();
+    assert_eq!(harness.state().projects().len(), 2);
+    assert_eq!(harness.state().arrangement().grid.label(), "1/16", "the new project's grid is the setting's");
 }

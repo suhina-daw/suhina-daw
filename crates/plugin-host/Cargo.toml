@@ -22,7 +22,11 @@ vst2 = []
 device-exports = ["dep:suhina-device-api", "dep:suhina-device-registry", "clack-extensions/note-ports"]
 
 [dependencies]
+# Faust devices (ADR 0043): the compiler and interpreter, pinned to the revision the ADR
+# measured, out of process in this host and never in the engine.
+faust = { git = "https://github.com/grame-cncm/faust-rs", rev = "10e58b71237de279d195ed77ab36e51dece8c669" }  # LGPL-2.1-or-later
 suhina-ipc.workspace = true
+suhina-fs.workspace = true
 suhina-plugins.workspace = true
 interprocess = "2.4"  # 0BSD OR Apache-2.0
 clack-host = { version = "0.2", features = ["clack-plugin"] }  # MIT OR Apache-2.0
@@ -35,12 +39,14 @@ libloading = "0.9"  # ISC
 memory-stats.workspace = true
 # Real-time priority for the audio threads.
 suhina-realtime.workspace = true
+# The logo in the panel over an editor's window.
+suhina-brand.workspace = true
 suhina-device-api = { workspace = true, optional = true }
 suhina-device-registry = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # The window a plug-in's editor is attached to.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The window a plug-in's editor is attached to (X11), and polling the descriptors plug-ins wait on.
@@ -51,7 +57,8 @@ libc = "0.2"  # MIT OR Apache-2.0
 winresource.workspace = true
 
 [dev-dependencies]
-# Plug-ins in the engine's track chains, run through a session (tests/engine.rs).
+# Notes and expression for the engine's track chains, run through a session (tests/engine.rs).
+suhina-device-api.workspace = true
 suhina-engine.workspace = true
 suhina-media.workspace = true
 suhina-model.workspace = true
@@ -70,8 +77,17 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # The editors' windows (AppKit): one NSWindow per open editor, its content view the plug-in's
 # view attaches into; the host's main loop pumps the application's events.
 objc2 = "0.6"  # MIT OR Apache-2.0 OR Zlib
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSText", "NSView", "NSWindow", "NSWorkspace"] }  # MIT OR Apache-2.0 OR Zlib
-objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop", "NSString"] }  # MIT OR Apache-2.0 OR Zlib
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSText", "NSView", "NSViewController", "NSWindow", "NSWorkspace"] }  # MIT OR Apache-2.0 OR Zlib
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSIndexSet", "NSPropertyList", "NSRunLoop", "NSString", "NSURL", "NSValue"] }  # MIT OR Apache-2.0 OR Zlib
+# Audio Units (ADR 0041): the public AudioToolbox APIs, no hosting crate.
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUAudioUnit", "AUComponent", "AUParameters", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "MusicDevice", "block2", "objc2-core-audio-types", "objc2-core-foundation"] }  # Zlib OR Apache-2.0 OR MIT
+# AUv3's view controller comes from CoreAudioKit; its audio unit and parameter tree are AudioToolbox.
+objc2-core-audio-kit = { version = "0.3", default-features = false, features = ["std", "AUViewController", "block2", "objc2-app-kit", "objc2-audio-toolbox"] }  # Zlib OR Apache-2.0 OR MIT
+# The formats AUv3 buses report and accept.
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioChannelLayout", "AVAudioFormat", "AVAudioTypes"] }  # Zlib OR Apache-2.0 OR MIT
+block2 = "0.6"  # MIT
+objc2-core-audio-types = { version = "0.3", features = ["std"] }  # Zlib OR Apache-2.0 OR MIT
+objc2-core-foundation = { version = "0.3", features = ["std", "CFArray", "CFData", "CFDictionary", "CFError", "CFPropertyList", "CFRunLoop", "CFString", "CFURL"] }  # Zlib OR Apache-2.0 OR MIT
 
 # The workspace lints, except that this crate may use `unsafe` to load plug-ins (ADR 0006). It
 # cannot inherit them with `workspace = true` and change one, so they are repeated here; keep

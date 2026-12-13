@@ -565,13 +565,167 @@ impl State {
         }
     }
 }
+const MAX_CONTEXT_TEXTURES: usize = 512;
+const MAX_SHARED_RASTERS: usize = 2048;
+const MAX_SHARED_RASTER_PIXELS: u32 = 128 * 1024;
+const MAX_SHARED_RASTER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SHARED_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SHARED_SLICES: usize = 512;
+
+#[derive(Clone)]
+struct PreparedSource {
+    text: Arc<str>,
+    hash: u64,
+    png: bool,
+    slice: Option<Slice>,
+}
+
+type SourceCacheKey = (u64, usize);
+type RasterKey = (u64, usize, [u8; 4], u32, u32, bool);
+type CachedRaster = (Arc<str>, Option<Arc<egui::ColorImage>>);
+type CachedSlice = (Arc<str>, Option<Slice>);
+
+#[derive(Default)]
+struct SharedRasters {
+    sources: HashMap<SourceCacheKey, Arc<str>>,
+    rasters: HashMap<RasterKey, CachedRaster>,
+    slices: HashMap<SourceCacheKey, CachedSlice>,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+enum SourceRef<'a> {
+    Shared(&'a Arc<str>),
+    Raw(&'a str),
+}
+
+impl<'a> SourceRef<'a> {
+    fn as_str(self) -> &'a str {
+        match self {
+            Self::Shared(arc) => arc.as_ref(),
+            Self::Raw(raw) => raw,
+        }
+    }
+
+    fn into_arc(self) -> Arc<str> {
+        match self {
+            Self::Shared(arc) => Arc::clone(arc),
+            Self::Raw(raw) => Arc::from(raw),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RasterCache(std::sync::Mutex<SharedRasters>);
+
+impl RasterCache {
+    fn slice_of(&self, source: &Arc<str>, source_hash: u64) -> Option<Slice> {
+        let key = (source_hash, source.len());
+        if let Ok(cache) = self.0.lock()
+            && let Some((stored, slice)) = cache.slices.get(&key)
+            && stored.as_ref() == source.as_ref()
+        {
+            return *slice;
+        }
+        let slice = slice_of(source);
+        if source.len() <= MAX_SHARED_ENTRY_BYTES
+            && let Ok(mut cache) = self.0.lock()
+        {
+            if cache.slices.len() >= MAX_SHARED_SLICES && !cache.slices.contains_key(&key) {
+                cache.slices.clear();
+            }
+            cache.slices.insert(key, (Arc::clone(source), slice));
+        }
+        slice
+    }
+
+    fn raster(
+        &self,
+        source_ref: SourceRef<'_>,
+        source_hash: u64,
+        ink: Color32,
+        [width, height]: [u32; 2],
+        contain: bool,
+    ) -> Option<Arc<egui::ColorImage>> {
+        let source = source_ref.as_str();
+        let (width, height) = (width.clamp(1, 1024), height.clamp(1, 1024));
+        if width.saturating_mul(height) > MAX_SHARED_RASTER_PIXELS {
+            return raster_artwork(source, ink, width, height, contain).map(Arc::new);
+        }
+        let source_key = (source_hash, source.len());
+        let key = (source_hash, source.len(), ink.to_array(), width, height, contain);
+        if let Ok(cache) = self.0.lock()
+            && let Some((stored, image)) = cache.rasters.get(&key)
+            && stored.as_ref() == source
+        {
+            return image.clone();
+        }
+        let rendered = raster_artwork(source, ink, width, height, contain).map(Arc::new);
+        let pixel_bytes =
+            rendered.as_ref().map_or(0, |image| image.pixels.len().saturating_mul(std::mem::size_of::<Color32>()));
+        if source.len().saturating_add(pixel_bytes) > MAX_SHARED_ENTRY_BYTES {
+            return rendered;
+        }
+        if let Ok(mut cache) = self.0.lock() {
+            if let Some((stored, image)) = cache.rasters.get(&key)
+                && stored.as_ref() == source
+            {
+                return image.clone();
+            }
+            let existing = cache.sources.get(&source_key).filter(|stored| stored.as_ref() == source).cloned();
+            let source_bytes = if existing.is_some() { 0 } else { source.len() };
+            let added = source_bytes.saturating_add(pixel_bytes);
+            if cache.rasters.len() >= MAX_SHARED_RASTERS || cache.bytes.saturating_add(added) > MAX_SHARED_RASTER_BYTES
+            {
+                cache.rasters.clear();
+                cache.sources.clear();
+                cache.bytes = 0;
+                let owned = source_ref.into_arc();
+                let fresh = source.len().saturating_add(pixel_bytes);
+                cache.sources.insert(source_key, Arc::clone(&owned));
+                cache.rasters.insert(key, (owned, rendered.clone()));
+                cache.bytes = fresh;
+            } else {
+                let owned = match existing {
+                    Some(owned) => owned,
+                    None => {
+                        let owned = source_ref.into_arc();
+                        cache.sources.insert(source_key, Arc::clone(&owned));
+                        owned
+                    }
+                };
+                cache.bytes = cache.bytes.saturating_add(added);
+                cache.rasters.insert(key, (owned, rendered.clone()));
+            }
+        }
+        rendered
+    }
+}
+
+fn shared_rasters() -> &'static RasterCache {
+    static CACHE: std::sync::OnceLock<RasterCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(RasterCache::default)
+}
+
+fn slice_of_cached(source: &Arc<str>, source_hash: u64) -> Option<Slice> {
+    shared_rasters().slice_of(source, source_hash)
+}
+
+fn raster_artwork_cached(
+    source: SourceRef<'_>,
+    source_hash: u64,
+    ink: Color32,
+    size: [u32; 2],
+    contain: bool,
+) -> Option<Arc<egui::ColorImage>> {
+    shared_rasters().raster(source, source_hash, ink, size, contain)
+}
+
 #[derive(Default)]
 struct Textures {
     images: HashMap<u64, Option<egui::TextureHandle>>,
     source_owner: Option<Arc<Skin>>,
-    sources: HashMap<String, u64>,
-    /// Per source hash: the nine-slice insets and the artwork's own size, when it has them.
-    slices: HashMap<u64, Option<Slice>>,
+    sources: HashMap<String, PreparedSource>,
 }
 
 /// Artwork that stretches only its middle: `data-suhina-slice="top right bottom left"` (or one
@@ -815,20 +969,9 @@ fn paint_variant(
             .request_repaint_after(std::time::Duration::from_secs_f64(1.0 / f64::from(skin.artwork_fps.clamp(1, 30))));
     }
     let own = variant.as_ref().and_then(|(key, _)| skin.assets.get(key));
-    let Some(source) = own.or_else(|| defaults.get(&key)).or_else(|| defaults.get(role)) else {
+    let Some(raw_source) = own.or_else(|| defaults.get(&key)).or_else(|| defaults.get(role)) else {
         return false;
     };
-    // The theme's resolved `:root` variables; a track's color reaches artwork as `currentColor`.
-    let substituted = substitute_variables(source, &skin.variables);
-    let source = substituted.as_ref();
-    // Plain inherited track surfaces use the native fill and avoid filling the SVG
-    // texture cache with a separate rectangle for every color and strip height.
-    if matches!(role, "track.name" | "track.body") && defaults.get(role).map(String::as_str) == Some(source) {
-        return false;
-    }
-    // `currentColor` is the element's color, which its caller gives as `ink`; a PNG has none.
-    let png = png_artwork(source);
-    let ink = if png { Color32::WHITE } else { ink };
     let scale = painter.ctx().pixels_per_point();
     let w = (rect.width() * scale).ceil().clamp(1.0, 1024.0) as u32;
     let h = (rect.height() * scale).ceil().clamp(1.0, 1024.0) as u32;
@@ -844,22 +987,35 @@ fn paint_variant(
         textures.source_owner = Some(Arc::clone(&skin));
     }
     let source_key = variant.as_ref().map_or_else(|| key.clone(), |(key, _)| key.clone());
-    let source_hash = if let Some(hash) = textures.sources.get(&source_key) {
-        *hash
+    let prepared = if let Some(prepared) = textures.sources.get(&source_key) {
+        prepared.clone()
     } else {
-        let mut hash = std::hash::DefaultHasher::new();
-        source.hash(&mut hash);
-        let hash = hash.finish();
+        // The theme's resolved `:root` variables; a track's color reaches artwork as `currentColor`.
+        let substituted = substitute_variables(raw_source, &skin.variables);
+        let source_str: &str = substituted.as_ref();
+        let mut hasher = std::hash::DefaultHasher::new();
+        source_str.hash(&mut hasher);
+        let hash = hasher.finish();
+        let text: Arc<str> = Arc::from(source_str);
+        let png = png_artwork(&text);
+        let slice = if png { None } else { slice_of_cached(&text, hash) };
+        let prepared = PreparedSource { text, hash, png, slice };
         if textures.sources.len() >= 256 {
             textures.sources.clear();
         }
-        textures.sources.insert(source_key, hash);
-        hash
+        textures.sources.insert(source_key, prepared.clone());
+        prepared
     };
-    let slice = if png { None } else { *textures.slices.entry(source_hash).or_insert_with(|| slice_of(source)) };
-    if textures.slices.len() >= 256 {
-        textures.slices.clear();
+    // Plain inherited track surfaces use the native fill and avoid filling the SVG
+    // texture cache with a separate rectangle for every color and strip height.
+    if matches!(role, "track.name" | "track.body")
+        && defaults.get(role).map(String::as_str) == Some(prepared.text.as_ref())
+    {
+        return false;
     }
+    // `currentColor` is the element's color, which its caller gives as `ink`; a PNG has none.
+    let ink = if prepared.png { Color32::WHITE } else { ink };
+    let slice = prepared.slice;
     // Sliced artwork rasters once at its own size; the mesh stretches only its middle.
     let (w, h) = slice.map_or((w, h), |slice| {
         (
@@ -868,37 +1024,40 @@ fn paint_variant(
         )
     });
     let mut hash = std::hash::DefaultHasher::new();
-    (source_hash, role, ink.to_array(), w, h).hash(&mut hash);
+    (prepared.hash, role, ink.to_array(), w, h).hash(&mut hash);
     let key = hash.finish();
     if !textures.images.contains_key(&key) {
-        if textures.images.len() >= 64 {
-            textures.images.clear();
+        let contain = matches!(
+            role,
+            "play"
+                | "stop"
+                | "record"
+                | "solo"
+                | "arm"
+                | "cue"
+                | "track.midi"
+                | "track.audio"
+                | "knob.body"
+                | "knob.pointer"
+                | "pan.knob.body"
+                | "pan.knob.pointer"
+                | "send.knob.body"
+                | "send.knob.pointer"
+        ) || role.starts_with("piano.");
+        drop(textures);
+        let raster = raster_artwork_cached(SourceRef::Shared(&prepared.text), prepared.hash, ink, [w, h], contain);
+        let Ok(mut reacquired) = cache.lock() else {
+            return false;
+        };
+        if !reacquired.images.contains_key(&key) {
+            if reacquired.images.len() >= MAX_CONTEXT_TEXTURES {
+                reacquired.images.clear();
+            }
+            let texture = raster
+                .map(|image| painter.ctx().load_texture(format!("skin-{key}"), image, egui::TextureOptions::LINEAR));
+            reacquired.images.insert(key, texture);
         }
-        let texture = raster_artwork(
-            source,
-            ink,
-            w,
-            h,
-            matches!(
-                role,
-                "play"
-                    | "stop"
-                    | "record"
-                    | "solo"
-                    | "arm"
-                    | "cue"
-                    | "track.midi"
-                    | "track.audio"
-                    | "knob.body"
-                    | "knob.pointer"
-                    | "pan.knob.body"
-                    | "pan.knob.pointer"
-                    | "send.knob.body"
-                    | "send.knob.pointer"
-            ) || role.starts_with("piano."),
-        )
-        .map(|image| painter.ctx().load_texture(format!("skin-{key}"), image, egui::TextureOptions::LINEAR));
-        textures.images.insert(key, texture);
+        textures = reacquired;
     }
     let Some(Some(texture)) = textures.images.get(&key) else {
         return false;
@@ -941,6 +1100,9 @@ pub fn paint_svg(painter: &Painter, rect: Rect, source: &str, radius: f32) -> bo
     let scale = painter.ctx().pixels_per_point();
     let w = (rect.width() * scale).ceil().clamp(1.0, 1024.0) as u32;
     let h = (rect.height() * scale).ceil().clamp(1.0, 1024.0) as u32;
+    let mut source_hasher = std::hash::DefaultHasher::new();
+    source.hash(&mut source_hasher);
+    let source_hash = source_hasher.finish();
     let mut hash = std::hash::DefaultHasher::new();
     (source, w, h).hash(&mut hash);
     let key = hash.finish();
@@ -950,10 +1112,10 @@ pub fn paint_svg(painter: &Painter, rect: Rect, source: &str, radius: f32) -> bo
         .data_mut(|data| data.get_temp_mut_or_default::<Arc<std::sync::Mutex<Textures>>>(cache_id).clone());
     let Ok(mut textures) = cache.lock() else { return false };
     if !textures.images.contains_key(&key) {
-        if textures.images.len() >= 64 {
+        if textures.images.len() >= 128 {
             textures.images.clear();
         }
-        let texture = raster_artwork(source, Color32::WHITE, w, h, false)
+        let texture = raster_artwork_cached(SourceRef::Raw(source), source_hash, Color32::WHITE, [w, h], false)
             .map(|image| painter.ctx().load_texture(format!("svg-{key}"), image, egui::TextureOptions::LINEAR));
         textures.images.insert(key, texture);
     }
@@ -975,6 +1137,9 @@ pub fn paint_icon(painter: &Painter, rect: Rect, source: &str, ink: Color32) -> 
     let scale = painter.ctx().pixels_per_point();
     let w = (rect.width() * scale).ceil().clamp(1.0, 1024.0) as u32;
     let h = (rect.height() * scale).ceil().clamp(1.0, 1024.0) as u32;
+    let mut source_hasher = std::hash::DefaultHasher::new();
+    source.hash(&mut source_hasher);
+    let source_hash = source_hasher.finish();
     let mut hash = std::hash::DefaultHasher::new();
     (source, w, h).hash(&mut hash);
     let key = hash.finish();
@@ -984,10 +1149,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, source: &str, ink: Color32) -> 
         .data_mut(|data| data.get_temp_mut_or_default::<Arc<std::sync::Mutex<Textures>>>(cache_id).clone());
     let Ok(mut textures) = cache.lock() else { return false };
     if !textures.images.contains_key(&key) {
-        if textures.images.len() >= 128 {
+        if textures.images.len() >= 256 {
             textures.images.clear();
         }
-        let texture = raster_artwork(source, Color32::WHITE, w, h, true)
+        let texture = raster_artwork_cached(SourceRef::Raw(source), source_hash, Color32::WHITE, [w, h], true)
             .map(|image| painter.ctx().load_texture(format!("icon-{key}"), image, egui::TextureOptions::LINEAR));
         textures.images.insert(key, texture);
     }

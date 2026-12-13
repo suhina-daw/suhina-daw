@@ -22,12 +22,14 @@ suhina-model = { path = "crates/model" }
 suhina-fs = { path = "crates/fs" }
 suhina-engine = { path = "crates/engine" }
 suhina-als = { path = "crates/als" }
+suhina-dawproject = { path = "crates/dawproject" }
 suhina-flp = { path = "crates/flp" }
 suhina-project-file = { path = "crates/project-file" }
 suhina-session = { path = "crates/session" }
 suhina-automation = { path = "crates/automation" }
 suhina-media = { path = "crates/media" }
 suhina-mp3 = { path = "crates/mp3" }
+suhina-mac-open = { path = "crates/mac-open" }
 suhina-library = { path = "crates/library" }
 suhina-dsp = { path = "crates/dsp" }
 suhina-test-support = { path = "crates/test-support" }
@@ -35,6 +37,7 @@ suhina-device-api = { path = "crates/device-api" }
 suhina-device-sdk = { path = "crates/device-sdk" }
 suhina-ipc = { path = "crates/ipc" }
 suhina-plugins = { path = "crates/plugins" }
+suhina-lua-runner = { path = "crates/lua-runner" }
 suhina-device-utility = { path = "devices/utility" }
 suhina-device-auto-pan = { path = "devices/auto-pan" }
 suhina-device-dj-eq = { path = "devices/dj-eq" }
@@ -57,6 +60,7 @@ suhina-device-registry = { path = "crates/device-registry" }
 suhina-stretch = { path = "crates/stretch" }
 suhina-output = { path = "crates/output" }
 suhina-realtime = { path = "crates/realtime" }
+suhina-brand = { path = "crates/brand" }
 suhina-midi = { path = "crates/midi" }
 suhina-ui = { path = "crates/ui" }
 suhina-ui-gpu = { path = "crates/ui-gpu" }
@@ -79,11 +83,14 @@ serde_json = "1"  # MIT OR Apache-2.0
 # Local date and time in backup and export names. The system time zone needs a time zone
 # database: Windows's is bundled (tzdb-bundle-platform), elsewhere the system's is read.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }  # Unlicense OR MIT
+# Lua 5.4 for the surface programs' Lua runner (ADR 0019 › Amendment), built from the lua-src
+# crate (vendored), so no system Lua is needed; the interpreter never runs in Suhina's process.
+mlua = { version = "0.12", default-features = false, features = ["lua54", "vendored"] }  # MIT
 serde = { version = "1", features = ["derive"] }  # MIT OR Apache-2.0
 nam-rs = "0.4"  # MIT; NAM model inference for the two NAM devices
 rtrb = "0.4"  # MIT OR Apache-2.0
 midir = "0.11"  # MIT
-notify-debouncer-full = "0.7"  # MIT OR Apache-2.0; with notify (CC0-1.0)
+notify-debouncer-full = "0.8"  # MIT OR Apache-2.0; with notify (CC0-1.0)
 memory-stats = "1.2"  # MIT; the process's RAM, for the control bar
 
 [workspace.lints.rust]

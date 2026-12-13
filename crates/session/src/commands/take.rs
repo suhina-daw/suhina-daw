@@ -725,13 +725,26 @@ fn move_pieces(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         clip.start += by;
         going.push((to, clip));
     }
+    let mut landed = Vec::with_capacity(going.len());
     for (to, clip) in going {
         let Some(take) = p.arrangement.takes.get_mut(to) else { continue };
         make_room(&mut take.clips, clip.start, clip.start + clip.length);
+        landed.push((to, clip.start));
         take.clips.push(clip);
         take.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
-    Ok(json!({ "track": track.0, "pieces": moved.len(), "by": by, "lanes_by": lanes_by }))
+    // Where each piece is now, by its take's number and its place in it, so the window keeps them
+    // picked there.
+    let mut now: Vec<(usize, usize)> = landed
+        .iter()
+        .filter_map(|&(to, start)| {
+            let piece = p.arrangement.takes.get(to)?.clips.iter().position(|c| c.start == start)?;
+            Some((p.take_number(to)?, piece))
+        })
+        .collect();
+    now.sort_unstable();
+    let landed: Vec<Value> = now.iter().map(|(take, piece)| json!({ "take": take, "piece": piece })).collect();
+    Ok(json!({ "track": track.0, "pieces": moved.len(), "by": by, "lanes_by": lanes_by, "moved": landed }))
 }
 
 /// `take.trimPiece {track, take, piece, start?, end?}`: the piece's edges moved, the recording

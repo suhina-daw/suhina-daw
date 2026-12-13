@@ -189,6 +189,8 @@ pub(super) const FIELDS: &[Field] = &[
         EditorPlacement::Window => "window",
         EditorPlacement::DeviceView => "device",
     }),
+    switch!("plugin_editor_on_add", plugin_editor_on_add),
+    switch!("plugin_window_shortcuts", plugin_window_shortcuts),
     Field {
         key: "theme",
         write: |s| s.theme.clone(),
@@ -336,6 +338,14 @@ pub(super) const FIELDS: &[Field] = &[
         read: |s, v| suhina_session::backup::Interval::parse(v).map(|i| s.backup = i).is_some(),
     },
     switch!("backup_clean_up", backup_clean_up),
+    choice!("freeze_space", freeze_space, {
+        FreezeSpace::Gb2 => "2",
+        FreezeSpace::Gb5 => "5",
+        FreezeSpace::Gb10 => "10",
+        FreezeSpace::Custom => "custom",
+        FreezeSpace::NoLimit => "none",
+    }),
+    number!("freeze_space_custom", freeze_space_custom, u32, clamp FREEZE_SPACE_CUSTOM),
 ];
 
 /// The settings `Settings::to_text` writes after the view's.
@@ -359,6 +369,15 @@ pub(super) const LATER: &[Field] = &[
         read: |s, v| suhina_engine::model::ScaleMode::from_name(v).map(|m| s.default_scale_mode = m).is_some(),
     },
     switch!("highlight_scale", highlight_scale),
+    switch!("piano_bent_notes", bent_notes),
+    Field {
+        key: "piano_bent_width",
+        write: |s| s.bent_width.to_string(),
+        read: |s, v| {
+            let width = v.parse::<u8>().ok().filter(|w| super::BENT_WIDTHS.iter().any(|(_, c)| c == w));
+            width.map(|w| s.bent_width = w).is_some()
+        },
+    },
     Field {
         key: "background_image",
         write: |s| s.background_image.replace(['\r', '\n'], ""),

@@ -20,6 +20,10 @@ pub(crate) struct Clipboards {
     /// The automation under each copied arrangement clip, in the order of `clips` (empty for a
     /// slot's clip): a paste lays it under the clip's copy (#916).
     pub(crate) under: Vec<Vec<crate::automation_range::Under>>,
+    /// For clip slots copied as a block (`clip.copy` with `slots`, #1317), each copied clip's
+    /// place in it, in the order of `clips`: places across (in the project's track order) and
+    /// scenes down from the block's top-left slot. Empty for any other copy.
+    pub(crate) slots: Vec<(usize, usize)>,
     /// Devices copied for `device.paste`, with their state as it was then.
     pub(crate) devices: Vec<Device>,
     /// Notes copied from a MIDI clip, for `note.paste`.

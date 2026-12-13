@@ -85,7 +85,16 @@ fn everything() -> Project {
             }],
             ..Device::new("Community Gain", DeviceKind::Sd)
         },
+        Device { ..Device::new("Faust Gain", DeviceKind::Faust { path: "/home/me/faust/gain.dsp".into() }) },
         Device { state: Some(Vec::new().into()), ..Device::new("Old", DeviceKind::Vst2 { id: 1_234_567 }) },
+        Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Lower", DeviceKind::Au { id: "aufx/lpas/appl".into() })
+        },
+        Device {
+            state: Some(vec![4, 5, 6].into()),
+            ..Device::new("Upper", DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() })
+        },
         Device {
             state: Some(b"/home/me/Suhina/NAM models/edge.nam".to_vec().into()),
             params: vec![DeviceParam::new("inputGain", -3.5), DeviceParam::new("eqMidFreq", 800.0)],
@@ -130,6 +139,7 @@ fn everything() -> Project {
         ..Track::new(TrackId(id), format!("Track {id}"))
     };
     let mut project = Project {
+        crossfader: Crossfader(0.25),
         transport: Transport {
             tempo_bpm: 128.5,
             time_signature: TimeSignature { numerator: 7, denominator: 8 },
@@ -149,6 +159,7 @@ fn everything() -> Project {
         tracks: vec![
             Track {
                 color: None,
+                midi_output: MidiOutput { target: MidiTarget::Track(TrackId(2)), channel: None },
                 audio_input: AudioInput { channels: InputChannels::Mono(3), monitor: Monitor::Off },
                 ..track(1, false, Some(4), None)
             },
@@ -158,10 +169,12 @@ fn everything() -> Project {
                     channel: Some(16),
                     ..Default::default()
                 },
+                midi_output: MidiOutput { target: MidiTarget::Port("Synth MIDI 1".into()), channel: Some(10) },
                 ..track(2, true, Some(2), Some(1))
             },
             Track {
                 midi_input: MidiInput { port: MidiPort::Nothing, channel: None, ..Default::default() },
+                midi_output: Default::default(),
                 audio_input: AudioInput { channels: InputChannels::Stereo(255), monitor: Monitor::In },
                 ..track(3, false, Some(5), Some(1))
             },
@@ -305,6 +318,7 @@ fn everything() -> Project {
                 device: Some(DeviceId(5)),
             }],
         }],
+        collapsed_devices: Vec::new(),
         next_id: 0,
     };
     // Every lane, clip and scene gets an id, as a project in the app has.
@@ -556,7 +570,7 @@ fn a_launch_mappings_scene_counts_from_0_from_version_8() {
 }
 
 /// A clip edited by an ARA plug-in and the channel's clip host survive a round trip (#990); neither
-/// is written when not set. The clip names its host by its device id (version 17); one from a file
+/// is written when not set. The clip names its host by its device id (version 26); one from a file
 /// before that, `true`, names the channel's first clip host and is written back as it was.
 #[test]
 fn a_clip_host_and_its_ara_clips_survive_a_round_trip() {
@@ -1064,6 +1078,52 @@ fn a_project_that_does_not_hold_together_is_refused() {
     assert!(error.contains("used twice"), "{error}");
 }
 
+/// A track's `midi_output` that names nothing a reader can use, or that sends notes round in a
+/// loop, is refused with an error, never a crash (docs/spec/midi-output.md).
+#[test]
+fn a_malformed_midi_output_is_refused() {
+    let with = |output: serde_json::Value| {
+        let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+        root["project"]["tracks"][0]["midi_output"] = output;
+        from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone())
+    };
+    assert_eq!(with(serde_json::json!({ "to": "none", "channel": null })), Ok(MidiOutput::default()));
+    for bad in [
+        serde_json::json!({ "to": "somewhere" }),
+        serde_json::json!({ "to": 7 }),
+        serde_json::json!({ "to": { "port": "" } }),
+        serde_json::json!({ "to": { "port": "A", "track": 1 } }),
+        serde_json::json!({ "to": { "track": -1 } }),
+        serde_json::json!({ "to": { "track": u64::MAX } }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 0 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": 17 }),
+        serde_json::json!({ "to": { "port": "A" }, "channel": "one" }),
+        serde_json::json!("none"),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad} was read");
+    }
+    // A track that sends to itself, and two tracks that send to each other.
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    let first = root["project"]["tracks"][0]["id"].clone();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": first } });
+    assert!(from_json(&root.to_string()).is_err(), "a track that sends to itself was read");
+    let mut project = everything();
+    let (a, b) = (project.tracks[0].id, project.tracks[1].id);
+    project.tracks[0].midi_output = MidiOutput { target: MidiTarget::Track(b), channel: None };
+    project.tracks[1].midi_output = MidiOutput { target: MidiTarget::Track(a), channel: Some(2) };
+    assert!(from_json(&to_json(&project)).is_err(), "a loop between two tracks was read");
+}
+
+/// A MIDI output to a track the file does not hold is read as no output, so a track added later
+/// under that id is not sent notes by accident (docs/spec/midi-output.md).
+#[test]
+fn a_midi_output_to_a_missing_track_reads_as_none() {
+    let mut root: serde_json::Value = serde_json::from_str(&to_json(&everything())).unwrap();
+    root["project"]["tracks"][0]["midi_output"] = serde_json::json!({ "to": { "track": 4_000 }, "channel": 5 });
+    let read = from_json(&root.to_string()).map(|p| p.tracks[0].midi_output.clone());
+    assert_eq!(read, Ok(MidiOutput { target: MidiTarget::Nothing, channel: Some(5) }));
+}
+
 #[test]
 fn numbers_that_are_not_finite_are_written_as_zero() {
     let mut project = everything();
@@ -1513,6 +1573,11 @@ fn a_mapping_to_a_place_or_an_id_with_no_device_is_an_error() {
 /// channel. A field added to the model is added here too, so the shape test below sees it.
 fn every_feature() -> Project {
     let mut project = everything();
+    // Version 17: the crossfader and one track's side.
+    project.crossfader = Crossfader(0.25);
+    project.tracks[0].crossfade_assign = CrossfadeAssign::B;
+    // Version 20: one frozen track.
+    project.tracks[0].frozen = true;
     project.channels[0].devices.extend(with_a_group().channels[0].devices.clone());
     // Version 4: take lanes (#909).
     let lane = project.arrangement.lanes.iter().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
@@ -1546,7 +1611,32 @@ fn every_feature() -> Project {
         Device::new("Lost synth", DeviceKind::Foreign { format: "flp".into(), id: "Lost synth".into() });
     placeholder.mark_missing_instrument();
     project.channels[0].devices.push(placeholder);
-    renumbered(project)
+    // Version 19: an EQ whose band 1 is a 96 dB/octave low cut, its type moved by a lane.
+    let mut eq = Device::new("Cut EQ", DeviceKind::Builtin("eq".into()));
+    eq.params = vec![DeviceParam::new("a1Type", 0.0), DeviceParam::new("a1Slope", 8.0)];
+    let mut lane = AutomationLane::new("a1Type");
+    lane.insert(AutomationPoint::new(0.0, 0.0));
+    lane.insert(AutomationPoint::new(8.0, 2.0));
+    eq.automation.push(lane);
+    project.channels[0].devices.push(eq);
+    // Version 25: a note's expression curves (#928).
+    if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
+        *note.expression_mut() = curves();
+    }
+    let mut project = renumbered(project);
+    // Version 18: a device folded to a strip (#1082).
+    project.collapsed_devices = vec![project.channels[0].devices[0].id];
+    project
+}
+
+/// All three curves, for a note one beat long.
+fn curves() -> NoteExpression {
+    NoteExpression {
+        pitch: vec![ExpressionPoint::new(0.0, 0.0), ExpressionPoint::new(0.5, 2.0), ExpressionPoint::new(1.0, -1.5)],
+        pressure: vec![ExpressionPoint::new(0.0, 0.2), ExpressionPoint::new(1.0, 0.9)],
+        timbre: vec![ExpressionPoint::new(0.25, 0.5)],
+        lfos: Vec::new(),
+    }
 }
 
 /// `project` with its devices' ids given again in document order, right after the other objects'
@@ -1633,10 +1723,63 @@ fn a_file_of_every_version_reads() {
                 }
             }
         }
+        if version < 18 {
+            // Folded devices came with version 18 (#1082).
+            expected.collapsed_devices.clear();
+        }
+        if version < 19 {
+            // The EQ's cut slopes came with version 19.
+            expected.channels[0].devices.retain(|d| d.name != "Cut EQ");
+        }
+        if version < 24 {
+            // Faust devices came with version 24 (ADR 0043).
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Faust Gain");
+            }
+        }
+        if version < 23 {
+            // AUv3 came with version 23.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Upper");
+            }
+        }
+        if version < 22 {
+            // Audio Units came with version 22.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Lower");
+            }
+        }
         if version < 16 {
             // The stretch modes' settings came with version 16.
             for clip in expected.arrangement.lanes.iter_mut().flat_map(|l| &mut l.clips) {
                 clip.audio.warp = WarpSettings::default();
+            }
+        }
+        if version < 25 {
+            // A note's expression curves came with version 25 (#928).
+            for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
+                if let LaneData::Notes(notes) = &mut lane.data {
+                    notes.iter_mut().for_each(|n| n.expression = None);
+                }
+            }
+        }
+        if version < 17 {
+            // The crossfader and its assigns came with version 17.
+            expected.crossfader = Crossfader::default();
+            for track in &mut expected.tracks {
+                track.crossfade_assign = CrossfadeAssign::Off;
+            }
+        }
+        if version < 20 {
+            // Frozen tracks came with version 20.
+            for track in &mut expected.tracks {
+                track.frozen = false;
+            }
+        }
+        if version < 21 {
+            // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
+            for track in &mut expected.tracks {
+                track.midi_output = MidiOutput::default();
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -1666,6 +1809,45 @@ fn what_is_written_is_the_current_versions_file() {
          in docs/spec/suhina-format.md › Versions",
         VERSION + 1
     );
+}
+
+/// An EQ saved before version 19 moves onto the types as they are now: a 48 dB low cut becomes a
+/// Low Cut with a 48 dB/octave Slope, a bell the bell's new index, a lane of a type its points'
+/// types, a 12 dB cut keeps the default Slope (docs/spec/eq.md › Projects saved before the cut
+/// slopes).
+#[test]
+fn an_eq_before_version_19_takes_the_cut_slopes() {
+    let text = r#"{ "format": "suhina", "version": 18, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "a1Type", "value": 0 }, { "id": "a2Type", "value": 3 }, { "id": "a9Type", "value": 1 } ],
+        "automation": [ { "param": "a2Type", "points": [ { "beat": 0, "value": 3 }, { "beat": 4, "value": 7 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("a version 18 file reads");
+    let eq = &project.channels[0].devices[0];
+    let value = |id: &str| eq.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("a1Type"), value("a1Slope")), (Some(0.0), Some(6.0)), "Low Cut 48");
+    assert_eq!(value("a2Type"), Some(2.0), "Bell");
+    assert_eq!((value("a9Type"), value("a9Slope")), (Some(0.0), Some(1.0)), "Low Cut 12");
+    let lane: Vec<f64> = eq.automation[0].points.iter().map(|p| p.value).collect();
+    assert_eq!(lane, [2.0, 5.0], "a bell, then a high cut");
+    assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
+}
+
+/// A project never holds the EQ's audition: a file that does (written by hand or by another
+/// program) is read without it, so no band is heard alone for good.
+#[test]
+fn an_eqs_stored_audition_is_dropped_when_read() {
+    let text = r#"{ "format": "suhina", "version": 19, "project": { "channels": [ { "id": 1, "devices": [ {
+        "name": "EQ", "kind": { "type": "builtin", "id": "eq" },
+        "params": [ { "id": "audition", "value": 3 }, { "id": "auditionLevel", "value": 6 },
+                    { "id": "auditionKind", "value": 1 }, { "id": "a3Gain", "value": 2 } ],
+        "automation": [ { "param": "audition", "points": [ { "beat": 0, "value": 3 } ] } ]
+    } ] } ] } }"#;
+    let project = from_json(text).expect("the file reads");
+    let eq = &project.channels[0].devices[0];
+    let ids: Vec<&str> = eq.params.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["a3Gain"], "only the stored values stay");
+    assert!(eq.automation.is_empty(), "and no lane of the audition");
 }
 
 #[test]
@@ -2016,4 +2198,305 @@ fn warp_settings_out_of_range_save_as_they_play() {
     }
     let read = from_json(&to_json(&project)).unwrap();
     assert!(read.arrangement.lanes.iter().flat_map(|l| &l.clips).all(|c| c.audio.warp == own));
+}
+
+/// A note's curves are written inside the note, only on a note that has one, and read back as
+/// they were (#928).
+#[test]
+fn a_notes_expression_curves_round_trip() {
+    let project = every_feature();
+    let written = to_json(&project);
+    assert_eq!(written.matches("\"expression\"").count(), 1, "only the note that has curves");
+    for kind in ExpressionKind::ALL {
+        assert!(written.contains(&format!("\"{}\"", kind.name())), "{written}");
+    }
+    let read = from_json(&written).unwrap();
+    assert_eq!(renumbered(read.clone()), renumbered(project));
+    let mut read = read;
+    let note = notes_of(&mut read).and_then(|notes| notes.first().cloned()).unwrap();
+    assert_eq!(note.expression(), Some(&curves()));
+    // One curve alone writes only that curve.
+    let mut project = everything();
+    if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
+        note.expression_mut().timbre = vec![ExpressionPoint::new(0.0, 1.0)];
+    }
+    let written = to_json(&project);
+    assert!(!written.contains("\"pitch\"") && !written.contains("\"pressure\""), "{written}");
+    assert_eq!(from_json(&written), Ok(project));
+    // A curved segment writes its curvature as a third number and reads it back; one outside -1
+    // to 1 is refused.
+    let mut project = everything();
+    if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
+        note.expression_mut().pitch = vec![ExpressionPoint::curved(0.0, 0.0, 0.5), ExpressionPoint::new(0.25, 2.0)];
+    }
+    let written = to_json(&project);
+    let read = from_json(&written).unwrap();
+    assert_eq!(read, project);
+    let mut read = read;
+    let pitch =
+        notes_of(&mut read).and_then(|notes| notes.first().cloned()).unwrap().expression().unwrap().pitch.clone();
+    assert_eq!(pitch[0].curve, 0.5);
+}
+
+/// A kept LFO is written inside its note's expression and read back as it was: its stretch,
+/// the cuts taken off it (only when there are some) and its settings.
+#[test]
+fn a_notes_kept_lfos_round_trip() {
+    let lfo = |kind, (from, to), (lead, tail), wave| suhina_model::NoteLfo {
+        kind,
+        from,
+        to,
+        lead,
+        tail,
+        lfo: suhina_model::Lfo {
+            wave,
+            shape: 0.25,
+            period: 0.125,
+            shift: -0.5,
+            amount: if kind == ExpressionKind::Pitch { 1.5 } else { 0.25 },
+            base: kind.neutral(),
+            attack: 0.2,
+            decay: 0.3,
+            seed: 7,
+        },
+    };
+    let mut project = everything();
+    if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
+        let duration = note.duration;
+        note.expression_mut().lfos = vec![
+            lfo(ExpressionKind::Pitch, (0.0, duration / 2.0), (0.0, 0.0), suhina_model::LfoWave::Sine),
+            lfo(ExpressionKind::Timbre, (duration / 4.0, duration), (0.5, 0.25), suhina_model::LfoWave::Random),
+        ];
+    }
+    let written = to_json(&project);
+    assert!(written.contains("\"lfos\"") && written.contains("\"lead\""), "{written}");
+    assert_eq!(written.matches("\"lead\"").count(), 1, "only the cut one writes its lead");
+    assert_eq!(from_json(&written), Ok(project));
+}
+
+#[test]
+fn malformed_kept_lfos_are_refused() {
+    let good = r#""kind": "pitch", "from": 0, "to": 1, "wave": "sine", "period": 0.25, "amount": 1"#;
+    assert!(with_expression(&format!(r#"{{ "lfos": [{{ {good} }}] }}"#)).is_ok());
+    let at = "project.contents[0].lanes[0].notes[0].expression.lfos";
+    for (lfo, why) in [
+        (r#""kind": "volume", "from": 0, "to": 1, "wave": "sine", "period": 0.25, "amount": 1"#, "unknown curve"),
+        (r#""kind": "pitch", "from": 0, "to": 1, "wave": "saw", "period": 0.25, "amount": 1"#, "unknown wave"),
+        (r#""kind": "pitch", "from": 0, "to": 2, "wave": "sine", "period": 0.25, "amount": 1"#, "inside the note"),
+        (r#""kind": "pitch", "from": 0.5, "to": 0.5, "wave": "sine", "period": 0.25, "amount": 1"#, "not empty"),
+        (r#""kind": "pitch", "from": 0, "to": 1, "wave": "sine", "period": 0, "amount": 1"#, "period"),
+        (r#""kind": "pressure", "from": 0, "to": 1, "wave": "sine", "period": 0.25, "amount": 2"#, "amount"),
+        (r#""kind": "pitch", "from": 0, "to": 1, "wave": "sine", "period": 0.25, "amount": 1, "lead": -1"#, "lead"),
+        (r#""kind": "pitch", "to": 1, "wave": "sine", "period": 0.25, "amount": 1"#, "expected a number"),
+    ] {
+        let error = with_expression(&format!(r#"{{ "lfos": [{{ {lfo} }}] }}"#)).unwrap_err().to_string();
+        assert!(error.contains(&format!("{at}[0]")) && error.contains(why), "{lfo}: {error}");
+    }
+    let many = vec![format!("{{ {good} }}"); suhina_model::MAX_NOTE_LFOS + 1].join(",");
+    let error = with_expression(&format!(r#"{{ "lfos": [{many}] }}"#)).unwrap_err().to_string();
+    assert!(error.contains("LFOs, more than"), "{error}");
+}
+
+/// A project without curves writes byte for byte what version 24 wrote, apart from the version,
+/// and an empty curve list writes nothing.
+#[test]
+fn a_project_without_curves_writes_what_version_24_wrote() {
+    let mut project = every_feature();
+    if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
+        note.expression = Some(Shared::new(NoteExpression::default()));
+    }
+    let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
+    let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
+    assert!(written == v24, "a project without curves writes something else than version 24 did");
+    assert!(!written.contains("expression"));
+}
+
+/// A file with one note one beat long and `expression` as given.
+fn with_expression(expression: &str) -> Result<Project, ProjectFileError> {
+    from_json(&format!(
+        r#"{{ "format": "suhina", "version": {VERSION}, "project": {{ "contents": [ {{ "id": 1, "length": 4,
+        "lanes": [ {{ "notes": [ {{ "time": 0, "duration": 1, "key": 60, "expression": {expression} }} ] }} ] }} ] }} }}"#
+    ))
+}
+
+#[test]
+fn malformed_expression_curves_are_refused() {
+    assert!(with_expression(r#"{ "pitch": [[0, -256], [1, 256]], "timbre": [[0.5, 0]] }"#).is_ok());
+    assert!(with_expression("null").is_ok());
+    let mut empty = with_expression(r#"{ "pitch": [] }"#).unwrap();
+    assert!(notes_of(&mut empty).unwrap()[0].expression.is_none(), "no curves");
+    let at = "project.contents[0].lanes[0].notes[0].expression";
+    for (expression, path, why) in [
+        (r#"[]"#, at.to_string(), "an object"),
+        (r#"{ "pitch": 1 }"#, format!("{at}.pitch"), "a list"),
+        (r#"{ "pitch": [[0, "x"]] }"#, format!("{at}.pitch[0]"), "numbers"),
+        (r#"{ "pitch": [[0, null]] }"#, format!("{at}.pitch[0]"), "numbers"),
+        (r#"{ "pitch": [[0]] }"#, format!("{at}.pitch[0]"), "numbers"),
+        (r#"{ "pitch": [[0, 1, 2]] }"#, format!("{at}.pitch[0]"), "curvature 2 is outside -1 to 1"),
+        (r#"{ "pitch": [[0, 1, 0, 0]] }"#, format!("{at}.pitch[0]"), "numbers"),
+        (r#"{ "pressure": [[0, 1.5]] }"#, format!("{at}.pressure[0]"), "outside 0 to 1"),
+        (r#"{ "timbre": [[0, -0.1]] }"#, format!("{at}.timbre[0]"), "outside 0 to 1"),
+        (r#"{ "pitch": [[0, 300]] }"#, format!("{at}.pitch[0]"), "outside -256 to 256"),
+        (r#"{ "pitch": [[1.5, 0]] }"#, format!("{at}.pitch[0]"), "outside the note"),
+        (r#"{ "pitch": [[-0.5, 0]] }"#, format!("{at}.pitch[0]"), "outside the note"),
+        (r#"{ "pitch": [[0.5, 0], [0.5, 1]] }"#, format!("{at}.pitch[1]"), "not after"),
+        (r#"{ "pressure": [[0.5, 0], [0.25, 1]] }"#, format!("{at}.pressure[1]"), "not after"),
+    ] {
+        let error = with_expression(expression).unwrap_err().to_string();
+        assert!(error.contains(&format!("{path}:")) && error.contains(why), "{expression}: {error}");
+    }
+    // A number JSON cannot hold as a finite one never reaches a curve.
+    assert!(with_expression(r#"{ "pitch": [[0, 1e999]] }"#).is_err());
+}
+
+/// The points of one curve, offsets increasing inside a note one beat long.
+fn points(count: usize) -> String {
+    let list: Vec<String> = (0..count).map(|i| format!("[{}, 0.5]", i as f64 / 8192.0)).collect();
+    format!("[{}]", list.join(","))
+}
+
+#[test]
+fn a_curve_with_too_many_points_is_refused() {
+    assert!(with_expression(&format!(r#"{{ "pitch": {} }}"#, points(MAX_CURVE_POINTS))).is_ok());
+    let error = with_expression(&format!(r#"{{ "pitch": {} }}"#, points(MAX_CURVE_POINTS + 1))).unwrap_err();
+    assert!(error.to_string().contains(&format!("more than {MAX_CURVE_POINTS}")), "{error}");
+}
+
+/// The limit is on all the curves of one content together, across its lanes.
+#[test]
+fn a_content_with_too_many_expression_points_is_refused() {
+    let full = points(MAX_CURVE_POINTS);
+    let note = format!(
+        r#"{{ "time": 0, "duration": 1, "key": 60, "expression": {{ "pitch": {full}, "pressure": {full}, "timbre": {full} }} }}"#
+    );
+    // 22 notes of three full curves are 66 curves, two more than a content may hold.
+    let notes = vec![note; 11].join(",");
+    let text = format!(
+        r#"{{ "format": "suhina", "version": {VERSION}, "project": {{ "contents": [ {{ "id": 1, "length": 4,
+        "lanes": [ {{ "notes": [{notes}] }}, {{ "notes": [{notes}] }} ] }} ] }} }}"#
+    );
+    let error = from_json(&text).unwrap_err().to_string();
+    assert!(error.contains(&format!("more than {MAX_CONTENT_EXPRESSION_POINTS} expression points")), "{error}");
+    assert!(error.contains("project.contents[0].lanes[1]."), "{error}");
+}
+
+/// The project's crossfader and a track's assign refuse the wrong shape and name the field.
+#[test]
+fn a_malformed_crossfader_or_assign_is_refused() {
+    let project = Project { tracks: vec![Track::new(TrackId(1), "A")], ..Project::default() };
+    let written: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    let read = |field: &str, value: Value| {
+        let mut bad = written.clone();
+        match field {
+            "crossfader" => bad["project"]["crossfader"] = value,
+            _ => bad["project"]["tracks"][0]["crossfade_assign"] = value,
+        }
+        from_json(&bad.to_string())
+    };
+    let error = read("crossfader", json!("half")).unwrap_err().to_string();
+    assert!(error.contains("project.crossfader"), "{error}");
+    let error = read("assign", json!(1)).unwrap_err().to_string();
+    assert!(error.contains(r#"project.tracks[0].crossfade_assign: expected "a", "b" or "off""#), "{error}");
+    let error = read("assign", json!("center")).unwrap_err().to_string();
+    assert!(error.contains(r#"got "center""#), "{error}");
+    assert_eq!(read("assign", Value::Null).unwrap().tracks[0].crossfade_assign, CrossfadeAssign::Off);
+}
+
+/// Version 17: the crossfader and a track's assign survive a save and read, and their defaults
+/// are centered and off.
+#[test]
+fn the_crossfader_and_its_assigns_round_trip() {
+    let mut project = Project { crossfader: Crossfader(0.25), ..Project::default() };
+    let mut track = Track::new(TrackId(1), "A");
+    track.crossfade_assign = CrossfadeAssign::B;
+    project.tracks.push(track);
+    let read = from_json(&to_json(&project)).unwrap();
+    assert_eq!(read.crossfader.0, 0.25);
+    assert_eq!(read.track(TrackId(1)).map(|t| t.crossfade_assign), Some(CrossfadeAssign::B));
+    let plain = from_json(&to_json(&Project::default())).unwrap();
+    assert_eq!(plain.crossfader.0, Crossfader::CENTER);
+    assert_eq!(plain.track(TrackId(1)).map(|t| t.crossfade_assign), None);
+}
+
+#[test]
+fn a_frozen_track_round_trips_and_only_a_frozen_one_says_so() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project);
+    assert_eq!(text.matches("\"frozen\"").count(), 1, "only the frozen track writes the field");
+    let read = from_json(&text).unwrap_or_else(|e| panic!("{e}"));
+    assert!(read.tracks[0].frozen);
+    assert!(read.tracks.iter().skip(1).all(|t| !t.frozen));
+}
+
+#[test]
+fn a_frozen_that_is_not_a_bool_is_refused() {
+    let mut project = everything();
+    project.tracks[0].frozen = true;
+    let text = to_json(&project).replacen("\"frozen\": true", "\"frozen\": 1", 1);
+    let error = from_json(&text).unwrap_err().to_string();
+    assert!(error.contains("project.tracks[0].frozen"), "{error}");
+}
+
+#[test]
+fn faust_source_paths_are_relative_inside_the_project_folder() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-path", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("Devices").join("gain.dsp");
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "Devices/gain.dsp");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_that_climbs_out_of_the_project_folder_stays_missing() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-climb", std::process::id()));
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: "../hidden.dsp".into() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, "../hidden.dsp", "the project opens with the source still missing");
+}
+
+#[test]
+fn a_faust_source_outside_the_project_folder_stays_absolute() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("suhina-test-{}-faust-outside-source", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _;\n").unwrap();
+    let mut project = Project {
+        channels: vec![Channel {
+            devices: vec![Device::new("Gain", DeviceKind::Faust { path: source.display().to_string() })],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    rebase_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(path, &source.display().to_string(), "an outside source stays absolute");
+    resolve_faust(&mut project, &folder);
+    let DeviceKind::Faust { path } = &project.channels[0].devices[0].kind else { panic!() };
+    assert_eq!(std::path::Path::new(path), source);
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(outside);
 }

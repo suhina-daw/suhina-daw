@@ -135,7 +135,8 @@ fn insert_scene(session: &mut Session, params: &Value) -> Result<Value, CommandE
         Some(_) => return Err(format!("scene must be a whole number from 0 to {count}, or {{\"id\": n}}").into()),
     };
     let name = scene_name(params)?;
-    even_slots(p);
+    // Every track gets a slot in it, one an imported project left without a column too.
+    crate::blank::columns_for_every_track(p);
     let id = p.new_scene_id()?;
     p.launcher.scenes.insert(at, Scene { id, name, ..Scene::default() });
     crate::mapping::scenes_inserted(p, at);

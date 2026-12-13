@@ -153,7 +153,7 @@ pub struct ManagerState {
     pub anchor: Option<String>,
     pub shelf: Shelf,
     pub types: TypeFilter,
-    /// The formats ticked (`vst3`, `clap`, `vst2`); none ticked shows every format.
+    /// The formats ticked (`vst3`, `clap`, `vst2`, `au`); none ticked shows every format.
     pub formats: Vec<String>,
     pub vendor: Option<String>,
     /// The column widths as dragged, in points; a column with none (or 0) has its width at first.
@@ -349,8 +349,11 @@ struct Line {
     kind: Kind,
     state: State,
     key: String,
-    /// The file's path.
+    /// The file's path, or an Audio Unit's synthetic `au:`/`au3:` name.
     file: String,
+    /// The path **Show in folder** reveals: a real file, or the bundle that installs an Audio
+    /// Unit. `None` for a synthetic Audio Unit path the registry gave no bundle for.
+    reveal: Option<String>,
     cells: [String; COLUMN_COUNT],
 }
 
@@ -363,8 +366,19 @@ fn folder_of(path: &str) -> String {
     std::path::Path::new(path).parent().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
+/// What **Show in folder** reveals for a row: the bundle that installs an Audio Unit, or the
+/// file itself when it is a real path. A synthetic `au:`/`au3:` path with no bundle has none.
+fn reveal_path(file: &str, bundle: Option<&str>) -> Option<String> {
+    bundle
+        .map(str::to_owned)
+        .or_else(|| (!file.starts_with("au:") && !file.starts_with("au3:")).then(|| file.to_string()))
+}
+
 /// The format a file is for, from its extension: a `.vst3` or `.clap` bundle, else a VST2 library.
 fn file_format(path: &str) -> String {
+    if path.starts_with("au:") || path.starts_with("au3:") {
+        return "au".into();
+    }
     let extension =
         std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
@@ -389,12 +403,24 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             p.file.clone(),
             String::new(),
         ];
-        lines.push(Line { kind: Kind::Plugin(index), state, key: p.spec.clone(), file: p.file.clone(), cells });
+        lines.push(Line {
+            kind: Kind::Plugin(index),
+            state,
+            key: p.spec.clone(),
+            file: p.file.clone(),
+            reveal: reveal_path(&p.file, None),
+            cells,
+        });
     }
-    let others = plugins.failed.iter().enumerate().map(|(i, f)| (Kind::Failed(i), f, State::Failed)).chain(
-        plugins.incompatible.iter().enumerate().map(|(i, f)| (Kind::Incompatible(i), f, State::WrongArchitecture)),
-    );
-    for (kind, (file, why), state) in others {
+    let failed = plugins
+        .failed
+        .iter()
+        .enumerate()
+        .map(|(index, (file, why))| (Kind::Failed(index), file, why, None, State::Failed));
+    let incompatible = plugins.incompatible.iter().enumerate().map(|(index, (file, why, bundle))| {
+        (Kind::Incompatible(index), file, why, bundle.as_deref(), State::WrongArchitecture)
+    });
+    for (kind, file, why, bundle, state) in failed.chain(incompatible) {
         let cells = [
             String::new(),
             file_name(file),
@@ -406,7 +432,14 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             why.clone(),
             String::new(),
         ];
-        lines.push(Line { kind, state, key: file_key(file), file: file.clone(), cells });
+        lines.push(Line {
+            kind,
+            state,
+            key: file_key(file),
+            file: file.clone(),
+            reveal: reveal_path(file, bundle),
+            cells,
+        });
     }
     lines
 }
@@ -908,23 +941,21 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 8.0;
     heading(painter, row(&mut y, 18.0), "Format");
-    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2")] {
+    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU")]
+        .into_iter()
+        .filter(|(format, _)| *format != "au" || cfg!(target_os = "macos"))
+    {
         let item = row(&mut y, ITEM);
-        let mut on = state.formats.iter().any(|f| f == format);
+        let hidden = !state.formats.iter().any(|f| f == format);
         let check =
             Rect::from_min_size(Pos2::new(item.left() + 6.0, item.top()), Vec2::new(item.width() - 6.0, item.height()));
         // Laid out from the left of its line, as the sidebar's other items are, not centered in it.
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        let response = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(check).layout(layout), |ui| {
-                ui.add(egui::Checkbox::new(&mut on, text))
-            })
-            .inner;
         let label = format!("Show {text} plug-ins");
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
-        if response.changed() {
+        let id = egui::Id::unique(("plugin-format", format));
+        let response = crate::kit::widgets::check_box_named(ui, painter, check, id, (text, &label), !hidden);
+        if response.clicked() {
             state.formats.retain(|f| f != format);
-            if on {
+            if hidden {
                 state.formats.push(format.to_string());
             }
         }
@@ -1308,14 +1339,13 @@ fn headings(
         let state = &mut plugins.manager;
         let picked: std::collections::HashSet<&str> = state.picked.iter().map(String::as_str).collect();
         let all = !order.is_empty() && order.iter().all(|k| picked.contains(k.as_str()));
-        let mut every = all;
         let check = Rect::from_center_size(Pos2::new((left + right) / 2.0, header.center().y), Vec2::splat(16.0));
         if seen(check).is_some_and(|r| r.width() >= check.width() - 0.5) {
-            let response = ui.put(check, egui::Checkbox::without_text(&mut every));
-            response
-                .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, all, "Pick every row shown"));
-            if response.changed() {
-                if every {
+            let id = egui::Id::unique("plugin-pick-every");
+            let response =
+                crate::kit::widgets::check_box_named(ui, painter, check, id, ("", "Pick every row shown"), all);
+            if response.clicked() {
+                if !all {
                     state.picked = order.to_vec();
                     state.anchor = order.first().cloned();
                 } else {
@@ -1475,10 +1505,12 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 ui.close();
             }
         }
-        crate::kit::menu::separator(ui);
-        if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
-            asked.show = Some(line.file.clone());
-            ui.close();
+        if let Some(reveal) = &line.reveal {
+            crate::kit::menu::separator(ui);
+            if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
+                asked.show = Some(reveal.clone());
+                ui.close();
+            }
         }
     });
     let disabled = line.state == State::Disabled;
@@ -1514,16 +1546,16 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
     let (action_left, action_right) = columns[ACTION];
     match (line.kind, plugin) {
         (Kind::Plugin(_), Some(plugin)) => {
-            let mut enabled = plugin.enabled;
             let center = Pos2::new((on_left + on_right) / 2.0, rect.center().y);
             let check = Rect::from_center_size(center, Vec2::splat(16.0));
             // Off while a scan runs: its result replaces the library, switches too.
-            let response = ui
-                .put(check, |ui: &mut egui::Ui| ui.add_enabled(!scanning, egui::Checkbox::without_text(&mut enabled)));
             let label = format!("Use {}", plugin.name);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, plugin.enabled, &label));
-            if response.changed() {
-                asked.toggled = Some((plugin.spec.clone(), enabled));
+            let id = egui::Id::unique(("plugin-use", &plugin.spec));
+            let cell = crate::kit::widgets::cell(ui, check, !scanning);
+            let response =
+                crate::kit::widgets::check_box_named(&cell, &painter, check, id, ("", &label), plugin.enabled);
+            if response.clicked() {
+                asked.toggled = Some((plugin.spec.clone(), !plugin.enabled));
             }
         }
         (Kind::Failed(_) | Kind::Incompatible(_), _) if action_right - action_left > 8.0 && !scanning => {
@@ -1873,12 +1905,18 @@ fn selected(
     y += 8.0;
     rule(y);
     y += 12.0;
-    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, "File location", small, ink().primary);
-    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
-    let label = format!("Show {} in its folder", file_name(&line.file));
-    let id = Id::unique(("manager-reveal", &line.file));
-    if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
-        out.request = Some(PluginRequest::ShowFile(line.file.clone()));
+    let registered =
+        plugin.is_some_and(|p| p.format == "au") || line.file.starts_with("au:") || line.file.starts_with("au3:");
+    let location_label = if registered { "Registered component" } else { "File location" };
+    let location = line.reveal.as_deref().unwrap_or(&line.file);
+    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location_label, small, ink().primary);
+    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), location, ink().secondary) + 8.0;
+    if let Some(reveal) = &line.reveal {
+        let label = format!("Show {} in its folder", file_name(reveal));
+        let id = Id::unique(("manager-reveal", reveal));
+        if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
+            out.request = Some(PluginRequest::ShowFile(reveal.clone()));
+        }
     }
     y += 32.0;
     let (text, label) = match plugin {
@@ -1887,7 +1925,9 @@ fn selected(
     };
     let id = Id::unique(("manager-rescan", &line.file));
     if widgets::button_with_id(ui, painter, line_at(y, 28.0), id, text, &label, false).clicked() && !plugins.scanning {
-        out.request = Some(PluginRequest::ScanFiles(vec![line.file.clone()]));
+        // A plug-in row scans its spec (an AU's synthetic `au:` path); a file row scans its file.
+        let file = if plugin.is_some_and(|p| p.format == "au") { line.key.clone() } else { line.file.clone() };
+        out.request = Some(PluginRequest::ScanFiles(vec![file]));
     }
     y += 40.0;
     rule(y);

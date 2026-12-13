@@ -3,10 +3,12 @@ description: Functional spec of the main window and the Launcher view: regions, 
 read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-12
 covers:
+  - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
   - crates/ui/src/session/mixer_strip.rs
+  - crates/ui/src/session/mixer_io.rs
   - crates/ui/src/settings/view_settings.rs
   - crates/ui/tests/mixer_strip.rs
   - crates/ui/src/interaction/color_picker.rs
@@ -65,8 +67,8 @@ From top to bottom:
      Count-in menu right of the launch quantisation; an armed track's empty slots show a record
      button ([recording](recording.md) › In the window)
     - draw mode, computer-keyboard MIDI, MIDI and audio activity, sample rate, CPU load
-      (**Suhina:** computer-keyboard MIDI is the **Keys** button right of the time signature,
-      lit while two rows of letters play the armed tracks, with the octave of A on it ("C3");
+      (**Suhina:** computer-keyboard MIDI is the button with a small piano right of the time signature,
+      lit while two rows of letters play the armed tracks, with the octave of A beside the piano ("C3");
       Ctrl+K does the same (`view.computerKeyboard`, #944). The CPU load is built, left of the view switch; `launcher.state`
       reports it as `cpu`; the rest is not). Left of the CPU load, the program's RAM
       (its resident memory, in MB or GB), shown always; **Suhina:** the number adds
@@ -173,7 +175,7 @@ without launching it. A selected clip shows in the detail area. Launching a clip
 control also selects it, unless the user turns that off (a launch setting, on by default); with it
 off, launching leaves the selection and the detail area as they were. With a clip selected, Enter
 launches it and the arrow keys move the selection to the slot above, below, or in the next track.
-Shift-click and Ctrl-click add clips to the selection **(not built)**.
+Shift-click and Ctrl-click add clips to the selection.
 
 **Suhina:** the launch control is the slot's mark and the padding around it (the first 18 px);
 the name selects. Selecting a clip selects its track too, and selecting a track by its header ends
@@ -185,7 +187,25 @@ Settings › Launcher and mixer › **Select on launch** (On by default, saved a
 `selection.down`, `selection.left` and `selection.right` (all rebindable,
 [shortcuts](../shortcuts.md)); left and right move to the next track with clip slots (groups and
 return tracks are skipped) and keep the scene, up and down stay in the track. They act in the
-Launcher view only, and only while a clip slot is selected. Multiple selection is not built.
+Launcher view only, and only while a clip slot is selected.
+
+**Several slots** (#1317). Ctrl-click (Cmd) adds a slot to the selection or takes it out,
+Shift-click selects the rectangle from the slot clicked before it to the clicked one, across the
+tracks as the view shows them and down the scenes, and a drag that starts on an empty slot draws
+such a rectangle. Its columns, and the places a block moves or pastes by, are the tracks' columns
+the view shows: a group's own column is never in it, nor a track folded away in a group (the
+commands take the view's order as `columns`). Empty slots inside it are part of it, so the block keeps its shape; Escape lets
+go of them. The selected slots are drawn as the one selected slot is, and the detail area shows
+the slot clicked last. A press on one of them keeps them all, so a drag from a selected clip
+carries the whole block, drawn while carried as shadows (each clip faded in its color, with its name) in the slots it would land in: dropped, it moves so the clip carried lands where it was dropped, the
+others keeping their places, and replaces the clips there; with Ctrl (Cmd) held it is copied
+(`clip.moveSlot` with `slots`, and `copy`, one undo step). A block that would go past the last
+track or scene, or put a clip on a track that cannot play it, is refused with a message and
+nothing moves. Ctrl+C copies the selected slots' clips with their places in the block
+(`clip.copy` with `slots`), Ctrl+V pastes the block with its top-left on the selected slot,
+replacing the clips it covers (`clip.paste`), Ctrl+X copies and deletes them, Ctrl+D copies the
+block right below itself, and Delete deletes them (`clip.delete` with `slots`), each in one undo
+step.
 
 **Suhina:** a clip's launch control launches when the mouse button goes down on it, not when the
 click ends, and going up is the release a clip in gate or repeat mode listens for
@@ -205,7 +225,10 @@ sample lands on its slot. Double-clicking a clip opens it. Dropping a file or cl
 the clip there; on an empty audio track the track takes the clip's name **(observed in the corpus)**.
 
 Below the last scene each track has a **stop all clips** button for that track, and the main
-column has **stop all clips** for the whole set.
+column has **stop all clips** for the whole set, and under it **+ Scene**, which adds an empty
+scene after the last one (`scene.insert`): the way to a first scene too, when a project has none
+(an imported one) and so no scene's menu to insert one from. The new row gives every track an
+empty slot, a track that had no column in the launcher included.
 
 **Suhina:** a click on a track's slot also selects it (a group's slots only launch; with
 **Select on launch** off, a click on an occupied slot's launch control launches without selecting),
@@ -271,6 +294,21 @@ control bar shows the time signature playing, and its position counts bars in it
 scene can change it. Dragging or typing into the control bar's time signature changes the project's
 ([tempo map](tempo-map.md#editing-in-the-window)).
 
+### Control surfaces
+
+A surface program reports the part of the Launcher it shows with `surface.setWindow`: its first
+track and scene, and the tracks and scenes it has room for. Its track numbers count Launcher
+columns, so the outline follows the tracks by identity through a reordered list, a presentation
+folder, or a folded group. The view outlines those visible slots in a 2 px theme color — the
+first surface in the theme's recording red, the second in its accent, the third in its selection
+color — clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank
+Select arrows. A reordered track or presentation folder between two of the window's columns breaks
+the outline into separate visible runs; it never encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth is refused. It is not saved and
+records no undo step. It draws nothing while a surface has not reported a window, after the
+surface clears it with `surface.clearWindow` because its device left, or when its program stops.
+The Clip/Dev and Detail View actions queue for the window's next frame, at most eight at a
+time; a further action is refused rather than silently lost.
+
 ### Launch keys
 
 **Suhina:** a computer key can launch a slot, a scene or a track's stop button
@@ -311,11 +349,35 @@ when controllers are built; keys keep working as below.
   ([components](../design/components.md) › Height steps). A pick is the same command the menu
   runs (`track.setAudioInput`, one undo step); clicking the monitor button that is already on
   runs nothing.
-- MIDI tracks: "MIDI From" (source, channel), monitoring (In / Auto / Off), "MIDI To" or "Audio
-  To" once an instrument is on the track — planned with the I/O section.
-- Return tracks: "Audio To".
+- **The I/O button** (*I/O*, at the right end of Main's strip top, lit while on) shows or hides
+  an I/O section on every strip, under its name. Turning it on grows
+  a lower mixer to 320 (`IO_MIXER_HEIGHT`: the whole section and a fader as long as at the
+  default height), over the slots if need be but never over the header, and keeps the height it
+  had; turning it off puts that height back. A height dragged or double-clicked on the mixer's
+  top line while it shows stays when it is turned off. A mixer still too low for the whole
+  section (a small window) shows it from the name row's height up (`IO_AT`); the section then
+  scrolls (wheel or drag over it, every strip together) and the fader shrinks. The section takes
+  the audio block's place while it shows. Settings keeps it on or off, and the height to go back
+  to (`session_mixer_io`, `session_mixer_io_restore`). Every chooser in
+  it is a drop-down whose list opens under the field; a tap opens it. Captions in capitals, top to bottom:
+  - MIDI tracks: **MIDI From**: the port (*All ins*, each input port, a chosen port that is not
+    there as *(not connected)*, *No input*), and under it the channel (*All channels*, Ch 1–16);
+    **Monitor** In / Auto / Off (the track's MIDI monitoring, `track.setMidiInput`); **MIDI To**:
+    *No output*, then *Tracks* (every other track that plays notes; one whose own MIDI To leads
+    back here grayed; the track itself grayed, *this track*), then *Ports* (the output ports),
+    and under it the channel. Picks run `track.setMidiInput` and `track.setMidiOutput`
+    ([MIDI output](midi-output.md)), one undo step each. Another track as a MIDI source is not
+    in the model yet.
+  - Audio tracks: **Audio From** (the same source list as the block above), under it *Mono* or
+    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main* or a
+    group, `track.setOutput`), the field under it empty.
+  - Group and return tracks: **Audio To** only.
+  - Main: **Out**, the audio device it plays out of, read-only (Settings › Audio chooses it).
+- MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
+  the Arrangement header's I/O row.
 - Main: cue out and main out. A click on Main's header or strip selects it, and the detail area
-  shows its devices; a device or plug-in dropped on its column goes onto it (`device.add`,
+  shows its devices; a double-click also opens a hidden detail area on them, as on a track's
+  (#1800); a device or plug-in dropped on its column goes onto it (`device.add`,
   `device.addPlugin` with `track: "main"`), as on a track's. Its devices run over the whole mix
   and its volume comes after them (#687).
 
@@ -380,6 +442,11 @@ vertical channel strip under its slots, and the strip shows more the taller the 
 - **The fader** is dragged up or down (Shift for finer), and the wheel over it moves it a dB at
   a time; every frame of a drag is heard, and the drag is one undo step (`track.setVolume` with
   `tracks` and a `gesture`). A double-click sets it back to 0 dB, as the Arrangement headers do.
+- **The crossfader** sits in Main's toggle row beside the metronome: a horizontal A–B bar,
+  dragged, wheeled or double-clicked back to center (`mixer.setCrossfader`, one gesture). Each
+  track, group and return strip has an **A/B/off** button at the right of its pan row; a click
+  cycles the side (`track.setCrossfadeAssign`, one undo step). The blend and the group rule are
+  in [the crossfader](crossfader.md).
 - **The output** reads "→ Main" only for the main output; otherwise it names the actual
   destination channel, including imported routes into regular or return tracks and channels
   without a visible track. A muted destination is marked "(muted)". A click opens a menu
@@ -486,10 +553,14 @@ width by default; `viewport_size` overrides the preferred body width and height 
 orientations. Constrained views scroll the contents. Custom controls use the same parameter commands,
 undo history and smoothing as stock controls.
 
+A chain wider than the area has a scroll bar along its bottom, over the panels: drag its thumb, click
+its track to bring the thumb there, or turn the wheel sideways (Shift and the wheel). A press on the
+bar scrolls the chain, and does not pick the device panel under it.
+
 ## Shortcuts (to observe and list)
 
 Tab (Launcher/Arrangement), Ctrl+D (duplicate), Ctrl+T / Ctrl+Shift+T / Ctrl+Alt+T (insert audio /
-MIDI / return track), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
+MIDI / return track), Ctrl+Shift+F (add a Faust device), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
 (play/stop), Enter (launch selected), arrow keys (move selection), 0 (deactivate) **(to observe:
 full list)**.
 

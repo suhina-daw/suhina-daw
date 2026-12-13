@@ -53,7 +53,15 @@ impl SlotFactory<'_> {
         path: &[usize],
         (lanes, slot): (&mut DeviceLanes, usize),
     ) -> Option<Built> {
-        if matches!(stored.kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. }) {
+        if matches!(
+            stored.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) {
             let hosted = self.plugin(stored, path);
             if hosted.is_some() || !stored.is_external_instrument() {
                 return hosted;
@@ -109,7 +117,12 @@ impl SlotFactory<'_> {
                     })
                 })
             }
-            DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. } => self
+            DeviceKind::Clap { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. } => self
                 .keys
                 .iter()
                 .find(|d| d.channel == self.channel && d.path == path)
@@ -129,6 +142,7 @@ impl SlotFactory<'_> {
             key,
             processor: self.plugins.processors.remove(&key),
             instrument: info.instrument,
+            note_instances: info.note_instances,
             latency: info.latency,
             enabled: stored.enabled,
             missed: 0,
@@ -182,6 +196,15 @@ impl SlotFactory<'_> {
             // A parameter that follows a lane starts where the lane starts.
             device.set_param(index, lanes.initial(slot, index).unwrap_or(value));
         }
+        // What each lane that plays reaches, for a device that builds something for some values
+        // only (an EQ's spectral transform).
+        for lane in stored.automation.iter().filter(|lane| lane.enabled) {
+            let Some(index) = info.param_index(&lane.param) else { continue };
+            let Some(param) = info.params.get(index) else { continue };
+            let reached: Vec<f64> = lane.points.iter().map(|point| param.clamp(point.value)).collect();
+            device.reachable(index, &reached);
+        }
+        device.built();
         device.reset();
         let latency = device.latency();
         // A built-in MIDI effect runs on the events, before the instrument (#678).

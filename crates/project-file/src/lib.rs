@@ -24,16 +24,19 @@ use serde_json::{Map, Value, json};
 use suhina_model::{
     Arrangement, ArrangementLane, AudioInput, AudioRegion, AutomationLane, AutomationPoint, Branch, CLIP_GAIN_MAX_DB,
     Channel, ChannelId, ChannelRole, Clip, ClipAudio, ClipContent, ClipId, ClipSwing, ContentId, ContentKinds,
-    ContentLane, ControllerMapping, Device, DeviceGroup, DeviceId, DeviceInput, DeviceKind, DeviceParam, Extension,
-    Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE, GainPoint, InputChannels, LaneData,
-    LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher, LauncherColumn, LoopRange, MAX_CHANGE_BEAT,
-    MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro,
-    MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput, MidiPort, Monitor, Note, Project, Rgb,
-    SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
-    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
-    max_clip_gain, valid_bpm,
+    ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
+    DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
+    GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
+    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
+    MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send,
+    SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange,
+    Track, TrackId, Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{
+    ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
+};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
 
 /// The file extension, without the dot.
@@ -44,7 +47,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 17;
+pub const VERSION: u64 = 26;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -185,6 +188,60 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
     }
 }
 
+/// The paths of the Faust devices in `channel`, depth-first, for [`rebase_faust`] and
+/// [`resolve_faust`].
+fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
+    suhina_model::walk_devices(&channel.devices)
+        .into_iter()
+        .filter(|(_, device)| matches!(device.kind, DeviceKind::Faust { .. }))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Writes a Faust device's source path as the project is saved into `to`: an absolute path under
+/// that folder becomes relative to it, so a moved or shared folder still finds it; a source
+/// outside the folder stays absolute. The reverse is [`resolve_faust`].
+pub fn rebase_faust(project: &mut Project, to: &Path) {
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = normalize(Path::new(source));
+            if !file.is_absolute() {
+                continue;
+            }
+            if file.starts_with(&to)
+                && let Some(relative) = relative_to(&file, &to)
+            {
+                *source = slashes(&relative);
+            }
+        }
+    }
+}
+
+/// Resolves a Faust device's relative source path against `folder` as a project opens; an
+/// absolute path stays as the file has it. A relative path that climbs out of `folder` stays as
+/// the file wrote it: the project opens, the device reports its source missing, and Collect
+/// refuses to follow it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
+    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if file.is_absolute() {
+                continue;
+            }
+            let joined = normalize(&folder.join(file));
+            if joined.starts_with(&folder) {
+                *source = joined.display().to_string();
+            }
+        }
+    }
+}
+
 /// `path` with `.` and `..` resolved without touching the disk.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -267,6 +324,10 @@ fn project_value(p: &Project) -> Value {
         }
     }
     out.insert("transport".into(), transport);
+    // Version 17: left out while the crossfader is centered.
+    if p.crossfader.0 != Crossfader::CENTER {
+        out.insert("crossfader".into(), json!(number(p.crossfader.0)));
+    }
     out.insert("tracks".into(), p.tracks.iter().map(track_value).collect());
     out.insert("channels".into(), p.channels.iter().map(channel_value).collect());
     out.insert("contents".into(), p.contents.iter().map(content_value).collect());
@@ -323,6 +384,14 @@ fn project_value(p: &Project) -> Value {
     if !p.lane_layouts.is_empty() {
         out.insert("lane_layouts".into(), p.lane_layouts.iter().map(lane_layout_value).collect());
     }
+    // From version 18 (#1082): the devices folded to a strip, by id, in order, each once; left out
+    // when none is.
+    if !p.collapsed_devices.is_empty() {
+        let mut ids: Vec<u32> = p.collapsed_devices.iter().map(|d| d.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        out.insert("collapsed_devices".into(), json!(ids));
+    }
     // Left out when there is none, so a project without one is written as before.
     if let Some(scale) = p.default_scale {
         out.insert("default_scale".into(), scale_value(scale));
@@ -367,10 +436,25 @@ fn track_value(t: &Track) -> Value {
         "channel": t.channel.map(|c| c.0),
         "parent": t.parent.map(|p| p.0),
     });
+    // Version 17: left out while the track is off the crossfader.
+    if t.crossfade_assign != CrossfadeAssign::Off {
+        let assign = match t.crossfade_assign {
+            CrossfadeAssign::A => "a",
+            CrossfadeAssign::B => "b",
+            CrossfadeAssign::Off => "off",
+        };
+        if let Some(map) = out.as_object_mut() {
+            map.insert("crossfade_assign".into(), assign.into());
+        }
+    }
     if let Some(map) = out.as_object_mut() {
         // Only a presentation folder says so (#1416).
         if t.folder {
             map.insert("folder".into(), json!(true));
+        }
+        // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
+        if t.frozen {
+            map.insert("frozen".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -388,6 +472,15 @@ fn track_value(t: &Track) -> Value {
                 "midi_input".into(),
                 json!({ "port": port, "channel": t.midi_input.channel, "monitor": monitor }),
             );
+        }
+        // Left out while it is the default: the notes go nowhere else.
+        if t.midi_output != MidiOutput::default() {
+            let target = match &t.midi_output.target {
+                MidiTarget::Nothing => Value::String("none".into()),
+                MidiTarget::Port(name) => json!({ "port": name }),
+                MidiTarget::Track(id) => json!({ "track": id.0 }),
+            };
+            map.insert("midi_output".into(), json!({ "to": target, "channel": t.midi_output.channel }));
         }
         // Left out while it is the default: no input, monitored automatically.
         if t.audio_input != AudioInput::default() {
@@ -487,9 +580,12 @@ fn device_value(d: &Device) -> Value {
     let kind = match &d.kind {
         DeviceKind::Builtin(id) => json!({ "type": "builtin", "id": id }),
         DeviceKind::Sd => json!({ "type": "sd" }),
+        DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
+        DeviceKind::Au { id } => json!({ "type": "au", "id": id }),
+        DeviceKind::Au3 { id } => json!({ "type": "au3", "id": id }),
         DeviceKind::Foreign { format, id } => json!({ "type": "foreign", "format": format, "id": id }),
         DeviceKind::Group(group) => group_value(group),
     };
@@ -721,8 +817,9 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
     })
 }
 
-/// One note as the file writes it. `muted` is written only on a muted note and `velocity_range`
-/// only on a note with one, so a project without them is written as before they existed.
+/// One note as the file writes it. `muted` is written only on a muted note, `velocity_range`
+/// only on a note with one and `expression` only on a note with a curve, so a project without
+/// them is written as before they existed.
 fn note_value(n: &Note) -> Value {
     let mut out = json!({
         "time": number(n.time),
@@ -742,7 +839,172 @@ fn note_value(n: &Note) -> Value {
     {
         map.insert("velocity_range".into(), json!(n.velocity_range));
     }
+    if let Some(expression) = n.expression()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("expression".into(), expression_value(expression));
+    }
     out
+}
+
+/// A note's curves: `{ "pitch": [[offset, value], …], … }`, each curve only when it has points
+/// (ADR 0039 › 6).
+fn expression_value(expression: &NoteExpression) -> Value {
+    let mut map = Map::new();
+    for kind in ExpressionKind::ALL {
+        let curve = expression.curve(kind);
+        if !curve.is_empty() {
+            // A straight segment writes two numbers, a curved one its curvature as a third.
+            let points = curve
+                .iter()
+                .map(|p| match p.curve {
+                    0.0 => json!([number(p.offset), number(p.value)]),
+                    curve => json!([number(p.offset), number(p.value), number(curve)]),
+                })
+                .collect();
+            map.insert(kind.name().into(), Value::Array(points));
+        }
+    }
+    if !expression.lfos.is_empty() {
+        map.insert("lfos".into(), Value::Array(expression.lfos.iter().map(lfo_value).collect()));
+    }
+    Value::Object(map)
+}
+
+/// One LFO a note keeps: its curve's kind, its stretch, what cuts took off it (only when
+/// something did) and its settings.
+fn lfo_value(lfo: &suhina_model::NoteLfo) -> Value {
+    let mut out = json!({
+        "kind": lfo.kind.name(),
+        "from": number(lfo.from),
+        "to": number(lfo.to),
+        "wave": lfo.lfo.wave.name(),
+        "shape": number(lfo.lfo.shape),
+        "period": number(lfo.lfo.period),
+        "shift": number(lfo.lfo.shift),
+        "amount": number(lfo.lfo.amount),
+        "attack": number(lfo.lfo.attack),
+        "decay": number(lfo.lfo.decay),
+        "seed": lfo.lfo.seed,
+    });
+    if let Some(map) = out.as_object_mut() {
+        if lfo.lead != 0.0 {
+            map.insert("lead".into(), json!(number(lfo.lead)));
+        }
+        if lfo.tail != 0.0 {
+            map.insert("tail".into(), json!(number(lfo.tail)));
+        }
+    }
+    out
+}
+
+/// A note's kept LFOs (`expression.lfos`, from version 25): at most
+/// [`suhina_model::MAX_NOTE_LFOS`], each checked against the note `duration` beats long.
+fn read_lfos(e: &Obj, duration: f64, at: &str) -> Result<Vec<suhina_model::NoteLfo>, ProjectFileError> {
+    let items = list(e, "lfos", at)?;
+    if items.len() > suhina_model::MAX_NOTE_LFOS {
+        return Err(format!("{at}.lfos: {} LFOs, more than {}", items.len(), suhina_model::MAX_NOTE_LFOS).into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{at}.lfos[{i}]");
+        let o = object(item, &at)?;
+        let kind_name = required_text(o, "kind", &at)?;
+        let kind = ExpressionKind::from_name(&kind_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.kind: unknown curve {kind_name:?}")))?;
+        let wave_name = required_text(o, "wave", &at)?;
+        let wave = suhina_model::LfoWave::from_name(&wave_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.wave: unknown wave {wave_name:?}")))?;
+        let lfo = suhina_model::NoteLfo {
+            kind,
+            from: float(o, "from", &at)?,
+            to: float(o, "to", &at)?,
+            lead: float_or(o, "lead", 0.0, &at)?,
+            tail: float_or(o, "tail", 0.0, &at)?,
+            lfo: suhina_model::Lfo {
+                wave,
+                shape: float_or(o, "shape", 0.0, &at)?,
+                period: float(o, "period", &at)?,
+                shift: float_or(o, "shift", 0.0, &at)?,
+                amount: float(o, "amount", &at)?,
+                base: kind.neutral(),
+                attack: float_or(o, "attack", 0.0, &at)?,
+                decay: float_or(o, "decay", 0.0, &at)?,
+                seed: optional_whole(o, "seed", &at)?.unwrap_or(1),
+            },
+        };
+        lfo.check(duration).map_err(|why| ProjectFileError(format!("{at}: {why}")))?;
+        out.push(lfo);
+    }
+    Ok(out)
+}
+
+/// A note's `expression` (from version 25; missing in an earlier file, so no curves). Each
+/// curve's length in the parsed document and the content's running total `points` are checked
+/// against the limits before that curve's points are converted or stored. The JSON is parsed
+/// whole before this runs: `read_file` caps the file's size first, while `from_json` parses
+/// whatever text it is given. Every point must be two finite numbers,
+/// its offset inside the note (0 to `duration`) and after the one before it, and its value inside
+/// the kind's range.
+fn read_expression(
+    n: &Obj,
+    duration: f64,
+    points: &mut usize,
+    at: &str,
+) -> Result<Option<Shared<NoteExpression>>, ProjectFileError> {
+    let at = format!("{at}.expression");
+    let e = match n.get("expression") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => object(value, &at)?,
+    };
+    let mut expression = NoteExpression::default();
+    for kind in ExpressionKind::ALL {
+        let name = kind.name();
+        let items = list(e, name, &at)?;
+        if items.len() > MAX_CURVE_POINTS {
+            return Err(format!("{at}.{name}: {} points, more than {MAX_CURVE_POINTS}", items.len()).into());
+        }
+        *points = points.saturating_add(items.len());
+        if *points > MAX_CONTENT_EXPRESSION_POINTS {
+            return Err(format!(
+                "{at}.{name}: the content's notes have more than {MAX_CONTENT_EXPRESSION_POINTS} expression points"
+            )
+            .into());
+        }
+        let (low, high) = kind.range();
+        let mut curve = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let at = format!("{at}.{name}[{i}]");
+            let point = match item.as_array().map(Vec::as_slice) {
+                Some([offset, value]) => offset.as_f64().zip(value.as_f64()).map(|(o, v)| (o, v, 0.0)),
+                Some([offset, value, curve]) => {
+                    offset.as_f64().zip(value.as_f64()).zip(curve.as_f64()).map(|((o, v), c)| (o, v, c))
+                }
+                _ => None,
+            };
+            let Some((offset, value, curve_of)) =
+                point.filter(|(o, v, c)| o.is_finite() && v.is_finite() && c.is_finite())
+            else {
+                return Err(format!("{at}: expected [offset, value] or [offset, value, curvature], numbers").into());
+            };
+            if !(-1.0..=1.0).contains(&curve_of) {
+                return Err(format!("{at}: curvature {curve_of} is outside -1 to 1").into());
+            }
+            if !(0.0..=duration).contains(&offset) {
+                return Err(format!("{at}: offset {offset} is outside the note (0 to {duration})").into());
+            }
+            if !(low..=high).contains(&value) {
+                return Err(format!("{at}: {name} {value} is outside {low} to {high}").into());
+            }
+            if curve.last().is_some_and(|last: &ExpressionPoint| offset <= last.offset) {
+                return Err(format!("{at}: offset {offset} is not after the point before it").into());
+            }
+            curve.push(ExpressionPoint::curved(offset, value, curve_of));
+        }
+        *expression.curve_mut(kind) = curve;
+    }
+    expression.lfos = read_lfos(e, duration, &at)?;
+    Ok((!expression.is_empty()).then(|| Shared::new(expression)))
 }
 
 /// A note's `velocity_range`: a whole number from -127 to 127, 0 when left out (a file from before
@@ -908,7 +1170,7 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     }
 }
 
-/// A clip's `ara`: the device id of the clip host it plays through (version 17), `true` for its
+/// A clip's `ara`: the device id of the clip host it plays through (version 26), `true` for its
 /// channel's first clip host (a file from before clips named theirs), or none.
 fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
     match c.get("ara") {
@@ -1106,11 +1368,21 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
             }
         }
     };
-    let tracks = list(p, "tracks", "project")?
+    let mut tracks: Vec<Track> = list(p, "tracks", "project")?
         .iter()
         .enumerate()
         .map(|(i, v)| read_track(v, &format!("project.tracks[{i}]")))
         .collect::<Result<_, _>>()?;
+    // A MIDI output to a track the file does not hold goes nowhere: it never reaches a track
+    // added later under that id (`docs/spec/midi-output.md`).
+    let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+    for track in &mut tracks {
+        if let MidiTarget::Track(to) = track.midi_output.target
+            && !ids.contains(&to)
+        {
+            track.midi_output.target = MidiTarget::Nothing;
+        }
+    }
     let channels = list(p, "channels", "project")?
         .iter()
         .enumerate()
@@ -1236,8 +1508,13 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         }
         mappings
     };
+    let crossfader = float_or(p, "crossfader", Crossfader::CENTER, "project")?;
+    if !(0.0..=1.0).contains(&crossfader) {
+        return Err("project.crossfader: expected a number from 0 to 1".into());
+    }
     let mut project = Project {
         transport,
+        crossfader: Crossfader(crossfader),
         tracks,
         channels,
         contents,
@@ -1247,6 +1524,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         default_scale: read_scale(p, "default_scale", "project")?,
         controller_mappings,
         lane_layouts: read_lane_layouts(p)?,
+        collapsed_devices: read_collapsed_devices(p)?,
         next_id: optional_whole(p, "next_id", "project")?.unwrap_or(0),
     };
     // A file written before ids, or an object added by hand without one: the objects without an
@@ -1254,6 +1532,15 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     // A stale `next_id` moves past the ids in use. Markers, automation points and tempo changes
     // got new ids as their lists were built: the file holds none (#763 › 1).
     project.assign_ids().map_err(|e| ProjectFileError(format!("project: {e}")))?;
+    // Before version 19 the EQ's cuts were four types of fixed steepness (Low Cut 48 and 12, High
+    // Cut 12 and 48): its bands and their type lanes move onto the types as they are now and the
+    // cuts' Slope, so each band sounds as it did (docs/spec/eq.md › Projects saved before the cut
+    // slopes).
+    if version < 19 {
+        for channel in &mut project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
     Ok(project)
 }
 
@@ -1294,6 +1581,25 @@ fn lane_layout_value(layout: &LaneLayout) -> Value {
 fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     let o = object(value, at)?;
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
+}
+
+/// The project's `collapsed_devices` (version 18 on): the devices folded to a strip, each a
+/// device's id.
+fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
+    let listed = list(p, "collapsed_devices", "project")?;
+    if listed.len() > 65_536 {
+        return Err("project.collapsed_devices: too many devices".into());
+    }
+    listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(DeviceId)
+                .ok_or_else(|| ProjectFileError(format!("project.collapsed_devices[{i}]: expected a device's id")))
+        })
+        .collect()
 }
 
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
@@ -1368,8 +1674,24 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
         channel: optional_whole(t, "channel", at)?.map(ChannelId),
         parent: optional_whole(t, "parent", at)?.map(TrackId),
         midi_input: read_midi_input(t.get("midi_input"), at)?,
+        midi_output: read_midi_output(t.get("midi_output"), at)?,
         audio_input: read_audio_input(t.get("audio_input"), at)?,
         folder: flag(t, "folder", false, at)? || was_folder,
+        crossfade_assign: match t.get("crossfade_assign") {
+            None | Some(Value::Null) => CrossfadeAssign::Off,
+            Some(Value::String(text)) => match text.as_str() {
+                "off" => CrossfadeAssign::Off,
+                "a" => CrossfadeAssign::A,
+                "b" => CrossfadeAssign::B,
+                other => {
+                    return Err(
+                        format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\", got {other:?}").into()
+                    );
+                }
+            },
+            Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
+        },
+        frozen: flag(t, "frozen", false, at)?,
         extensions,
     })
 }
@@ -1417,6 +1739,37 @@ fn read_audio_input(value: Option<&Value>, at: &str) -> Result<AudioInput, Proje
         _ => return Err(format!("{at}.monitor: expected \"auto\", \"in\" or \"off\"").into()),
     };
     Ok(AudioInput { channels, monitor })
+}
+
+/// A track's `midi_output`: `{ "to": "none" | { "port": name } | { "track": id }, "channel":
+/// 1–16 or null }`, nowhere when it is left out (`docs/spec/midi-output.md`).
+fn read_midi_output(value: Option<&Value>, at: &str) -> Result<MidiOutput, ProjectFileError> {
+    let at = format!("{at}.midi_output");
+    let Some(value) = value.filter(|v| !v.is_null()) else { return Ok(MidiOutput::default()) };
+    let m = object(value, &at)?;
+    let target = match m.get("to") {
+        None | Some(Value::Null) => MidiTarget::Nothing,
+        Some(Value::String(s)) if s == "none" => MidiTarget::Nothing,
+        Some(Value::Object(to)) => {
+            match (to.get("port").and_then(Value::as_str), to.get("track").and_then(Value::as_u64)) {
+                (Some(name), None) if !name.trim().is_empty() => MidiTarget::Port(name.to_string()),
+                (None, Some(id)) => match u32::try_from(id) {
+                    Ok(id) => MidiTarget::Track(TrackId(id)),
+                    Err(_) => return Err(format!("{at}.to.track: expected a track id").into()),
+                },
+                _ => return Err(format!("{at}.to: expected {{ \"port\": name }} or {{ \"track\": id }}").into()),
+            }
+        }
+        Some(_) => return Err(format!("{at}.to: expected \"none\", {{ \"port\" }} or {{ \"track\" }}").into()),
+    };
+    let channel = match m.get("channel") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64() {
+            Some(c @ 1..=16) => u8::try_from(c).ok(),
+            _ => return Err(format!("{at}.channel: expected 1 to 16 or null").into()),
+        },
+    };
+    Ok(MidiOutput { target, channel })
 }
 
 /// A track's `midi_input`: `{ "port": "all" | "none" | { "name" }, "channel": 1–16 or null,
@@ -1564,9 +1917,12 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let kind = match k.get("type").and_then(Value::as_str) {
         Some("builtin") => DeviceKind::Builtin(required_text(k, "id", &kind_at)?),
         Some("sd") => DeviceKind::Sd,
+        Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
+        Some("au") => DeviceKind::Au { id: required_text(k, "id", &kind_at)? },
+        Some("au3") => DeviceKind::Au3 { id: required_text(k, "id", &kind_at)? },
         Some("foreign") => {
             DeviceKind::Foreign { format: required_text(k, "format", &kind_at)?, id: required_text(k, "id", &kind_at)? }
         }
@@ -1575,7 +1931,11 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         Some(other) => {
             return Err(format!("{kind_at}.type: this project uses a device a newer Suhina knows ({other})").into());
         }
-        None => return Err(format!("{kind_at}.type: expected builtin, sd, clap, vst3, vst2, foreign or group").into()),
+        None => {
+            return Err(
+                format!("{kind_at}.type: expected builtin, sd, clap, vst3, vst2, au, au3, foreign or group").into()
+            );
+        }
     };
     let mut params = Vec::new();
     for (i, v) in list(d, "params", at)?.iter().enumerate() {
@@ -1607,11 +1967,18 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     // An instrument whatever its plug-in is now, from version 15 (#1416); before it the
     // `suhina/instrument` and `suhina/missing-instrument` extensions said so.
     let mut extensions = extensions(d, at)?;
-    let hosted = matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. });
+    let hosted = matches!(
+        kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+    );
     let placeholder = matches!(kind, DeviceKind::Foreign { .. });
     let was_instrument = (hosted && take_extension(&mut extensions, "instrument", <[u8]>::is_empty))
         | (placeholder && take_extension(&mut extensions, "missing-instrument", <[u8]>::is_empty));
-    Ok(Device {
+    let mut device = Device {
         inputs,
         instrument: flag(d, "instrument", false, at)? || was_instrument,
         // From version 6 (#763 › 1); earlier files' devices get theirs when the project is opened.
@@ -1624,7 +1991,14 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         automation,
         clip_host: flag(d, "clip_host", false, at)?,
         extensions,
-    })
+    };
+    // An EQ saved with two curves and a Mode, before its 24 band slots: its values and automation
+    // move onto the slots so it sounds as it did (docs/spec/eq.md › Projects saved with two
+    // curves). The ids tell, so no format version marks it.
+    suhina_model::eq_device_to_slots(&mut device);
+    // Nor does a project hold the EQ's audition: one a file carries is dropped.
+    suhina_model::eq_drop_passing(&mut device);
+    Ok(device)
 }
 
 /// A device group. Its limits (branch and macro counts, depth, ranges) are checked by
@@ -1695,6 +2069,8 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
     let c = object(value, at)?;
     let mut lanes = Vec::new();
     let mut legacy = None;
+    // Expression points in all the content's notes, against MAX_CONTENT_EXPRESSION_POINTS.
+    let mut expression_points = 0;
     for (i, v) in list(c, "lanes", at)?.iter().enumerate() {
         let at = format!("{at}.lanes[{i}]");
         let lane = object(v, &at)?;
@@ -1710,9 +2086,11 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                     if key > 127 || channel > 15 {
                         return Err(format!("{at}: key must be 0 to 127 and channel 0 to 15").into());
                     }
+                    let time = float(n, "time", &at)?;
+                    let duration = float(n, "duration", &at)?;
                     notes.push(Note {
-                        time: float(n, "time", &at)?,
-                        duration: float(n, "duration", &at)?,
+                        time,
+                        duration,
                         key,
                         velocity: float_or(n, "velocity", 1.0, &at)?.clamp(0.0, 1.0) as f32,
                         release_velocity: float_or(n, "release_velocity", 0.0, &at)?.clamp(0.0, 1.0) as f32,
@@ -1720,6 +2098,7 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                         // A file from before muted notes reads every note as unmuted.
                         muted: flag(n, "muted", false, &at)?,
                         velocity_range: velocity_range(n, &at)?,
+                        expression: read_expression(n, duration, &mut expression_points, &at)?,
                     });
                 }
                 LaneData::Notes(notes.into())

@@ -65,12 +65,16 @@ impl BlockCounts {
 /// The audio half of a hosted plug-in, as the engine runs it: real-time safe.
 pub struct Hosted {
     parameter_identity_matches: bool,
+    /// Parameters whose values are not sent: imported lanes' that the plug-in standing in does not
+    /// have.
+    unmatched: Vec<u32>,
     gate: Option<super::transport_gate::TransportGate>,
     continuation: suhina_engine::SongPosition,
     rate: u32,
     /// Live notes arriving during the stop fade wait for the first stopped block, so
     /// its transport transition cannot reset a newly started voice.
-    stop_notes: Vec<DeviceEvent>,
+    /// Each with the MIDI channel it is on.
+    stop_notes: Vec<(DeviceEvent, u8)>,
     stop_notes_overflow: bool,
     audio: PluginAudio,
     input: Vec<f32>,
@@ -85,6 +89,8 @@ pub struct Hosted {
     events: Vec<Event>,
     /// The block's notes and its parameter values, before they are merged.
     notes: Vec<Event>,
+    /// Host note ids for identified notes (ADR 0039).
+    note_ids: NoteIds,
     params: Vec<Event>,
     /// The parameter values the engine gave for the next block ([`PluginProcessor::automate`]).
     automated: Vec<Event>,
@@ -115,6 +121,7 @@ impl Hosted {
     pub fn new(audio: PluginAudio) -> Self {
         Self {
             parameter_identity_matches: true,
+            unmatched: Vec::new(),
             gate: None,
             continuation: suhina_engine::SongPosition::default(),
             rate: 1,
@@ -128,6 +135,7 @@ impl Hosted {
             audio,
             events: Vec::with_capacity(MAX_EVENTS),
             notes: Vec::with_capacity(MAX_EVENTS),
+            note_ids: NoteIds::new(),
             params: Vec::with_capacity(MAX_EVENTS),
             automated: Vec::with_capacity(MAX_BLOCK_PARAMS),
             carried: Vec::with_capacity(MAX_EVENTS),
@@ -141,6 +149,12 @@ impl Hosted {
     /// Keep notes and audio running when an imported parameter identity cannot be mapped.
     pub fn with_parameter_identity(mut self, matches: bool) -> Self {
         self.parameter_identity_matches = matches;
+        self
+    }
+
+    /// Send no values of the parameters `unmatched`; every other one plays.
+    pub fn without_parameters(mut self, unmatched: &[(u32, String)]) -> Self {
+        self.unmatched = unmatched.iter().map(|(id, _)| *id).collect();
         self
     }
 
@@ -160,6 +174,10 @@ impl Hosted {
 /// The events of the song's place sent with every block (transport, tempo, beat, bar, the loop
 /// in beats and in seconds): room for them is kept in a block's parameter events.
 pub(super) const SONG_EVENTS: usize = 6;
+
+/// The events [`all_notes_off_everywhere`] adds: the pedal up and all notes off on each of the
+/// 16 channels. A block keeps room for them among its notes.
+pub(super) const RELEASE_EVERYWHERE: usize = 32;
 
 /// Moves what earlier blocks could not send from `carried` to the start of this block, at its
 /// first frame: parameter values into `params` while `reserve` places are left for the song's
@@ -210,21 +228,30 @@ pub(super) fn carry_releases(events: &[Event], carried: &mut Vec<Event>) {
 
 /// `params` and `notes`, each in frame order, into `out` in frame order, a parameter value
 /// before a note at the same frame (so a note starts with the sound it is set to), within
-/// `out`'s capacity. Never allocates.
-pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) {
+/// `out`'s capacity. Returns how many of `params` and of `notes` went in: the rest are the
+/// last of each, which did not fit. Never allocates.
+pub(super) fn merge(params: &[Event], notes: &[Event], out: &mut Vec<Event>) -> (usize, usize) {
     let room = out.capacity().min(MAX_EVENTS);
-    let (mut params, mut notes) = (params.iter().peekable(), notes.iter().peekable());
+    let (mut from_params, mut from_notes) = (0, 0);
     while out.len() < room {
-        let next = match (params.peek(), notes.peek()) {
-            (Some(p), Some(n)) if p.frame <= n.frame => params.next(),
-            (_, Some(_)) => notes.next(),
-            (Some(_), None) => params.next(),
+        let next = match (params.get(from_params), notes.get(from_notes)) {
+            (Some(p), Some(n)) if p.frame <= n.frame => {
+                from_params += 1;
+                p
+            }
+            (_, Some(n)) => {
+                from_notes += 1;
+                n
+            }
+            (Some(p), None) => {
+                from_params += 1;
+                p
+            }
             (None, None) => break,
         };
-        if let Some(event) = next {
-            out.push(*event);
-        }
+        out.push(*next);
     }
+    (from_params, from_notes)
 }
 
 /// Whether `event` lets go of something (a note, the sustain pedal, all notes), so it must
@@ -237,31 +264,229 @@ pub(super) fn releases(event: &Event) -> bool {
     }
 }
 
-/// `event` at `frame` as the plug-in host takes it, into `out` (within its capacity).
-pub(super) fn push_event(out: &mut Vec<Event>, frame: u32, event: DeviceEvent) {
+/// The block's events with the MIDI channel (0 to 15) of each: the one a
+/// [`DeviceEvent::Channel`] right before it at the same frame gives, else 0. A `Channel`
+/// applies to the one next event only, and only at its own frame: a second event of that frame
+/// needs a `Channel` of its own, or it is on channel 0. The `Channel` events themselves are left
+/// out. Never allocates.
+pub(super) fn with_channels(events: &[(usize, DeviceEvent)]) -> impl Iterator<Item = (usize, DeviceEvent, u8)> + '_ {
+    let mut channel: Option<(usize, u8)> = None;
+    events.iter().filter_map(move |&(frame, event)| {
+        if let DeviceEvent::Channel(c) = event {
+            channel = Some((frame, c.min(15)));
+            return None;
+        }
+        let own = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+        Some((frame, event, own))
+    })
+}
+
+/// The release of the notes a held stop dropped: an all-notes-off (and the pedal up) on every
+/// channel, since a dropped note may have been on any of them (notes other tracks send keep
+/// theirs). Within `out`'s capacity, channel 0 first. Never allocates.
+pub(super) fn all_notes_off_everywhere(out: &mut Vec<Event>) {
+    for channel in 0..16 {
+        push_event(out, 0, DeviceEvent::AllNotesOff, channel);
+    }
+}
+
+/// `event` at `frame` on MIDI `channel` (0 to 15) as the plug-in host takes it, into `out`
+/// (within its capacity).
+pub(super) fn push_event(out: &mut Vec<Event>, frame: u32, event: DeviceEvent, channel: u8) {
+    let channel = channel.min(15);
     let mut push = |kind: EventKind| {
         if out.len() < out.capacity().min(MAX_EVENTS) {
             out.push(Event { frame, note: -1, kind });
         }
     };
     match event {
+        // Only a direct caller reaches these; the live path goes through
+        // [`push_event_with_ids`]. A slot that takes identified notes gets that path, and the
+        // format adapters keep ordinary compatibility until #927.
+        DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::On { key, velocity, .. }, .. }
+            if key < 128 && velocity.is_finite() =>
+        {
+            push(EventKind::NoteOn { channel, key, velocity: velocity.clamp(0., 1.) });
+        }
+        DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::Off { key, velocity }, .. }
+            if key < 128 && velocity.is_finite() =>
+        {
+            push(EventKind::NoteOff { channel, key, velocity: velocity.clamp(0., 1.) });
+        }
+        DeviceEvent::Instance { event: suhina_device_api::NoteInstanceEvent::Choke { key }, .. } if key < 128 => {
+            push(EventKind::NoteOff { channel, key, velocity: 0. });
+        }
+        DeviceEvent::Instance { .. } => {}
         DeviceEvent::On { key, velocity } if key < 128 => {
-            push(EventKind::NoteOn { channel: 0, key, velocity: velocity.clamp(0.0, 1.0) });
+            push(EventKind::NoteOn { channel, key, velocity: velocity.clamp(0.0, 1.0) });
         }
         DeviceEvent::Off { key, velocity } if key < 128 => {
-            push(EventKind::NoteOff { channel: 0, key, velocity: velocity.clamp(0.0, 1.0) });
+            push(EventKind::NoteOff { channel, key, velocity: velocity.clamp(0.0, 1.0) });
         }
         DeviceEvent::Controller { number, value } if number < 128 => {
-            push(EventKind::Controller { channel: 0, number, value: value.clamp(0.0, 1.0) });
+            push(EventKind::Controller { channel, number, value: value.clamp(0.0, 1.0) });
         }
-        DeviceEvent::PitchBend(value) => push(EventKind::PitchBend { channel: 0, value: value.clamp(-1.0, 1.0) }),
-        DeviceEvent::Pressure(value) => push(EventKind::Pressure { channel: 0, value: value.clamp(0.0, 1.0) }),
+        DeviceEvent::PitchBend(value) => push(EventKind::PitchBend { channel, value: value.clamp(-1.0, 1.0) }),
+        DeviceEvent::Pressure(value) => push(EventKind::Pressure { channel, value: value.clamp(0.0, 1.0) }),
         DeviceEvent::AllNotesOff => {
-            push(EventKind::Controller { channel: 0, number: SUSTAIN, value: 0.0 });
-            push(EventKind::Controller { channel: 0, number: ALL_NOTES_OFF, value: 0.0 });
+            push(EventKind::Controller { channel, number: SUSTAIN, value: 0.0 });
+            push(EventKind::Controller { channel, number: ALL_NOTES_OFF, value: 0.0 });
         }
         // A plug-in has no use for the scale the notes are in.
-        DeviceEvent::On { .. } | DeviceEvent::Off { .. } | DeviceEvent::Controller { .. } | DeviceEvent::Scale(_) => {}
+        // A channel is taken by the caller, with the event it comes before.
+        DeviceEvent::On { .. }
+        | DeviceEvent::Off { .. }
+        | DeviceEvent::Controller { .. }
+        | DeviceEvent::Scale(_)
+        | DeviceEvent::Channel(_) => {}
+    }
+}
+
+/// Most identified notes one hosted device keeps a host note id for at once.
+const HOST_NOTES: usize = 256;
+
+/// One identified occurrence, the host note id it was given, and whether its release has gone
+/// by.
+struct HostNote {
+    instance: suhina_device_api::NoteInstanceId,
+    host: i32,
+    released: bool,
+}
+
+/// Host note ids for identified notes (ADR 0039): the engine's occurrence pair mapped to the
+/// plug-in protocol's `i32` note field. Preallocated, so the audio thread never allocates.
+struct NoteIds {
+    slots: Vec<HostNote>,
+    next: i32,
+}
+
+impl NoteIds {
+    fn new() -> Self {
+        Self { slots: Vec::with_capacity(HOST_NOTES), next: 1 }
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.next = 1;
+    }
+
+    fn find(&self, id: suhina_device_api::NoteInstanceId) -> Option<i32> {
+        self.slots.iter().find(|slot| slot.instance == id).map(|slot| slot.host)
+    }
+
+    /// Gives `id` a host note id, reusing a released slot; `None` when every slot holds a
+    /// sounding note or a duplicate pair is already present.
+    fn open(&mut self, id: suhina_device_api::NoteInstanceId) -> Option<i32> {
+        if self.find(id).is_some() {
+            return None;
+        }
+        let at = self.slots.iter().position(|slot| slot.released);
+        let next = self.next;
+        self.next = if next == i32::MAX { 1 } else { next + 1 };
+        match at {
+            Some(at) => {
+                self.slots[at] = HostNote { instance: id, host: next, released: false };
+            }
+            None if self.slots.len() < HOST_NOTES => {
+                self.slots.push(HostNote { instance: id, host: next, released: false });
+            }
+            None => return None,
+        }
+        Some(next)
+    }
+
+    fn release(&mut self, id: suhina_device_api::NoteInstanceId) {
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.instance == id) {
+            slot.released = true;
+        }
+    }
+
+    /// Lets every occurrence's slot be reused: an all-notes-off ended all of them.
+    fn release_all(&mut self) {
+        for slot in &mut self.slots {
+            slot.released = true;
+        }
+    }
+}
+
+/// The event kind number of an expression dimension in the plug-in protocol.
+fn expression_code(kind: suhina_device_api::NoteExpressionKind) -> u8 {
+    match kind {
+        suhina_device_api::NoteExpressionKind::Pitch => 0,
+        suhina_device_api::NoteExpressionKind::Pressure => 1,
+        suhina_device_api::NoteExpressionKind::Timbre => 2,
+    }
+}
+
+/// [`push_event`] for a block that may carry identified notes: an identified note keeps its
+/// host note id through its on, expressions and off, so the host can address one voice among
+/// several on a key. An occurrence with no free id falls back to an ordinary note.
+fn push_event_with_ids(out: &mut Vec<Event>, ids: &mut NoteIds, frame: u32, event: DeviceEvent, channel: u8) {
+    let DeviceEvent::Instance { id, event } = event else {
+        // An all-notes-off ends every identified note too: their host ids are free for the
+        // notes that come after a stop.
+        if matches!(&event, DeviceEvent::AllNotesOff) {
+            ids.release_all();
+        }
+        push_event(out, frame, event, channel);
+        return;
+    };
+    let mut push = |note: i32, kind: EventKind| -> bool {
+        if out.len() < out.capacity().min(MAX_EVENTS) {
+            out.push(Event { frame, note, kind });
+            true
+        } else {
+            false
+        }
+    };
+    match event {
+        suhina_device_api::NoteInstanceEvent::On { key, velocity, expression } if key < 128 && velocity.is_finite() => {
+            let Some(note) = ids.open(id) else {
+                push(-1, EventKind::NoteOn { channel, key, velocity: velocity.clamp(0.0, 1.0) });
+                return;
+            };
+            if !push(note, EventKind::NoteOn { channel, key, velocity: velocity.clamp(0.0, 1.0) }) {
+                // The note never went out: let the next occurrence take the slot.
+                ids.release(id);
+                return;
+            }
+            for kind in [
+                suhina_device_api::NoteExpressionKind::Pitch,
+                suhina_device_api::NoteExpressionKind::Pressure,
+                suhina_device_api::NoteExpressionKind::Timbre,
+            ] {
+                let value = expression.value(kind);
+                let neutral =
+                    matches!(kind, suhina_device_api::NoteExpressionKind::Timbre).then_some(0.5).unwrap_or(0.0);
+                if value != neutral {
+                    push(note, EventKind::Expression { kind: expression_code(kind), value: value as f32 });
+                }
+            }
+        }
+        suhina_device_api::NoteInstanceEvent::Off { key, velocity } if key < 128 && velocity.is_finite() => {
+            let note = ids.find(id);
+            // An occurrence that found no host id at its on went out as an ordinary note, so
+            // its release goes out as one too.
+            if push(note.unwrap_or(-1), EventKind::NoteOff { channel, key, velocity: velocity.clamp(0.0, 1.0) })
+                && note.is_some()
+            {
+                ids.release(id);
+            }
+        }
+        suhina_device_api::NoteInstanceEvent::Choke { key } if key < 128 => {
+            let note = ids.find(id);
+            // The host frees the voice on a zero-velocity release; a tail is not kept for a
+            // choke (the host's release segment is short).
+            if push(note.unwrap_or(-1), EventKind::NoteOff { channel, key, velocity: 0.0 }) && note.is_some() {
+                ids.release(id);
+            }
+        }
+        suhina_device_api::NoteInstanceEvent::Expression { kind, value } => {
+            if let Some(note) = ids.find(id) {
+                push(note, EventKind::Expression { kind: expression_code(kind), value: value as f32 });
+            }
+        }
+        _ => {}
     }
 }
 
@@ -290,24 +515,34 @@ impl Hosted {
         take_carried(&mut self.carried, &mut self.params, &mut self.notes, SONG_EVENTS);
         let holding_stop = self.gate.as_ref().is_some_and(|g| g.holds_transport());
         if !holding_stop {
-            for event in self.stop_notes.drain(..) {
+            // Room is kept for the release of every channel after the held notes: a held note
+            // that does not fit is dropped and that release lets go of it.
+            let room = self.notes.capacity().min(MAX_EVENTS);
+            for (event, channel) in self.stop_notes.drain(..) {
+                if self.notes.len() + 2 + RELEASE_EVERYWHERE > room {
+                    self.stop_notes_overflow = true;
+                    continue;
+                }
                 if matches!(event, DeviceEvent::On { .. })
                     && let Some(gate) = &mut self.gate
                 {
                     gate.live_note(0);
                 }
-                push_event(&mut self.notes, 0, event);
+                push_event_with_ids(&mut self.notes, &mut self.note_ids, 0, event, channel);
             }
-            if self.stop_notes_overflow {
-                push_event(&mut self.notes, 0, DeviceEvent::AllNotesOff);
+            // Only once all of it fits: what earlier blocks carried may have filled this one, and
+            // then the release goes with the next.
+            if self.stop_notes_overflow && self.notes.len() + RELEASE_EVERYWHERE <= room {
+                all_notes_off_everywhere(&mut self.notes);
+                self.note_ids.release_all();
                 self.stop_notes_overflow = false;
             }
         }
-        for &(frame, event) in events {
+        for (frame, event, channel) in with_channels(events) {
             if holding_stop && (!self.stop_notes.is_empty() || matches!(event, DeviceEvent::On { .. })) {
                 // Reserve room for a final release if hostile input exhausts the bound.
                 if self.stop_notes.len() + 1 < self.stop_notes.capacity() {
-                    self.stop_notes.push(event);
+                    self.stop_notes.push((event, channel));
                 } else {
                     self.stop_notes_overflow = true;
                 }
@@ -318,7 +553,13 @@ impl Hosted {
             {
                 gate.live_note(frame);
             }
-            push_event(&mut self.notes, u32::try_from(frame).unwrap_or(u32::MAX), event);
+            push_event_with_ids(
+                &mut self.notes,
+                &mut self.note_ids,
+                u32::try_from(frame).unwrap_or(u32::MAX),
+                event,
+                channel,
+            );
         }
         // Where the song is, with every block: tempo-synced effects and instruments lock to it,
         // an ARA renderer plays by it.
@@ -345,7 +586,11 @@ impl Hosted {
         self.params.extend(self.automated.drain(..automated));
         self.automated.clear();
         self.events.clear();
-        merge(&self.params, &self.notes, &mut self.events);
+        let (params_sent, notes_sent) = merge(&self.params, &self.notes, &mut self.events);
+        // What did not fit in the block goes with the next: releases and the latest values, so
+        // no note is left hanging under a full buffer.
+        carry_releases(self.params.get(params_sent..).unwrap_or_default(), &mut self.carried);
+        carry_releases(self.notes.get(notes_sent..).unwrap_or_default(), &mut self.carried);
         self.counts.blocks.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -425,6 +670,7 @@ impl PluginProcessor for Hosted {
         self.audio.reset_audio(timeout).map_err(|e| e.to_string())?;
         self.events.clear();
         self.notes.clear();
+        self.note_ids.clear();
         self.params.clear();
         // A parameter edit waiting for a busy host is still the user's edit.
         self.carried.retain(|event| matches!(event.kind, EventKind::Param { .. }));
@@ -449,6 +695,7 @@ impl PluginProcessor for Hosted {
         let latency = self.audio.reconfigure(f64::from(sample_rate), timeout).map_err(|e| e.to_string())?;
         self.events.clear();
         self.notes.clear();
+        self.note_ids.clear();
         self.params.clear();
         self.carried.clear();
         self.stop_notes.clear();
@@ -559,8 +806,14 @@ impl PluginProcessor for Hosted {
         self.counts.late.fetch_add(1, Ordering::Relaxed);
         if how == Followed::Refused {
             self.events.clear();
-            for &(frame, event) in events {
-                push_event(&mut self.events, u32::try_from(frame).unwrap_or(u32::MAX), event);
+            for (frame, event, channel) in with_channels(events) {
+                push_event_with_ids(
+                    &mut self.events,
+                    &mut self.note_ids,
+                    u32::try_from(frame).unwrap_or(u32::MAX),
+                    event,
+                    channel,
+                );
             }
             carry_releases(&self.events, &mut self.carried);
         }
@@ -587,7 +840,7 @@ impl PluginProcessor for Hosted {
             return;
         }
         let room = self.automated.capacity();
-        for param in params.iter().take(room) {
+        for param in params.iter().filter(|p| !self.unmatched.contains(&p.id)).take(room) {
             let frame = u32::try_from(param.frame).unwrap_or(u32::MAX);
             // Kept finite: the host hands no plug-in a value that is not a number.
             let value = if param.value.is_finite() {
@@ -599,3 +852,7 @@ impl PluginProcessor for Hosted {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hosted_tests.rs"]
+mod overflow_tests;

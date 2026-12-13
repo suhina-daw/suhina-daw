@@ -144,6 +144,67 @@ impl FolderDrop {
     }
 }
 
+/// Which of a track header's buttons the Arrangement shows (Settings › Arrangement › Track header
+/// buttons). A hidden button's state stays as it is: the mixer's strip and the commands still set
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackButtons {
+    pub solo: bool,
+    /// Off by default: the cue output is for listening ahead on a second output, which most
+    /// setups do not have.
+    pub cue: bool,
+    pub arm: bool,
+    /// The MIDI monitor button ("Auto").
+    pub monitor: bool,
+}
+
+impl Default for TrackButtons {
+    fn default() -> Self {
+        Self { solo: true, cue: false, arm: true, monitor: true }
+    }
+}
+
+impl TrackButtons {
+    /// The settings file's key of each button, and the button.
+    fn keys(&mut self) -> [(&'static str, &mut bool); 4] {
+        [
+            ("track_header_solo", &mut self.solo),
+            ("track_header_cue", &mut self.cue),
+            ("track_header_arm", &mut self.arm),
+            ("track_header_monitor", &mut self.monitor),
+        ]
+    }
+
+    fn to_text(mut self) -> String {
+        self.keys()
+            .iter()
+            .map(|(key, shown)| {
+                format!(
+                    "{key} = {}
+",
+                    if **shown { "on" } else { "off" }
+                )
+            })
+            .collect()
+    }
+
+    /// Reads one line of the settings file; `false` when it is not one of these.
+    fn parse(&mut self, key: &str, value: &str) -> bool {
+        let shown = match value {
+            "on" => true,
+            "off" => false,
+            _ => return false,
+        };
+        for (name, button) in self.keys() {
+            if name == key {
+                *button = shown;
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// The gain envelope's grid steps Settings offers, in tenths of a dB.
 pub const ENVELOPE_STEPS: [u8; 5] = [5, 10, 20, 30, 60];
 
@@ -166,6 +227,8 @@ pub struct ViewSettings {
     /// Experimental materials, independent of theme colors. Each 0..=100 strength defaults off.
     pub liquid: crate::kit::liquid::Options,
     pub track_sizes: super::track_sizes::TrackSizes,
+    /// Which buttons the Arrangement's track headers show.
+    pub track_buttons: TrackButtons,
     pub waveform: WaveformAppearance,
     /// The audio editor's waveform in the theme's `clip-waveform` color; off, in the clip's
     /// color (its own, else its track's), as the Arrangement colors the clip.
@@ -186,6 +249,11 @@ pub struct ViewSettings {
     /// The strips' fader height the divider under their device lists sets, in points; 0 is
     /// automatic.
     pub strip_fader: u32,
+    /// The mixer strips show their I/O sections (the I/O button over Main's strip).
+    pub mixer_io: bool,
+    /// The mixer's height from before the I/O button grew it, to go back to when the I/O
+    /// sections are hidden again; 0 is none (the button did not change the height).
+    pub mixer_io_restore: u32,
     pub detail_layout: DetailLayout,
     /// A double-click on an empty slot or an empty spot of a lane makes an empty clip of the track's kind.
     pub double_click_clip: bool,
@@ -322,6 +390,7 @@ impl Default for ViewSettings {
         Self {
             liquid: crate::kit::liquid::Options::default(),
             track_sizes: super::track_sizes::TrackSizes::default(),
+            track_buttons: TrackButtons::default(),
             waveform: WaveformAppearance::default(),
             audio_editor_theme_waveform: false,
             audio_editor_line_drag: false,
@@ -331,6 +400,8 @@ impl Default for ViewSettings {
             header_color_strength: 82,
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
+            mixer_io: false,
+            mixer_io_restore: 0,
             detail_layout: DetailLayout::Beside,
             double_click_clip: true,
             automation_click_anywhere: false,
@@ -393,10 +464,12 @@ impl ViewSettings {
     /// The lines this module adds to the settings file.
     pub fn to_text(&self) -> String {
         format!(
-            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
+            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
             if self.device_list_vertical { "vertical" } else { "horizontal" },
             self.mixer_height,
             self.strip_fader,
+            if self.mixer_io { "on" } else { "off" },
+            self.mixer_io_restore,
             self.detail_layout.param(),
             if self.double_click_clip { "on" } else { "off" },
             if self.menu_name_field { "on" } else { "off" },
@@ -480,13 +553,14 @@ selection_custom_color = {}
                 if self.envelope_free { "free" } else { "grid" },
                 if self.envelope_all { "all" } else { "one" },
             )
+            + &self.track_buttons.to_text()
             + &self.track_sizes.to_text()
     }
 
     /// Reads one line of the settings file; `false` when the key and value are not one of these
     /// settings, so the caller goes on with its own.
     pub fn parse(&mut self, key: &str, value: &str) -> bool {
-        if self.track_sizes.parse(key, value) {
+        if self.track_sizes.parse(key, value) || self.track_buttons.parse(key, value) {
             return true;
         }
         match (key, value) {
@@ -579,6 +653,12 @@ selection_custom_color = {}
             },
             ("session_strip_fader", fader) => match fader.parse::<u32>() {
                 Ok(fader) => self.strip_fader = fader.min(MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("session_mixer_io", "on" | "off") => self.mixer_io = value == "on",
+            ("session_mixer_io_restore", height) => match height.parse::<u32>() {
+                Ok(0) => self.mixer_io_restore = 0,
+                Ok(height) => self.mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
             ("detail_layout", "beside") => self.detail_layout = DetailLayout::Beside,

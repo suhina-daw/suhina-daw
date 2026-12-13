@@ -3,7 +3,7 @@ description: The Settings window's pages and their headed sections, which settin
 read_when: Settings window, settings page, where a setting goes, adding a setting, settings scroll, settings search, settings table, settings_rows, page order, General page, Appearance page
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-13
 covers:
   - crates/ui/src/settings/settings_view.rs
   - crates/ui/src/settings/settings_rows.rs
@@ -36,6 +36,9 @@ navigation drags must not toggle the dimmer.
 Text inputs and dropdowns use transparent fills and only a
 theme-colored underline, stronger on hover and accented on focus. Navigation rows
 have no opaque background: only selected/hovered rows add a translucent tint.
+Long settings dropdowns scroll within a bounded popup at least as wide as their field, with a
+separate scrollbar gutter that cannot cover choice centers, so all MIDI bend-range values remain
+reachable in a short window.
 
 ### Choosing an audio driver and device
 
@@ -71,15 +74,19 @@ what is inside it).
 |---|---|---|
 | Projects and backups | Projects | Open projects in, Startup project, Projects folder, Templates folder, Settings folder (used from the next start; changing it asks, backs up and moves the files), Startup template (shown with Startup project › Template) |
 | Projects and backups | Backups | Backup interval (the note names the newest backup of the active project), Delete old backups |
+| Projects and backups | Frozen tracks | Space for frozen tracks (2, 5 or 10 GB, Custom, No limit; 5 GB by default), Custom space (shown with Custom, 1 to 1000 GB, 20 by default; [track freeze](track-freeze.md) › The cache) |
 | Audio | Status | Audio status: the output and input in use, how long sound takes to come out, dropouts, the render threads and their late blocks, List devices again (a panel, not a setting) |
 | Audio | Output | Audio device: Driver, Device, Sample rate, Buffer size (or Engine block), Exclusive mode, Input; Default track input (None, each channel and each pair of the input device; each audio device keeps its own with its Input, so choosing another Device brings both back; only a note while Input is Off) |
 | Audio | Cue | Headphone output: Cue output, Cue volume |
 | Audio | Advanced | Render threads (Off, Automatic, 2, 4, 8; [render threads](render-threads.md)) |
 | MIDI | MIDI inputs | Each MIDI input port, on or off |
+| MIDI | Expression | MPE mode per input (Off, Automatic, Manual); manual lower/upper member counts and member/manager bend ranges. Independent expression works in FM Synth, Sampler, direct SDK voice groups and Faust instruments; other chains use ordinary-note compatibility. |
 | MIDI | Arming | Arm selected track |
 | Plug-ins | Actions | Scan, Rescan all, Manage plug-ins (commands, set off above the folders) |
 | Plug-ins | Folders | Folders (each on or off, with its format; add with a format, or by the system's picker with nothing typed, remove) |
 | Plug-ins | Editors | Plug-in editors open in (Window, Device view; where the embed is not possible — macOS, or no display — a note says so, and on macOS the editors still open in a window of their own) |
+| Plug-ins | Editors | Open editor when added (off by default: on, a plug-in added to a track opens its editor once it has loaded) |
+| Plug-ins | Editors | Shortcuts in plug-in windows (on by default: Suhina's shortcuts pressed in a plug-in's own window run in Suhina; the button on the window's title bar switches it too, [plug-in hosting](plugin-hosting.md) › Editors) |
 | Devices | NAM | Amp models folder, Cabinet sounds folder ([nam spec](nam-amp-and-cab.md) › Folders) |
 | Devices | Instruments | Tone without instrument |
 | Devices | Device panels | Device chain layout, Devices beside piano roll, Long parameter lists, Detail area width |
@@ -89,6 +96,7 @@ what is inside it).
 | Arrangement | Time and play | Select time with, Start marker follows selection, Play from, Playhead after Stop |
 | Arrangement | View | Grid inside clips, Waveform size, Waveform and note color (Theme, Auto, Light, Dark, Custom), Custom waveform color (shown with Custom), Audio clip color strength |
 | Arrangement | Tracks | New track color, New clip color, Track header color strength, Track header side (Theme, Left, Right), Return tracks, Returns in new projects (A and B, or None, #898), Alt+wheel resizes |
+| Arrangement | Track header buttons | Show Solo button, Show Cue button (Off by default), Show Arm button, Show Monitor button: which buttons the Arrangement's track headers have ([components](../design/components.md#track-header-levels)); the mixer strips keep theirs |
 | Arrangement | Groups | Empty group processing (Ask, the default, or Remove; desktop consent for removing a dissolving group's processing, never inherited by CLI/MCP) |
 | Arrangement | Tools | Toolbar (On or Off, Off by default, #991), Default grid |
 | Arrangement | Automation | Click anywhere adds (On or Off, Off by default: a click adds a point only on or near the line, a double-click anywhere), Group plug-in lanes (On or Off, On by default: a lane mounted from a plug-in goes into that plug-in's group, #1322), Top lane shows, Automation color (Track color, the default, or Fixed, #1518), Automation line color and Automation point color (shown with Fixed: the theme's `automation-line[kind="fixed"]` and `automation-point[kind="fixed"]` colors until one is picked, **Theme** beside the picker gives the theme's back) |
@@ -99,6 +107,7 @@ what is inside it).
 | Launcher and mixer | Mixer | Mixer control style |
 | Clip editor | Audio editor | Audio editor waveform colour (Track colour, the default; Theme), Drag markers by line (off by default) |
 | Clip editor | Piano roll | Full-height piano roll covers, Piano roll toolbar size, Allow stacked notes, Piano key style, Piano key names, Note names, Default scale |
+| Clip editor | MPE | Pitch bends drawn as (Bent notes, the default; Lines), Bent note thickness (Thin; Medium, the default; Full row) |
 | Clip editor | Advanced | Covered notes |
 | Browser | Browser | Browser side, Recent item kinds layout, Dropping on a folder |
 | Browser | Previews | Preview selected file, Preview volume |
@@ -257,7 +266,7 @@ data. Either asks *Move the folder?* first; **Move** makes a backup of the curre
 (`<name>-backup-<date and time>`), moves its themes into the new one (keeping what that has) and
 reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
-General › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
+Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
 settings, keys, recent projects and themes. It is not written in the settings file, which lives
 in that folder: `data-location.txt` in the default folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the
@@ -353,9 +362,9 @@ Arrangement › Advanced › Exact track heights is on; the same bounded control
 
 Track sizes is an interdependent search group: a match on any of its settings shows the whole
 group and Exact track heights, so searching for the default also shows the per-size tuning. Default changes
-and tuning apply on the next frame, including while Settings is open. Changing a default replaces
-height overrides for that kind of row (regular tracks or returns); preset tuning preserves manual
-heights that do not match a named size.
+and tuning apply on the next frame, including while Settings is open. A changed default applies to
+the next project opened, not to the rows of the open one; preset tuning preserves manual heights
+that do not match a named size.
 
 ## Experimental surface materials
 

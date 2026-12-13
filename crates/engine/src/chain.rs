@@ -30,7 +30,7 @@
 
 use std::time::{Duration, Instant};
 
-use suhina_device_api::{Device, MusicalScale, NoteEvent, ProcessContext};
+use suhina_device_api::{Device, MusicalScale, NoteEvent, NoteInstanceEvent, NoteInstanceId, ProcessContext};
 use suhina_model::{DeviceId, Project, TrackId};
 
 use crate::automation::{DeviceLanes, MixLanes};
@@ -41,14 +41,35 @@ use crate::sends::SendOut;
 use crate::sine::{self, SineTones};
 use crate::spectrum;
 
+pub(crate) mod mpe;
+
 /// The most frames one block of a chain holds; the renderer splits longer blocks.
 pub(crate) const MAX_BLOCK: usize = 1024;
 /// Events a chain keeps for one block before it runs up to the frame it has reached.
 const MAX_PENDING: usize = 256;
+/// The most notes other tracks' MIDI outputs hold on one chain at once.
+pub(crate) const MAX_ROUTED_HOLDS: usize = 512;
+
+/// A note another track's MIDI output holds on a chain: the sender, the channel (0 to 15) and
+/// the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoutedHold {
+    pub(crate) sender: TrackId,
+    pub(crate) channel: u8,
+    pub(crate) key: u8,
+}
 /// The sustain pedal's MIDI controller number.
 const SUSTAIN_PEDAL: u8 = 64;
 
 const NOT_HELD: u64 = u64::MAX;
+
+#[derive(Clone, Copy)]
+struct LiveInstance {
+    id: NoteInstanceId,
+    key: u8,
+    native: bool,
+    released: bool,
+}
 /// Gain of a centered track at unity volume, which the sources of a chain track are mixed at
 /// (see `track_gains`); the track's real gains apply after the chain, divided by this.
 pub(crate) const CHAIN_INPUT_GAIN: f32 = 0.25;
@@ -118,6 +139,12 @@ pub(crate) struct Chain {
     /// A fader move since the graph was built, as a factor on `post`, its cue and its post-fader
     /// sends, smoothed like a fader in OSS hosts (a one-pole low pass at about 25 Hz).
     pub(crate) live: LiveVolume,
+    /// The crossfader side this chain is on, when its own assign applies here; `None` for a
+    /// chain the crossfader does not scale (the main channel, or a track inside an assigned
+    /// group, whose group carries the assign).
+    pub(crate) crossfade_assign: Option<suhina_model::CrossfadeAssign>,
+    /// The crossfader's equal-power gain for this chain, smoothed like a fader.
+    pub(crate) crossfade: LiveVolume,
     /// The lanes of its built-in devices' parameters.
     device_lanes: DeviceLanes,
     /// The lanes of the track's mixer, which scale `post` frame by frame (#395).
@@ -146,6 +173,7 @@ pub(crate) struct Chain {
     pub(crate) scratch: Vec<f32>,
     pub(crate) buffer: Vec<f32>,
     pending: Vec<(usize, NoteEvent)>,
+    live_instances: [Option<LiveInstance>; 256],
     /// The pending events with their frames counted from the start of the span a plug-in runs.
     span_events: Vec<(usize, NoteEvent)>,
     midi_scratch: Vec<(usize, NoteEvent)>,
@@ -174,11 +202,18 @@ pub(crate) struct Chain {
     joined: Joined,
     /// Per key, the renderer frame its note ends at, or `NOT_HELD`.
     held: [u64; 128],
+    /// The notes other tracks' MIDI outputs hold on it (`docs/spec/midi-output.md`), each by
+    /// sender, channel and key: kept apart from `held`, so the track's own clips, its loop's
+    /// wrap and the other tracks sending to it never end those notes. At most
+    /// [`MAX_ROUTED_HOLDS`]; made with room for them, so it never allocates.
+    routed: Vec<RoutedHold>,
     next_off: u64,
     /// Per key (a bit each), whether its held note is an arrangement note (#916).
     arranged: u128,
     /// The scale last sent to the devices ([`Chain::set_scale`]); `None` before the first.
     scale: Option<Option<MusicalScale>>,
+    /// Its notes as MPE on member channels, for a plug-in instrument ([`mpe`]).
+    pub(crate) mpe: mpe::MpeOut,
     /// The meter monitor's spectrum rings, given when the graph is installed on the renderer
     /// that owns the monitor: the chain captures its watched devices' output into them on
     /// every path that runs its devices (`advance`, the event overflow's flush and
@@ -193,9 +228,19 @@ pub(crate) struct Chain {
     pub(crate) key_reads: Vec<KeyRead>,
     /// The chains that read a key from this one: each waits for it in a block.
     pub(crate) key_readers: Vec<usize>,
+    /// The chains this one's MIDI output plays (`docs/spec/midi-output.md`), each with the MIDI
+    /// channel its track's input listens to (`None`: every channel): each waits for it in a
+    /// block, and takes its notes as it starts ([`crate::sends`]).
+    pub(crate) midi_readers: Vec<(usize, Option<u8>)>,
+    /// A frozen track's chain plays its file here instead of running devices
+    /// (`docs/spec/track-freeze.md` › The player); its slots are empty then.
+    pub(crate) frozen: Option<crate::frozen::FrozenPlayer>,
     /// Its signal at each tap point another chain reads ([`tap_index`]): empty unless read,
     /// else `MAX_BLOCK` frames of interleaved stereo, filled as the block runs.
     pub(crate) taps: [Vec<f32>; 3],
+    /// The track's MIDI output (`docs/spec/midi-output.md`): the buffer its tap fills and where
+    /// the renderer sends what it holds; `None` for a track without one.
+    pub(crate) midi_out: Option<crate::midi_out::ChainMidiOut>,
 }
 
 /// A key a slot of a chain reads (`docs/spec/sidechain.md` › Engine): the slot, the chain it
@@ -306,6 +351,23 @@ fn after_host(ara: &mut Option<AraHost>, buffer: &mut [f32], from: usize, to: us
     for (((sample, gain), total), dry) in out.iter_mut().zip(env).zip(sum.iter_mut()).zip(bypass) {
         *total += *sample * gain;
         *sample = if index == last { *total + dry } else { 0.0 };
+    }
+}
+
+/// Whether a running built-in device, with the values of a new graph, still delays by what
+/// `fresh` (the copy the graph was built and compensated with) delays: a device may decide its
+/// delay when it is built, so the running one must not stay when the two differ, or the graph
+/// would compensate a delay the sound no longer has (docs/spec/plugin-delay-compensation.md ›
+/// Graph swaps). It must not stay either when the fresh copy was built otherwise (its
+/// [`Device::build_key`]: an EQ's transform, which a delay of none does not tell apart from no
+/// transform). A plug-in or a group follows its new delay itself. Never allocates.
+pub(crate) fn keeps_latency(running: &DeviceSlot, fresh: &DeviceSlot) -> bool {
+    match (running, fresh) {
+        (
+            DeviceSlot::Device(running) | DeviceSlot::MidiDevice(running),
+            DeviceSlot::Device(fresh) | DeviceSlot::MidiDevice(fresh),
+        ) => running.latency() == fresh.latency() && running.build_key() == fresh.build_key(),
+        _ => true,
     }
 }
 
@@ -434,6 +496,33 @@ impl Chain {
         }
         crate::group::number_groups(&mut slots, &positions, &channel.devices, &mut 0);
         let mut instrument = slots.iter().any(crate::group::is_instrument);
+        // A track that sends its notes out (`docs/spec/midi-output.md`) copies them at the end of
+        // its MIDI effects, and takes them with a silent instrument when it has none.
+        let routed =
+            project.track(track).filter(|t| t.content.notes).and_then(|_| crate::midi_out::target_of(project, track));
+        let channel_mute = channel.mute && !channel.solo;
+        let midi_out = routed.map(|(to, channel)| {
+            let tap = std::sync::Arc::new(crate::midi_out::TapBuffer::new());
+            let at = slots.iter().take_while(|slot| matches!(slot, DeviceSlot::MidiDevice(_))).count();
+            let device = crate::midi_out::MidiTap::new(std::sync::Arc::clone(&tap), channel);
+            device_lanes.insert_slot(at);
+            slots.insert(at, DeviceSlot::MidiDevice(Box::new(device)));
+            positions.insert(at, usize::MAX);
+            ids.insert(at, crate::midi_out::tap_identity());
+            device_ids.insert(at, DeviceId::NONE);
+            params.insert(at, Vec::new());
+            if !instrument {
+                device_lanes.insert_slot(at + 1);
+                slots.insert(at + 1, DeviceSlot::Device(Box::new(crate::midi_out::SilentInstrument)));
+                positions.insert(at + 1, usize::MAX);
+                ids.insert(at + 1, crate::midi_out::SILENT_INFO.id.to_string());
+                device_ids.insert(at + 1, DeviceId::NONE);
+                params.insert(at + 1, Vec::new());
+                instrument = true;
+            }
+            // Its own mute stops what it sends; a solo elsewhere does not (midi-output.md).
+            crate::midi_out::ChainMidiOut::new(tap, to, channel, channel_mute)
+        });
         // MIDI effects with no instrument after them play the notes they change as the sine
         // tones the track would play without them (ADR 0004 › 14).
         let is_midi = |slot: &DeviceSlot| matches!(slot, DeviceSlot::MidiDevice(_));
@@ -491,6 +580,7 @@ impl Chain {
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::with_capacity(MAX_PENDING * 2),
+            live_instances: [None; 256],
             span_events: Vec::with_capacity(MAX_PENDING * 2),
             midi_scratch: Vec::with_capacity(MAX_PENDING * 2),
             deadline: None,
@@ -505,17 +595,24 @@ impl Chain {
             caught_up: None,
             joined: Joined::default(),
             held: [NOT_HELD; 128],
+            routed: Vec::with_capacity(MAX_ROUTED_HOLDS),
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
+            mpe: mpe::MpeOut::default(),
             spectrum: None,
             built_volume: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
             live: LiveVolume::default(),
+            crossfade_assign: None,
+            crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            midi_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
+            midi_out,
         })
     }
 
@@ -553,6 +650,7 @@ impl Chain {
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::new(),
+            live_instances: [None; 256],
             span_events: Vec::new(),
             midi_scratch: Vec::new(),
             deadline: None,
@@ -568,17 +666,53 @@ impl Chain {
             caught_up: None,
             joined: Joined::default(),
             held: [NOT_HELD; 128],
+            routed: Vec::with_capacity(MAX_ROUTED_HOLDS),
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
+            mpe: mpe::MpeOut::default(),
             spectrum: None,
             built_volume: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
             live: LiveVolume::default(),
+            crossfade_assign: None,
+            crossfade: LiveVolume::default(),
             key_reads: Vec::new(),
             key_readers: Vec::new(),
+            midi_readers: Vec::new(),
+            frozen: None,
             taps: Default::default(),
+            midi_out: None,
+        }
+    }
+
+    /// The chain of a frozen track, which plays `audio` where its devices would run. Allocates.
+    pub(crate) fn frozen(
+        track: TrackId,
+        column: u32,
+        sample_rate: u32,
+        audio: std::sync::Arc<crate::FrozenAudio>,
+    ) -> Self {
+        Self { frozen: Some(crate::frozen::FrozenPlayer::new(audio)), ..Self::passthrough(track, column, sample_rate) }
+    }
+
+    /// Puts a frozen track's block in the buffer, over whatever played into it. Never allocates.
+    fn put_frozen(&mut self, frames: usize) {
+        if let Some(frozen) = &self.frozen
+            && let Some(buffer) = self.buffer.get_mut(..frames.min(MAX_BLOCK) * 2)
+        {
+            frozen.put(buffer);
+        }
+    }
+
+    /// Fills the delays after a frozen track's player as if it had played up to arrangement frame
+    /// `time` ([`crate::frozen::FrozenPlayer::prime`]). Never allocates.
+    pub(crate) fn prime_frozen(&mut self, time: u64) {
+        let Some(frozen) = &self.frozen else { return };
+        frozen.prime(&mut self.delay, time);
+        for send in &mut self.sends {
+            frozen.prime(&mut send.delay, time);
         }
     }
 
@@ -592,6 +726,21 @@ impl Chain {
             && let Some(ratio) = live_ratio(volume, built)
         {
             self.live.target = ratio;
+        }
+    }
+
+    /// Sets the crossfader side this chain's own assign puts it on; `None` when the crossfader
+    /// does not scale it (the main channel, or a track inside an assigned group).
+    pub(crate) fn set_crossfade_assign(&mut self, assign: Option<suhina_model::CrossfadeAssign>, value: f64) {
+        self.crossfade_assign = assign;
+        self.crossfade = LiveVolume::fixed(crate::crossfade_gain(assign, value));
+    }
+
+    /// Takes the crossfader's move from the next block, smoothed; ignored when this chain has no
+    /// own assign. Never allocates.
+    pub(crate) fn set_live_crossfade(&mut self, value: f64) {
+        if self.crossfade_assign.is_some() {
+            self.crossfade.target = crate::crossfade_gain(self.crossfade_assign, value);
         }
     }
 
@@ -711,7 +860,8 @@ impl Chain {
             for (frame, ([l, r], [bl, br])) in
                 tap.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0).enumerate()
             {
-                let (lane_left, lane_right) = mix.as_ref().map_or((1.0, 1.0), |m| m.gains(frame));
+                // The tap is taken before the compensation delay: the lanes at the fader.
+                let (lane_left, lane_right) = mix.as_ref().map_or((1.0, 1.0), |m| m.fader_gains(frame));
                 let fader = live.at(frame);
                 *l = bl * gain_left * lane_left * fader * pan.0.at(frame);
                 *r = br * gain_right * lane_right * fader * pan.1.at(frame);
@@ -777,12 +927,15 @@ impl Chain {
         }
     }
 
-    /// Fills the track's mixer gains for a block of `frames` frames whose first frame is at
-    /// arrangement frame `time` (the play start marker while stopped, with `running` false).
-    /// Never allocates.
-    pub(crate) fn automate_mix(&mut self, time: u64, frames: usize, running: bool) {
+    /// Fills the track's mixer gains for a block of `frames` frames at the time of the audio
+    /// they scale, read from the blocks played: at the fader, as late as the chain's input and
+    /// its devices; at the output, as late as that and the compensation delay after the fader
+    /// (`docs/spec/plugin-delay-compensation.md` › Mixer automation). Never allocates.
+    pub(crate) fn automate_mix(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
+        let fader = self.input_latency.saturating_add(self.latency);
+        let output = fader.saturating_add(u32::try_from(self.delay.frames()).unwrap_or(u32::MAX));
         if let Some(mix) = self.mix.as_mut() {
-            mix.plan(time, frames.min(MAX_BLOCK), running);
+            mix.plan(songs, fader, output, frames.min(MAX_BLOCK));
         }
     }
 
@@ -798,6 +951,7 @@ impl Chain {
         if self.waiting.is_some() {
             return true;
         }
+        self.put_frozen(frames);
         let to = frames.min(MAX_BLOCK);
         let capture = self.spectrum.as_deref().map(|spectrum| Capture {
             watched: spectrum.watched(self.track),
@@ -834,6 +988,10 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    // The input spectrum, where a panel asks for it, before the device runs.
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, *stage, buffer, run, pending, device_lanes, context, key);
                     // The analyser hears the device's output, so its line shows what the
                     // device made of the sound (docs/spec/eq.md › The panel › The analyser).
@@ -844,6 +1002,7 @@ impl Chain {
                     // the audio callback never panics (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(*stage)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     *stage += 1;
                 }
@@ -851,7 +1010,14 @@ impl Chain {
                     group.begin(
                         buffer,
                         pending,
-                        &crate::group::Span { from, to, context, sample_rate: *sample_rate, deadline: *deadline },
+                        &crate::group::Span {
+                            from,
+                            to,
+                            context,
+                            sample_rate: *sample_rate,
+                            deadline: *deadline,
+                            capture: capture.as_ref(),
+                        },
                     );
                     if group.is_waiting() {
                         *waiting = Some(*stage);
@@ -988,12 +1154,18 @@ impl Chain {
         if let Some(DeviceSlot::Group(group)) = self.slots.get_mut(index) {
             let to = frames.min(MAX_BLOCK);
             let from = self.done.min(to);
+            let capture = self.spectrum.as_deref().map(|spectrum| Capture {
+                watched: spectrum.watched(self.track),
+                spectrum,
+                running: self.context.playing,
+            });
             group.resume(&crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
+                capture: capture.as_ref(),
             });
             if group.is_waiting() {
                 self.waiting = Some(index);
@@ -1075,19 +1247,112 @@ impl Chain {
     /// Plays `key` from `frame` of the block (renderer frame `position`) until renderer frame
     /// `end`. A key that is already held is released first.
     pub(crate) fn note_on(&mut self, frame: usize, position: u64, key: u8, velocity: f32, end: u64) {
-        let Some(held) = self.held.get_mut(usize::from(key)) else { return };
-        if *held != NOT_HELD {
-            *held = NOT_HELD;
-            self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+        self.note_on_with(frame, position, key, velocity, end, None);
+    }
+
+    /// [`Chain::note_on`] for a note that may carry expression curves: a chain that plays MPE
+    /// starts it on a member channel with its curves ([`mpe`]); any other ignores them.
+    pub(crate) fn note_on_with(
+        &mut self,
+        frame: usize,
+        position: u64,
+        key: u8,
+        velocity: f32,
+        end: u64,
+        curve: Option<mpe::StartCurve<'_>>,
+    ) {
+        let Some(held) = self.held.get(usize::from(key)).copied() else { return };
+        if held != NOT_HELD {
+            if let Some(held) = self.held.get_mut(usize::from(key)) {
+                *held = NOT_HELD;
+            }
+            self.key_off(frame, key);
         }
         self.arranged &= !(1u128 << key.min(127));
         // A note of velocity 0 would be a release.
         let velocity = velocity.clamp(1.0 / 127.0, 1.0);
-        self.push(frame, NoteEvent::On { key, velocity });
+        if self.mpe.enabled {
+            self.mpe_note_on(frame, position, key, velocity, curve);
+        } else {
+            self.push(frame, NoteEvent::On { key, velocity });
+        }
         if let Some(held) = self.held.get_mut(usize::from(key)) {
             *held = end.max(position + 1);
         }
         self.next_off = self.next_off.min(end.max(position + 1));
+    }
+
+    /// Identified input uses the canonical event stream when every MIDI transform and the
+    /// instrument support it. Otherwise the whole occurrence uses ordinary-note compatibility.
+    pub(crate) fn live_instance(&mut self, frame: usize, id: NoteInstanceId, event: NoteInstanceEvent) {
+        let found = self.live_instances.iter().position(|n| n.is_some_and(|n| n.id == id));
+        let index = if let NoteInstanceEvent::On { key, .. } = event {
+            if found.is_some() {
+                return;
+            }
+            let Some(index) = self
+                .live_instances
+                .iter()
+                .position(Option::is_none)
+                .or_else(|| self.live_instances.iter().position(|n| n.is_some_and(|n| n.released)))
+            else {
+                return;
+            };
+            // Only released entries are reclaimed. An ordinary-compatibility note was already
+            // let go by its off; another key-wide off would release a newer note on that key.
+            if let Some(old) = self.live_instances[index].take()
+                && old.native
+            {
+                self.push(frame, NoteEvent::Instance { id: old.id, event: NoteInstanceEvent::Choke { key: old.key } });
+            }
+            let mut native = false;
+            for slot in &mut self.slots {
+                match slot {
+                    DeviceSlot::MidiDevice(device) if device.preserves_note_instances() => {}
+                    DeviceSlot::Device(device) if device.info().role == suhina_device_api::Role::Instrument => {
+                        native = device.note_instances().is_some();
+                        break;
+                    }
+                    DeviceSlot::Device(_) => {}
+                    DeviceSlot::Plugin(plugin) => {
+                        native = plugin.instrument && plugin.note_instances;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            self.live_instances[index] = Some(LiveInstance { id, key, native, released: false });
+            index
+        } else {
+            match found {
+                Some(index) => index,
+                None => return,
+            }
+        };
+        let Some(note) = self.live_instances[index] else {
+            return;
+        };
+        if note.native {
+            self.push(frame, NoteEvent::Instance { id, event });
+        } else if !note.released {
+            // Ordinary notes are addressed by key: once this occurrence's off has been sent,
+            // a later off or choke for it would end whichever note now holds that key.
+            match event {
+                NoteInstanceEvent::On { key, velocity, .. } => self.push(frame, NoteEvent::On { key, velocity }),
+                NoteInstanceEvent::Off { key, velocity } => self.push(frame, NoteEvent::Off { key, velocity }),
+                NoteInstanceEvent::Choke { key } => self.push(frame, NoteEvent::Off { key, velocity: 0. }),
+                NoteInstanceEvent::Expression { .. } => {}
+            }
+        }
+        match event {
+            NoteInstanceEvent::Choke { .. } => self.live_instances[index] = None,
+            NoteInstanceEvent::Off { .. } => {
+                if let Some(note) = &mut self.live_instances[index] {
+                    note.released = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Tells the devices, at `frame` of the block, that the notes that follow are in `scale`
@@ -1116,7 +1381,7 @@ impl Chain {
                 if let Some(held) = self.held.get_mut(usize::from(key)) {
                     *held = NOT_HELD;
                 }
-                self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                self.key_off(frame, key);
             } else {
                 next = next.min(end);
             }
@@ -1169,7 +1434,7 @@ impl Chain {
                 None => {
                     *held = NOT_HELD;
                     self.arranged &= !(1u128 << key);
-                    self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                    self.key_off(frame, key);
                 }
             }
         }
@@ -1181,7 +1446,119 @@ impl Chain {
             && *held != NOT_HELD
         {
             *held = NOT_HELD;
-            self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+            self.key_off(frame, key);
+        }
+    }
+
+    /// Sends `event` to the devices at `frame` of the block on MIDI `channel` (0 to 15): a
+    /// [`NoteEvent::Channel`] right before it, both in the same run of the devices. Another
+    /// track's notes come in as the chain starts its block, after the frame-by-frame events
+    /// the block queued: each goes in at its place in frame order, after the events of the same
+    /// frame. With no room left for both, neither goes (two senders' worth of a crowded block).
+    fn push_on_channel(&mut self, frame: usize, channel: u8, event: NoteEvent) {
+        let channel = channel.min(15);
+        let needs = 1 + usize::from(channel != 0);
+        // In the frame-by-frame part of the block (nothing queued later than `frame`), a
+        // crowded block runs its devices up to here first, as [`Chain::push`] does, when there
+        // is a span to run: at the frame the block has run to, the events queue up to the
+        // queue's room instead, since a run of no frames would hand them to nothing.
+        if self.pending.len() + needs > MAX_PENDING
+            && frame > self.done
+            && self.pending.last().is_none_or(|(f, _)| *f <= frame)
+        {
+            self.run(frame);
+        }
+        if self.pending.len() + needs > self.pending.capacity() {
+            return;
+        }
+        let frame = frame.max(self.done);
+        let at = self.pending.partition_point(|(f, _)| *f <= frame);
+        if channel != 0 {
+            self.pending.insert(at, (frame, NoteEvent::Channel(channel)));
+            self.pending.insert(at + 1, (frame, event));
+        } else {
+            self.pending.insert(at, (frame, event));
+        }
+    }
+
+    /// Whether `sender` holds `key` on `channel` here.
+    fn holds(&self, sender: TrackId, channel: u8, key: u8) -> bool {
+        self.routed.contains(&RoutedHold { sender, channel, key })
+    }
+
+    /// Whether any track holds `key` on `channel` here.
+    fn held_by_any(&self, channel: u8, key: u8) -> bool {
+        self.routed.iter().any(|h| h.channel == channel && h.key == key)
+    }
+
+    /// Plays `key` at `frame` of the block on MIDI `channel`, sent by track `sender`'s MIDI
+    /// output, until that track releases it ([`Chain::routed_off`]). A key already sounding on
+    /// that channel (from this sender or another) is ended first, so the instrument plays it
+    /// again; the key then sounds until the last sender holding it lets go. A key the track
+    /// holds itself is left alone. With no room to remember it, the note is not played, so
+    /// nothing hangs.
+    pub(crate) fn routed_on(&mut self, frame: usize, sender: TrackId, channel: u8, key: u8, velocity: f32) {
+        let channel = channel.min(15);
+        let mine = self.holds(sender, channel, key);
+        if !mine && self.routed.len() >= MAX_ROUTED_HOLDS {
+            return;
+        }
+        if self.held_by_any(channel, key) {
+            self.push_on_channel(frame, channel, NoteEvent::Off { key, velocity: 0.5 });
+        }
+        // A note of velocity 0 would be a release.
+        let velocity = velocity.clamp(1.0 / 127.0, 1.0);
+        self.push_on_channel(frame, channel, NoteEvent::On { key, velocity });
+        if !mine {
+            self.routed.push(RoutedHold { sender, channel, key });
+        }
+    }
+
+    /// Releases `key` on MIDI `channel` at `frame` of the block, for track `sender`'s MIDI
+    /// output: the instrument gets the note-off once no other sender holds the key there. A
+    /// release of a key the sender does not hold here is dropped.
+    pub(crate) fn routed_off(&mut self, frame: usize, sender: TrackId, channel: u8, key: u8, velocity: f32) {
+        let channel = channel.min(15);
+        let Some(at) = self.routed.iter().position(|h| *h == RoutedHold { sender, channel, key }) else { return };
+        self.routed.swap_remove(at);
+        if self.held_by_any(channel, key) {
+            return;
+        }
+        let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.5 };
+        self.push_on_channel(frame, channel, NoteEvent::Off { key, velocity });
+    }
+
+    /// A controller, the pitch bend wheel or channel pressure from another track's MIDI output,
+    /// on MIDI `channel`, at `frame` of the block.
+    pub(crate) fn routed_control(&mut self, frame: usize, channel: u8, event: NoteEvent) {
+        self.push_on_channel(frame, channel, event);
+    }
+
+    /// Track `sender`'s all-notes-off on MIDI `channel` at `frame` of the block: each key it
+    /// holds on that channel is released on its own (unless another sender holds it too), and
+    /// the all-notes-off itself goes on only when no other sender holds a note on the channel.
+    /// The track's own notes go on.
+    pub(crate) fn routed_all_off(&mut self, frame: usize, sender: TrackId, channel: u8) {
+        let channel = channel.min(15);
+        self.release_routed(frame, |h| h.sender == sender && h.channel == channel);
+        if !self.routed.iter().any(|h| h.channel == channel) {
+            self.push_on_channel(frame, channel, NoteEvent::AllNotesOff);
+        }
+    }
+
+    /// Lets go of every note other tracks hold here for which `which` is true, at `frame` of
+    /// the block: a note-off for each key that no other hold keeps sounding.
+    pub(crate) fn release_routed(&mut self, frame: usize, mut which: impl FnMut(&RoutedHold) -> bool) {
+        let mut index = 0;
+        while let Some(hold) = self.routed.get(index).copied() {
+            if !which(&hold) {
+                index += 1;
+                continue;
+            }
+            self.routed.swap_remove(index);
+            if !self.held_by_any(hold.channel, hold.key) {
+                self.push_on_channel(frame, hold.channel, NoteEvent::Off { key: hold.key, velocity: 0.5 });
+            }
         }
     }
 
@@ -1193,6 +1570,13 @@ impl Chain {
             return;
         }
         self.release_keys(frame);
+        self.mpe_all_off(frame);
+        self.release_routed(frame, |_| true);
+        for index in 0..self.live_instances.len() {
+            if let Some(note) = self.live_instances[index] {
+                self.live_instance(frame, note.id, NoteInstanceEvent::Choke { key: note.key });
+            }
+        }
         self.push(frame, NoteEvent::AllNotesOff);
     }
 
@@ -1213,7 +1597,7 @@ impl Chain {
     fn release_keys(&mut self, frame: usize) {
         for key in 0..=127u8 {
             if self.held.get(usize::from(key)).is_some_and(|&end| end != NOT_HELD) {
-                self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                self.key_off(frame, key);
             }
         }
         self.held = [NOT_HELD; 128];
@@ -1230,12 +1614,15 @@ impl Chain {
         for key in 0..=127u8 {
             self.push(0, NoteEvent::Off { key, velocity: 0.5 });
         }
+        self.mpe_all_off(0);
         self.push(0, NoteEvent::AllNotesOff);
     }
 
     fn push(&mut self, frame: usize, event: NoteEvent) {
-        if self.pending.len() >= MAX_PENDING {
-            // Too many events in one block: run the devices up to here first.
+        if self.pending.len() >= MAX_PENDING && frame > self.done {
+            // Too many events in one block: run the devices up to here first. Not at the frame
+            // the block has run to: a run of no frames hands its events to nothing and drops
+            // them all, so there the new event is the one left out.
             self.run(frame);
         }
         if self.pending.len() < MAX_PENDING {
@@ -1278,6 +1665,9 @@ impl Chain {
             match slot {
                 DeviceSlot::Device(device) => {
                     let run = (from, to, *sample_rate);
+                    if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
+                        capture.append_input(position, buffer, from, to);
+                    }
                     run_device_keyed(device, index, buffer, run, pending, device_lanes, context, key);
                     // The watch is keyed by the device's position in the project: `build`
                     // omits a disabled device, and a slot index would shift the row. `get`,
@@ -1285,11 +1675,12 @@ impl Chain {
                     // device itself still runs (AGENTS.md rule 2).
                     if let (Some(capture), Some(&position)) = (&capture, positions.get(index)) {
                         capture.append(position, buffer, from, to);
+                        capture.respond(position, device.as_ref());
                     }
                     index += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline);
+                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline, capture.as_ref());
                     index += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1354,11 +1745,23 @@ impl Chain {
     /// Runs the devices over the rest of a block of `frames` frames; [`Chain::mix`] then adds
     /// the result to where the track plays into, and the sends read it before that.
     pub(crate) fn complete(&mut self, frames: usize, context: &ProcessContext) {
+        self.plan_mix(frames);
+        self.run_devices(frames, context);
+    }
+
+    /// Plans the mixer at the play position, independently of when the devices run.
+    pub(crate) fn plan_mix(&mut self, frames: usize) {
         self.live.plan(frames, self.sample_rate);
+        self.crossfade.plan(frames, self.sample_rate);
         self.pan.0.plan(frames, self.sample_rate);
         self.pan.1.plan(frames, self.sample_rate);
         self.plan_sends(frames);
+    }
+
+    /// Runs only the devices, leaving the mixer and compensation delay for playback.
+    pub(crate) fn run_devices(&mut self, frames: usize, context: &ProcessContext) {
         self.context = *context;
+        self.put_frozen(frames);
         self.run(frames);
     }
 
@@ -1372,8 +1775,8 @@ impl Chain {
         self.delay.run(buffer);
         let pairs = out.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0);
         match &self.mix {
-            None if live.steady() && pan.0.steady() && pan.1.steady() => {
-                let fader = live.at(0);
+            None if live.steady() && pan.0.steady() && pan.1.steady() && self.crossfade.steady() => {
+                let fader = live.at(0) * self.crossfade.at(0);
                 let (left, right) = (gain_left * fader * pan.0.at(0), gain_right * fader * pan.1.at(0));
                 for ([l, r], [cl, cr]) in pairs {
                     *l += cl * left;
@@ -1382,7 +1785,7 @@ impl Chain {
             }
             None => {
                 for (frame, ([l, r], [cl, cr])) in pairs.enumerate() {
-                    let fader = live.at(frame);
+                    let fader = live.at(frame) * self.crossfade.at(frame);
                     *l += cl * gain_left * fader * pan.0.at(frame);
                     *r += cr * gain_right * fader * pan.1.at(frame);
                 }
@@ -1391,7 +1794,7 @@ impl Chain {
             Some(mix) => {
                 for (frame, ([l, r], [cl, cr])) in pairs.enumerate() {
                     let (left, right) = mix.gains(frame);
-                    let fader = live.at(frame);
+                    let fader = live.at(frame) * self.crossfade.at(frame);
                     // The pan is (1, 1) unless the chain applies it live.
                     *l += cl * gain_left * left * fader * pan.0.at(frame);
                     *r += cr * gain_right * right * fader * pan.1.at(frame);
@@ -1412,7 +1815,10 @@ impl Chain {
 
     /// The gains [`Chain::mix`] puts its output at on frame `frame` of the block: the track's
     /// gains, its mixer lanes, its fader's move and its live pan. For a click that follows the
-    /// main channel's fader past its devices ([`crate::ClickRoute::PostFader`]).
+    /// main channel's fader past its devices ([`crate::ClickRoute::PostFader`]). These are the
+    /// output's lane factors ([`MixLanes::gains`], after the compensation delay), not
+    /// [`MixLanes::fader_gains`]: the click meets the chain's sound where it leaves, and Main,
+    /// its one caller, has no compensation delay after its fader, so the two are the same there.
     pub(crate) fn fader_gains(&self, frame: usize) -> (f32, f32) {
         let (lanes_left, lanes_right) = self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
         let fader = self.live.at(frame);
@@ -1435,6 +1841,15 @@ impl Chain {
     pub(crate) fn set_live_branch(&mut self, group: usize, branch: usize, what: crate::BranchValue, value: f64) {
         if let Some(group) = crate::group::find_group(&mut self.slots, group) {
             group.set_branch(branch, what, value);
+        }
+    }
+
+    /// Sets parameter `param` of the device at index `device` in branch `branch` of the group
+    /// numbered `group` ([`crate::group_number`]), as a [`crate::MIXER_NESTED`] message does.
+    /// Never allocates.
+    pub(crate) fn set_nested_param(&mut self, group: usize, branch: usize, device: usize, param: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_device_param(branch, device, param, value);
         }
     }
 
@@ -1481,6 +1896,20 @@ impl Chain {
         }
         // The track's late render blocks are its own, whatever its devices (ADR 0038 › 3).
         self.missed_blocks = old.missed_blocks;
+        // To a frozen track's file, from it, or on in it: no devices carry over, and the sound
+        // in the delays after them does.
+        if self.frozen.is_some() || old.frozen.is_some() {
+            if let (Some(frozen), Some(old)) = (&mut self.frozen, &old.frozen) {
+                frozen.adopt(old);
+            }
+            self.delay.adopt(&mut old.delay);
+            self.adopt_sends(old);
+            return true;
+        }
+        // Identified notes reach the instrument through the MIDI effects in front of it. When
+        // those change, a held note's later off would pass through effects that never saw its
+        // on (a new Pitch drops it), so it is ended at the instrument at the edit instead.
+        let same_route = old.same_note_route(self);
         // The same kinds alone is not enough: two identical devices that traded places would
         // each keep the other's running state.
         if old.ids == self.ids && old.device_ids == self.device_ids {
@@ -1494,12 +1923,64 @@ impl Chain {
             return false;
         }
         self.held = old.held;
+        // The notes other tracks hold here sound on in the devices taken over: a route that
+        // changes with this edit ends them by key (`Renderer::midi_routes_changed`).
+        std::mem::swap(&mut self.routed, &mut old.routed);
+        self.live_instances = old.live_instances;
+        if !same_route {
+            self.end_routed_instances();
+        }
         self.next_off = old.next_off;
         self.arranged = old.arranged;
         self.scale = old.scale;
+        self.mpe.adopt(&old.mpe);
         self.delay.adopt(&mut old.delay);
         self.adopt_sends(old);
         true
+    }
+
+    /// Whether an identified note passes the same devices on its way to the instrument here as
+    /// in `other` ([`Chain::note_route`]). The MIDI output's tap, which passes every note on as
+    /// it came and is made anew with each graph, does not count.
+    pub(crate) fn same_note_route(&self, other: &Chain) -> bool {
+        fn route(chain: &Chain) -> impl Iterator<Item = (DeviceId, &String)> {
+            let (devices, ids) = chain.note_route();
+            devices.iter().zip(ids).filter(|(_, id)| !crate::midi_out::is_tap_identity(id)).map(|(d, id)| (*d, id))
+        }
+        route(self).eq(route(other))
+    }
+
+    /// The devices an identified note passes on its way to the instrument: every slot up to and
+    /// including the first one that is not a MIDI effect, by device id and kind.
+    fn note_route(&self) -> (&[DeviceId], &[String]) {
+        let end = self
+            .slots
+            .iter()
+            .position(|slot| !matches!(slot, DeviceSlot::MidiDevice(_)))
+            .map_or(self.slots.len(), |at| at + 1);
+        (self.device_ids.get(..end).unwrap_or(&self.device_ids), self.ids.get(..end).unwrap_or(&self.ids))
+    }
+
+    /// Ends each held identified note at the instrument itself, by its id, and forgets it: the
+    /// route its on took is gone. Released notes keep their tails, which end on their own.
+    /// Ordinary-compatibility notes keep the key-addressed path. Never allocates.
+    fn end_routed_instances(&mut self) {
+        let instrument = self.slots.iter_mut().find_map(|slot| match slot {
+            DeviceSlot::Device(device) if device.info().role == suhina_device_api::Role::Instrument => Some(device),
+            _ => None,
+        });
+        let Some(instrument) = instrument else { return };
+        for entry in &mut self.live_instances {
+            let Some(note) = entry.filter(|note| note.native) else { continue };
+            if !note.released {
+                let _ = suhina_device_api::dispatch_note_instance(
+                    instrument.as_mut(),
+                    note.id,
+                    NoteInstanceEvent::Choke { key: note.key },
+                );
+            }
+            *entry = None;
+        }
     }
 
     /// Swaps each slot of this chain with the slot of `old` that has its device id and runs the
@@ -1535,11 +2016,13 @@ impl Chain {
     /// Gives the running device now at `position` what this chain was built with: its
     /// parameter values (except those a lane sets in the next block), its sample slices and
     /// corrections, and for a plug-in or a group the settings of `fresh`, the copy built for it.
-    /// Never allocates.
+    /// A running device that then delays by another amount than `fresh` (an EQ whose band became
+    /// Spectral decides its delay when it is built) gives its place to `fresh`, whose delay the
+    /// chain was compensated for ([`keeps_latency`]). Never allocates.
     fn settle(&mut self, position: usize, fresh: &mut DeviceSlot) {
         let lanes = &self.device_lanes;
         let (Some(slot), Some(values)) = (self.slots.get_mut(position), self.params.get(position)) else { return };
-        match (slot, fresh) {
+        match (&mut *slot, &mut *fresh) {
             (DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device), _) => {
                 if let Some(samples) = device.samples() {
                     if let Some(points) = self.sample_slices.get_mut(position) {
@@ -1559,6 +2042,9 @@ impl Chain {
             (DeviceSlot::Plugin(_), _) => {}
             (DeviceSlot::Group(running), DeviceSlot::Group(fresh)) => running.adopt(fresh),
             (DeviceSlot::Group(_), _) => {}
+        }
+        if !keeps_latency(slot, fresh) {
+            std::mem::swap(slot, fresh);
         }
     }
 
@@ -1603,8 +2089,8 @@ pub(crate) const ANSWER_SLICE: Duration = Duration::from_micros(50);
 /// shared by every path that runs the chain's devices — [`Chain::advance`], the event
 /// overflow's flush and `complete`'s rest, whose devices run through [`Chain::run`] — so a
 /// watched device's every span is appended once, on a bus or a return too.
-struct Capture<'a> {
-    watched: [Option<spectrum::Watched>; spectrum::ROWS],
+pub(crate) struct Capture<'a> {
+    watched: [Option<spectrum::Watched>; spectrum::ALL_ROWS],
     spectrum: &'a spectrum::Spectrum,
     /// The transport's state for the block. While it is stopped, the chain buffer was
     /// cleared this block: no input but a live monitor's reaches it, so appends of nothing
@@ -1615,20 +2101,56 @@ struct Capture<'a> {
 }
 
 impl Capture<'_> {
-    /// Appends the device at top-level `position`'s output span `from..to` of `buffer` to its
-    /// row's ring, after `run_device` ran it. Never allocates.
-    fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+    /// Appends the output span `from..to` of `buffer` of the device watched as `position` (its
+    /// top-level index, or inside a group its [`spectrum::device_key`]) to its row's ring, after
+    /// `run_device` ran it. Never allocates.
+    pub(crate) fn append(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+        self.append_rows(position, buffer, from, to, false);
+    }
+
+    /// Stores the live response of the device at top-level `position`, after it ran, for the panel
+    /// that watches it on its own row (the EQ's moving cuts). Never allocates: the response is a
+    /// table on the stack.
+    pub(crate) fn respond(&self, position: usize, device: &dyn suhina_device_api::Device) {
         let row = position % spectrum::ROWS;
-        let Some(watch) =
-            self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
+        let Some(watch) = self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|w| w.device == position)
         else {
             return;
         };
-        let output = buffer.get(from * 2..to * 2).unwrap_or(&[]);
-        if !self.running && output.iter().all(|sample| sample.abs() <= 1.0e-6) {
+        let mut values = [0.0f32; suhina_device_api::MAX_LIVE_RESPONSE];
+        if device.live_response(&mut values) {
+            self.spectrum.respond(row, watch.generation, &values);
+        }
+    }
+
+    /// Appends the device at top-level `position`'s input span `from..to` of `buffer` to its rows'
+    /// input rings, before `run_device` runs it, where a panel asks for the input. Never
+    /// allocates.
+    pub(crate) fn append_input(&self, position: usize, buffer: &[f32], from: usize, to: usize) {
+        self.append_rows(position, buffer, from, to, true);
+    }
+
+    /// The span to every row that watches the device at `position`: its own row and the external
+    /// one; `input`, to their input rings where they ask for it.
+    fn append_rows(&self, position: usize, buffer: &[f32], from: usize, to: usize, input: bool) {
+        let span = buffer.get(from * 2..to * 2).unwrap_or(&[]);
+        if !self.running && span.iter().all(|sample| sample.abs() <= 1.0e-6) {
             return;
         }
-        self.spectrum.append(row, watch.generation, output, to - from);
+        for row in [position % spectrum::ROWS, spectrum::EXTERNAL_ROW] {
+            let Some(watch) =
+                self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|watch| watch.device == position)
+            else {
+                continue;
+            };
+            if input {
+                if watch.input {
+                    self.spectrum.append_input(row, watch.generation, span, to - from);
+                }
+            } else {
+                self.spectrum.append(row, watch.generation, span, to - from);
+            }
+        }
     }
 }
 
@@ -1908,7 +2430,11 @@ pub(crate) fn run_device_keyed(
         if timed {
             device.set_context(&at_context(at));
         }
-        device.event(event);
+        if let NoteEvent::Instance { id, event } = event {
+            let _ = suhina_device_api::dispatch_note_instance(device.as_mut(), id, event);
+        } else {
+            device.event(event);
+        }
     }
     for change in changes {
         run_span(device, buffer, at_done, change.frame.max(at_done));
@@ -1919,6 +2445,12 @@ pub(crate) fn run_device_keyed(
         device.set_param(change.param, change.value);
     }
     run_span(device, buffer, at_done, to);
+    // MIDI producers conservatively retain protocol tails until bounded reclamation. Device
+    // completion still frees its admission storage; adapters with host IDs consume it directly.
+    if let Some(notes) = device.note_instances() {
+        let mut finished = [None; 256];
+        let _ = notes.drain_finished(&mut finished);
+    }
 }
 
 #[derive(Clone, Copy)]

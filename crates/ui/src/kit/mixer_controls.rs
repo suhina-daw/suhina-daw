@@ -6,6 +6,26 @@ use super::element::{Entered, Look, Native};
 use super::{motion, theme, widgets};
 use egui::{Align2, Color32, Pos2, Rect, Vec2};
 
+/// The mixer's A–B crossfader in `rect`: a bar filled from its center to the value, with A at
+/// its left and B at its right. `el` is the control its caller entered (`#mixer-crossfader`).
+pub fn crossfader_field(painter: &egui::Painter, rect: Rect, el: &Entered, value: f64, hover: f32) {
+    let value = value.clamp(0.0, 1.0) as f32;
+    level_bar(
+        painter,
+        rect,
+        el,
+        "crossfader",
+        (0.5f32.min(value), 0.5f32.max(value)),
+        hover,
+        "",
+        Align2::CENTER_CENTER,
+    );
+    let font = theme::ui_font(theme::TEXT_SMALL);
+    let ink = el.color();
+    widgets::text_in(painter, rect.shrink2(Vec2::new(3.0, 0.0)), Align2::LEFT_CENTER, "A", font.clone(), ink);
+    widgets::text_in(painter, rect.shrink2(Vec2::new(3.0, 0.0)), Align2::RIGHT_CENTER, "B", font.clone(), ink);
+}
+
 /// A pan as a field in `rect`, drawn as `el`, the pan control its caller entered (`pan`,
 /// `#mixer-pan`).
 pub fn pan_field(painter: &egui::Painter, rect: Rect, el: &Entered, pan: f64, hover: f32) {
@@ -315,6 +335,65 @@ pub fn fader_cap(painter: &egui::Painter, cap: Rect, hover: f32, response: &egui
         cap.center().y.round() + 0.5,
         egui::Stroke::new(2.0, theme::text_on(dark)),
     );
+}
+
+/// The color a frozen track's clips (`kind` "clip") are veiled with.
+pub fn frozen_veil(kind: &'static str) -> Color32 {
+    super::element::FROZEN.attribute("kind", kind).look().background()
+}
+
+/// The mark of a frozen track in `rect` of its header, in `ink` unless the sheet gives it a color:
+/// a snowflake, a ring that fills while its file renders, or an exclamation mark when it could not
+/// be rendered. Its hover text says which.
+pub fn frozen_mark(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    id: egui::Id,
+    name: &str,
+    state: &suhina_session::FreezeState,
+    ink: Color32,
+) {
+    use suhina_session::FreezeState;
+    let says = match state {
+        FreezeState::Ready => "Frozen: its clips and devices are locked".to_owned(),
+        FreezeState::Waiting => "Waiting to freeze: it plays live until then".to_owned(),
+        FreezeState::Rendering(done) => format!("Freezing, {:.0} %", done.clamp(0.0, 1.0) * 100.0),
+        FreezeState::Failed(why) => format!("Could not be frozen, it plays live: {why}"),
+    };
+    let response = ui.interact(rect.intersect(painter.clip_rect()), id, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("{name}: {says}")));
+    response.on_hover_text(says);
+    let ink = super::element::FROZEN.attribute("kind", "mark").look().own_color_or(ink);
+    let (center, radius) = (rect.center(), 6.0);
+    let stroke = egui::Stroke::new(1.2, ink);
+    let at = |turn: f32, radius: f32| center + Vec2::angled(turn * std::f32::consts::TAU) * radius;
+    match state {
+        FreezeState::Ready => {
+            for arm in 0..6 {
+                let turn = arm as f32 / 6.0 + 0.25;
+                painter.line_segment([center, at(turn, 8.0)], stroke);
+                // Two branches near each arm's end: without them it reads as an asterisk.
+                for side in [-0.09, 0.09] {
+                    painter.line_segment([at(turn, 4.2), at(turn + side, 7.4)], stroke);
+                }
+            }
+        }
+        FreezeState::Waiting | FreezeState::Rendering(_) => {
+            let done = if let FreezeState::Rendering(done) = state { done.clamp(0.0, 1.0) } else { 0.0 };
+            painter.circle_stroke(center, radius, egui::Stroke::new(1.2, ink.gamma_multiply(0.35)));
+            let steps = (done * 24.0).ceil() as u32;
+            if steps > 0 {
+                let arc: Vec<Pos2> = (0..=steps).map(|i| at(done * i as f32 / steps as f32 - 0.25, radius)).collect();
+                painter.line(arc, egui::Stroke::new(2.0, ink));
+            }
+        }
+        FreezeState::Failed(_) => {
+            let (top, end) = (center - Vec2::new(0.0, 5.0), center + Vec2::new(0.0, 1.5));
+            painter.line_segment([top, end], egui::Stroke::new(2.0, ink));
+            painter.circle_filled(center + Vec2::new(0.0, 4.5), 1.2, ink);
+        }
+    }
 }
 
 /// Read-only track type, based on supported content rather than installed instruments.

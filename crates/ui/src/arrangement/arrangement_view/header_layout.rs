@@ -28,6 +28,24 @@ pub(super) struct Header {
     pub(super) takes: bool,
     /// How many sends it has.
     pub(super) sends: usize,
+    /// The buttons Settings leaves out of every header.
+    pub(super) hidden: Hidden,
+}
+
+/// The buttons a header leaves out (Settings › Arrangement › Track header buttons); none by
+/// default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Hidden {
+    pub(super) solo: bool,
+    pub(super) cue: bool,
+    pub(super) arm: bool,
+    pub(super) monitor: bool,
+}
+
+impl From<crate::settings::view_settings::TrackButtons> for Hidden {
+    fn from(shown: crate::settings::view_settings::TrackButtons) -> Self {
+        Self { solo: !shown.solo, cue: !shown.cue, arm: !shown.arm, monitor: !shown.monitor }
+    }
 }
 
 /// Where a header's parts go; a part the header has no room for, or the sheet hides, is `None`.
@@ -188,11 +206,15 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
     let x1 = inside.right() - PAD - meter::WIDTH - PAD;
     let width = x1 - x0;
     let tall = inside.height() >= SHOWS_MIXER;
-    let narrow = tall && width < fold_in_row + 2.0 + SOLO + PAD + ON_TOGGLE + 3.0 * (SOLO + 2.0) + PAD + LEAST_NAME;
+    // A button Settings hides takes no room, in the row or in what decides the header's shape.
+    let hidden = header.hidden;
+    let small_buttons = [hidden.solo, hidden.cue, hidden.arm].into_iter().filter(|hidden| !hidden).count() as f32;
+    let narrow =
+        tall && width < fold_in_row + 2.0 + SOLO + PAD + ON_TOGGLE + small_buttons * (SOLO + 2.0) + PAD + LEAST_NAME;
     let solo = if narrow || !tall { 18.0 } else { SOLO };
     let on = if narrow || !tall { 24.0 } else { ON_TOGGLE };
     let name_first =
-        tall && width - fold_in_row - 2.0 - on - 3.0 * (solo + 2.0) - PAD - PAN_FIELD - 4.0 >= LEAST_VOLUME;
+        tall && width - fold_in_row - 2.0 - on - small_buttons * (solo + 2.0) - PAD - PAN_FIELD - 4.0 >= LEAST_VOLUME;
     // Where the buttons' row starts and ends, as the shapes below lay it out.
     let first = if narrow {
         x0
@@ -202,10 +224,13 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
         x0 + fold_in_row + 2.0 + solo + PAD
     };
     let monitor_width = if tall { 32.0 } else { 24.0 };
-    let buttons_end = first + on + 2.0 * (solo + 2.0) + if header.armable { solo + 2.0 } else { 0.0 };
+    // Every header keeps the room of the arm and monitor buttons, whether its track has them or
+    // not (an audio track has no MIDI monitor, a return no arm), so the buttons stand in the same
+    // columns and the names start on one line down the track list.
+    let buttons_end = first + on + small_buttons * (solo + 2.0);
     let monitor_end = if header.takes && !narrow { x1 - solo - 4.0 } else { x1 };
     // A narrow header's volume follows the buttons: the monitor button leaves it some room.
-    let monitor = header.notes
+    let monitor = !hidden.monitor
         && buttons_end + 2.0 + monitor_width <= monitor_end
         && !(narrow && buttons_end + 2.0 + monitor_width + PAD >= x1);
     let controls_end = buttons_end + if monitor { 2.0 + monitor_width } else { 0.0 };
@@ -268,13 +293,19 @@ pub(super) fn layout(el: Option<&crate::kit::element::Entered>, rect: Rect, head
     let button = [Some(solo), Some(header_row)];
     let buttons = |tree: &mut Tree, line: usize| {
         tree.put("button", "track-on", [Some(on), Some(header_row)], line, Slot::TrackOn);
-        tree.put("button", "solo", button, line, Slot::Solo);
-        tree.put("button", "cue", button, line, Slot::Cue);
-        if header.armable {
-            tree.put("button", "arm", button, line, Slot::Arm);
+        if !hidden.solo {
+            tree.put("button", "solo", button, line, Slot::Solo);
+        }
+        if !hidden.cue {
+            tree.put("button", "cue", button, line, Slot::Cue);
+        }
+        // A button the track lacks keeps its place and is not drawn.
+        if !hidden.arm {
+            tree.put("button", "arm", button, line, if header.armable { Slot::Arm } else { Slot::None });
         }
         if monitor {
-            tree.put("button", "monitor", [Some(monitor_width), Some(header_row)], line, Slot::Monitor);
+            let slot = if header.notes { Slot::Monitor } else { Slot::None };
+            tree.put("button", "monitor", [Some(monitor_width), Some(header_row)], line, slot);
         }
     };
     let sends = |tree: &mut Tree, line: usize| {

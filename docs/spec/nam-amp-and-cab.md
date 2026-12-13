@@ -3,7 +3,7 @@ description: The NAM Amp Modeler and NAM Cab Loader devices: what a .nam model f
 read_when: NAM, Neural Amp Modeler, nam, amp modeler, cab loader, neural amp, .nam file, impulse response, IR, cab, model file, device.setNamFile, nam models folder, IR folder
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-04
 covers:
   - devices/nam-amp-modeler/**
   - devices/nam-cab-loader/**
@@ -111,7 +111,7 @@ EQ and delay still work.
   Switching it off mid-stream hands the right instance the left one's state, so the model
   carries on without a jump; switching it on runs the left instance for both again.
 - **No bypass of its own** (decided 2026-10-18, #645): a device has one on/off state, the
-  header's square and the 0 key (`device.setEnabled`), which turns the whole device off.
+  header's power symbol and the 0 key (`device.setEnabled`), which turns the whole device off.
 - **Latency:** the model adds none. The device reports its 512-frame chunk in `latency()`, plus
   the resamplers' holdback when they run (about a millisecond), so the engine's compensation
   keeps parallel chains in phase. The **Delay** knob's frames are not reported.
@@ -240,8 +240,9 @@ Projects folder row (a field on the right, the default shown when the setting is
   *old* defaults `Suhina/NAM models` and `Suhina/IRs` move into these folders at start — a
   pack carried whole, a name moved only where it is missing, a moved-empty old folder
   removed, leftovers kept, and the move told in the start-up warnings. An old folder a
-  setting names stays as it is: the panels list from it, and a move would empty and remove a
-  folder the lists go on reading.
+  setting names, or one holding a folder a setting names (`NAM models/My captures`), stays as
+  it is: the panels list from it, and a move would empty and remove a folder the lists go on
+  reading. A setting typed relative is read from the working folder, as the panels read it.
 - The pick bridge gets two fields (`PickField::NamModelsFolder`, `PickField::IrFolder`) so the
   system dialog opens for them like for the Projects folder (macOS waits on the main thread, as
   those already do).
@@ -348,14 +349,19 @@ Everything the user does is one of the existing device commands plus one new `Ed
     disk (and its unpacked copy) is not there; a file outside the library — its absolute path,
     recorded when it is all there is. A relative text the pack stands in for stores as the
     relative text it was read by, so a caller that hands it back keeps the same reference
-    ([ADR 0036] › 7). One undo step, as `device.setParam` takes.
+    ([ADR 0036] › 7), but only when the pack carries that name and the text names no file from
+    the working folder: a file of the user's own in a folder shaped like the pack's place is
+    stored by its absolute path. One undo step, as `device.setParam` takes.
 - `device.savePreset{track, device, name}` — the device's values, and the file it selects, into
   the library's `Presets/<device id>/<name>.<device id>.preset.suhina`
   ([ADR 0036] › 5, [ADR 0014]'s format with its `file` field). A same-name preset is replaced.
   A state the library's move carried — the file in the library now, the state still naming the
   old folder — saves by the file's library-relative place ([ADR 0014] › Amendment); a file
   outside the library is refused. Not a project change: no undo step, nothing to save; the
-  panel's menu runs it.
+  panel's menu runs it. A preset's file is read only where the preset names it: one that names
+  a file in an old default folder that is no longer there (a file the move kept there because
+  the library held its name) is reported missing when the preset is added, never read through
+  the old-folder mapping, which would run the library's other file of that name.
 
 The session keeps the parsed models and decoded IRs keyed by path — the same road the decoded
 audio files take ([ADR 0011](../decisions/0011-preview-and-added-audio.md); the session fills a
@@ -408,7 +414,7 @@ Both panels are `devices/<name>/panel.json` layouts ([ADR 0021] › Amendment: d
 the device-SDK's UI system draws them from the layouts and the device's parameters — the host's
 `DeviceFiles` and `DeviceNote` widgets for the body's state, its `Dial` dials and `Button`
 toggles for the parameters, a drawn control for the Mid Freq ([sdk-custom-ui.md](sdk-custom-ui.md)
-› Reusable functional widgets). The existing header (the square on/off switch, the name,
+› Reusable functional widgets). The existing header (the power symbol that switches it on and off, the name,
 "Suhina") is unchanged and is the only on/off switch. Everything interactive is `device.*`
 commands; labels are as a user reads them, and the tests find the panels by them. Each canvas
 is 428 × 168: the panel the chain row draws is 440 points wide (the canvas plus its padding) and
@@ -425,17 +431,19 @@ sit in the panel's own colors, in light and dark. The knobs keep the device's ow
 their pointer line takes `knob-pointer { color }` where the theme gives one. EQ, HQ and Mono are
 the canvas's buttons, styled by the panel's own sheet (`ui.style`,
 [sd-device-format.md](sd-device-format.md) › Panel style sheets): a dark bezel with a cream
-label, lit orange while on (`button[checked]`), and `image: none`, so no theme's button artwork
-replaces that look. The knobs' value arcs take the sheet's orange `accent-color` and the rest of
-the track its warm grey `border-color`. The dropdowns and the Mid Freq field sit in boxes of the
-panel's own colors; the file steppers take the buttons' bezel. The sheet sets every text's
-`font-size`, so a theme with larger text does not push the captions past their boxes. The head
-has two looks, chosen by the color scheme the theme variant declares
+label, lit in the theme's accent while on (`button[checked]`, `var(--accent)`), and
+`image: none`, so no theme's button artwork replaces that look. The knobs' value arcs take the
+theme's accent (`accent-color`) and the rest of the track the sheet's warm grey `border-color`.
+The dropdowns and the Mid Freq field sit in boxes of the panel's own colors; the file steppers
+take the buttons' bezel. The sheet sets every text's `font-size`, so a theme with larger text does
+not push the captions past their boxes. The head has two looks, chosen by the color scheme the
+theme variant declares
 ([theme-skins.md](theme-skins.md)): black tolex with dark boxes, cream text and dark grey buttons
 for a dark theme; cream tolex, a light grille and a bright plate with cream boxes, dark text and
 light metal buttons for a light one. The sheet hides the other look's artwork and boxes with
 `display: none` under `@media (prefers-color-scheme: …)` and gives each color its two values with
-`light-dark()`; the lit orange stays the same in both. Top to bottom:
+`light-dark()`; the lit buttons and the knobs' arcs follow the theme's accent in both. Top to
+bottom:
 
 1. **The file row** — in the grille's top slots, left to right:
    - **The pack**: a dropdown over the folder's packs ([Folders](#packs) › Packs: a subfolder of
@@ -468,19 +476,38 @@ light metal buttons for a light one. The sheet hides the other look's artwork an
 
 ### The Cab Loader
 
-Drawn in the theme's own colors, top to bottom:
+The Cab Loader's canvas draws the speaker cabinet its IR captures: its artwork
+(`devices/nam-cab-loader/panel/`, the frame, the grille, the plate and the wordmark; the folder's
+`README.md` records its author and licence) is an image layer under the controls, at three times
+the canvas's points. It is the Amp Modeler's panel in a cabinet: black tolex with a dark grille and
+cream text and dark bezels in a dark theme, cream tolex with a light grille and dark text and light
+metal in a light one; the sheet hides the other look's artwork and boxes with
+`@media (prefers-color-scheme: …)` and `light-dark()`. The pack and file boxes are the panel's own
+drawings; the Phase and HP buttons, the knobs and the Volume lane follow the Amp Modeler's sheet
+rules: `image: none` keeps a theme's button artwork off, a lit button is `button[checked]` in the
+theme's accent (`var(--accent)`), the knobs keep the device's own face and draw their value arcs in
+that accent, and the Volume lane's dark rail carries a handle in that accent. A panel's sheet is
+scoped to its device, so the Cab Loader's sheet repeats the Amp Modeler's rules; the two are kept
+in step. Top to bottom:
 
-1. **The pack row** — a full-width dropdown over the folder's packs with **previous pack** and
-   **next pack** stepper buttons on its right; the shown text and the choice as the Amp
-   Modeler's pack ("No IR" when none). Labels: "Cab Loader: pack", "Cab Loader: previous pack"
-   (next pack).
-2. **The controls area** — the **Phase** (Ø) and **HP** buttons at the top, lit when on; under
-   them one row of dials, left to right: **Delay**; **Bass / Mid / Treble**; **Mid Freq** —; a
-   vertical **Volume** lane at the right, a handle a drag moves and a click jumps, the value
-   under. Labels name the device: "Cab Loader: delay" … "Cab Loader: volume".
-3. **The file row** — the IR's own name in a dropdown with the same previous/next steppers;
-   labels "Cab Loader: cab file", "…previous file", "…next file".
-4. **A note row** under the controls, as the Amp Modeler's.
+1. **The file row** — in the grille's top slots, left to right:
+   - **The pack**: a dropdown over the folder's packs with **previous pack** and **next pack**
+     stepper buttons beside it; the shown text and the choice as the Amp Modeler's pack ("No IR"
+     when none). Labels: "Cab Loader: pack", "Cab Loader: previous pack" (next pack).
+   - **The IR file**: the IR's own name in a dropdown with **previous file** and **next file**
+     steppers at the right; labels "Cab Loader: cab file", "…previous file", "…next file".
+2. **The buttons' row** — **Phase** and **HP**, lit in the theme's accent when on.
+3. **The knobs** — on the plate, one row, left to right: **Delay**; **Bass / Mid / Treble**;
+   **Mid Freq**; and a vertical **Volume** lane at the right, whose handle a drag moves and a
+   click jumps, its centre meeting the pointer to the lane's ends; the value under. Each knob
+   has its name over it and its value under it; a drag up or down turns it, a double click
+   returns to the default, arrow keys step when it has focus. Labels name the device:
+   "Cab Loader: delay" … "Cab Loader: volume".
+4. **A note row** on the frame under the plate, as the Amp Modeler's.
+
+The rows use the Amp Modeler's slots: the pack and file dropdowns and their steppers at the top,
+the Phase and HP buttons under them, five dials and the Volume lane in one row on the plate, and
+the note on the bottom frame.
 
 ## States
 

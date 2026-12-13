@@ -455,7 +455,9 @@ fn eq_eight_takes_both_parameter_sets_of_every_band() {
     let (id, params, warnings) = mapped("Eq8", &xml);
     assert_eq!(id, "eq");
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(params.len(), 84);
+    // Every band of both sets, the three globals, the Mid/Side mode as 16 placements and bands
+    // 9–16 in use, and curve B's eight 48 dB high cuts' Slope.
+    assert_eq!(params.len(), 80 + 3 + 24 + 8);
     let near = |id: &str, expected: f64| {
         let got = param(&params, id);
         assert!((got - expected).abs() < 1e-9, "{id}: {got} against {expected}");
@@ -463,15 +465,19 @@ fn eq_eight_takes_both_parameter_sets_of_every_band() {
     near("output", -3.5);
     near("scale", -0.5);
     near("adaptiveQ", 0.0);
-    near("mode", 2.0);
+    assert!(params.iter().all(|p| p.id != "mode"));
+    near("a1Place", 3.0);
+    near("a9Place", 4.0);
+    near("a16InUse", 1.0);
     near("a1On", 1.0);
-    near("a1Type", 3.0);
+    near("a1Type", 2.0); // a bell
     near("a8Frequency", 800.0);
     near("a3Gain", 4.5);
     near("a5Q", 2.0);
-    near("b2On", 0.0);
-    near("b7Type", 7.0);
-    near("b8Q", 0.7071067095);
+    near("a10On", 0.0);
+    near("a15Type", 5.0); // a high cut…
+    near("a15Slope", 6.0); // …of 48 dB/octave
+    near("a16Q", 0.7071067095);
 }
 
 #[test]
@@ -484,8 +490,9 @@ fn eq_eight_odd_values_are_noted() {
     // Oversampling, the mode and band 1's type are noted; the type and the unreadable
     // frequency are left out.
     assert_eq!(warnings.len(), 3, "{warnings:?}");
-    assert!(params.iter().all(|p| p.id != "mode" && p.id != "a1Type" && p.id != "b1Frequency"), "{params:?}");
-    assert_eq!(param(&params, "b1Type"), 1.0);
+    assert!(params.iter().all(|p| p.id != "mode" && p.id != "a1Type" && p.id != "a9Frequency"), "{params:?}");
+    assert_eq!(param(&params, "a9Type"), 0.0, "EQ Eight's Low Cut 12 is a low cut…");
+    assert_eq!(param(&params, "a9Slope"), 1.0, "…of 12 dB/octave");
 }
 
 #[test]
@@ -517,7 +524,7 @@ fn zone(start: u32, end: u32, root: u32, extra: &str) -> String {
 fn sampler_from(xml: &str) -> (Option<SamplerImport>, Vec<String>) {
     let doc = roxmltree::Document::parse(xml).unwrap_or_else(|e| panic!("{e}"));
     let mut warnings = Vec::new();
-    let import = sampler(doc.root_element(), &mut |w| warnings.push(w));
+    let import = sampler(doc.root_element(), false, &mut |w| warnings.push(w));
     (import, warnings)
 }
 
@@ -610,6 +617,26 @@ fn a_sampler_without_values_is_still_a_sampler() {
     let import = import.unwrap_or_else(|| panic!("not mapped"));
     assert!(import.file.is_none() && import.slices.is_empty() && warnings.is_empty());
     assert_eq!(param(&import.params, "playback"), 0.);
+}
+
+/// A warped sample's mode takes the clips' codes (docs/spec/als-format.md › Warp modes) into the
+/// sampler's `warp_mode`, listed in `StretchMode`'s order; an unknown code says so.
+#[test]
+fn a_warped_samples_mode_takes_the_clips_codes() {
+    let warped = |code: &str| {
+        let extra = format!(
+            r#"<SampleWarpProperties><IsWarped Value="true"/><WarpMode Value="{code}"/></SampleWarpProperties>"#
+        );
+        sampler_from(&sampler_xml("OriginalSimpler", &[zone(0, 11452799, 60, &extra)], ""))
+    };
+    for (code, index) in [("0", 1.), ("1", 2.), ("2", 3.), ("3", 0.), ("4", 4.), ("6", 5.)] {
+        let (import, warnings) = warped(code);
+        let import = import.unwrap_or_else(|| panic!("not mapped"));
+        assert_eq!(param(&import.params, "warp_mode"), index, "code {code}");
+        assert!(warnings.iter().all(|w| !w.contains("warp mode")), "{warnings:?}");
+    }
+    let (_, warnings) = warped("5");
+    assert!(warnings.iter().any(|w| w.contains("sampler warp mode Some(\"5\")")), "{warnings:?}");
 }
 
 /// Live's Multiband Dynamics (`MultibandDynamics`) with values like an OTT-style setting: every
