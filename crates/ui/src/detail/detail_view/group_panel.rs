@@ -563,6 +563,11 @@ fn drum_pads(
             let response = widgets::button_area(ui, cell, Id::unique(("drum-pad", track.0, &device.at, index)), &label);
             if response.clicked() {
                 ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
+                // Hear the pad as it is picked, as a slice sounds when its waveform is clicked.
+                actions.push(Action::new(
+                    "preview.noteOn",
+                    json!({ "track": track.0, "key": branch.key_low, "velocity": 100, "length": 0.5 }),
+                ));
             }
             response.context_menu(|ui| {
                 if crate::kit::menu::toggle(ui, "Mute", branch.mute).clicked() {
