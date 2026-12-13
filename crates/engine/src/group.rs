@@ -104,6 +104,66 @@ impl Smoothed {
     }
 }
 
+/// The keys, velocities and choke group a branch plays: a drum kit's pad, or every key and
+/// velocity for an ordinary group's branch.
+#[derive(Clone, Copy)]
+struct Zone {
+    key_low: u8,
+    key_high: u8,
+    velocity_low: u8,
+    velocity_high: u8,
+    choke: u8,
+}
+
+impl Zone {
+    const FULL: Self = Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0 };
+
+    fn of(branch: &suhina_model::Branch) -> Self {
+        Self {
+            key_low: branch.key_low,
+            key_high: branch.key_high,
+            velocity_low: branch.velocity_low,
+            velocity_high: branch.velocity_high,
+            choke: branch.choke,
+        }
+    }
+
+    /// Whether a note at `key` and `velocity` (0 to 1) plays this branch.
+    fn plays(&self, key: u8, velocity: f32) -> bool {
+        if key < self.key_low || key > self.key_high {
+            return false;
+        }
+        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+        (self.velocity_low..=self.velocity_high).contains(&velocity)
+    }
+}
+
+/// Fills `out` with the events `zone` hears: note-ons only when it plays them, every other
+/// event always (so a note-off never hangs), and an all-notes-off before a note-on on a choke
+/// group, cutting the branch's own tail and its neighbours'. Never allocates: `out` keeps room
+/// for [`MAX_EVENTS`], and the excess is left out.
+fn route_events(zone: Zone, zones: &[Zone], pending: &[(usize, NoteEvent)], out: &mut Vec<(usize, NoteEvent)>) {
+    out.clear();
+    for &(frame, event) in pending.iter().take(MAX_EVENTS) {
+        if let NoteEvent::On { key, velocity } = event
+            && velocity > 0.0
+        {
+            let choked =
+                zone.choke != 0 && zones.iter().any(|other| other.choke == zone.choke && other.plays(key, velocity));
+            if choked && out.len() < MAX_EVENTS {
+                out.push((frame, NoteEvent::AllNotesOff));
+            }
+            if zone.plays(key, velocity) && out.len() < MAX_EVENTS {
+                out.push((frame, event));
+            }
+            continue;
+        }
+        if out.len() < MAX_EVENTS {
+            out.push((frame, event));
+        }
+    }
+}
+
 /// One branch of a running group.
 pub(crate) struct BranchRun {
     pub(crate) slots: Vec<DeviceSlot>,
@@ -130,6 +190,8 @@ pub(crate) struct BranchRun {
     /// Its volume, pan, mute and solo, which its gains follow: a message moves them while the
     /// group plays (#763 › 4).
     mix: BranchMix,
+    /// The keys and velocities it plays, and its choke group (`docs/spec/drum-kit.md`).
+    zone: Zone,
     /// The delay its devices add together, in frames.
     pub(crate) latency: u32,
     /// Delays its output by what it lacks of the group's latency, so every branch lines up.
@@ -209,6 +271,7 @@ impl SlotFactory<'_> {
                 left: Smoothed::new(0.0, self.sample_rate),
                 right: Smoothed::new(0.0, self.sample_rate),
                 mix: BranchMix { volume: branch.volume, pan: branch.pan, mute: branch.mute, solo: branch.solo },
+                zone: Zone::of(branch),
                 latency: 0,
                 delay: Delay::new(0),
                 events: Vec::with_capacity(MAX_EVENTS),
@@ -249,8 +312,9 @@ impl SlotFactory<'_> {
         let values = group_param_values(&stored.params);
         let mix = values.get(MIX).copied().unwrap_or(1.0);
         let gain = values.get(GAIN).copied().unwrap_or(0.0);
-        // A MIDI effect may lead the instrument in its branch.
-        let instrument = branches.iter().any(|b| b.slots.iter().any(is_instrument));
+        // A MIDI effect may lead the instrument in its branch. A drum kit is an instrument even
+        // while its pads are empty, so it never passes a track's notes through as an effect.
+        let instrument = group.drum_kit || branches.iter().any(|b| b.slots.iter().any(is_instrument));
         let cap = self.sample_rate.saturating_mul(crate::MAX_LATENCY_SECONDS);
         let (latency, delays) = compensation(branches.iter().map(|b| b.latency), cap);
         for (branch, delay) in branches.iter_mut().zip(delays) {
@@ -509,6 +573,7 @@ impl GroupSlot {
         // The edit can have added or removed groups before this one: the session names a group
         // by its number in the new project, so the running slot takes the number it is built with.
         self.number = fresh.number;
+        self.instrument = fresh.instrument;
         std::mem::swap(&mut self.dry_delay, &mut fresh.dry_delay);
         self.dry_delay.adopt(&mut fresh.dry_delay);
         self.mix.target = fresh.mix.target;
@@ -519,6 +584,7 @@ impl GroupSlot {
         for (running, new) in self.branches.iter_mut().zip(fresh.branches.iter_mut()) {
             running.left.target = new.left.target;
             running.right.target = new.right.target;
+            running.zone = new.zone;
             // A plug-in's latency can change without its identity: take the new delay line,
             // with what the old one holds when it is as long.
             std::mem::swap(&mut running.delay, &mut new.delay);
@@ -610,11 +676,16 @@ impl GroupSlot {
         let Some(dry) = dry.get_mut(from * 2..to * 2) else { return };
         dry.copy_from_slice(input);
         dry_delay.run(dry);
-        for branch in branches.iter_mut() {
+        // Each branch's zone, read before the branches are borrowed mutably: a note goes only to
+        // the pads that play it, and a pad's choke group cuts its neighbours.
+        let mut zones = [Zone::FULL; suhina_model::MAX_BRANCHES];
+        for (zone, branch) in zones.iter_mut().zip(branches.iter()) {
+            *zone = branch.zone;
+        }
+        for (branch, &zone) in branches.iter_mut().zip(&zones) {
             let Some(span) = branch.buffer.get_mut(from * 2..to * 2) else { continue };
             span.copy_from_slice(input);
-            branch.events.clear();
-            branch.events.extend_from_slice(pending.get(..pending.len().min(MAX_EVENTS)).unwrap_or_default());
+            route_events(zone, &zones, pending, &mut branch.events);
             branch.at = 0;
             branch.out = None;
             branch.caught_up = None;

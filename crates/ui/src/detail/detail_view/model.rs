@@ -99,6 +99,8 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// A drum kit: shown as a pad grid, each branch a pad with a key range and a choke group.
+    pub drum_kit: bool,
 }
 
 /// One branch of a device group.
@@ -109,6 +111,11 @@ pub struct BranchBox {
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
+    pub key_low: u8,
+    pub key_high: u8,
+    pub velocity_low: u8,
+    pub velocity_high: u8,
+    pub choke: u8,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -1101,6 +1108,7 @@ pub(super) fn group_box(
     GroupBox {
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
+        drum_kit: group.drum_kit,
         branches: group
             .branches
             .iter()
@@ -1111,6 +1119,11 @@ pub(super) fn group_box(
                 pan: branch.pan,
                 mute: branch.mute,
                 solo: branch.solo,
+                key_low: branch.key_low,
+                key_high: branch.key_high,
+                velocity_low: branch.velocity_low,
+                velocity_high: branch.velocity_high,
+                choke: branch.choke,
                 devices: branch
                     .devices
                     .iter()

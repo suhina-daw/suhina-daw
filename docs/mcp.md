@@ -451,6 +451,16 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   track's instrument and goes first; an effect group goes anywhere an effect can. Automation of a
   device inside a group is refused until the engine plays it.
 
+- **Drum kits.** `device.addDrumKit {track, position?, name?}` adds a drum kit: a device group
+  (`drum_kit: true`) with sixteen pads from key 36 up, each a branch holding a Sampler at its
+  note ([spec](spec/drum-kit.md)). `pad.setNote {track, device, pad, key}` moves a pad's note and
+  `pad.setChoke {track, device, pad, choke}` puts it in choke group 1 … 16 (0 is off); a pad's
+  `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo` work
+  as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
+  `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with
+  `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), and the panel
+  also lets a sample be dropped on a pad.
+
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo
   step), `automation.copy`, `automation.paste`, `automation.duplicate`, `automation.deleteRange`

@@ -1304,3 +1304,27 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
         assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
     }
 }
+
+#[test]
+fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
+    let mut session = Session::new(project_with_a_device());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
+    // The pad's sound names it in the grid, and its chain shows once the pad is picked.
+    session
+        .execute("device.rename", &serde_json::json!({ "track": track.0, "device": "0/1/0", "name": "Kick" }))
+        .unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Drum Kit").is_some());
+    assert!(harness.query_by_label("Pad 1 C1 (Sampler)").is_some());
+    assert!(harness.query_by_label("Pad 16 D#2 (Sampler)").is_some());
+    assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its sixteen pads");
+    // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
+    harness.get_by_label("Pad 2 C#1 (Kick)").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Kick").is_some());
+}

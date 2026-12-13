@@ -25,8 +25,10 @@ covers:
   program.
 - **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
   groups in the engine with latency compensation, the commands, plug-ins inside groups and the
-  panel with Ctrl+G. Macros (7), group presets (8) and key ranges (9) are still planned; the model
-  already keeps the eight macros and their mappings. The questions the maintainer decides are in
+  panel with Ctrl+G. A drum kit (a group with sixteen pads, [drum kit](drum-kit.md)) builds on
+  them. Macros (7) and group presets (8) are still planned; the model already keeps the eight
+  macros and their mappings. Key and velocity ranges per branch (9) are built with the drum kit,
+  for every group. The questions the maintainer decides are in
   *Open questions*, answered by the defaults this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
@@ -118,6 +120,16 @@ instrument, or a group that breaks the group rules.
 Splitting notes between branches by key or velocity (a bass on the low keys, a pad on the high
 ones) is not in the first version: every branch hears every note. It is its own issue
 (*Implementation plan*, 9), because it needs per-branch ranges in the model and a way to edit them.
+
+### Drum kits
+
+A group can be a **drum kit** (`drum_kit: true`): sixteen pads, each a branch with a key and
+velocity range and a choke group. Its pads hold device chains (a Sampler by default, another
+instrument or effects after it), each note goes only to the pads whose ranges contain it, and a
+choke group cuts its other pads. A drum kit counts as an instrument even while its pads are empty.
+The model fields, commands, panel and file shape are in [drum kit](drum-kit.md); an ordinary
+group's branches have the full key and velocity range and no choke, so nothing changes for a
+device group that is not a kit.
 
 ### Nesting
 
@@ -438,8 +450,9 @@ For the maintainer; each has the choice this spec made, so work can start withou
    one parameter is more flexible and needs a rule for how they combine.
 4. **Linear mix.** Chosen for correlated dry and wet. An equal-power option could be a toggle
    parameter later.
-5. **Key and velocity ranges per branch** for instrument groups: left out of the first version
-   (plan, 9). Is layering without them enough to ship?
+5. **Key and velocity ranges per branch** for instrument groups: built with the drum kit (#392);
+   every branch has them, and an ordinary group still plays every note at its defaults. Choosing
+   a branch by a parameter (6) is still out.
 6. **Choosing a branch by a parameter** (a selector that plays one branch at a time and crossfades
    between them) is left out; it would be one more group parameter and a per-branch range.
 7. **Project file version 2 only when a group is present**, so older Suhina opens projects without
@@ -496,6 +509,7 @@ it.
    through `set_param`.
 8. **Group presets.** `device.savePreset`, loading with `device.add {preset}`, missing plug-ins
    reported, the browser listing them; ADR 0014 amended for the group format.
-9. **Key and velocity ranges for branches** of instrument groups (open question 5).
+9. **Key and velocity ranges for branches** of instrument groups (open question 5): built with
+   the drum kit (#392); the pads use them to pick the branch, and every group can set them.
 
 ROADMAP gets a line under *Built-in effects and instruments* when item 2 lands, not with this spec.

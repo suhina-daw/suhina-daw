@@ -200,6 +200,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.addDrumKit",
+        label: "Add a drum kit: sixteen pads from the key 36 up, each with a Sampler at its note; drop a sample on a pad to fill it",
+        params: &[DEVICE_TRACK, POSITION, optional("name", ParamType::Text, "the kit's name (default Drum Kit)")],
+        kind: CommandKind::EDIT,
+        run: device_groups::add_drum_kit,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "device.move",
         label: "Move a device along a track's chain, between a group's branches, or into or out of a group",
         params: &[

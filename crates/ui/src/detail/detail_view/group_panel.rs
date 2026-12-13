@@ -20,6 +20,11 @@ pub(super) const BRANCH_BUTTON: f32 = 16.0;
 
 pub(super) const BRANCH_VALUE: f32 = 44.0;
 
+/// Height of one pad in a drum kit's grid, the gap between pads, and the columns it lays out.
+pub(super) const DRUM_PAD_ROW: f32 = 32.0;
+pub(super) const DRUM_PAD_GAP: f32 = 2.0;
+pub(super) const DRUM_COLUMNS: usize = 4;
+
 /// The branch of the group at `at` whose devices the chain shows, kept per group while the app
 /// runs (the first one until another is clicked).
 pub(super) fn shown_branch(ui: &Ui, track: TrackId, at: &DeviceAt, branches: usize) -> usize {
@@ -43,7 +48,13 @@ pub(super) fn flattened<'a>(ui: &Ui, track: TrackId, devices: &'a [DeviceBox], o
 /// How tall a group's panel is: its header (with Mix and Gain), a row per branch and the row
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
 pub(super) fn group_height(group: &GroupBox, insets: [f32; 4]) -> f32 {
-    insets[0] + ROW + PAD + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
+    if group.drum_kit {
+        let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
+        let grid = rows as f32 * DRUM_PAD_ROW + rows.saturating_sub(1) as f32 * DRUM_PAD_GAP;
+        insets[0] + ROW + PAD + grid + insets[2]
+    } else {
+        insets[0] + ROW + PAD + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
+    }
 }
 
 /// A group's panel to the theme: a `device[kind="group"]`, `[selected]` while selected and
@@ -255,10 +266,15 @@ pub(super) fn group_panel(
         Pos2::new(close.left() - 4.0 - GAIN_BOX, header.top() + 2.0),
         Pos2::new(close.left() - 4.0, header.bottom() - 2.0),
     );
-    let mix_row = Rect::from_min_max(
-        Pos2::new(gain_row.left() - 2.0 - MIX_BOX, gain_row.top()),
-        Pos2::new(gain_row.left() - 2.0, gain_row.bottom()),
-    );
+    // An instrument group has no dry signal, so a drum kit has no Mix to show.
+    let mix_row = if group.drum_kit {
+        Rect::from_min_size(Pos2::new(gain_row.left() - 2.0, gain_row.top()), Vec2::ZERO)
+    } else {
+        Rect::from_min_max(
+            Pos2::new(gain_row.left() - 2.0 - MIX_BOX, gain_row.top()),
+            Pos2::new(gain_row.left() - 2.0, gain_row.bottom()),
+        )
+    };
     let name_color = if device.enabled { bright } else { off_name };
     let name = Rect::from_min_max(
         Pos2::new(switch.right() + PAD, header.top()),
@@ -275,25 +291,27 @@ pub(super) fn group_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    let mix = value_row(
-        ui,
-        painter,
-        mix_row,
-        Id::unique(("group-mix", track.0, &device.at)),
-        "Mix",
-        &format!("{:.0}%", group.mix * 100.0),
-        0.005,
-    );
-    let mix_value = if mix.reset {
-        Some(1.0)
-    } else {
-        (mix.delta != 0.0 || mix.ended).then(|| (group.mix + mix.delta).clamp(0.0, 1.0))
-    };
-    if let Some(value) = mix_value {
-        actions.push(Action::new(
-            "device.setParam",
-            json!({ "track": track.0, "device": at, "param": "mix", "value": value, "gesture": commands::gesture(format_args!("param:{}:{at}:mix", track.0)) }),
-        ));
+    if !group.drum_kit {
+        let mix = value_row(
+            ui,
+            painter,
+            mix_row,
+            Id::unique(("group-mix", track.0, &device.at)),
+            "Mix",
+            &format!("{:.0}%", group.mix * 100.0),
+            0.005,
+        );
+        let mix_value = if mix.reset {
+            Some(1.0)
+        } else {
+            (mix.delta != 0.0 || mix.ended).then(|| (group.mix + mix.delta).clamp(0.0, 1.0))
+        };
+        if let Some(value) = mix_value {
+            actions.push(Action::new(
+                "device.setParam",
+                json!({ "track": track.0, "device": at, "param": "mix", "value": value, "gesture": commands::gesture(format_args!("param:{}:{at}:mix", track.0)) }),
+            ));
+        }
     }
     let silent = group.gain_db <= suhina_engine::SILENT_DB;
     let gain = value_row(
@@ -321,158 +339,176 @@ pub(super) fn group_panel(
     let mut y = header.bottom() + PAD;
 
     let shown = shown_branch(ui, track, &device.at, group.branches.len());
-    for (index, branch) in group.branches.iter().enumerate() {
-        let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
-        y += BRANCH_ROW;
-        let solo = Rect::from_min_size(
-            Pos2::new(row.right() - BRANCH_BUTTON, row.top()),
-            Vec2::new(BRANCH_BUTTON, row.height()),
-        );
-        let mute = solo.translate(Vec2::new(-BRANCH_BUTTON - 2.0, 0.0));
-        let pan = Rect::from_min_size(Pos2::new(mute.left() - 2.0 - 32.0, row.top()), Vec2::new(32.0, row.height()));
-        let volume = Rect::from_min_size(
-            Pos2::new(pan.left() - 2.0 - BRANCH_VALUE, row.top()),
-            Vec2::new(BRANCH_VALUE, row.height()),
-        );
-        let name = Rect::from_min_max(row.min, Pos2::new(volume.left() - 2.0, row.bottom()));
-        let pick = widgets::button_area(
+    if group.drum_kit {
+        drum_pads(
             ui,
-            name,
-            Id::unique(("group-branch-name", track.0, &device.at, index)),
-            format!("Show branch {}", branch.name),
-        );
-        if pick.clicked() {
-            ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
-        }
-        let lit = index == shown;
-        // A branch's row is a `device-row`, as a device in a mixer strip's list: `[selected]` while
-        // its devices show, `[muted]` while it is muted. Only a rule for the selected row lights it.
-        let row_el = crate::kit::element::DEVICE_ROW
-            .attribute("kind", "branch")
-            .response(&pick)
-            .attr(crate::kit::element::Muted, branch.mute)
-            .attr(crate::kit::element::Selected, lit)
-            .enter();
-        // A row not shown fades from the surface it is on to its `:hover` fill, unless a theme's
-        // rule gives it a fill of its own.
-        let fill = if lit {
-            row_el.background()
-        } else {
-            row_el.look().themed(crate::kit::element::Paint::Background).unwrap_or_else(|| {
-                motion::mix(
-                    crate::detail::detail_fill("window"),
-                    row_el.look_hovered(true).background(),
-                    widgets::hover(ui, &pick),
-                )
-            })
-        };
-        painter.rect_filled(name, 0.0, fill);
-        let color = if branch.mute { row_el.own_color_or(dim) } else { row_el.color() };
-        drop(row_el);
-        widgets::text_in(
             painter,
-            name.shrink2(Vec2::new(4.0, 0.0)),
-            Align2::LEFT_CENTER,
-            &branch.name,
-            theme::ui_font(theme::TEXT_SMALL),
-            color,
+            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_PAD_ROW)),
+            track,
+            device,
+            group,
+            shown,
+            actions,
         );
-
-        let volume_id = Id::unique(("branch-volume", track.0, &device.at, index));
-        let shown_db = ui.data(|d| d.get_temp::<f64>(volume_id)).unwrap_or(branch.volume_db);
-        let dragged = value_row(ui, painter, volume, volume_id.with("drag"), "", &db_text(shown_db), 0.1);
-        let stored = if branch.volume_db.is_finite() { branch.volume_db } else { -70.0 };
-        let set = branch_value(ui, volume_id, stored, &dragged, -70.0, 6.0);
-        if let Some(db) = set {
-            actions.push(Action::new(
-                "branch.setVolume",
-                json!({
-                    "track": track.0, "device": at, "branch": index,
-                    "db": commands::exact_db_param(db, -70.0),
-                    "gesture": commands::gesture(format_args!("branch-volume:{}:{at}:{index}", track.0)),
-                }),
-            ));
-        }
-        let pan_id = Id::unique(("branch-pan", track.0, &device.at, index));
-        let shown_pan = ui.data(|d| d.get_temp::<f64>(pan_id)).unwrap_or(branch.pan);
-        let dragged = value_row(ui, painter, pan, pan_id.with("drag"), "", &pan_text(shown_pan), 0.01);
-        let set = branch_value(ui, pan_id, branch.pan, &dragged, -1.0, 1.0);
-        if let Some(value) = set {
-            actions.push(Action::new(
-                "branch.setPan",
-                json!({
-                    "track": track.0, "device": at, "branch": index, "pan": value,
-                    "gesture": commands::gesture(format_args!("branch-pan:{}:{at}:{index}", track.0)),
-                }),
-            ));
-        }
-
-        let response = widgets::button_area(
-            ui,
-            mute,
-            Id::unique(("branch-mute", track.0, &device.at, index)),
-            if branch.mute { format!("Unmute branch {}", branch.name) } else { format!("Mute branch {}", branch.name) },
-        );
-        // `button[kind="toggle"]`, `[checked]` while muted: only a rule for the lit state lights it.
-        let lit = widgets::lit_toggle(
-            ui,
-            &response,
-            crate::kit::element::BUTTON.builder(),
-            &[crate::kit::element::Checked],
-            branch.mute,
-        );
-        let (fill, text) = lit.colors();
-        widgets::toggle_surface(painter, mute, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
-        drop(lit);
-        widgets::text_in(painter, mute, Align2::CENTER_CENTER, "M", theme::ui_font(theme::TEXT_SMALL), text);
-        if response.clicked() {
-            actions.push(Action::new(
-                "branch.setMute",
-                json!({ "track": track.0, "device": at, "branch": index, "mute": !branch.mute }),
-            ));
-        }
-        let response = widgets::button_area(
-            ui,
-            solo,
-            Id::unique(("branch-solo", track.0, &device.at, index)),
-            if branch.solo {
-                format!("End solo on branch {}", branch.name)
+    } else {
+        for (index, branch) in group.branches.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
+            y += BRANCH_ROW;
+            let solo = Rect::from_min_size(
+                Pos2::new(row.right() - BRANCH_BUTTON, row.top()),
+                Vec2::new(BRANCH_BUTTON, row.height()),
+            );
+            let mute = solo.translate(Vec2::new(-BRANCH_BUTTON - 2.0, 0.0));
+            let pan =
+                Rect::from_min_size(Pos2::new(mute.left() - 2.0 - 32.0, row.top()), Vec2::new(32.0, row.height()));
+            let volume = Rect::from_min_size(
+                Pos2::new(pan.left() - 2.0 - BRANCH_VALUE, row.top()),
+                Vec2::new(BRANCH_VALUE, row.height()),
+            );
+            let name = Rect::from_min_max(row.min, Pos2::new(volume.left() - 2.0, row.bottom()));
+            let pick = widgets::button_area(
+                ui,
+                name,
+                Id::unique(("group-branch-name", track.0, &device.at, index)),
+                format!("Show branch {}", branch.name),
+            );
+            if pick.clicked() {
+                ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
+            }
+            let lit = index == shown;
+            // A branch's row is a `device-row`, as a device in a mixer strip's list: `[selected]` while
+            // its devices show, `[muted]` while it is muted. Only a rule for the selected row lights it.
+            let row_el = crate::kit::element::DEVICE_ROW
+                .attribute("kind", "branch")
+                .response(&pick)
+                .attr(crate::kit::element::Muted, branch.mute)
+                .attr(crate::kit::element::Selected, lit)
+                .enter();
+            // A row not shown fades from the surface it is on to its `:hover` fill, unless a theme's
+            // rule gives it a fill of its own.
+            let fill = if lit {
+                row_el.background()
             } else {
-                format!("Solo branch {}", branch.name)
-            },
-        );
-        // `button#solo[kind="solo"]`, `[checked]` while soloed, as a track's solo; the lit side is
-        // looked up while it fades out too.
-        let lit = widgets::lit_toggle_words(
-            ui,
-            &response,
-            crate::kit::element::BUTTON.id("solo"),
-            &[crate::kit::element::Checked],
-            branch.solo,
-            "solo",
-        );
-        let (fill, text) = lit.colors();
-        widgets::toggle_surface(painter, solo, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
-        drop(lit);
-        widgets::text_in(painter, solo, Align2::CENTER_CENTER, "S", theme::ui_font(theme::TEXT_SMALL), text);
-        if response.clicked() {
-            actions.push(Action::new(
-                "branch.setSolo",
-                json!({ "track": track.0, "device": at, "branch": index, "solo": !branch.solo }),
-            ));
+                row_el.look().themed(crate::kit::element::Paint::Background).unwrap_or_else(|| {
+                    motion::mix(
+                        crate::detail::detail_fill("window"),
+                        row_el.look_hovered(true).background(),
+                        widgets::hover(ui, &pick),
+                    )
+                })
+            };
+            painter.rect_filled(name, 0.0, fill);
+            let color = if branch.mute { row_el.own_color_or(dim) } else { row_el.color() };
+            drop(row_el);
+            widgets::text_in(
+                painter,
+                name.shrink2(Vec2::new(4.0, 0.0)),
+                Align2::LEFT_CENTER,
+                &branch.name,
+                theme::ui_font(theme::TEXT_SMALL),
+                color,
+            );
+
+            let volume_id = Id::unique(("branch-volume", track.0, &device.at, index));
+            let shown_db = ui.data(|d| d.get_temp::<f64>(volume_id)).unwrap_or(branch.volume_db);
+            let dragged = value_row(ui, painter, volume, volume_id.with("drag"), "", &db_text(shown_db), 0.1);
+            let stored = if branch.volume_db.is_finite() { branch.volume_db } else { -70.0 };
+            let set = branch_value(ui, volume_id, stored, &dragged, -70.0, 6.0);
+            if let Some(db) = set {
+                actions.push(Action::new(
+                    "branch.setVolume",
+                    json!({
+                        "track": track.0, "device": at, "branch": index,
+                        "db": commands::exact_db_param(db, -70.0),
+                        "gesture": commands::gesture(format_args!("branch-volume:{}:{at}:{index}", track.0)),
+                    }),
+                ));
+            }
+            let pan_id = Id::unique(("branch-pan", track.0, &device.at, index));
+            let shown_pan = ui.data(|d| d.get_temp::<f64>(pan_id)).unwrap_or(branch.pan);
+            let dragged = value_row(ui, painter, pan, pan_id.with("drag"), "", &pan_text(shown_pan), 0.01);
+            let set = branch_value(ui, pan_id, branch.pan, &dragged, -1.0, 1.0);
+            if let Some(value) = set {
+                actions.push(Action::new(
+                    "branch.setPan",
+                    json!({
+                        "track": track.0, "device": at, "branch": index, "pan": value,
+                        "gesture": commands::gesture(format_args!("branch-pan:{}:{at}:{index}", track.0)),
+                    }),
+                ));
+            }
+
+            let response = widgets::button_area(
+                ui,
+                mute,
+                Id::unique(("branch-mute", track.0, &device.at, index)),
+                if branch.mute {
+                    format!("Unmute branch {}", branch.name)
+                } else {
+                    format!("Mute branch {}", branch.name)
+                },
+            );
+            // `button[kind="toggle"]`, `[checked]` while muted: only a rule for the lit state lights it.
+            let lit = widgets::lit_toggle(
+                ui,
+                &response,
+                crate::kit::element::BUTTON.builder(),
+                &[crate::kit::element::Checked],
+                branch.mute,
+            );
+            let (fill, text) = lit.colors();
+            widgets::toggle_surface(painter, mute, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
+            drop(lit);
+            widgets::text_in(painter, mute, Align2::CENTER_CENTER, "M", theme::ui_font(theme::TEXT_SMALL), text);
+            if response.clicked() {
+                actions.push(Action::new(
+                    "branch.setMute",
+                    json!({ "track": track.0, "device": at, "branch": index, "mute": !branch.mute }),
+                ));
+            }
+            let response = widgets::button_area(
+                ui,
+                solo,
+                Id::unique(("branch-solo", track.0, &device.at, index)),
+                if branch.solo {
+                    format!("End solo on branch {}", branch.name)
+                } else {
+                    format!("Solo branch {}", branch.name)
+                },
+            );
+            // `button#solo[kind="solo"]`, `[checked]` while soloed, as a track's solo; the lit side is
+            // looked up while it fades out too.
+            let lit = widgets::lit_toggle_words(
+                ui,
+                &response,
+                crate::kit::element::BUTTON.id("solo"),
+                &[crate::kit::element::Checked],
+                branch.solo,
+                "solo",
+            );
+            let (fill, text) = lit.colors();
+            widgets::toggle_surface(painter, solo, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
+            drop(lit);
+            widgets::text_in(painter, solo, Align2::CENTER_CENTER, "S", theme::ui_font(theme::TEXT_SMALL), text);
+            if response.clicked() {
+                actions.push(Action::new(
+                    "branch.setSolo",
+                    json!({ "track": track.0, "device": at, "branch": index, "solo": !branch.solo }),
+                ));
+            }
         }
-    }
-    let add = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
-    let response = widgets::button_area(
-        ui,
-        add,
-        Id::unique(("branch-add", track.0, &device.at)),
-        format!("Add a branch to {}", device.name),
-    );
-    // A push button, as the buttons that add a track: `#control-add-branch`.
-    widgets::push_face(ui, painter, add, &response, ("+ Branch", widgets::Push::Plain), Some("add-branch"));
-    if response.clicked() {
-        actions.push(Action::new("branch.add", json!({ "track": track.0, "device": at })));
+        let add = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
+        let response = widgets::button_area(
+            ui,
+            add,
+            Id::unique(("branch-add", track.0, &device.at)),
+            format!("Add a branch to {}", device.name),
+        );
+        // A push button, as the buttons that add a track: `#control-add-branch`.
+        widgets::push_face(ui, painter, add, &response, ("+ Branch", widgets::Push::Plain), Some("add-branch"));
+        if response.clicked() {
+            actions.push(Action::new("branch.add", json!({ "track": track.0, "device": at })));
+        }
     }
     // The selection outline along the panel's edge, round its border box, once the box is
     // closed, so a panel that hides its overflow does not cut it at its padding box.
@@ -482,6 +518,132 @@ pub(super) fn group_panel(
         painter.rect_stroke(panel_box, 1.0, theme::hairline(edge), egui::StrokeKind::Inside);
     }
     clicked
+}
+
+/// A drum kit's four-by-four pad grid: each pad picks the branch whose chain is shown, and a
+/// sample dropped on it goes to its Sampler. A wrong click or drop changes nothing.
+#[allow(clippy::too_many_arguments)]
+fn drum_pads(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    track: TrackId,
+    device: &DeviceBox,
+    group: &GroupBox,
+    shown: usize,
+    actions: &mut Vec<Action>,
+) {
+    let at = device.at.value();
+    let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
+    let columns = group.branches.len().clamp(1, DRUM_COLUMNS);
+    let cell_width = ((area.width() - DRUM_PAD_GAP * (columns.saturating_sub(1)) as f32) / columns as f32).max(1.0);
+    let dim = super::hint_ink();
+    for row in 0..rows {
+        for column in 0..columns {
+            let index = row * DRUM_COLUMNS + column;
+            let Some(branch) = group.branches.get(index) else { continue };
+            let cell = Rect::from_min_size(
+                Pos2::new(
+                    area.left() + column as f32 * (cell_width + DRUM_PAD_GAP),
+                    area.top() + row as f32 * (DRUM_PAD_ROW + DRUM_PAD_GAP),
+                ),
+                Vec2::new(cell_width, DRUM_PAD_ROW),
+            );
+            let sound = branch.devices.first().map_or_else(|| "Empty".to_string(), |d| d.name.clone());
+            let note = if branch.key_low == branch.key_high {
+                crate::interaction::key_name::key_name(branch.key_low)
+            } else {
+                format!(
+                    "{}–{}",
+                    crate::interaction::key_name::key_name(branch.key_low),
+                    crate::interaction::key_name::key_name(branch.key_high)
+                )
+            };
+            let label = format!("Pad {} {} ({sound})", index + 1, note);
+            let response = widgets::button_area(ui, cell, Id::unique(("drum-pad", track.0, &device.at, index)), &label);
+            if response.clicked() {
+                ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
+            }
+            response.context_menu(|ui| {
+                if crate::kit::menu::toggle(ui, "Mute", branch.mute).clicked() {
+                    actions.push(Action::new(
+                        "branch.setMute",
+                        json!({ "track": track.0, "device": at, "branch": index, "mute": !branch.mute }),
+                    ));
+                    ui.close();
+                }
+                if crate::kit::menu::toggle(ui, "Solo", branch.solo).clicked() {
+                    actions.push(Action::new(
+                        "branch.setSolo",
+                        json!({ "track": track.0, "device": at, "branch": index, "solo": !branch.solo }),
+                    ));
+                    ui.close();
+                }
+                crate::kit::menu::separator(ui);
+                crate::kit::menu::submenu(ui, "Choke group", branch.choke != 0, |ui| {
+                    for choke in 0..=suhina_engine::model::MAX_CHOKE_GROUP {
+                        let label = if choke == 0 { "Off".to_string() } else { format!("Group {choke}") };
+                        if crate::kit::menu::item(ui, &label, branch.choke == choke).clicked() {
+                            actions.push(Action::new(
+                                "pad.setChoke",
+                                json!({ "track": track.0, "device": at, "pad": index, "choke": choke }),
+                            ));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            // A dropped sample fills this pad's Sampler (`app::plan_drop`); a kit inside a group
+            // uses the Sampler panel its pad shows.
+            if device.at.top() {
+                ui.ctx().data_mut(|d| {
+                    d.get_temp_mut_or_default::<Vec<crate::detail::device_canvas::PadTarget>>(
+                        crate::detail::device_canvas::pad_targets_id(),
+                    )
+                    .push(crate::detail::device_canvas::PadTarget {
+                        rect: cell,
+                        track,
+                        device: device.index,
+                        pad: index,
+                    })
+                });
+            }
+            // A pad row, as a branch's row: `[selected]` while its chain shows, `[muted]` while
+            // muted. Only a rule for the selected row lights it.
+            let row_el = crate::kit::element::DEVICE_ROW
+                .attribute("kind", "pad")
+                .response(&response)
+                .attr(crate::kit::element::Muted, branch.mute)
+                .attr(crate::kit::element::Selected, index == shown)
+                .enter();
+            let fill = if index == shown {
+                row_el.background()
+            } else {
+                row_el.look().themed(crate::kit::element::Paint::Background).unwrap_or_else(|| {
+                    motion::mix(
+                        crate::detail::detail_fill("window"),
+                        row_el.look_hovered(true).background(),
+                        widgets::hover(ui, &response),
+                    )
+                })
+            };
+            painter.rect_filled(cell, 2.0, fill);
+            let color = if branch.mute { row_el.own_color_or(dim) } else { row_el.color() };
+            drop(row_el);
+            let text = cell.shrink2(Vec2::new(4.0, 0.0));
+            let top = Rect::from_min_max(text.min, Pos2::new(text.right(), text.center().y));
+            let bottom = Rect::from_min_max(Pos2::new(text.left(), text.center().y), text.max);
+            widgets::text_in(
+                painter,
+                top,
+                Align2::LEFT_CENTER,
+                &format!("{} · {note}", branch.name),
+                theme::ui_font(theme::TEXT_SMALL),
+                color,
+            );
+            widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), dim);
+        }
+    }
 }
 
 /// The line over a device inside a group, so the devices after a group's panel read as its

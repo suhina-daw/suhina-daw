@@ -205,3 +205,14 @@ fn an_empty_track_takes_the_first_files_kind() {
         .collect();
     assert_eq!(rows, [0, 0], "both on the track dropped on");
 }
+
+#[test]
+fn a_drum_kit_row_adds_a_kit_to_a_track() {
+    let kit = item("device:drum-kit", ItemKind::Instrument);
+    let dropped =
+        plan(std::slice::from_ref(&kit), DropTarget::Chain(TrackId(3)), false, "rhythmic", false, &name).unwrap();
+    assert_eq!(dropped.commands, vec![("device.addDrumKit", json!({"track":3}))]);
+    // It needs a track to hold its pads; dropping under the tracks makes one with a device, not
+    // a kit.
+    assert!(plan(&[kit], DropTarget::NewTracks { beat: None, scene: None }, false, "rhythmic", false, &name).is_none());
+}

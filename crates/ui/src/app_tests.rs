@@ -2740,3 +2740,47 @@ fn the_faust_source_editor_opens_a_devices_source() {
     assert!(app.source_editor.is_none(), "the editor goes with its project");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
+    use crate::interaction::drop::DropTarget;
+    let track_id = |session: &suhina_session::Session| {
+        session.project().tracks.iter().find(|t| t.content.notes && t.channel.is_some()).map(|t| t.id).unwrap()
+    };
+    let mut session = suhina_session::Session::new(suhina_session::blank_project());
+    let track = track_id(&session);
+    session.execute("device.addDrumKit", &json!({"track": track.0})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
+    let target = DropTarget::Pad { track, device: 0, pad: 1 };
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+    assert_eq!(plan.commands.len(), 1);
+    assert_eq!(plan.commands[0].0, "device.loadSample");
+    assert_eq!(plan.commands[0].1["device"], "0/1/0");
+    assert_eq!(plan.label, "Load a sample on Pad 2");
+
+    // An empty pad gets a Sampler first, in the same drop.
+    app.projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.remove", &json!({"track": track.0, "device": "0/1/0"}))
+        .unwrap();
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["position"], "0/1/0");
+    assert_eq!(plan.commands[0].1["id"], "sampler");
+    assert_eq!(plan.commands[1].0, "device.setParams");
+    assert_eq!(plan.commands[1].1["ids"], json!(["root", "playback"]));
+    assert_eq!(plan.commands[1].1["values"], json!([37, 1.0]), "the pad's note and one shot");
+    assert_eq!(plan.commands[2].0, "device.loadSample");
+    assert_eq!(plan.commands[2].1["device"], "0/1/0");
+
+    // A pad holding another instrument is left alone.
+    app.projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.add", &json!({"track": track.0, "position": "0/1/0", "id": "fm-synth"}))
+        .unwrap();
+    assert!(app.plan_drop(std::slice::from_ref(&sample), target, false).is_none());
+}

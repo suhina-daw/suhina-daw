@@ -11,8 +11,10 @@
 
 use crate::{ChannelId, Device, DeviceId, DeviceKind, Extensions, ValidationError};
 
-/// Most branches one device group holds.
+/// Most branches one device group holds, and the number of pads a drum kit has.
 pub const MAX_BRANCHES: usize = 16;
+/// Most choke groups a drum kit's pads share.
+pub const MAX_CHOKE_GROUP: u8 = 16;
 /// How many macros every device group has.
 pub const MACROS: usize = 8;
 /// Most mappings one macro holds.
@@ -30,6 +32,9 @@ pub struct DeviceGroup {
     pub branches: Vec<Branch>,
     /// Always [`MACROS`]; a macro without mappings is still there (its name and value are kept).
     pub macros: Vec<Macro>,
+    /// A drum kit: exactly [`MAX_BRANCHES`] pads, an instrument even while empty, shown as a pad
+    /// grid. Each branch is a pad with a key range and a choke group.
+    pub drum_kit: bool,
 }
 
 /// One parallel path inside a device group: a serial chain of devices with its own volume, pan,
@@ -43,6 +48,15 @@ pub struct Branch {
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
+    /// The MIDI keys this branch plays, inclusive, 0 to 127. Every branch of an ordinary group
+    /// plays every key, the default.
+    pub key_low: u8,
+    pub key_high: u8,
+    /// The velocities this branch plays, inclusive, 1 to 127.
+    pub velocity_low: u8,
+    pub velocity_high: u8,
+    /// The choke group, 0 for off: a note on a branch cuts the other branches of its group.
+    pub choke: u8,
     pub devices: Vec<Device>,
     pub extensions: Extensions,
 }
@@ -88,7 +102,12 @@ impl Default for DeviceGroup {
 impl DeviceGroup {
     /// A group of `branches`, with eight unmapped macros.
     pub fn with_branches(branches: Vec<Branch>) -> Self {
-        Self { branches, macros: (1..=MACROS).map(Macro::new).collect() }
+        Self { branches, macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: false }
+    }
+
+    /// A drum kit of `pads`, with eight unmapped macros.
+    pub fn drum_kit(pads: Vec<Branch>) -> Self {
+        Self { branches: pads, macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: true }
     }
 
     /// The device at `path` relative to this group (`[branch, index, branch, index, …]`).
@@ -205,7 +224,7 @@ impl crate::Project {
 }
 
 impl Branch {
-    /// An empty branch at unity, centered.
+    /// An empty branch at unity, centered, playing every key and velocity.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -213,9 +232,28 @@ impl Branch {
             pan: 0.0,
             mute: false,
             solo: false,
+            key_low: 0,
+            key_high: 127,
+            velocity_low: 1,
+            velocity_high: 127,
+            choke: 0,
             devices: Vec::new(),
             extensions: Extensions::default(),
         }
+    }
+
+    /// An empty pad at unity, centered, playing exactly `key` at every velocity.
+    pub fn pad(name: impl Into<String>, key: u8) -> Self {
+        Self { key_low: key, key_high: key, ..Self::new(name) }
+    }
+
+    /// Whether a note at `key` and `velocity` (0 to 1) plays this branch.
+    pub fn plays(&self, key: u8, velocity: f32) -> bool {
+        if key < self.key_low || key > self.key_high {
+            return false;
+        }
+        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+        (self.velocity_low..=self.velocity_high).contains(&velocity)
     }
 }
 
@@ -230,6 +268,11 @@ impl Device {
     /// A device group named `name`, switched on, with its parameters at their defaults.
     pub fn group(name: impl Into<String>, group: DeviceGroup) -> Self {
         Self::new(name, DeviceKind::Group(Box::new(group)))
+    }
+
+    /// A drum kit named `name`, switched on, with its parameters at their defaults.
+    pub fn drum_kit(name: impl Into<String>, pads: Vec<Branch>) -> Self {
+        Self::group(name, DeviceGroup::drum_kit(pads))
     }
 
     /// Makes this device, and every device inside it, a new one: a copy of a device has no id
@@ -362,7 +405,11 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
         if path.len() / 2 + 1 > MAX_DEVICE_GROUP_DEPTH {
             errors.push(at(|c, d| ValidationError::DeviceGroupTooDeep { channel: c, device: d }));
         }
-        if group.branches.is_empty() || group.branches.len() > MAX_BRANCHES {
+        if group.drum_kit {
+            if group.branches.len() != MAX_BRANCHES {
+                errors.push(at(|c, d| ValidationError::DrumKitPads { channel: c, device: d }));
+            }
+        } else if group.branches.is_empty() || group.branches.len() > MAX_BRANCHES {
             errors.push(at(|c, d| ValidationError::GroupBranches { channel: c, device: d }));
         }
         let bad_branch = |b: &Branch| {
@@ -370,6 +417,17 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
         };
         if group.branches.iter().any(bad_branch) {
             errors.push(at(|c, d| ValidationError::BadBranch { channel: c, device: d }));
+        }
+        let bad_range = |b: &Branch| {
+            b.key_low > b.key_high
+                || b.key_high > 127
+                || b.velocity_low < 1
+                || b.velocity_low > b.velocity_high
+                || b.velocity_high > 127
+                || b.choke > MAX_CHOKE_GROUP
+        };
+        if group.branches.iter().any(bad_range) {
+            errors.push(at(|c, d| ValidationError::BadBranchRange { channel: c, device: d }));
         }
         if group.macros.len() != MACROS || group.macros.iter().any(|m| m.mappings.len() > MAX_MACRO_MAPPINGS) {
             errors.push(at(|c, d| ValidationError::GroupMacros { channel: c, device: d }));

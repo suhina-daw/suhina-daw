@@ -66,6 +66,51 @@ fn paths_find_devices_at_every_depth() {
 }
 
 #[test]
+fn a_drum_kit_is_sixteen_pads_that_each_play_their_note() {
+    let mut branch = Branch::pad("Pad 1", 36);
+    assert!(branch.plays(36, 0.5));
+    assert!(!branch.plays(35, 0.5));
+    assert!(!branch.plays(37, 0.5));
+    branch.velocity_low = 20;
+    branch.velocity_high = 100;
+    assert!(branch.plays(36, 20.0 / 127.0));
+    assert!(!branch.plays(36, 19.0 / 127.0));
+    let pads: Vec<Branch> = (0..MAX_BRANCHES).map(|i| Branch::pad(format!("Pad {}", i + 1), 36 + i as u8)).collect();
+    let device = Device::drum_kit("Kit", pads);
+    assert_eq!(errors(vec![device.clone()]), vec![]);
+    assert!(device.as_group().is_some_and(|g| g.drum_kit));
+}
+
+#[test]
+fn a_drum_kit_keeps_exactly_sixteen_pads() {
+    let refused = ValidationError::DrumKitPads { channel: ChannelId(1), device: vec![0] };
+    let pads = |n: usize| (0..n).map(|i| Branch::pad(format!("Pad {}", i + 1), 36)).collect::<Vec<_>>();
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(15))]), vec![refused.clone()]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(17))]), vec![refused]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(16))]), vec![]);
+}
+
+#[test]
+fn branch_key_velocity_and_choke_ranges_are_checked() {
+    let refused = ValidationError::BadBranchRange { channel: ChannelId(1), device: vec![0] };
+    for (low, high, velocity_low, velocity_high, choke) in [
+        (40, 30, 1, 127, 0),
+        (0, 128, 1, 127, 0),
+        (0, 127, 0, 127, 0),
+        (0, 127, 100, 20, 0),
+        (0, 127, 1, 200, 0),
+        (0, 127, 1, 127, MAX_CHOKE_GROUP + 1),
+    ] {
+        let branch = Branch { key_low: low, key_high: high, velocity_low, velocity_high, choke, ..Branch::new("B") };
+        assert_eq!(
+            errors(vec![group(vec![branch])]),
+            vec![refused.clone()],
+            "{low}..{high}, {velocity_low}..{velocity_high}, {choke}"
+        );
+    }
+}
+
+#[test]
 fn branch_counts_outside_one_to_sixteen_are_refused() {
     let at = vec![0];
     let refused = ValidationError::GroupBranches { channel: ChannelId(1), device: at };

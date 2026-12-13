@@ -137,6 +137,20 @@ pub(crate) type SampleTarget = (Rect, TrackId, usize);
 pub(crate) fn sample_targets_id() -> egui::Id {
     egui::Id::unique("sampler-drop-targets")
 }
+
+/// A drum kit's pad under the pointer while a sample is dragged, with the group's path on the
+/// track and the pad's index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PadTarget {
+    pub rect: Rect,
+    pub track: TrackId,
+    /// The drum kit's index on the track: a nested kit's pads are filled from its Sampler panel.
+    pub device: usize,
+    pub pad: usize,
+}
+pub(crate) fn pad_targets_id() -> egui::Id {
+    egui::Id::unique("drum-pad-drop-targets")
+}
 pub(crate) fn sample_source_id(track: TrackId, device: usize) -> egui::Id {
     egui::Id::unique(("sampler-source", track.0, device))
 }

@@ -26,6 +26,7 @@ mod mapping;
 mod marker;
 mod mixer;
 mod note;
+mod pad;
 mod preview;
 mod project;
 mod range;
@@ -338,6 +339,7 @@ const DEVICE: Param = param(
 );
 const GROUP: Param = param("device", ParamType::DevicePath, "a device group: its index or path, as in track.devices");
 const BRANCH: Param = param("branch", ParamType::Integer, "branch index in the group, from 0, as in track.devices");
+const PAD: Param = param("pad", ParamType::Integer, "pad index in the drum kit, from 0, as in track.devices");
 const POSITION: Param = optional(
     "position",
     ParamType::DevicePath,
@@ -713,6 +715,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
     note::COMMANDS,

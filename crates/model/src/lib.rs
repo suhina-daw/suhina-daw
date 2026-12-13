@@ -35,9 +35,9 @@ pub use clip_audio::{
     envelope_db_at, gain_to_db, max_clip_gain,
 };
 pub use groups::{
-    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
-    MacroMapping, MappedDevice, count_devices, device_at, device_at_mut, group_depth as device_group_depth, has_groups,
-    visit_devices_mut, walk_devices,
+    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES,
+    MAX_MACRO_MAPPINGS, Macro, MacroMapping, MappedDevice, count_devices, device_at, device_at_mut,
+    group_depth as device_group_depth, has_groups, visit_devices_mut, walk_devices,
 };
 
 /// The extension of a Suhina project file, without the dot.
@@ -1451,6 +1451,17 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
+    /// A branch of the device group at this path has a key range that is reversed or outside
+    /// 0 … 127, a velocity range that is reversed or outside 1 … 127, or a choke group over 16.
+    BadBranchRange {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The drum kit at this path does not have exactly [`MAX_BRANCHES`] pads.
+    DrumKitPads {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
     /// A macro of the device group at this path maps a device that is not in the group, or has a
     /// range outside 0 … 1.
     BadMacroMapping {
@@ -1545,6 +1556,18 @@ impl fmt::Display for ValidationError {
             Self::BadBranch { channel, device } => write!(
                 f,
                 "device group {} on channel {} has a branch with a negative volume or a pan outside -1 to 1",
+                path(device),
+                channel.0
+            ),
+            Self::BadBranchRange { channel, device } => write!(
+                f,
+                "device group {} on channel {} has a branch with a reversed or out-of-range key or velocity range, or a choke group over 16",
+                path(device),
+                channel.0
+            ),
+            Self::DrumKitPads { channel, device } => write!(
+                f,
+                "drum kit {} on channel {} does not have exactly {MAX_BRANCHES} pads",
                 path(device),
                 channel.0
             ),

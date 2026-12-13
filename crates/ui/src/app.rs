@@ -786,6 +786,8 @@ pub struct App {
     /// area found it (ADR 0021 › Amendment: device panels, 6).
     expanded_panel: Option<(TrackId, detail_view::DeviceBox)>,
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
+    /// A drum kit's pads under the pointer this frame, for a sample dropped on one.
+    pad_drops: Vec<crate::detail::device_canvas::PadTarget>,
     /// The piano roll a selected MIDI clip shows in the detail area.
     piano_roll: PianoRollState,
     /// The audio editor's zoom and scroll, for the audio clip it shows.
@@ -1018,6 +1020,7 @@ impl App {
             detail_drop: None,
             expanded_panel: None,
             sample_drops: Vec::new(),
+            pad_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
             audio_editor: crate::detail::audio_editor::AudioEditorState::default(),
             audio_reset_shown: false,
@@ -4249,11 +4252,16 @@ impl App {
             self.frame_trace.mark("browser");
             self.detail_drop = None;
             self.sample_drops.clear();
+            self.pad_drops.clear();
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     crate::detail::device_canvas::sample_targets_id(),
                     Vec::<crate::detail::device_canvas::SampleTarget>::new(),
-                )
+                );
+                d.insert_temp(
+                    crate::detail::device_canvas::pad_targets_id(),
+                    Vec::<crate::detail::device_canvas::PadTarget>::new(),
+                );
             });
             // A double-click on a clip opens its editor, the detail area with it when it was
             // hidden; a click only selects, so a hidden piano roll or ARA editor stays hidden
@@ -4717,6 +4725,14 @@ impl App {
                 .data(|d| {
                     d.get_temp::<Vec<crate::detail::device_canvas::SampleTarget>>(
                         crate::detail::device_canvas::sample_targets_id(),
+                    )
+                })
+                .unwrap_or_default();
+            self.pad_drops = ui
+                .ctx()
+                .data(|d| {
+                    d.get_temp::<Vec<crate::detail::device_canvas::PadTarget>>(
+                        crate::detail::device_canvas::pad_targets_id(),
                     )
                 })
                 .unwrap_or_default();

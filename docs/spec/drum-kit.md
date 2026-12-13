@@ -1,0 +1,131 @@
+---
+description: A drum kit in Suhina: sixteen pads, each a device chain with a note, a velocity range and a choke group, the commands, the panel and the project file
+read_when: drum kit, drum pad, pad note, choke group, drum sampler, pad grid, device.addDrumKit, pad.setNote, pad.setChoke
+type: spec
+status: draft
+last_verified: 2026-12-12
+covers:
+  - crates/model/src/groups.rs
+  - crates/project-file/src/lib.rs
+  - crates/engine/src/group.rs
+  - crates/session/src/device_groups.rs
+  - crates/session/src/commands/pad.rs
+  - crates/ui/src/detail/detail_view/group_panel.rs
+  - crates/ui/src/app/drops.rs
+---
+
+# Drum kit
+
+A drum kit is a device group ([device groups](device-groups.md)) with sixteen **pads**. From the
+outside it is one instrument on a track, shown as a four-by-four pad grid. Inside, a pad is a
+branch: a device chain with a Sampler by default, any instrument or effect after it, its own
+level, pan, mute and solo, the MIDI key and velocity range it plays, and a choke group.
+
+The design reuses the group engine, device paths, project storage and per-device sample binding
+instead of adding a second sample engine. A pad can therefore hold a Sampler, another instrument
+(a drum synth, an instrument plug-in) and its own effects, and an imported rack's chains have a
+place to go ([#101](https://github.com/suhina-daw/suhina-daw/issues/101)). The issue that asked
+for it is [#392](https://github.com/suhina-daw/suhina-daw/issues/392).
+
+Nothing here comes from disassembling another product: the behaviour was observed in public
+manuals and our own sets, and the shortcuts below are Suhina's own.
+
+## Model
+
+`DeviceGroup` gains `drum_kit: bool`. A drum kit's branches are its pads, exactly
+`MAX_BRANCHES` (16) of them. A `Branch` gains:
+
+| Field | Range | Default | Meaning |
+|---|---|---|---|
+| `key_low`, `key_high` | 0 … 127, low at most high | 0 and 127 | the MIDI keys the pad plays |
+| `velocity_low`, `velocity_high` | 1 … 127, low at most high | 1 and 127 | the velocities it plays |
+| `choke` | 0 … 16 | 0 | its choke group; 0 is off |
+
+Ordinary groups keep the defaults, so every existing project sounds as it did. A drum kit is an
+instrument even while all its pads are empty: it takes the track's notes, produces silence if
+nothing plays, and a track can hold only one instrument (a drum kit included).
+
+`Branch::pad(name, key)` makes a pad that plays exactly one key; `Branch::plays(key, velocity)`
+says whether a note plays it. `Device::drum_kit(name, pads)` makes the device.
+
+The project file writes `"drum_kit": true` on the group (version 25) and writes a branch's range
+fields only when they differ from the defaults. Files before version 25 read with the defaults.
+
+## Routing
+
+Before a block runs, the group copies the notes to each branch:
+
+- A pad hears a note-on only when its key and velocity ranges contain it. Every other event
+  (`Off`, `AllNotesOff`, controllers, pitch bend, pressure, scale and channel) reaches every
+  branch, so a note-off never hangs when ranges overlap or a pad's range changes while a note
+  sounds.
+- A note-on that a pad in choke group 1 … 16 plays puts an `AllNotesOff` at the same frame before
+  it on every branch of that group, the playing pad included. The pad's own previous tail is
+  cut, and a closed hi-hat cuts an open one. A pad not in a choke group is never cut.
+- Note-ons can play several pads at once when their ranges overlap, so layered pads and wider
+  zones work without a second rule.
+
+The group is an instrument: it has no dry signal, its mix is fixed at 1, and it reports the
+latency of its slowest pad like any group. A pad's volume and pan scale its output as a branch's
+do; its mute and solo are the group's branch rules.
+
+## Commands
+
+Every edit is one undo step and is shared by the UI, CLI and MCP:
+
+| Command | What it does |
+|---|---|
+| `device.addDrumKit {track, position?, name?}` | Adds a kit with sixteen pads from key 36 up; each pad holds a Sampler whose root is the pad's note and which plays one-shot. The kit goes after the MIDI effects that lead the chain, as an instrument does; `position` puts it elsewhere (still subject to the chain rules). |
+| `pad.setNote {track, device, pad, key}` | Makes the pad play exactly `key`. A Sampler first on the pad whose root was the old note follows it, so its sample keeps its pitch. |
+| `pad.setChoke {track, device, pad, choke}` | Puts the pad in choke group 1 … 16, or takes it out with 0. |
+| `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute`, `branch.setSolo` | The pad's name, level, pan, mute and solo, as for a branch. |
+
+`branch.add`, `branch.remove` and `branch.duplicate` are refused on a drum kit: it always has its
+sixteen pads. `device.ungroup` is refused too, since the sum of sixteen pads is not a serial
+chain. A kit may be copied, moved and saved as any device group can.
+
+## Panel
+
+A drum kit's panel in the device area is a four-by-four grid of pads, 32 px high each, inside the
+same 260 px group panel. Each pad shows its name, its note and the name of its first device (the
+Sampler's name and sample, or "Empty"); its `[selected]` state follows the branch whose chain the
+detail area shows. Clicking a pad selects it and shows its chain after the panel. The right-click
+menu mutes, solos and picks a choke group (Off or 1 … 16).
+
+A sample dragged from the browser or the operating system onto a pad:
+
+- loads into a Sampler first on the pad, or
+- onto an empty pad, adds a Sampler at the pad's first place and loads the sample into it in the
+  same drop.
+
+A pad whose first device is another instrument is left alone; its own instrument and effects are
+edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
+shows, because the pad drop addresses a kit on the track.
+
+The panel keeps the group header (switch, name, Mix, Gain and remove). Mix is hidden for a drum
+kit because an instrument group has no dry signal.
+
+## Limits and what is not built
+
+- Sixteen pads, one bank. More pads in banks (128 keys) and a pad's own sends to return tracks
+  are follow-ups; a pad's output goes to its track, and the kit's Gain and the track mix it.
+- The note and velocity ranges are commands and project data; the panel shows them but lets the
+  user change the note with `pad.setNote` from the CLI or MCP for now.
+- Importing a Live Set's Drum Rack onto a kit is #101; this spec gives the device it maps onto.
+- The kit's pads hold Samplers by default. The sampler zones (#739) are independent and not a
+  dependency.
+
+## Tests
+
+- Model: a drum kit keeps sixteen pads; the key, velocity and choke ranges are validated;
+  `Branch::plays` covers the edges.
+- Project file: a drum kit round-trips, the defaults are left out, a bad range refuses the file,
+  and the version 25 file pins the shape.
+- Engine: a note reaches only the pad whose range holds it; a pad plays only its velocities; two
+  pads on one note layer; a choke group cuts the other pad and leaves the choking one playing; an
+  ordinary group still layers every note.
+- Session: the add creates sixteen silent Samplers with the right roots, undo takes it back;
+  `pad.setNote` moves a Sampler's root; a bad pad, key or choke group changes nothing; the kit
+  refuses branches, ungrouping and a second instrument.
+- UI: the pad grid shows sixteen pads and the selected pad's chain; a sample dropped on a pad
+  plans `device.loadSample`, with a `device.add` first on an empty pad.

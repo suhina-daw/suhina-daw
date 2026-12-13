@@ -44,7 +44,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 24;
+pub const VERSION: u64 = 25;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -647,7 +647,22 @@ fn group_value(g: &DeviceGroup) -> Value {
                 "solo": b.solo,
                 "devices": b.devices.iter().map(device_value).collect::<Vec<_>>(),
             });
+            // From version 25; left out at the defaults every earlier file has.
+            let defaults =
+                (b.key_low == 0, b.key_high == 127, b.velocity_low == 1, b.velocity_high == 127, b.choke == 0);
+            let (key_low, key_high, velocity_low, velocity_high, choke) = defaults;
             if let Some(map) = out.as_object_mut() {
+                for (key, value, is_default) in [
+                    ("key_low", b.key_low, key_low),
+                    ("key_high", b.key_high, key_high),
+                    ("velocity_low", b.velocity_low, velocity_low),
+                    ("velocity_high", b.velocity_high, velocity_high),
+                    ("choke", b.choke, choke),
+                ] {
+                    if !is_default {
+                        map.insert(key.into(), json!(value));
+                    }
+                }
                 with_extensions(map, &b.extensions);
             }
             out
@@ -681,7 +696,14 @@ fn group_value(g: &DeviceGroup) -> Value {
             json!({ "name": m.name, "mappings": mappings })
         })
         .collect();
-    json!({ "type": "group", "branches": branches, "macros": macros })
+    let mut out = json!({ "type": "group", "branches": branches, "macros": macros });
+    // From version 25: a drum kit; left out for an ordinary group, as every earlier file is.
+    if g.drum_kit
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("drum_kit".into(), Value::Bool(true));
+    }
+    out
 }
 
 fn content_value(c: &ClipContent) -> Value {
@@ -1822,17 +1844,27 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
         for (j, d) in list(b, "devices", &at)?.iter().enumerate() {
             devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
         }
+        let whole_or = |key: &str, default: u8| match b.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => whole::<u8>(b, key, &at),
+        };
         branches.push(Branch {
             name: text(b, "name", &at)?,
             volume: float_or(b, "volume", 1.0, &at)?,
             pan: float_or(b, "pan", 0.0, &at)?,
             mute: flag(b, "mute", false, &at)?,
             solo: flag(b, "solo", false, &at)?,
+            // From version 25; earlier files play every key and velocity with no choke.
+            key_low: whole_or("key_low", 0)?,
+            key_high: whole_or("key_high", 127)?,
+            velocity_low: whole_or("velocity_low", 1)?,
+            velocity_high: whole_or("velocity_high", 127)?,
+            choke: whole_or("choke", 0)?,
             devices,
             extensions: extensions(b, &at)?,
         });
     }
-    let mut group = DeviceGroup { branches, macros: Vec::new() };
+    let mut group = DeviceGroup { branches, macros: Vec::new(), drum_kit: flag(k, "drum_kit", false, at)? };
     for (i, v) in list(k, "macros", at)?.iter().enumerate() {
         let at = format!("{at}.macros[{i}]");
         let m = object(v, &at)?;

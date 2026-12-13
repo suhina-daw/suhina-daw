@@ -655,3 +655,138 @@ fn a_group_keeps_its_message_address_when_an_edit_renumbers_it() {
     let after = blocks(&mut renderer, 10, 480);
     assert!(peak(&after) < 1e-4, "{}", peak(&after));
 }
+
+/// Sixteen pads, each on its own note from 60, with `set` filling the pads it names.
+fn kit_pads(set: impl Fn(usize, &mut Branch)) -> Vec<Branch> {
+    (0..16)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), 60 + i as u8);
+            set(i, &mut pad);
+            pad
+        })
+        .collect()
+}
+
+fn play_kit(pool: &crate::AudioPool, notes: Vec<Note>, length: f64, pads: Vec<Branch>) -> Vec<f32> {
+    let project = project(notes, length, vec![Device::drum_kit("Kit", pads)]);
+    crate::render_offline_from(
+        &project,
+        RenderInputs::from_audio(pool, suhina_device_registry::factory()),
+        SR,
+        512,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+fn one_shot() -> Device {
+    let mut sampler = device("sampler", &[("playback", 1.0), ("release", 0.01)]);
+    sampler.set_sample_file("noise.wav");
+    sampler
+}
+
+#[test]
+fn a_drum_kit_routes_a_note_to_the_pad_that_plays_it() {
+    let pool = noise_pool();
+    let plain = |key: u8| {
+        let p = project(vec![note(0.0, 1.0, key)], 1.0, vec![sampler()]);
+        crate::render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap_or_default()
+    };
+    let pads = kit_pads(|i, pad| {
+        if i < 2 {
+            pad.devices.push(sampler());
+        }
+    });
+    let first = play_kit(&pool, vec![note(0.0, 1.0, 60)], 1.0, pads.clone());
+    assert!(max_diff(&first, &plain(60)) < 1e-6, "{}", max_diff(&first, &plain(60)));
+    let second = play_kit(&pool, vec![note(0.0, 1.0, 61)], 1.0, pads.clone());
+    assert!(max_diff(&second, &plain(61)) < 1e-6, "{}", max_diff(&second, &plain(61)));
+    let outside = play_kit(&pool, vec![note(0.0, 1.0, 62)], 1.0, pads);
+    assert!(peak(&outside) < 1e-6, "a note no pad plays is silent");
+}
+
+#[test]
+fn a_pad_plays_only_the_velocities_it_is_given() {
+    let pool = noise_pool();
+    let pads = kit_pads(|i, pad| {
+        if i == 0 {
+            pad.devices.push(sampler());
+            pad.velocity_low = 100;
+        }
+    });
+    let loud = play_kit(&pool, vec![Note::new(0.0, 1.0, 60, 1.0)], 1.0, pads.clone());
+    assert!(peak(&loud) > 0.01);
+    let soft = play_kit(&pool, vec![Note::new(0.0, 1.0, 60, 0.5)], 1.0, pads);
+    assert!(peak(&soft) < 1e-6, "below the pad's lowest velocity");
+}
+
+#[test]
+fn two_pads_on_one_note_layer() {
+    let pool = noise_pool();
+    let single = play_kit(
+        &pool,
+        vec![note(0.0, 1.0, 60)],
+        1.0,
+        kit_pads(|i, pad| {
+            if i == 0 {
+                pad.devices.push(sampler());
+            }
+        }),
+    );
+    let both = play_kit(
+        &pool,
+        vec![note(0.0, 1.0, 60)],
+        1.0,
+        kit_pads(|i, pad| {
+            if i < 2 {
+                pad.devices.push(sampler());
+                pad.key_low = 60;
+                pad.key_high = 60;
+            }
+        }),
+    );
+    let len = single.len().min(both.len());
+    assert!(max_diff(&both[..len], &scaled(&single[..len], 2.0)) < 1e-5);
+}
+
+#[test]
+fn a_choke_group_cuts_the_other_pads_and_keeps_its_own() {
+    let pool = noise_pool();
+    let choke = |choke: u8| {
+        play_kit(
+            &pool,
+            vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)],
+            2.0,
+            kit_pads(|i, pad| {
+                if i < 2 {
+                    pad.devices.push(one_shot());
+                    pad.choke = choke;
+                }
+            }),
+        )
+    };
+    let open = choke(0);
+    let closed = choke(1);
+    // Both pads play after the second hit without a choke; the choke leaves the closed pad
+    // alone. Half a second in, the first pad's tail has been cut.
+    let from = SR as usize / 2;
+    let to = SR as usize;
+    let open_level = suhina_test_support::rms(&open[from * 2..to * 2]);
+    let closed_level = suhina_test_support::rms(&closed[from * 2..to * 2]);
+    assert!(open_level > 0.01);
+    assert!(closed_level > 0.01, "the pad that chokes still sounds");
+    assert!(closed_level < open_level * 0.9, "{closed_level} vs {open_level}");
+}
+
+#[test]
+fn an_empty_drum_kit_is_silent_and_not_a_passthrough() {
+    let out = render(vec![device("utility", &[]), Device::drum_kit("Kit", kit_pads(|_, _| {}))]);
+    assert!(peak(&out) < 1e-6, "an instrument group has no dry signal, even with no sound in it");
+}

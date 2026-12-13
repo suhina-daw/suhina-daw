@@ -1490,6 +1490,7 @@ fn with_a_group() -> Project {
             solo: true,
             devices: vec![compressor, inner],
             extensions: ext.clone(),
+            ..Branch::new("")
         },
     ];
     let mut group = DeviceGroup::with_branches(branches);
@@ -1530,6 +1531,58 @@ fn a_device_group_survives_a_round_trip() {
 
 /// A project written before its devices have ids (built by hand, not through a session) still
 /// opens: a mapping whose device has no id is written by its path, which every version reads.
+#[test]
+fn a_drum_kit_survives_a_round_trip() {
+    let pads: Vec<Branch> = (0..16)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), 36 + i as u8);
+            pad.choke = u8::from(i == 1);
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.branches[1].velocity_low = 20;
+        group.branches[1].velocity_high = 100;
+        group.branches[2].key_high = 38;
+    }
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let mut project = Project { channels: vec![channel], ..Project::default() };
+    project.assign_ids().unwrap();
+    assert_eq!(project.validate(), Ok(()));
+    let written = to_json(&project);
+    let root: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let kind = &root["project"]["channels"][0]["devices"][0]["kind"];
+    assert_eq!(kind["drum_kit"], serde_json::json!(true));
+    assert_eq!(kind["branches"][1]["velocity_low"], serde_json::json!(20));
+    assert_eq!(kind["branches"][1]["velocity_high"], serde_json::json!(100));
+    assert_eq!(kind["branches"][2]["key_high"], serde_json::json!(38));
+    assert_eq!(kind["branches"][0]["key_low"], serde_json::json!(36));
+    assert_eq!(kind["branches"][0]["key_high"], serde_json::json!(36));
+    assert_eq!(kind["branches"][0]["choke"], serde_json::Value::Null);
+    assert_eq!(kind["branches"][1]["choke"], serde_json::json!(1));
+    assert_eq!(from_json(&written), Ok(project));
+}
+
+#[test]
+fn a_branch_range_that_does_not_read_is_an_error() {
+    let with = |range: &str| {
+        from_json(&format!(
+            r#"{{ "format": "suhina", "version": 25, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{ "id": 1, "kind": {{ "type": "group",
+              "branches": [ {{ "name": "Pad 1", {range}, "devices": [] }} ],
+              "macros": [ {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}} ] }} }} ] }} ] }} }}"#
+        ))
+        .map(|_| ())
+    };
+    assert!(with(r#""key_low": 60, "key_high": 40"#).is_err());
+    assert!(with(r#""key_low": 0, "key_high": 200"#).is_err());
+    assert!(with(r#""velocity_low": 0"#).is_err());
+    assert!(with(r#""velocity_low": 100, "velocity_high": 20"#).is_err());
+    assert!(with(r#""choke": 17"#).is_err());
+    assert!(with(r#""key_low": 60, "key_high": 60"#).is_ok());
+}
+
 #[test]
 fn a_mapping_to_a_device_with_no_id_is_written_by_its_path() {
     let project = with_a_group();
@@ -1613,6 +1666,24 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
+    // Version 25: a drum kit with sixteen pads, each on its own note, a velocity range and a
+    // choke group.
+    let pads: Vec<Branch> = (0..16)
+        .map(|i| {
+            let key = 36 + i as u8;
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), key);
+            pad.choke = u8::from(i % 2 == 1);
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.branches[1].velocity_low = 20;
+        group.branches[1].velocity_high = 100;
+        group.branches[2].key_high = 38;
+        group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    }
+    project.channels[0].devices.push(kit);
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1715,6 +1786,12 @@ fn a_file_of_every_version_reads() {
             // Faust devices came with version 24 (ADR 0043).
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "Faust Gain");
+            }
+        }
+        if version < 25 {
+            // Drum kits and branch ranges came with version 25.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Kit");
             }
         }
         if version < 23 {
