@@ -57,7 +57,10 @@ on the performance port, which stays with Suhina.
 
 The command's result names the track, the scene, the clip, its length and the note count. A
 failed capture (no slot, a filled slot, a track that is not MIDI, no notes) changes nothing.
-The buffer counts as `capture_notes` in `project.info`; a take empties it.
+The buffer counts as `capture_notes` in `project.info`; a take empties it. `project.info` also
+reports the keys of the last chord played (`last_keys`, lowest first) and the live-clock time of
+its newest press (`last_key_at`), which a surface's sequencer uses to key a new step; they stay
+after a take, as the memory of what was played last rather than notes waiting.
 
 The notes are not quantized: they sit where they were played. `note.quantize` (Ctrl+U in the
 piano roll, or `pianoRoll.quantize`) snaps them afterward when wanted.
