@@ -49,6 +49,8 @@ fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset()
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x21\x61")), "the pop-up screen is a name and value")
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x15\x62")), "the first encoder screen is three lines")
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x1C\x62")), "the last encoder screen is three lines")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x22\x00" .. "Clip")), "the DAW pad-mode name is Clip")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x23\x00" .. "Drum")), "the Drum pad-mode name")
         assert(#fake.commands == 0, "nothing commands the session while the ports open")
         local reset = fake.quit_reset
         assert(reset[#reset] == "\x9F\x0C\x00", "the quit reset leaves DAW mode last")
@@ -708,6 +710,52 @@ fn a_pad_bank_press_reports_the_window_and_an_unplug_clears_it() {
 }
 
 #[test]
+fn the_device_pad_modes_name_themselves_on_the_screen() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(6, 29, 1)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Pad Mode")), "the screen says pad mode")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Drum")), "Drum is named")
+        fake.cc(6, 29, 4)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "User Chord")), "User Chord is named")
+        fake.cc(6, 29, 5)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Custom 1")), "a custom mode is numbered")
+        fake.cc(6, 29, 13)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Arp Pattern")), "the arp pattern is named")
+        fake.cc(6, 29, 14)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Chord Map")), "the chord map is named")
+        fake.cc(6, 29, 2)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Clip")), "the DAW layout names its page")
+        "##,
+    );
+}
+
+#[test]
+fn a_queued_clip_blinks_on_the_beat() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        local playback = fake.playback(true, 120, false)
+        playback.tracks[1].queued = { scene = 0, scene_id = 100, clip = "Clip" }
+        playback.beat = 0.25
+        fake.state("launcher.state", playback)
+        assert(fake.sent_note(0, 96) == 21, "the queued pad lights on the beat")
+        playback.beat = 1.25
+        fake.state("launcher.state", playback)
+        assert(fake.sent_note(0, 96) == 0, "and goes dark on the next")
+        playback.beat = 2.25
+        fake.state("launcher.state", playback)
+        assert(fake.sent_note(0, 96) == 21, "and lights on the one after")
+        "##,
+    );
+}
+
+#[test]
 fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
     let fake = started(4, 2, 8);
     fake.run(
@@ -726,6 +774,7 @@ fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
         local header = "\x00\x20\x29\x02\x14"
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00Pad Mode")), "the screen says what the pads show")
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Sequencer")), "the pads are in the sequencer")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x22\x00Sequencer")), "the device's DAW name follows")
         local notes_subscription = false
         for _, subscription in pairs(fake.subscriptions) do
             if subscription.id == "note.list" and subscription.params.clip == 101 then
@@ -765,6 +814,7 @@ fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
         fake.cc(6, 63, 127) -- Shift down
         fake.note(0, 112, 127) -- the DAW pad again
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01Clip")), "the pads go back to the launcher")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x22\x00Clip")), "the device's DAW name follows")
         for _, subscription in pairs(fake.subscriptions) do
             assert(subscription.id ~= "note.list", "the note subscription goes")
         end

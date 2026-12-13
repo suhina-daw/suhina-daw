@@ -111,6 +111,10 @@ local seq = {
     STEPS = 16,
     STEP_BEATS = 0.25,
     DEFAULT_KEY = 60,
+    -- The device's two name fields for its own pad-mode display: the DAW layout's and the
+    -- Drum layout's (the protocol's targets 22h and 23h).
+    SCREEN_PAD_NAME = 0x22,
+    SCREEN_DRUM_NAME = 0x23,
 }
 seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
 -- The step sizes Function + Pad Down cycles through, in content beats.
@@ -659,7 +663,10 @@ local function clip_pad(track, scene, note)
     elseif playing_scene(track) == target then
         pad_led(note, PAD_PULSE, GREEN)
     elseif queued_scene(track) == target then
-        pad_led(note, PAD_FLASH, GREEN)
+        -- A queued clip blinks on the beat: bright on even beats, dark on odd ones, so the
+        -- flash lines up with what is heard rather than the device's own rate.
+        local beat = (not is_nil(state) and type(state.beat) == "number") and state.beat or 0
+        pad_led(note, PAD_STATIC, (math.floor(beat) % 2 == 0) and GREEN or OFF)
     elseif slot.enabled == false then
         pad_led(note, PAD_STATIC, DIM)
     else
@@ -1069,9 +1076,31 @@ end
 
 -- The screen's answer to Shift + the DAW pad: which of the two pad views is showing.
 function seq.show_mode()
+    local name = seq.mode == "sequencer" and "Sequencer" or "Clip"
     screen_set(SCREEN_GLOBAL, 0, "Pad Mode")
-    screen_set(SCREEN_GLOBAL, 1, seq.mode == "sequencer" and "Sequencer" or "Clip")
+    screen_set(SCREEN_GLOBAL, 1, name)
     screen_trigger(SCREEN_GLOBAL)
+    -- The device's own pad-mode display takes the same name, so it reads right when the
+    -- device brings that screen up itself.
+    screen_set(seq.SCREEN_PAD_NAME, 0, name)
+end
+
+-- The name of a pad-mode report value (the protocol's CC 29 table).
+function seq.pad_mode_name(value)
+    if value == 1 or value == 15 then
+        return "Drum"
+    elseif value == 2 then
+        return "DAW"
+    elseif value == 4 then
+        return "User Chord"
+    elseif value >= 5 and value <= 8 then
+        return "Custom " .. tostring(value - 4)
+    elseif value == 13 then
+        return "Arp Pattern"
+    elseif value == 14 then
+        return "Chord Map"
+    end
+    return "Mode " .. tostring(value)
 end
 
 -- Keeps the sequencer's clip, notes subscription and piano roll in step with the selection. A
@@ -2252,6 +2281,13 @@ local function cc_received(channel, controller, value, timestamp)
             local changed = pad_mode ~= value
             pad_mode = value
             if changed then
+                -- A mode chosen on the device names itself. Coming back to the DAW layout
+                -- shows the page the pads are on.
+                if value == PAD_DAW then
+                    seq.show_mode()
+                else
+                    transport.say("Pad Mode", seq.pad_mode_name(value))
+                end
                 refresh()
             elseif value == PAD_DAW and shift_down then
                 seq.toggle_mode(timestamp)
@@ -2615,6 +2651,9 @@ suhina.on_ports(function(inputs, outputs)
     for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
         screen_configure(target, SCREEN_THREE_LINE)
     end
+    -- The device's own pad-mode display names: the DAW page and Drum.
+    screen_set(seq.SCREEN_PAD_NAME, 0, seq.mode == "sequencer" and "Sequencer" or "Clip")
+    screen_set(seq.SCREEN_DRUM_NAME, 0, "Drum")
     reset_pads()
     refresh()
     screen_track(true)

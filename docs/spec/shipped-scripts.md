@@ -45,7 +45,8 @@ covers:
   selected clip, its steps taking the keyboard's last chord and its Shift + step note editor
   (velocity, length, fine length and nudge, with the selected step moving), Function's clip
   doubling and step grid, the Launcher's slot record, the track colors of the Select page, the
-  fader, bank and device screen notices, and the reset. Each whole script's run through the
+  fader, bank and device screen notices, the pad-mode names and the beat-synced queued blink,
+  and the reset. Each whole script's run through the
   real supervisor — the APC40's mode message, clip stop, activator, solo and record arm, and
   their LEDs; the Launchkey's DAW mode, mode messages, transport, screen and reset — is covered
   in `crates/lua-runner/tests/programs.rs`.

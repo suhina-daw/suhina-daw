@@ -52,13 +52,16 @@ reset and leaves DAW mode.
 
 - **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
   lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
-  shows the clip's exact color through the pads' custom-color SysEx; a queued clip flashes green,
-  a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move
+  shows the clip's exact color through the pads' custom-color SysEx; a queued clip blinks green on
+  the beat, a playing one pulses green, and a slot whose take records pulses red. The Pad Bank buttons move
   the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
   Scene Launch stops every clip.
-- **Drum mode**: Shift + the Drum pad puts the pads in the controller's Drum layout. The script
-  keeps them on the regular MIDI port (`B6 54 00`), so they play and record through the armed
-  track's instrument like the keyboard; the DAW does not take the pads' colors over.
+- **Drum mode**: Shift + the Drum pad puts the pads in the controller's Drum layout, and the
+  screen says `Pad Mode` / `Drum`. The script keeps them on the regular MIDI port
+  (`B6 54 00`), so they play and record through the armed track's instrument like the keyboard;
+  the DAW does not take the pads' colors over. The other pad choices name themselves the same
+  way: `User Chord`, `Custom 1` to `Custom 4`, `Arp Pattern` and `Chord Map`. The device's own
+  pad-mode display takes the DAW page's name too, `Clip` or `Sequencer`.
 - **Sequencer**: Shift + the DAW pad (the bottom-left pad, pad 9) turns the 16 pads into the selected
   clip's 16-step editor, and each further Shift + DAW press returns to the launcher or the editor
   again. The device reports the DAW pad on Channel 7 as its pad-mode report (CC 29, value 2) on
@@ -136,5 +139,4 @@ reset and leaves DAW mode.
   through its Channel 7 report; Custom modes are left to the user.
 
 Not yet: the Custom encoder and pad modes, and aftertouch. Scene Launch is green while its scene
-plays and white when it has clips, rather than the scene's own color. The pad pages do not blink
-queued clips on the beat; a queued clip flashes at the device's own rate.
+plays and white when it has clips, rather than the scene's own color.
