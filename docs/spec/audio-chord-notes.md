@@ -161,7 +161,7 @@ stream of a file with several is refused, as is a clip without audio.
   written; and for each note added to the chord the key of
   the note it is made from, its semitones from it, its gain, when it starts and its length, when
   it has one. Clips that play the same content share the notes. A project file holds it from
-  version 26 ([format](suhina-format.md) › Versions). Data that does not read whole (another
+  version 27 ([format](suhina-format.md) › Versions). Data that does not read whole (another
   version, no chord or more than 32, chords that overlap or are out of order, more than 16 notes
   or 16 added notes in one, a key twice, an added note made from a key the chord has no note on,
   a value out of range, more than 256 KiB) is treated as no notes.

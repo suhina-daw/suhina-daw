@@ -73,6 +73,7 @@ mod midi;
 mod mpe_config;
 mod named;
 mod note_edits;
+mod note_expression;
 mod note_tools;
 mod notes;
 mod player;
@@ -138,6 +139,7 @@ pub use note_edits::{
     MAX_NOTES as MAX_CHORD_NOTES, MAX_RANGE_SECONDS as MAX_NOTE_SEARCH_SECONDS, MAX_SEMITONES as MAX_NOTE_SEMITONES,
     MIN_LENGTH as MIN_NOTE_LENGTH, NoteEdits, NoteSearchView, SearchPhase,
 };
+pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
