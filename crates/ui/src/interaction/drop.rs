@@ -509,9 +509,12 @@ pub fn plan(
                 label.push(format!("Add {} to {}", device.name, track_name(*track)));
             }
             DropTarget::NewTracks { .. } => {
-                // A drum kit is added on a track, not made by track.add; drag it onto one.
+                // A new track with the kit: `track.add` makes the MIDI track and its default
+                // kit when `device` names `drum-kit`.
                 if id == "device.addDrumKit" {
-                    return None;
+                    commands.push(("track.add", json!({ "device": "drum-kit" })));
+                    label.push("New MIDI track with Drum Kit".into());
+                    continue;
                 }
                 // A new track with the device: `track.add` takes the same names.
                 let mut add = json!({});

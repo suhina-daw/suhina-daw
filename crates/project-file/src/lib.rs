@@ -731,6 +731,22 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
         return Err("a preset has a name".into());
     }
     let device = device.copied();
+    // The states' base64 alone can be larger than the whole preset. Refuse them before building
+    // those strings, rather than after a second oversized allocation.
+    let mut encoded_states = 0usize;
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+        let Some(state) = &inner.state else { continue };
+        let encoded = state
+            .len()
+            .checked_add(2)
+            .and_then(|n| n.checked_div(3))
+            .and_then(|n| n.checked_mul(4))
+            .unwrap_or(usize::MAX);
+        encoded_states = encoded_states.saturating_add(encoded);
+        if encoded_states > MAX_GROUP_PRESET_BYTES {
+            return Err(ProjectFileError(preset_size_error()));
+        }
+    }
     let root = json!({
         "format": GROUP_PRESET_FORMAT,
         "version": 1,
@@ -739,12 +755,51 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
         "tags": [],
         "device": device_value(&device),
     });
-    let text = serde_json::to_string_pretty(&root)
-        .map_err(|e| ProjectFileError(format!("the preset could not be written: {e}")))?;
-    if text.len() > MAX_GROUP_PRESET_BYTES {
-        return Err(format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024)).into());
+    let mut out = CappedWriter::new(MAX_GROUP_PRESET_BYTES);
+    serde_json::to_writer_pretty(&mut out, &root).map_err(|e| {
+        if out.over {
+            ProjectFileError(preset_size_error())
+        } else {
+            ProjectFileError(format!("the preset could not be written: {e}"))
+        }
+    })?;
+    if out.bytes.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(ProjectFileError(preset_size_error()));
     }
-    Ok(text.into_bytes())
+    Ok(out.bytes)
+}
+
+fn preset_size_error() -> String {
+    format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024))
+}
+
+/// A writer that refuses the byte that would take a preset past [`MAX_GROUP_PRESET_BYTES`],
+/// so serializing a large value never grows a second buffer past the cap.
+struct CappedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    over: bool,
+}
+
+impl CappedWriter {
+    fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit, over: false }
+    }
+}
+
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(data.len()) > self.limit {
+            self.over = true;
+            return Err(std::io::Error::other("preset too large"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The device in a drum kit preset file, or `None` when the file is another preset: a DX7 voice
@@ -2114,8 +2169,12 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
     for (i, v) in list(k, "macros", at)?.iter().enumerate() {
         let at = format!("{at}.macros[{i}]");
         let m = object(v, &at)?;
+        let entries = list(m, "mappings", &at)?;
+        if entries.len() > suhina_model::MAX_MACRO_MAPPINGS {
+            return Err(format!("{at}.mappings: at most {} mappings a macro", suhina_model::MAX_MACRO_MAPPINGS).into());
+        }
         let mut mappings = Vec::new();
-        for (j, v) in list(m, "mappings", &at)?.iter().enumerate() {
+        for (j, v) in entries.iter().enumerate() {
             let at = format!("{at}.mappings[{j}]");
             let x = object(v, &at)?;
             mappings.push(MacroMapping {

@@ -492,6 +492,9 @@ impl App {
         // A device: what `device.*` takes on a track and `track.add` on a new one.
         let device = match (&found.item, found.kind) {
             (Item::Plugin(spec), _) => Some(("device.addPlugin", json!({ "plugin": spec }), json!({ "device": spec }))),
+            (Item::Device(id), _) if id == "drum-kit" => {
+                Some(("device.addDrumKit", json!({}), json!({ "device": "drum-kit" })))
+            }
             (Item::Device(id), _) => {
                 // The device starts on the file its folder lists first
                 // ([docs/spec/nam-amp-and-cab.md]), on a track or on a new one as one command.

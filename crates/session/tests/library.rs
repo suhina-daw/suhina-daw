@@ -116,8 +116,12 @@ fn search_finds_built_in_devices_by_category() {
     let settings = temp("devices");
     let mut p = projects(&settings);
     let instruments = run(&mut p, "library.search", json!({ "category": "instruments" })).unwrap();
-    assert_eq!(names(&instruments), ["Sampler", "FM Synth", "Instrument (experimental)"]);
+    assert_eq!(names(&instruments), ["Sampler", "Drum Kit", "FM Synth", "Instrument (experimental)"]);
     assert_eq!(instruments["items"][0]["item"], "device:sampler");
+    let kits = run(&mut p, "library.search", json!({ "text": "Drum Kit" })).unwrap();
+    assert!(kits["items"].as_array().unwrap().iter().any(|item| item["item"] == "device:drum-kit"), "{kits}");
+    let info = run(&mut p, "library.info", json!({ "item": "device:drum-kit" })).unwrap();
+    assert_eq!((info["kind"].as_str(), info["name"].as_str()), (Some("instrument"), Some("Drum Kit")));
     let effects = run(&mut p, "library.search", json!({ "category": "effects", "text": "drive" })).unwrap();
     assert_eq!(names(&effects), ["Overdrive"]);
     assert!(names(&run(&mut p, "library.search", json!({ "category": "plugins" })).unwrap()).is_empty());
@@ -140,6 +144,25 @@ fn search_finds_stock_presets_by_name_and_tag() {
     assert!(run(&mut p, "library.info", json!({ "item": "stock:fm-synth/nothing" })).is_err());
     let instruments = run(&mut p, "library.search", json!({ "category": "instruments" })).unwrap();
     assert!(!names(&instruments).iter().any(|name| name == "Warm FM Bass"));
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+#[test]
+fn library_info_reads_a_drum_kit_preset() {
+    let dir = temp("kit-info");
+    let settings = temp("kit-info-settings");
+    let pads = (0..suhina_model::MAX_DRUM_PADS)
+        .map(|i| suhina_model::Branch::pad(format!("Pad {}", i + 1), i as u8))
+        .collect();
+    let bytes = suhina_project_file::group_preset_json(&suhina_model::Device::drum_kit("Kit", pads), "Kit").unwrap();
+    let path = dir.join("Kit.drum-kit.preset.suhina");
+    std::fs::write(&path, bytes).unwrap();
+    let mut p = projects(&settings);
+    let info = run(&mut p, "library.info", json!({ "item": path.display().to_string() })).unwrap();
+    assert_eq!((info["kind"].as_str(), info["device"].as_str()), (Some("preset"), Some("drum-kit")));
+    assert_eq!(info["kit"], "Kit");
+    assert_eq!(info["voices"], json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&settings);
 }
 

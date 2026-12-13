@@ -193,8 +193,12 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let faust = Args::new(params).opt_text("faust")?;
     let stock = Args::new(params).opt_text("stock")?;
     let file = Args::new(params).opt_text("file")?;
+    let drum_kit = device == Some("drum-kit");
     if preset.is_some() && stock.is_some() {
         return Err("name a preset file or a stock preset, not both".into());
+    }
+    if drum_kit && (preset.is_some() || stock.is_some() || sd.is_some() || faust.is_some() || file.is_some()) {
+        return Err("a drum kit takes no preset, stock preset, .sd or Faust source, or file".into());
     }
     // A drum kit preset is a device group, not one device's values; the group reader says
     // whether the file is one, and the track it makes is a MIDI track.
@@ -263,6 +267,7 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
             (_, _, None, Some(path)) => {
                 Some(if crate::devices::faust_instrument(Path::new(path))? { Role::Instrument } else { Role::Effect })
             }
+            (Some("drum-kit"), None, None, None) => Some(Role::Instrument),
             (Some(id), None, None, None) => match suhina_device_registry::info(id) {
                 Some(info) => Some(info.role),
                 None => {
@@ -306,6 +311,7 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
             _ if stock.is_some() || preset.is_some_and(|path| suhina_model::is_preset_file(Path::new(path))) => {
                 preset_values.as_ref().map_or_else(String::new, |p| p.name.clone())
             }
+            _ if drum_kit => "Drum Kit".to_string(),
             (_, Some(path), _, _) | (_, _, Some(path), _) | (_, _, _, Some(path)) => file_stem(Path::new(path)),
             (Some(id), None, None, None) => suhina_device_registry::info(id).map_or_else(
                 // By its id, its name or its spec, as the kind was found above: a plug-in from the
@@ -334,7 +340,8 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
             .ok_or_else(|| format!("count must be a whole number from 1 to {MAX_INSERT}"))?,
     };
     if count > 1 {
-        if device.is_some() || preset.is_some() || sd.is_some() || faust.is_some() || file.is_some() {
+        if device.is_some() || preset.is_some() || stock.is_some() || sd.is_some() || faust.is_some() || file.is_some()
+        {
             return Err("count adds empty tracks; leave out device, preset, stock, sd, faust and file".into());
         }
         let input = session.default_input();
@@ -354,7 +361,15 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let input = session.default_input();
     let track = insert_track(&mut session.project, kind, &name, after, input)?;
     let mut added = Value::Null;
-    if device.is_some() || preset.is_some() || sd.is_some() || faust.is_some() || file.is_some() {
+    if drum_kit {
+        added = crate::device_groups::add_drum_kit(session, &json!({ "track": track.0, "name": &name }))?;
+    } else if device.is_some()
+        || preset.is_some()
+        || stock.is_some()
+        || sd.is_some()
+        || faust.is_some()
+        || file.is_some()
+    {
         let mut device_params = json!({ "track": track.0 });
         if let Some(path) = preset {
             device_params["preset"] = json!(path);

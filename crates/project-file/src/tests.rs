@@ -1587,9 +1587,17 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
     // A kit without its 128 pads, and an oversized group preset, are refused.
     let bad = br#"{ "format": "suhina-device-group", "version": 1, "device": { "name": "Kit", "kind": { "type": "group", "branches": [], "macros": [], "drum_kit": true } } }"#;
     assert!(read_group_preset(bad).is_err());
-    let mut huge = vec![b' '; MAX_GROUP_PRESET_BYTES + 1];
-    huge[0] = b'{';
-    assert!(read_group_preset(&huge).is_err());
+    let mut huge = bytes.clone();
+    huge.resize(MAX_GROUP_PRESET_BYTES, b' ');
+    assert!(read_group_preset(&huge).is_ok(), "the cap itself is allowed");
+    huge.push(b' ');
+    assert!(read_group_preset(&huge).is_err(), "one byte past the cap is refused");
+    // An over-limit macro is refused before its path-form mappings are resolved.
+    let mut over: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    over["device"]["kind"]["macros"][0]["mappings"] = (0..=suhina_model::MAX_MACRO_MAPPINGS)
+        .map(|_| serde_json::json!({ "device": [0, 0], "param": "gain" }))
+        .collect();
+    assert!(read_group_preset(&serde_json::to_vec(&over).unwrap()).is_err());
 }
 
 #[test]

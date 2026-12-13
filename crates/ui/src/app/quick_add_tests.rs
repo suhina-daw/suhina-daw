@@ -156,6 +156,31 @@ fn a_device_from_the_palette_lands_as_a_drag_from_the_browser_does() {
     }
 }
 
+#[test]
+fn a_drum_kit_from_the_palette_lands_as_a_drag_from_the_browser_does() {
+    let kit = Found {
+        item: Item::Device("drum-kit".into()),
+        name: "Drum Kit".into(),
+        kind: "instrument",
+        detail: None,
+        plugin: false,
+        format: None,
+        folder: None,
+    };
+    let dragged =
+        BrowserItem { key: kit.item.key(), name: kit.name.clone(), kind: drop::ItemKind::Instrument, plugin: false };
+    for track in [Some(TrackId(2)), None] {
+        let (mut palette, mut drag) = (blank_app(), blank_app());
+        palette.quick_add_choose(&kit, track, 0.0);
+        let target = match track {
+            Some(track) => DropTarget::Track(track),
+            None => DropTarget::NewTracks { beat: Some(0.0), scene: None },
+        };
+        drag.drop_items(std::slice::from_ref(&dragged), target, false);
+        assert_eq!(tracks_and_devices(&palette), tracks_and_devices(&drag), "Drum Kit on {track:?}");
+    }
+}
+
 /// A Cab Loader from the palette and one dragged start on the file its folder lists first
 /// ([docs/spec/nam-amp-and-cab.md]): the same commands, so the same state.
 #[test]

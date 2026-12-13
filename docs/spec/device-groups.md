@@ -371,7 +371,8 @@ drum kit is saved and loaded this way, as `<name>.drum-kit.preset.suhina`
   "author": "", "tags": ["drums", "parallel"], "device": { "name": "Parallel crush", "kind": { "type": "group", … } } }
 ```
 
-- Plug-ins in it keep their state (base64), so a preset brings a plug-in back as it was set.
+- Plug-ins in it keep their state (base64) as it is heard when the preset is saved, so a preset
+  brings a plug-in back as it was set, including changes made in its editor.
   Device presets are at most 64 KiB (ADR 0014); a group preset with plug-in state can be larger, so
   group presets are capped at **16 MiB**, checked before reading.
 - Loading one adds the group like a device (`device.add {preset}`); a plug-in that is not

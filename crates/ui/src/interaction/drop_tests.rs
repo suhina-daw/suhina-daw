@@ -212,7 +212,16 @@ fn a_drum_kit_row_adds_a_kit_to_a_track() {
     let dropped =
         plan(std::slice::from_ref(&kit), DropTarget::Chain(TrackId(3)), false, "rhythmic", false, &name).unwrap();
     assert_eq!(dropped.commands, vec![("device.addDrumKit", json!({"track":3}))]);
-    // It needs a track to hold its pads; dropping under the tracks makes one with a device, not
-    // a kit.
-    assert!(plan(&[kit], DropTarget::NewTracks { beat: None, scene: None }, false, "rhythmic", false, &name).is_none());
+    // Dropping under the tracks makes a MIDI track with the default kit.
+    let dropped = plan(
+        std::slice::from_ref(&kit),
+        DropTarget::NewTracks { beat: None, scene: None },
+        false,
+        "rhythmic",
+        false,
+        &name,
+    )
+    .unwrap();
+    assert_eq!(dropped.commands, vec![("track.add", json!({"device": "drum-kit"}))]);
+    assert_eq!(dropped.label, "New MIDI track with Drum Kit");
 }

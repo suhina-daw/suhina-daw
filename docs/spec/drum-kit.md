@@ -69,6 +69,9 @@ Before a block runs, the group copies the notes to each branch:
 - A note-on that a pad in choke group 1 … 16 plays puts an `AllNotesOff` at the same frame before
   it on every branch of that group, the playing pad included. The pad's own previous tail is
   cut, and a closed hi-hat cuts an open one. A pad not in a choke group is never cut.
+- A MIDI channel marker travels with the event it belongs to, including the `AllNotesOff` a choke
+  inserts and the note-on after it. A branch that filters out a note-on drops its marker too, so
+  it cannot put the next event at the same frame on that channel.
 - Note-ons can play several pads at once when their ranges overlap, so layered pads and wider
   zones work without a second rule.
 
@@ -129,14 +132,17 @@ preset file itself. The file is
 `Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
 ([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 1, the
 name, and the group's device as the project file writes it, with the source's ids forgotten. A
-preset is capped at 16 MiB, checked when it is written and before it is read.
+preset is capped at 16 MiB, checked when it is written and before it is read. The kit is written
+as it is heard now: a running plug-in's editor changes are in the preset's state, while the open
+project keeps the state it had.
 
 `device.add {preset}` adds the kit to a track, and `track.add {preset}` makes a MIDI track with
 it. The browser lists saved kits under **Instruments › Drum Kit**. The kit's pads, ranges, choke
 groups, devices and effects travel in the preset; each pad's sample is written by the file it
-plays from (an absolute path), not copied. Loading decodes those files; a missing one leaves its
-pad silent and is named in the command's `missing` list, so `project.relinkFiles` can find it
-later. A plug-in the machine does not have comes in with its state kept and is named in
+plays from (an absolute path), not copied. A pad's sidechain key is not written: it names a
+channel of the source project. Loading decodes those files; a missing one leaves its pad silent
+and is named in the command's `missing` list by the path the pad stores, so
+`project.relinkFiles` can find it later. A plug-in the machine does not have comes in with its state kept and is named in
 `missing_plugins`. Ordinary device groups cannot be saved as presets yet.
 
 ## Limits and what is not built
@@ -159,15 +165,24 @@ later. A plug-in the machine does not have comes in with its state kept and is n
   and the version 26 file pins the shape.
 - Engine: a note reaches only the pad whose range holds it; a pad plays only its velocities; two
   pads on one note layer; a choke group cuts the other pad and leaves the choking one playing; an
-  ordinary group still layers every note.
+  ordinary group still layers every note; a choked note keeps its MIDI channel through the
+  inserted all-notes-off and a filtered note's marker does not reach the next event; a quiet
+  positive velocity is still a note; a choke and its note fit together or both are left out.
 - Session: the add creates 128 silent Samplers with the right roots, undo takes it back;
   `pad.setNote` moves a Sampler's root; a sample loads into a pad's Sampler by path; a bad pad,
   key or choke group changes nothing; the kit refuses branches, ungrouping and a second
   instrument; a kit preset saves into the library and adds back to another project, samples and
-  all, its missing samples and plug-ins named, a NAM model resolved through the library and a
-  non-file sample path named missing, and `track.add` makes a MIDI track from it.
-- UI: the pad grid shows the first bank and scrolls to the next, the selected pad's chain shows,
-  and a sample dropped on a pad plans `device.loadSample`, with a `device.add` first on an empty
+  all, its missing samples named by the path the pad stores, its sidechain keys left out, its
+  plug-in state saved as it is heard now, a relative sample resolved to the absolute file the
+  engine plays, and a NAM model resolved through the library; `track.add {device: "drum-kit"}`
+  makes a MIDI track with the default kit, and `library.info` and search know the saved kit and
+  the synthetic Drum Kit item.
+- UI: the pad grid shows the first bank and scrolls by whole rows with the fractional wheel
+  motion kept; a partially clipped pad is not a drop target; the selected pad's chain shows, and
+  a sample dropped on a pad plans `device.loadSample`, with a `device.add` first on an empty
   pad; a map selection fills consecutive pads; a kit preset's samples are handed to the drop
-  worker; the kit's menu offers **Save as preset…**, and the browser lists a saved kit under
-  **Instruments › Drum Kit**.
+  worker only when the drop happens, not on every hover; a drop is cancelled when its kit or pad
+  was replaced while the samples decoded; a pad's Sampler publishes its waveform at its nested
+  path; a pad's audition velocity stays inside its range; the kit's menu offers **Save as
+  preset…**, and the browser lists a saved kit under **Instruments › Drum Kit**, with the kit in
+  search, quick-add and a drop on empty track space.

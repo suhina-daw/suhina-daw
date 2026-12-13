@@ -597,8 +597,13 @@ fn drum_pads(
     {
         let delta = ui.input(|i| i.smooth_scroll_delta.y);
         if delta != 0.0 {
-            let change = (f64::from(delta) / f64::from(step)).round() as isize;
+            // Smooth scrolling sends a few points at a time; keep the part that is not a whole
+            // row for the next frame instead of losing it to the rounding.
+            let id = Id::unique(("drum-scroll", track.0, &device.at));
+            let accumulated = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) + delta;
+            let change = (accumulated / step).trunc() as isize;
             first = (first as isize - change).clamp(0, most as isize) as usize;
+            ui.data_mut(|d| d.insert_temp(id, accumulated - change as f32 * step));
             ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
             ui.ctx().request_repaint();
         }
@@ -634,9 +639,11 @@ fn drum_pads(
             if response.clicked() {
                 ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
                 // Hear the pad as it is picked, as a slice sounds when its waveform is clicked.
+                // Its own velocity range must accept the audition note.
+                let velocity = 100u8.clamp(branch.velocity_low, branch.velocity_high);
                 actions.push(Action::new(
                     "preview.noteOn",
-                    json!({ "track": track.0, "key": branch.key_low, "velocity": 100, "length": 0.5 }),
+                    json!({ "track": track.0, "key": branch.key_low, "velocity": velocity, "length": 0.5 }),
                 ));
             }
             response.context_menu(|ui| {
@@ -671,17 +678,20 @@ fn drum_pads(
             // A dropped sample fills this pad's Sampler (`app::plan_drop`); a kit inside a group
             // uses the Sampler panel its pad shows.
             if device.at.top() {
-                ui.ctx().data_mut(|d| {
-                    d.get_temp_mut_or_default::<Vec<crate::detail::device_canvas::PadTarget>>(
-                        crate::detail::device_canvas::pad_targets_id(),
-                    )
-                    .push(crate::detail::device_canvas::PadTarget {
-                        rect: cell,
-                        track,
-                        device: device.index,
-                        pad: index,
-                    })
-                });
+                let rect = cell.intersect(ui.clip_rect());
+                if rect.is_positive() {
+                    ui.ctx().data_mut(|d| {
+                        d.get_temp_mut_or_default::<Vec<crate::detail::device_canvas::PadTarget>>(
+                            crate::detail::device_canvas::pad_targets_id(),
+                        )
+                        .push(crate::detail::device_canvas::PadTarget {
+                            rect,
+                            track,
+                            device: device.index,
+                            pad: index,
+                        })
+                    });
+                }
             }
             // A pad is a button face, not a list row: the note reads at the right end of its
             // top line, the pad's number at the left, and its sound below. `[selected]` while its

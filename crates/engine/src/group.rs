@@ -107,7 +107,7 @@ impl Smoothed {
 /// The keys, velocities and choke group a branch plays: a drum kit's pad, or every key and
 /// velocity for an ordinary group's branch.
 #[derive(Clone, Copy)]
-struct Zone {
+pub(crate) struct Zone {
     key_low: u8,
     key_high: u8,
     velocity_low: u8,
@@ -118,7 +118,7 @@ struct Zone {
 impl Zone {
     const FULL: Self = Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0 };
 
-    fn of(branch: &suhina_model::Branch) -> Self {
+    pub(crate) fn of(branch: &suhina_model::Branch) -> Self {
         Self {
             key_low: branch.key_low,
             key_high: branch.key_high,
@@ -129,39 +129,77 @@ impl Zone {
     }
 
     /// Whether a note at `key` and `velocity` (0 to 1) plays this branch.
-    fn plays(&self, key: u8, velocity: f32) -> bool {
+    pub(crate) fn plays(&self, key: u8, velocity: f32) -> bool {
         if key < self.key_low || key > self.key_high {
             return false;
         }
-        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+        // A positive velocity that rounds below one whole step is still a note, not a release:
+        // a default range starts at 1, and an ordinary branch must not swallow it.
+        let positive = velocity > 0.0;
+        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0);
+        let velocity = if positive { velocity.max(1.0) } else { 0.0 } as u8;
         (self.velocity_low..=self.velocity_high).contains(&velocity)
     }
 }
 
 /// Fills `out` with the events `zone` hears: note-ons only when it plays them, every other
 /// event always (so a note-off never hangs), and an all-notes-off before a note-on on a choke
-/// group, cutting the branch's own tail and its neighbours'. Never allocates: `out` keeps room
-/// for [`MAX_EVENTS`], and the excess is left out.
-fn route_events(zone: Zone, zones: &[Zone], pending: &[(usize, NoteEvent)], out: &mut Vec<(usize, NoteEvent)>) {
+/// group, cutting the branch's own tail and its neighbours'. A [`NoteEvent::Channel`] is kept
+/// with the event it belongs to, including the all-notes-off its choke inserts and the note-on
+/// after it; a marker for a note-on that is filtered out is dropped with it, so it cannot reach
+/// the next event at the same frame. Never allocates: `out` keeps room for [`MAX_EVENTS`], and
+/// the excess is left out.
+pub(crate) fn route_events(
+    zone: Zone,
+    zones: &[Zone],
+    pending: &[(usize, NoteEvent)],
+    out: &mut Vec<(usize, NoteEvent)>,
+) {
     out.clear();
+    let mut channel: Option<(usize, u8)> = None;
     for &(frame, event) in pending.iter().take(MAX_EVENTS) {
+        if let NoteEvent::Channel(c) = event {
+            channel = Some((frame, c.min(15)));
+            continue;
+        }
+        let marker = channel.take().filter(|&(at, _)| at == frame);
         if let NoteEvent::On { key, velocity } = event
             && velocity > 0.0
         {
             let choked =
                 zone.choke != 0 && zones.iter().any(|other| other.choke == zone.choke && other.plays(key, velocity));
-            if choked && out.len() < MAX_EVENTS {
-                out.push((frame, NoteEvent::AllNotesOff));
-            }
-            if zone.plays(key, velocity) && out.len() < MAX_EVENTS {
-                out.push((frame, event));
+            let played = zone.plays(key, velocity);
+            if choked {
+                // The marker before the inserted all-notes-off and the one before the note-on,
+                // so a multitimbral instrument keeps the note's part for both.
+                let needed = 2 + marker.map_or(0, |_| 2);
+                if out.len() + needed <= MAX_EVENTS {
+                    push_marked(out, frame, NoteEvent::AllNotesOff, marker);
+                    if played {
+                        push_marked(out, frame, event, marker);
+                    }
+                }
+            } else if played {
+                push_marked(out, frame, event, marker);
             }
             continue;
         }
-        if out.len() < MAX_EVENTS {
-            out.push((frame, event));
-        }
+        push_marked(out, frame, event, marker);
     }
+}
+
+/// Pushes `event` for `zone`, with the [`NoteEvent::Channel`] marker that belongs to it, when
+/// there is room for both. `false` when it does not fit.
+fn push_marked(out: &mut Vec<(usize, NoteEvent)>, frame: usize, event: NoteEvent, marker: Option<(usize, u8)>) -> bool {
+    let needed = 1 + marker.map_or(0, |_| 1);
+    if out.len() + needed > MAX_EVENTS {
+        return false;
+    }
+    if let Some((at, channel)) = marker {
+        out.push((at, NoteEvent::Channel(channel)));
+    }
+    out.push((frame, event));
+    true
 }
 
 /// One branch of a running group.

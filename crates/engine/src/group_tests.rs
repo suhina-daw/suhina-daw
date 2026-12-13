@@ -786,6 +786,70 @@ fn a_choke_group_cuts_the_other_pads_and_keeps_its_own() {
 }
 
 #[test]
+fn a_choke_and_the_note_it_precedes_fit_or_are_both_left_out() {
+    use crate::group::{Zone, route_events};
+    use suhina_device_api::NoteEvent;
+
+    let mut pad = Branch::pad("Pad", 60);
+    pad.choke = 1;
+    let zone = Zone::of(&pad);
+    let pending: Vec<_> =
+        (0..200).flat_map(|_| [(0, NoteEvent::Channel(9)), (0, NoteEvent::On { key: 60, velocity: 1.0 })]).collect();
+    let mut out = Vec::with_capacity(512);
+    route_events(zone, &[zone], &pending, &mut out);
+    let all_notes_off = out.iter().filter(|(_, event)| matches!(event, NoteEvent::AllNotesOff)).count();
+    let notes = out.iter().filter(|(_, event)| matches!(event, NoteEvent::On { .. })).count();
+    assert_eq!(all_notes_off, notes, "a choke is never kept without its note");
+    assert_eq!(out.len(), notes * 4, "each hit keeps its channel markers");
+    assert!(out.len() <= 512);
+}
+
+#[test]
+fn a_quiet_positive_note_still_plays_an_ordinary_branch() {
+    use crate::group::Zone;
+
+    let zone = Zone::of(&Branch::new("B"));
+    assert!(zone.plays(60, 0.001), "a positive velocity is at least one step");
+    assert!(!zone.plays(60, 0.0), "zero is a release, not a note");
+    let mut narrow = Branch::new("B");
+    narrow.velocity_low = 2;
+    assert!(!Zone::of(&narrow).plays(60, 0.001), "a branch above step 1 still filters it");
+}
+
+#[test]
+fn a_choked_note_keeps_its_channel_through_the_inserted_all_notes_off() {
+    use crate::group::{Zone, route_events};
+    use suhina_device_api::NoteEvent;
+
+    let mut pad = Branch::pad("Pad", 60);
+    pad.choke = 1;
+    let zone = Zone::of(&pad);
+    let mut out = Vec::new();
+    let pending = [(0, NoteEvent::Channel(9)), (0, NoteEvent::On { key: 60, velocity: 1.0 })];
+    route_events(zone, &[zone], &pending, &mut out);
+    assert_eq!(
+        out,
+        [
+            (0, NoteEvent::Channel(9)),
+            (0, NoteEvent::AllNotesOff),
+            (0, NoteEvent::Channel(9)),
+            (0, NoteEvent::On { key: 60, velocity: 1.0 }),
+        ]
+    );
+
+    // The marker of a note this branch filters out goes with it; a later event at the same
+    // frame is not put on the filtered note's channel.
+    out.clear();
+    let pending = [
+        (0, NoteEvent::Channel(9)),
+        (0, NoteEvent::On { key: 61, velocity: 1.0 }),
+        (0, NoteEvent::Controller { number: 1, value: 1.0 }),
+    ];
+    route_events(zone, &[zone], &pending, &mut out);
+    assert_eq!(out, [(0, NoteEvent::Controller { number: 1, value: 1.0 })]);
+}
+
+#[test]
 fn an_empty_drum_kit_is_silent_and_not_a_passthrough() {
     let out = render(vec![device("utility", &[]), Device::drum_kit("Kit", kit_pads(|_, _| {}))]);
     assert!(peak(&out) < 1e-6, "an instrument group has no dry signal, even with no sound in it");

@@ -395,7 +395,10 @@ is added. Other files are an error in the status bar.
 Built-in instrument, effect and MIDI effect entries come from the device registry, under the
 key `device:<id>`; they are not `.sd` files, and nothing beside the executable is needed for
 them. Their panels are loaded by id ([ADR 0021](../decisions/0021-device-graph-files.md) ›
-Amendment: device panels for built-in devices).
+Amendment: device panels for built-in devices). The **Drum Kit** is the one device a group,
+not a registry entry: `device:drum-kit` is listed beside the instruments in the tree, search
+and quick-add, added with `device.addDrumKit` on a track or `track.add {device: "drum-kit"}` on
+a new one.
 
 | Dropped on | Result |
 |---|---|
@@ -688,7 +691,7 @@ the CLI can do the same.
 
 | Command | Params | Does |
 |---|---|---|
-| `track.add` | `kind?` (`audio`, `midi`), `name?`, `after?`, `device?`, `sd?`, `preset?`, `stock?`, `voice?` | adds a track with its mixer channel, clip slots for every scene and an Arrangement lane, after track `after` or at the end of the regular tracks; with `device` (a built-in id or a plug-in from `plugin.list`), `sd`, `preset` or `stock` (a stock preset's key), the device too, and `kind` follows from it; `.sd` and built-in instruments and MIDI effects create MIDI tracks |
+| `track.add` | `kind?` (`audio`, `midi`), `name?`, `after?`, `device?`, `sd?`, `preset?`, `stock?`, `voice?` | adds a track with its mixer channel, clip slots for every scene and an Arrangement lane, after track `after` or at the end of the regular tracks; with `device` (a built-in id, `drum-kit` for the default drum kit, or a plug-in from `plugin.list`), `sd`, `preset` or `stock` (a stock preset's key), the device too, and `kind` follows from it; `.sd` and built-in instruments and MIDI effects create MIDI tracks |
 | `clip.addFiles` | `paths`, `track?`, `after?`, `start?`, `scene?`, `separate?`, `stack?`, `warp?` | places samples, MIDI files and Stems files as in *Files*: on `track` (or new tracks when it is missing; a Stems file's group goes into `track` when it is a group); with no `track`, `after` puts the new tracks (not a Stems file's group) right after that track, in its group, instead of after the last regular track; from beat `start` in the Arrangement or from `scene` (from 0) in the Launcher (exactly one of the two); `separate` gives each clip a track; `warp` is the stretch mode for samples with a known tempo (`rhythmic` by default); returns the clips, the new tracks, the Stems groups (`groups`) and what was `skipped` |
 | `device.add` | adds `preset?` and `voice?` (1–32) | the built-in effect or instrument with a preset's values |
 

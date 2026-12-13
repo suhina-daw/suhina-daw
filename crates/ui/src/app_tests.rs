@@ -367,7 +367,11 @@ fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
         kind: drop::ItemKind::Preset,
         plugin: false,
     };
-    let plan = app.plan_drop(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false).unwrap();
+    let fast = app.plan_drop(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false).unwrap();
+    assert!(fast.samples.is_empty(), "a hover does not read the preset");
+    let plan = app
+        .plan_drop_with_resources(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false)
+        .unwrap();
     assert!(plan.samples.contains(&sample), "the preset's sample is handed to the worker");
     assert!(plan.commands.iter().any(|(id, _)| *id == "device.add"), "{:?}", plan.commands);
     let _ = std::fs::remove_dir_all(&dir);
@@ -389,8 +393,12 @@ fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
             vec![]
         };
         send.send(result).unwrap();
-        app.pending_drop =
-            Some(PendingDrop { project: app.projects.active(), commands: plan.commands.clone(), decoded });
+        app.pending_drop = Some(PendingDrop {
+            project: app.projects.active(),
+            commands: plan.commands.clone(),
+            guards: Vec::new(),
+            decoded,
+        });
         app.poll_drop(&egui::Context::default());
         assert_eq!(app.session().unwrap().project(), &before);
         assert!(matches!(app.status, Status::Error(_)));
@@ -486,6 +494,50 @@ fn sampler_source_uses_the_shown_track_when_two_tracks_share_a_channel() {
             .is_none()
         );
     });
+}
+
+#[test]
+fn a_pads_sampler_publishes_its_waveform_source_at_its_nested_path() {
+    let path = std::env::temp_dir().join(format!("suhina-pad-source-{}.wav", std::process::id()));
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..4_800 {
+        writer.write_sample(((i as f32 * 0.04).sin() * 8000.0) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session
+        .execute("device.loadSample", &json!({ "track": 1, "device": "0/0/0", "path": path.display().to_string() }))
+        .unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.view.selected = Some(TrackId(1));
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run_steps(4);
+    harness.ctx.data(|data| {
+        assert!(
+            data.get_temp::<std::sync::Arc<suhina_engine::AudioData>>(
+                crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 0, 0])
+            )
+            .is_some(),
+            "the pad's Sampler is published at its full path"
+        );
+    });
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -1068,13 +1120,93 @@ fn pending_drop_is_cancelled_when_another_project_is_active() {
     let project = app.projects.active();
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
-    app.pending_drop =
-        Some(PendingDrop { project, decoded, commands: vec![("device.add", json!({"track":1,"id":"sampler"}))] });
+    app.pending_drop = Some(PendingDrop {
+        project,
+        decoded,
+        guards: Vec::new(),
+        commands: vec![("device.add", json!({"track":1,"id":"sampler"}))],
+    });
     app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab);
     let before = app.session().unwrap().project().clone();
     app.poll_drop(&egui::Context::default());
     assert!(app.pending_drop.is_none());
     assert_eq!(app.session().unwrap().project(), &before);
+}
+
+#[test]
+fn a_kit_preset_drop_says_when_a_sample_could_not_be_read() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = dir.join("kick.wav");
+    let mut writer = hound::WavWriter::create(
+        &sample,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut source = Session::new(suhina_session::blank_project());
+    source.set_library_base(dir.clone());
+    source.execute("track.add", &json!({ "kind": "midi" })).unwrap();
+    source.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    source
+        .execute("device.loadSample", &json!({ "track": 1, "device": "0/0/0", "path": sample.display().to_string() }))
+        .unwrap();
+    source.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
+    let preset = dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina");
+    std::fs::remove_file(&sample).unwrap();
+
+    let mut app = App::new();
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    let item = drop::BrowserItem {
+        key: preset.display().to_string(),
+        name: "Kit".into(),
+        kind: drop::ItemKind::Preset,
+        plugin: false,
+    };
+    let plan = app.plan_drop_with_resources(std::slice::from_ref(&item), DropTarget::Chain(TrackId(1)), false).unwrap();
+    let (send, decoded) = std::sync::mpsc::channel();
+    send.send(Vec::new()).unwrap();
+    app.pending_drop =
+        Some(PendingDrop { project: app.projects.active(), commands: plan.commands, guards: Vec::new(), decoded });
+    app.poll_drop(&egui::Context::default());
+    let Status::Hint(message) = &app.status else { panic!("{:?}", app.status) };
+    assert!(message.contains("sample did not load"), "{message}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pending_drop_is_cancelled_when_its_kit_was_replaced_while_samples_decoded() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 1 };
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
+    let guards = app.drop_guards(&target, &plan);
+    assert_eq!(guards.len(), 1);
+
+    app.projects.session_mut(None).unwrap().execute("device.remove", &json!({ "track": 1, "device": 0 })).unwrap();
+    app.projects.session_mut(None).unwrap().execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let before = app.session().unwrap().project().clone();
+    let (send, decoded) = std::sync::mpsc::channel();
+    let data =
+        std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] });
+    send.send(vec![(PathBuf::from("/samples/kick.wav"), None, data.clone(), crate::kit::waveform::peaks(&data))])
+        .unwrap();
+    app.pending_drop = Some(PendingDrop { project: app.projects.active(), commands: plan.commands, guards, decoded });
+    app.poll_drop(&egui::Context::default());
+    assert_eq!(app.session().unwrap().project(), &before, "the replacement kit is left alone");
+    assert!(matches!(app.status, Status::Hint(_)));
 }
 
 #[test]

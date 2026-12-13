@@ -722,6 +722,7 @@ fn sample_stop_is_only_visible_while_recording() {
                     Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(550., 180.)),
                     TrackId(1),
                     0,
+                    sample_source_id(TrackId(1), 0),
                     &mut Vec::new(),
                 );
             });

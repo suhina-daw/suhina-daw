@@ -506,6 +506,20 @@ fn describe(projects: &mut Projects, item: Item) -> Option<(Found, String)> {
             Some((found, haystack))
         }
         Item::Device(id) => {
+            if id == "drum-kit" {
+                return Some((
+                    Found {
+                        name: "Drum Kit".into(),
+                        kind: "instrument",
+                        detail: None,
+                        plugin: false,
+                        format: None,
+                        folder: None,
+                        item,
+                    },
+                    "drum-kit".into(),
+                ));
+            }
             let info = suhina_device_registry::info(id)?;
             let kind = role_name(info.role);
             let name = info.name.to_string();
@@ -767,6 +781,23 @@ pub fn prepare_search(
     let mut ranked: Vec<(u8, Found)> = Vec::new();
     // Built-in effects and instruments, and plug-ins, unless a folder is the place.
     if within.is_none() {
+        // A drum kit is a device group, not a registry entry: it has a synthetic item so the
+        // search and quick-add find the row the browser's tree shows.
+        let drum_kit = Found {
+            item: Item::Device("drum-kit".into()),
+            name: "Drum Kit".into(),
+            kind: "instrument",
+            detail: None,
+            plugin: false,
+            format: None,
+            folder: None,
+        };
+        if let Some(rank) = suhina_library::rank(&words, "Drum Kit", "drum-kit")
+            && fits(&drum_kit, category)
+            && tagged(projects.file_library_mut(), &drum_kit.item.key())
+        {
+            ranked.push((rank, drum_kit));
+        }
         for info in suhina_device_registry::DEVICES {
             let kind = role_name(info.role);
             let found = Found {
@@ -907,9 +938,13 @@ fn info(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
 
     let mut out = match &item {
         Item::Device(id) => {
-            let info =
-                suhina_device_registry::info(id).ok_or_else(|| format!("no built-in effect or instrument {id:?}"))?;
-            json!({ "kind": role_name(info.role), "name": info.name })
+            if id == "drum-kit" {
+                json!({ "kind": "instrument", "name": "Drum Kit" })
+            } else {
+                let info = suhina_device_registry::info(id)
+                    .ok_or_else(|| format!("no built-in effect or instrument {id:?}"))?;
+                json!({ "kind": role_name(info.role), "name": info.name })
+            }
         }
         Item::Plugin(spec) => {
             let env = projects.plugin_env();
@@ -986,6 +1021,16 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
         }
         FileKind::Preset => {
             let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // A drum kit preset is a group preset, not the device format `preset_voices`
+            // reads; its metadata is the kit itself.
+            if let Some(kit) =
+                suhina_project_file::read_group_preset(&data).map_err(|e| format!("{}: {e}", path.display()))?
+            {
+                out["device"] = json!("drum-kit");
+                out["voices"] = json!([]);
+                out["kit"] = json!(kit.name);
+                return Ok(out);
+            }
             let voices =
                 suhina_device_registry::preset_voices(&data).map_err(|e| format!("{}: {e}", path.display()))?;
             let preset = suhina_device_registry::preset(&data, 1).map_err(|e| format!("{}: {e}", path.display()))?;

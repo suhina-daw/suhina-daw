@@ -719,13 +719,14 @@ impl App {
                 else {
                     continue;
                 };
-                for (index, device) in channel.devices.iter().enumerate() {
+                for (path, device) in suhina_engine::model::walk_devices(&channel.devices) {
                     if device.sample_file().is_none()
                         && !matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument"))
                     {
                         continue;
                     }
-                    let id = crate::detail::device_canvas::sample_source_id(track.id, index);
+                    let index = path.first().copied().unwrap_or(0);
+                    let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
                         if d.get_temp::<(Option<ProjectId>, u64)>(id.with("manual-revision")) == Some(version) {

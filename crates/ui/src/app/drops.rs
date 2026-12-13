@@ -4,6 +4,66 @@
 //! Drags and drops: files from the system, items from the browser, devices, and clips carried between the views.
 
 use super::*;
+use suhina_engine::model::DeviceId;
+
+/// The kit and Sampler a pending drop targets. A decoded drop is applied only when these are
+/// still where the plan found them; replacing the kit while its samples decode must not load
+/// them into the replacement.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DropGuard {
+    track: TrackId,
+    path: Vec<usize>,
+    device: DeviceId,
+    /// The pad for a pad drop, with the Sampler it held (or `None` for an empty pad).
+    pad: Option<(usize, Option<DeviceId>)>,
+}
+
+impl DropGuard {
+    fn pad(project: &suhina_engine::model::Project, track: TrackId, device: usize, pad: usize) -> Option<Self> {
+        let channel = project.track(track)?.channel.and_then(|id| project.channels.iter().find(|c| c.id == id))?;
+        let kit = suhina_engine::model::device_at(&channel.devices, &[device])?;
+        let group = kit.as_group()?;
+        let branch = group.branches.get(pad)?;
+        let sampler = branch.devices.first().and_then(|first| {
+            matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler").then_some(first.id)
+        });
+        if !branch.devices.is_empty() && sampler.is_none() {
+            return None;
+        }
+        Some(Self { track, path: vec![device], device: kit.id, pad: Some((pad, sampler)) })
+    }
+
+    fn sampler(project: &suhina_engine::model::Project, track: TrackId, path: &[usize]) -> Option<Self> {
+        let channel = project.track(track)?.channel.and_then(|id| project.channels.iter().find(|c| c.id == id))?;
+        let device = suhina_engine::model::device_at(&channel.devices, path)?;
+        Some(Self { track, path: path.to_vec(), device: device.id, pad: None })
+    }
+
+    /// Whether the target is still the same kit (at the same place) and pad or Sampler.
+    fn holds(&self, project: &suhina_engine::model::Project) -> bool {
+        let Some(channel) = project
+            .track(self.track)
+            .and_then(|track| track.channel)
+            .and_then(|id| project.channels.iter().find(|c| c.id == id))
+        else {
+            return false;
+        };
+        let Some(device) = suhina_engine::model::device_at(&channel.devices, &self.path) else {
+            return false;
+        };
+        if device.id != self.device {
+            return false;
+        }
+        let Some((pad, sampler)) = self.pad else { return true };
+        let Some(branch) = device.as_group().and_then(|group| group.branches.get(pad)) else {
+            return false;
+        };
+        match sampler {
+            Some(sampler) => branch.devices.first().is_some_and(|first| first.id == sampler),
+            None => branch.devices.is_empty(),
+        }
+    }
+}
 
 impl App {
     /// Moves or copies sample files into a folder of the browser (#943); when a file there has
@@ -980,8 +1040,21 @@ impl App {
         }
         let stack = self.settings.sample_stacking || self.settings.midi_stacking;
         let mut plan = drop::plan(items, target, separate, self.settings.warp_mode.param(), stack, &name)?;
-        // A kit preset decodes its pads' samples inside `group_presets::add`; hand them to the
-        // drop's worker first, so the window does not decode a whole kit on its own thread.
+        plan.samples.sort();
+        plan.samples.dedup();
+        Some(plan)
+    }
+
+    /// The plan for a drop that is actually happening, with a kit preset's pad samples handed
+    /// to the decoder. [`App::drag_label`] uses [`App::plan_drop`] alone: a hover must not read
+    /// and parse a preset, nor check its files on the window thread.
+    pub(super) fn plan_drop_with_resources(
+        &self,
+        items: &[BrowserItem],
+        target: DropTarget,
+        separate: bool,
+    ) -> Option<drop::DropPlan> {
+        let mut plan = self.plan_drop(items, target, separate)?;
         for (id, params) in &plan.commands {
             if !matches!(*id, "device.add" | "track.add") {
                 continue;
@@ -994,6 +1067,48 @@ impl App {
         plan.samples.sort();
         plan.samples.dedup();
         Some(plan)
+    }
+
+    /// The targets a pending drop must still find when its samples finish decoding. A pad drag
+    /// can fill several consecutive pads, each from one command; an empty pad or a pad's
+    /// Sampler is pinned by its device id, and the kit by its own.
+    pub(super) fn drop_guards(&self, target: &DropTarget, plan: &drop::DropPlan) -> Vec<DropGuard> {
+        let Some(project) = self.session().map(Session::project) else { return Vec::new() };
+        match target {
+            DropTarget::Pad { track, device, pad } => {
+                let mut pads = Vec::new();
+                for (id, params) in &plan.commands {
+                    if *id == "pad.loadSample" {
+                        if let Some(pad) =
+                            params.get("pad").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())
+                        {
+                            pads.push(pad);
+                        }
+                        continue;
+                    }
+                    if !matches!(*id, "device.add" | "device.setParams" | "device.loadSample") {
+                        continue;
+                    }
+                    let path = params.get("device").or_else(|| params.get("position")).and_then(Value::as_str);
+                    let Some(parts) = path
+                        .and_then(|path| path.split('/').map(str::parse::<usize>).collect::<Result<Vec<_>, _>>().ok())
+                    else {
+                        continue;
+                    };
+                    if parts.len() == 3 && parts[0] == *device {
+                        pads.push(parts[1]);
+                    }
+                }
+                if pads.is_empty() {
+                    pads.push(*pad);
+                }
+                pads.sort_unstable();
+                pads.dedup();
+                pads.into_iter().filter_map(|pad| DropGuard::pad(project, *track, *device, pad)).collect()
+            }
+            DropTarget::Sampler { track, device } => DropGuard::sampler(project, *track, device).into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// A file-backed device dropped from the browser starts on the file its folder lists first
@@ -1043,12 +1158,14 @@ impl App {
     /// Runs a drop: decodes its samples on another thread first, so the window never waits,
     /// then runs its commands (ADR 0011).
     pub(super) fn drop_items(&mut self, items: &[BrowserItem], target: DropTarget, separate: bool) {
-        let Some(mut plan) = self.plan_drop(items, target, separate) else {
+        let guard_target = target.clone();
+        let Some(mut plan) = self.plan_drop_with_resources(items, target, separate) else {
             self.status = Status::Hint("Nothing to add there".into());
             return;
         };
+        let guards = self.drop_guards(&guard_target, &plan);
         self.default_the_files(&mut plan);
-        self.decode_then_run(plan.samples, plan.commands);
+        self.decode_then_run_guarded(plan.samples, plan.commands, guards);
     }
 
     /// Relinks missing files (`project.relinkFiles`), their audio decoded on another thread first.
@@ -1062,6 +1179,15 @@ impl App {
     /// Decodes `samples` on another thread, so the window never waits, then runs `commands`
     /// with them at hand (ADR 0011).
     pub(super) fn decode_then_run(&mut self, samples: Vec<PathBuf>, commands: Vec<(&'static str, serde_json::Value)>) {
+        self.decode_then_run_guarded(samples, commands, Vec::new());
+    }
+
+    fn decode_then_run_guarded(
+        &mut self,
+        samples: Vec<PathBuf>,
+        commands: Vec<(&'static str, serde_json::Value)>,
+        guards: Vec<DropGuard>,
+    ) {
         if samples.is_empty() {
             self.run_drop(commands);
             return;
@@ -1093,7 +1219,7 @@ impl App {
         match started {
             Ok(_) => {
                 self.status = Status::Hint(format!("Reading {count} sample{}", if count == 1 { "" } else { "s" }));
-                self.pending_drop = Some(PendingDrop { project: self.projects.active(), commands, decoded });
+                self.pending_drop = Some(PendingDrop { project: self.projects.active(), commands, guards, decoded });
             }
             Err(_) => self.status = Status::Error("could not start the sample decoder".into()),
         }
@@ -1105,6 +1231,11 @@ impl App {
         if pending.project != self.projects.active() {
             self.pending_drop = None;
             self.status = Status::Hint("Sample drop cancelled after switching projects".into());
+            return;
+        }
+        if !pending.guards.iter().all(|guard| self.session().is_some_and(|s| guard.holds(s.project()))) {
+            self.pending_drop = None;
+            self.status = Status::Hint("The drop target changed; nothing was added".into());
             return;
         }
         match pending.decoded.try_recv() {
@@ -1176,6 +1307,15 @@ impl App {
                     // so ([docs/spec/nam-amp-and-cab.md] › the file a device starts on) — the
                     // nested track.add result carries it under its device.
                     let missing = result["file_missing"].as_str().or_else(|| result["device"]["file_missing"].as_str());
+                    // A kit's unreadable pad samples are `missing`, directly or under a nested
+                    // `track.add` result. Name them, as the add says, instead of a bare "Added".
+                    let missing_samples: Vec<&str> = result["missing"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(result["device"]["missing"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .collect();
                     self.status = match (id, skipped) {
                         ("clip.addFiles", 0) => {
                             Status::Done(format!("Added {placed} clip{}", if placed == 1 { "" } else { "s" }))
@@ -1184,9 +1324,16 @@ impl App {
                             "Added {placed} clips; {n} skipped: {}",
                             result["skipped"][0]["reason"].as_str().unwrap_or_default()
                         )),
-                        _ => match missing {
-                            Some(missing) => Status::Hint(format!("Added; the file did not load: {missing}")),
-                            None => Status::Done("Added".into()),
+                        _ => match (missing, missing_samples.as_slice()) {
+                            (Some(missing), _) => Status::Hint(format!("Added; the file did not load: {missing}")),
+                            (None, [first, ..]) if missing_samples.len() == 1 => {
+                                Status::Hint(format!("Added; a sample did not load: {first}"))
+                            }
+                            (None, [first, ..]) => Status::Hint(format!(
+                                "Added; {} samples did not load, first {first}",
+                                missing_samples.len()
+                            )),
+                            (None, []) => Status::Done("Added".into()),
                         },
                     };
                 }

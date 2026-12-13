@@ -445,8 +445,17 @@ fn a_drum_kit_is_added_with_128_sampler_pads_and_undoes() {
     assert_eq!(listed[0]["branches"][0]["velocity_low"], 1);
     assert_eq!(listed[0]["branches"][127]["key_low"], 127);
     assert_eq!(listed[0]["branches"][127]["choke"], 0);
+    let added_project = session.project().clone();
     undo_all(&mut session, 1);
     assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before });
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..added_project });
+    // A kit needs a real MIDI track; bad input leaves the project as it is.
+    for params in [json!({}), json!({ "track": 999 }), json!({ "track": 1, "position": "0/999/0" })] {
+        let unchanged = session.project().clone();
+        assert!(run(&mut session, "device.addDrumKit", params.clone()).is_err(), "{params}");
+        assert_eq!(session.project(), &unchanged, "{params}");
+    }
 }
 
 #[test]
@@ -469,13 +478,22 @@ fn a_pad_moves_its_note_and_joins_a_choke_group() {
     for (id, params) in [
         ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 128, "key": 40 })),
         ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 0, "key": 128 })),
+        ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 0 })),
+        ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 0, "key": "40" })),
+        ("pad.setNote", json!({ "track": 999, "device": 0, "pad": 0, "key": 40 })),
+        ("pad.setNote", json!({ "track": 1, "device": 99, "pad": 0, "key": 40 })),
         ("pad.setChoke", json!({ "track": 1, "device": 0, "pad": 0, "choke": 17 })),
+        ("pad.setChoke", json!({ "track": 1, "device": 0, "pad": 0 })),
+        ("pad.setChoke", json!({ "track": 1, "device": 0, "pad": 0, "choke": "2" })),
     ] {
         assert!(run(&mut session, id, params).is_err(), "{id} accepted a bad value");
         assert_eq!(session.project(), &after, "{id} changed the project");
     }
     undo_all(&mut session, 2);
     assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before });
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..after });
 }
 
 #[test]

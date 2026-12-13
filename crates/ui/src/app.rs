@@ -154,6 +154,8 @@ const SWITCH_HOVER: f64 = 0.5;
 struct PendingDrop {
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
+    /// The kit, pad or Sampler the commands target, checked when decoding finishes.
+    guards: Vec<DropGuard>,
     /// Each decoded file (a Stems file once per audio track, with its stream number).
     decoded: std::sync::mpsc::Receiver<Vec<DecodedDrop>>,
 }

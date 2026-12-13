@@ -11,9 +11,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use suhina_model::{Device, DeviceKind, device_at};
+use suhina_model::{Device, DeviceKind, TrackId, device_at};
 
-use crate::commands::{Args, device_channel_read};
+use crate::commands::{Args, device_channel_read, track_or_main_id};
 use crate::device_groups::{self, Kind, container_mut, path_value, position_path};
 use crate::{CommandError, Session};
 
@@ -116,8 +116,17 @@ impl Session {
 pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let name = Args::new(params).text("name")?;
     let name = suhina_device_registry::check_preset_name(name).map_err(CommandError::new)?.to_owned();
-    let channel = device_channel_read(session, params)?;
-    let path = device_groups::device_path(&channel.devices, params, "device")?;
+    let track = track_or_main_id(&session.project, params)?;
+    let (channel_id, path) = {
+        let channel = device_channel_read(session, params)?;
+        (channel.id, device_groups::device_path(&channel.devices, params, "device")?)
+    };
+    // A plug-in's editor changes its live state, not the open project's `Device::state`: save
+    // the kit from the project as it is heard, so the preset restores the sound the user hears
+    // now. The snapshot is a copy; the open project stays as it is.
+    let snapshot =
+        if track == TrackId::MAIN { session.project_as_heard() } else { session.project_as_heard_on(&[track]) };
+    let channel = snapshot.channel(channel_id).ok_or("the track has no mixer channel")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
     if !device.as_group().is_some_and(|group| group.drum_kit) {
         return Err("a kit preset is saved from a drum kit".into());
@@ -126,6 +135,9 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
     // relative to itself still opens from another project ([`Session::loaded_path`]).
     let mut saved = device.copied();
     suhina_model::visit_devices_mut(std::slice::from_mut(&mut saved), &mut |inner| {
+        // A key names a channel of the source project; it does not travel between projects.
+        // Leaving it in would make the saved kit fail to load elsewhere.
+        inner.inputs.clear();
         let Some(file) = inner.sample_file().map(str::to_owned) else { return };
         if let Some(path) = session.loaded_path(&file, inner.sample_absolute_file()) {
             inner.set_sample_file(&path.display().to_string());
@@ -145,6 +157,36 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
     Ok(json!({ "preset": target.display().to_string(), "name": name }))
 }
 
+/// Resolves each pad Sampler's sample against its stored path and absolute fallback, and points
+/// a found sample at the absolute file the engine and decoder both name. A sample neither path
+/// finds, or a path that is not a regular decodable file, is returned as the *stored* path so
+/// `project.relinkFiles` can match it. The source project and the preset file are unchanged.
+fn resolve_samples(session: &mut Session, device: &mut Device) -> Vec<String> {
+    let mut missing = Vec::new();
+    suhina_model::visit_devices_mut(std::slice::from_mut(device), &mut |inner| {
+        let Some(stored) = inner.sample_file().map(str::to_owned) else { return };
+        let paths =
+            inner.sample_absolute_file().map(PathBuf::from).into_iter().chain(std::iter::once(PathBuf::from(&stored)));
+        let mut found = None;
+        for path in paths {
+            let path = crate::files::absolute(&path);
+            // A FIFO or a device would block or read beyond the audio the preset should name.
+            if path.is_file() && session.decoded_audio(&path).is_ok() {
+                found = Some(path);
+                break;
+            }
+        }
+        match found {
+            Some(path) if path.display().to_string() != stored => inner.set_sample_file(&path.display().to_string()),
+            Some(_) => {}
+            None => missing.push(stored),
+        }
+    });
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
 /// Adds the kit `device` where `device.add`'s `position` says, or after the MIDI effects that
 /// lead the chain; the chain rules and the device count are checked as for any device. The
 /// kit's samples are decoded, and those that could not be read are named.
@@ -156,6 +198,7 @@ pub(crate) fn add(
 ) -> Result<Value, CommandError> {
     let name = device.name.clone();
     device = device.copied();
+    let missing = resolve_samples(session, &mut device);
     let at = if let Some(at) = device_groups::insert_into_group(session, params, device.clone())? {
         at
     } else {
@@ -177,17 +220,6 @@ pub(crate) fn add(
             Ok(path_value(&path))
         })?
     };
-    let mut samples = Vec::new();
-    sample_files(&device, &mut samples);
-    samples.sort();
-    samples.dedup();
-    let mut missing = Vec::new();
-    for sample in samples {
-        // A FIFO or a device would block or read beyond the audio the preset should name.
-        if !sample.is_file() || session.decoded_audio(&sample).is_err() {
-            missing.push(sample.display().to_string());
-        }
-    }
     let mut missing_plugins: Vec<String> = suhina_model::walk_devices(std::slice::from_ref(&device))
         .into_iter()
         .filter_map(|(_, inner)| {
@@ -215,4 +247,57 @@ pub(crate) fn add(
         "missing": missing,
         "missing_plugins": missing_plugins,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use suhina_model::{Branch, ChannelId, DeviceInput, MAX_DRUM_PADS, SignalPoint, TapPoint, TrackId};
+    use suhina_plugins::SavedState;
+
+    #[test]
+    fn a_kit_preset_saves_the_plugins_state_heard_now() {
+        let mut project = crate::blank_project();
+        let channel_id = project.track(TrackId(1)).and_then(|track| track.channel).unwrap();
+        let mut pad = Branch::pad("Pad 1", 0);
+        let mut plugin = Device::new("Plug", DeviceKind::Vst3 { id: "0123456789abcdef0123456789abcdef".into() });
+        plugin.state = Some(vec![1].into());
+        plugin.inputs = vec![DeviceInput {
+            port: DeviceInput::KEY.to_owned(),
+            source: SignalPoint::Channel { channel: ChannelId(2), tap: TapPoint::PostFx },
+            gain: 1.0,
+            enabled: true,
+        }];
+        pad.devices.push(plugin);
+        let pads = (0..MAX_DRUM_PADS)
+            .map(|i| if i == 0 { pad.clone() } else { Branch::pad(format!("Pad {}", i + 1), i as u8) })
+            .collect();
+        project
+            .channels
+            .iter_mut()
+            .find(|channel| channel.id == channel_id)
+            .unwrap()
+            .devices
+            .push(Device::drum_kit("Kit", pads));
+        project.assign_ids().unwrap();
+        let key = suhina_engine::plugin_devices(&project).first().unwrap().key;
+        let mut session = Session::new(project);
+        session.plugins.set_state_for_test(key, SavedState::from(vec![2]));
+        let dir = std::env::temp_dir().join(format!("suhina-kit-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        session.set_library_base(dir.clone());
+        session.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
+        let bytes = std::fs::read(dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina")).unwrap();
+        let saved = suhina_project_file::read_group_preset(&bytes).unwrap().unwrap();
+        let plugin = suhina_model::walk_devices(std::slice::from_ref(&saved))
+            .into_iter()
+            .find(|(_, device)| matches!(device.kind, DeviceKind::Vst3 { .. }))
+            .unwrap()
+            .1;
+        assert_eq!(plugin.state.as_deref(), Some(&[2u8][..]), "the editor's state, not the old project state");
+        assert!(plugin.inputs.is_empty(), "a source-project key is not saved into the kit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
