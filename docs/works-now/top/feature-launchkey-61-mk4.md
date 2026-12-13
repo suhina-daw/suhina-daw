@@ -3,5 +3,6 @@
   in the piano roll (an empty selected slot gets its clip), where Play launches the clip and Stop
   stops it, the faders and their buttons mix and arm, the encoders follow the selected
   device or the mixer, the transport and workflow buttons run the session (Capture MIDI fills the
-  selected empty slot with the keyboard's last eight bars), the screen shows the selected track
-  and each encoder's parameter and value, and the Launcher outlines the 8x2 window the pads see. The script enters the controller's DAW mode and leaves it on quit.
+  selected empty slot with the keyboard's last eight bars, Quantise snaps the selected clip's
+  notes), the screen shows the selected track and each encoder's parameter and value, and the
+  Launcher outlines the 8x2 window the pads see. The script enters the controller's DAW mode and leaves it on quit.

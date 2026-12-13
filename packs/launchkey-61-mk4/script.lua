@@ -1570,6 +1570,9 @@ local function button(controller)
         -- The command reports why it could not: no empty slot selected, a track that is not
         -- MIDI, or no notes in the last eight bars.
         suhina.command("clip.capture", {})
+    elseif controller == QUANTISE then
+        -- The selected clip's notes, with the piano roll's default quantize settings.
+        suhina.command("clip.quantize", {})
     end
 end
 
@@ -1702,7 +1705,8 @@ local function refresh_buttons()
     button_led(UNDO, undo and WHITE or WHITE_DIM)
     local capture_notes = (not is_nil(info) and type(info.capture_notes) == "number") and info.capture_notes or 0
     button_led(CAPTURE, capture_notes > 0 and WHITE or OFF)
-    button_led(QUANTISE, OFF)
+    local quantizable = not is_nil(selection) and not is_nil(selection.clip) and selection.clip.kind == "notes"
+    button_led(QUANTISE, quantizable and WHITE or OFF)
 
     -- The track bank: previous and next light while another track is there.
     local index = selection_index()

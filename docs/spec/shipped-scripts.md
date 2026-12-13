@@ -113,7 +113,7 @@ NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launc
   lower row's pages, Scene Launch, the pad and track banks, the faders and their buttons, the
   encoder modes, the transport and workflow buttons, the Launcher window, the selected-track and
   per-encoder screens, the sequencer's step pads, empty-slot clip creation, clip choice, pages,
-  Play/Stop, Capture MIDI's command and light, and the reset.
+  Play/Stop, Capture MIDI's command and light, Quantise's command and light, and the reset.
 - Each whole shipped script, end to end (`crates/lua-runner/tests/programs.rs`), run against the
   pack's files: the APC40's mode message goes out when the ports open, a press of clip stop,
   activator, solo and record arm sends its command, and the trigger and state LEDs follow; the

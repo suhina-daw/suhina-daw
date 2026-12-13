@@ -391,6 +391,25 @@ fn capture_midi_sends_the_command_and_lights_while_notes_wait() {
 }
 
 #[test]
+fn quantise_sends_the_clip_command_and_lights_for_a_midi_clip() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        assert(fake.sent_cc(0, 75) == 3, "Quantise lights for a MIDI clip")
+        fake.clear()
+        fake.cc(0, 75, 127)
+        assert(fake.last("clip.quantize"), "Quantise runs the clip command")
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        assert(fake.sent_cc(0, 75) == 0, "Quantise goes dark with no clip")
+        "##,
+    );
+}
+
+#[test]
 fn the_track_buttons_step_the_selection_and_shift_banks_by_eight() {
     let fake = started(40, 4, 8);
     fake.run(

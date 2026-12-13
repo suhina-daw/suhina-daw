@@ -93,8 +93,9 @@ reset and leaves DAW mode.
   the click; Undo and Shift + Undo run undo and redo. Capture MIDI makes a clip in the selected
   empty Launcher slot of the selected MIDI track from the notes the keyboard played in the last
   eight bars, keeping their played timing; its light is on while there are notes to take.
-  Quantise is left dark. The Play, Stop, Record, Loop, Metronome, Undo and Capture lights follow
-  the session.
+  Quantise quantizes the selected MIDI clip's notes to a 1/16 grid at 100%, starts only, as the
+  piano roll's default does; its light is on while a MIDI clip is selected. The Play, Stop,
+  Record, Loop, Metronome, Undo, Capture and Quantise lights follow the session.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 

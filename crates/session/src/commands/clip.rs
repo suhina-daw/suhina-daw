@@ -661,6 +661,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.quantize",
+        label: "Quantize every note of the selected MIDI clip (or a named clip) with the piano roll's defaults: 1/16, 100%, starts only, making room under the moved notes as Ctrl+U does; one undo step",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            optional("grid", ParamType::Text, "the grid, as note.quantize takes it (default \"1/16\")"),
+            optional("amount", ParamType::Number, "how far towards the line, 0 to 100 percent (default 100: onto it)"),
+            optional("ends", ParamType::Bool, "also move each note's end to the nearest line (default false)"),
+        ],
+        kind: CommandKind::EDIT,
+        run: quantize_notes,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.quantizeWarpMarkers",
         label: "Quantize a warped audio clip's timing: each transient (where its sound starts) in the range gets a warp marker where it plays now, then every marker there moves towards the nearest grid line, its sound with it. One undo step; only that clip changes",
         params: &[
@@ -1053,6 +1069,32 @@ fn capture(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "length": length,
         "notes": count,
     }))
+}
+
+/// `clip.quantize`: every note of the selected clip (or the named one) through `note.quantize`,
+/// with the piano roll's defaults when the caller gives none. It is the whole clip, so it never
+/// takes a note list.
+fn quantize_notes(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let mut params = params.clone();
+    if !Args::new(&params).has("clip") && !Args::new(&params).has("track") {
+        let (track, clip) = session.selected_clip().ok_or("select a MIDI clip first")?;
+        params["track"] = json!(track.0);
+        params["clip"] = json!(clip.0);
+    }
+    if !Args::new(&params).has("grid") {
+        params["grid"] = json!("1/16");
+    }
+    if !Args::new(&params).has("amount") {
+        params["amount"] = json!(100.0);
+    }
+    if !Args::new(&params).has("ends") {
+        params["ends"] = json!(false);
+    }
+    // The piano roll's defaults (Notes replace on, Covered notes delete), so the button does
+    // what Ctrl+U does when its settings were never changed.
+    params["replace"] = json!(true);
+    params["covered"] = json!("delete");
+    crate::notes::quantize(session, &params)
 }
 
 fn audio_overlaps(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
