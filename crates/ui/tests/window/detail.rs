@@ -1307,7 +1307,10 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
 
 #[test]
 fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let mut session = Session::new(project_with_a_device());
+    session.set_library_base(dir.clone());
     let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
     session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
     // The pad's sound names it in the grid, and its chain shows once the pad is picked.
@@ -1339,8 +1342,23 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     harness.run();
     assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
     assert!(harness.query_by_label("Save as preset…").is_some());
-    harness.key_press(Key::Escape);
+    // Clicking the name's field leaves the menu open, so the name can be typed there.
+    harness.get_by_label("Preset name for Drum Kit").click();
     harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some(), "the field's click keeps the menu");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Preset name for Drum Kit").type_text("Kit A");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(
+        dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina").exists(),
+        "the kit preset saved into the library, but the status bar says {:?}",
+        harness.state().status()
+    );
+    assert!(matches!(harness.state().status(), Status::Hint(text) if text.contains("saved into the library")));
+    let _ = std::fs::remove_dir_all(&dir);
     assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its 128 pads");
     // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
     harness.get_by_label("Pad 2 C#-2 (Drop a sample)").click();

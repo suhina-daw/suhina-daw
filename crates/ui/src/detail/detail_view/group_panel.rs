@@ -199,8 +199,9 @@ pub(super) fn group_panel(
     panel.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Device {}", device.name)));
     let clicked = panel.clicked();
     // The device inside a group gets the same menu as one on the track itself, the preset
-    // name's field included (`device.savePreset`).
-    panel.context_menu(|ui| {
+    // name's field included (`device.savePreset`): a click inside it, such as the name field's,
+    // leaves it open.
+    egui::Popup::context_menu(&panel).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         menus::device_menu(
             ui,
             track,
