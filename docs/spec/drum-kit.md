@@ -94,11 +94,12 @@ path.
 
 ## Panel
 
-A drum kit's panel in the device area is a four-column grid of 32 px pads inside the same 260 px
-group panel. Four rows are visible at a time; the wheel over the grid and its scroll bar move
-through the eight banks of 128 pads. Each pad shows its name, its note and the name of its first
-device (the Sampler's name and sample, or "Empty"); its `[selected]` state follows the branch
-whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
+A drum kit's panel in the device area is a four-column grid of 34 px pads inside the same 260 px
+group panel. Four rows are visible at a time; a row of eight bank buttons jumps a bank, and the
+wheel over the grid and its scroll bar move through the 128 pads. Each pad shows its number, its
+note in the accent color, and its sound: the sample's file name, "Drop a sample" for a Sampler
+with no source, "Empty" for a pad with no device, or another instrument's name; its `[selected]`
+state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
 the panel. The right-click menu mutes, solos and picks a choke group (Off or 1 … 16).
 
 A sample dragged from the browser, the sample map or the operating system onto a pad:

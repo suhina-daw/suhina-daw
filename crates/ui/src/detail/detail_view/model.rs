@@ -63,6 +63,8 @@ pub struct DeviceBox {
     pub list_tall: bool,
     /// The file's path, when the device runs one.
     pub file: Option<String>,
+    /// A Sampler with a source loaded; a Sampler without one is silent and says so on a pad.
+    pub has_sample: bool,
     pub graph: Option<GraphBox>,
     /// For a plug-in: where it stands, while the project plays.
     pub plugin: Option<PluginBox>,
@@ -947,6 +949,7 @@ pub(super) fn device_box(
         faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),
+        has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),

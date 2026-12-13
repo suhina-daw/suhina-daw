@@ -22,12 +22,15 @@ pub(super) const BRANCH_VALUE: f32 = 44.0;
 
 /// Height of one pad in a drum kit's grid, the gap between pads, the columns it lays out, and
 /// the rows it shows before the grid scrolls to the next bank.
-pub(super) const DRUM_PAD_ROW: f32 = 32.0;
+pub(super) const DRUM_PAD_ROW: f32 = 34.0;
 pub(super) const DRUM_PAD_GAP: f32 = 2.0;
 pub(super) const DRUM_COLUMNS: usize = 4;
 pub(super) const DRUM_VISIBLE_ROWS: usize = 4;
+/// The row of bank buttons above the pads.
+pub(super) const DRUM_BANK_ROW: f32 = 14.0;
 pub(super) const DRUM_VIEWPORT: f32 =
     DRUM_VISIBLE_ROWS as f32 * DRUM_PAD_ROW + (DRUM_VISIBLE_ROWS - 1) as f32 * DRUM_PAD_GAP;
+pub(super) const DRUM_HEIGHT: f32 = DRUM_BANK_ROW + DRUM_PAD_GAP + DRUM_VIEWPORT;
 
 /// The branch of the group at `at` whose devices the chain shows, kept per group while the app
 /// runs (the first one until another is clicked).
@@ -53,7 +56,7 @@ pub(super) fn flattened<'a>(ui: &Ui, track: TrackId, devices: &'a [DeviceBox], o
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
 pub(super) fn group_height(group: &GroupBox, insets: [f32; 4]) -> f32 {
     if group.drum_kit {
-        insets[0] + ROW + PAD + DRUM_VIEWPORT + insets[2]
+        insets[0] + ROW + PAD + DRUM_HEIGHT + insets[2]
     } else {
         insets[0] + ROW + PAD + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
     }
@@ -345,7 +348,7 @@ pub(super) fn group_panel(
         drum_pads(
             ui,
             painter,
-            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_VIEWPORT)),
+            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_HEIGHT)),
             track,
             device,
             group,
@@ -539,15 +542,53 @@ fn drum_pads(
     let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
     let columns = group.branches.len().clamp(1, DRUM_COLUMNS);
     let step = DRUM_PAD_ROW + DRUM_PAD_GAP;
+    let bank_area = Rect::from_min_size(area.min, Vec2::new(area.width(), DRUM_BANK_ROW));
+    let grid_area = Rect::from_min_max(Pos2::new(area.left(), area.top() + DRUM_BANK_ROW + DRUM_PAD_GAP), area.max);
     // Leave the right edge for the scroll bar, which is drawn over the list as the browser's is.
-    let grid = Rect::from_min_size(area.min, Vec2::new((area.width() - 6.0).max(1.0), area.height()));
+    let grid = Rect::from_min_size(grid_area.min, Vec2::new((grid_area.width() - 6.0).max(1.0), grid_area.height()));
     let cell_width = ((grid.width() - DRUM_PAD_GAP * (columns.saturating_sub(1)) as f32) / columns as f32).max(1.0);
     let visible_rows = rows.min(DRUM_VISIBLE_ROWS);
     let most = rows.saturating_sub(visible_rows);
     let scroll_id = Id::unique(("drum-scroll", track.0, &device.at));
     let mut first = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(most);
-    // The wheel over the pads moves the grid by whole rows, and does not reach the chain's
-    // scroll area behind it.
+    // Eight bank tabs: the wheel is for fine movement, the tabs jump a whole bank.
+    let banks = rows.div_ceil(DRUM_VISIBLE_ROWS).max(1);
+    let current_bank = (first / DRUM_VISIBLE_ROWS).min(banks.saturating_sub(1));
+    let tab_gap = DRUM_PAD_GAP;
+    let tab_width = ((bank_area.width() - tab_gap * banks.saturating_sub(1) as f32) / banks as f32).max(1.0);
+    let dim = super::hint_ink();
+    for bank in 0..banks {
+        let tab = Rect::from_min_size(
+            Pos2::new(bank_area.left() + bank as f32 * (tab_width + tab_gap), bank_area.top()),
+            Vec2::new(tab_width, DRUM_BANK_ROW),
+        );
+        let label = format!("Show bank {}", bank + 1);
+        let response = widgets::button_area(ui, tab, Id::unique(("drum-bank", track.0, &device.at, bank)), &label);
+        if response.clicked() {
+            first = (bank * DRUM_VISIBLE_ROWS).min(most);
+            ui.data_mut(|d| d.insert_temp(scroll_id, first));
+            ui.ctx().request_repaint();
+        }
+        let el = crate::kit::element::BUTTON
+            .attribute("kind", "bank")
+            .response(&response)
+            .attr(crate::kit::element::Selected, bank == current_bank)
+            .enter();
+        let fill = if bank == current_bank { el.background() } else { crate::detail::detail_fill("window") };
+        let inner = el.paint_with(painter, tab, crate::kit::element::Native { radius: 2.0, fill }).content;
+        let color = if bank == current_bank { el.accent() } else { dim };
+        drop(el);
+        widgets::text_in(
+            painter,
+            inner,
+            Align2::CENTER_CENTER,
+            &format!("{}", bank + 1),
+            theme::ui_font(theme::TEXT_SMALL),
+            color,
+        );
+    }
+    // The wheel over the kit moves the grid by whole rows, and does not reach the chain's scroll
+    // area behind it.
     if let Some(pointer) = ui.ctx().pointer_latest_pos()
         && area.contains(pointer)
     {
@@ -559,7 +600,6 @@ fn drum_pads(
             ui.ctx().request_repaint();
         }
     }
-    let dim = super::hint_ink();
     for row in first..(first + visible_rows) {
         for column in 0..columns {
             let index = row * DRUM_COLUMNS + column;
@@ -571,7 +611,11 @@ fn drum_pads(
                 ),
                 Vec2::new(cell_width, DRUM_PAD_ROW),
             );
-            let sound = branch.devices.first().map_or_else(|| "Empty".to_string(), |d| d.name.clone());
+            let sound = match branch.devices.first() {
+                None => "Empty".to_string(),
+                Some(first) if first.theme_id == "sampler" && !first.has_sample => "Drop a sample".to_string(),
+                Some(first) => first.name.rsplit(" · ").next().unwrap_or_default().to_string(),
+            };
             let note = if branch.key_low == branch.key_high {
                 crate::interaction::key_name::key_name(branch.key_low)
             } else {
@@ -582,7 +626,8 @@ fn drum_pads(
                 )
             };
             let label = format!("Pad {} {} ({sound})", index + 1, note);
-            let response = widgets::button_area(ui, cell, Id::unique(("drum-pad", track.0, &device.at, index)), &label);
+            let response = widgets::button_area(ui, cell, Id::unique(("drum-pad", track.0, &device.at, index)), &label)
+                .on_hover_text(format!("{} · {} · {}", branch.name, note, sound));
             if response.clicked() {
                 ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
                 // Hear the pad as it is picked, as a slice sounds when its waveform is clicked.
@@ -635,46 +680,57 @@ fn drum_pads(
                     })
                 });
             }
-            // A pad row, as a branch's row: `[selected]` while its chain shows, `[muted]` while
-            // muted. Only a rule for the selected row lights it.
-            let row_el = crate::kit::element::DEVICE_ROW
+            // A pad is a button face, not a list row: the note reads at the right end of its
+            // top line, the pad's number at the left, and its sound below. `[selected]` while its
+            // chain shows, `[muted]` while muted.
+            let el = crate::kit::element::BUTTON
                 .attribute("kind", "pad")
                 .response(&response)
                 .attr(crate::kit::element::Muted, branch.mute)
                 .attr(crate::kit::element::Selected, index == shown)
                 .enter();
             let fill = if index == shown {
-                row_el.background()
+                el.background()
             } else {
-                row_el.look().themed(crate::kit::element::Paint::Background).unwrap_or_else(|| {
-                    motion::mix(
-                        crate::detail::detail_fill("window"),
-                        row_el.look_hovered(true).background(),
-                        widgets::hover(ui, &response),
-                    )
-                })
+                motion::mix(
+                    crate::detail::detail_fill("window"),
+                    el.look_hovered(true).background(),
+                    widgets::hover(ui, &response),
+                )
             };
-            painter.rect_filled(cell, 2.0, fill);
-            let color = if branch.mute { row_el.own_color_or(dim) } else { row_el.color() };
-            drop(row_el);
-            let text = cell.shrink2(Vec2::new(4.0, 0.0));
+            let inner = el.paint_with(painter, cell, crate::kit::element::Native { radius: 3.0, fill }).content;
+            let color = if branch.mute { el.own_color_or(dim) } else { el.color() };
+            let accent = el.accent();
+            drop(el);
+            if index == shown {
+                painter.rect_stroke(cell, 3.0, theme::hairline(accent), egui::StrokeKind::Inside);
+            }
+            let text = inner.shrink2(Vec2::new(3.0, 1.0));
             let top = Rect::from_min_max(text.min, Pos2::new(text.right(), text.center().y));
             let bottom = Rect::from_min_max(Pos2::new(text.left(), text.center().y), text.max);
             widgets::text_in(
                 painter,
                 top,
                 Align2::LEFT_CENTER,
-                &format!("{} · {note}", branch.name),
+                &format!("{}", index + 1),
                 theme::ui_font(theme::TEXT_SMALL),
-                color,
+                dim,
             );
-            widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), dim);
+            widgets::text_in(
+                painter,
+                top,
+                Align2::RIGHT_CENTER,
+                &note,
+                theme::ui_font(theme::TEXT),
+                if branch.mute { dim } else { accent },
+            );
+            widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), color);
         }
     }
     // The pads are drawn where they are, so the bar is the one a list of rows gets.
     let mut offset = first as f32 * step;
     let content = rows as f32 * step - DRUM_PAD_GAP;
-    crate::kit::scroll::vertical_bar(ui, area, scroll_id.with("bar"), content, &mut offset);
+    crate::kit::scroll::vertical_bar(ui, grid_area, scroll_id.with("bar"), content, &mut offset);
     let first = (offset / step).round().clamp(0.0, most as f32) as usize;
     ui.data_mut(|d| d.insert_temp(scroll_id, first));
 }
