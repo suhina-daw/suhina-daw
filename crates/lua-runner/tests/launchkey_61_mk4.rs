@@ -851,6 +851,49 @@ fn a_step_near_the_clip_end_nudges_within_the_clip() {
 }
 
 #[test]
+fn function_doubles_the_clip_and_cycles_the_step_grid() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.set_notes(101, {
+            { id = 1, time = 0, length = 0.25, key = 60, velocity = 100, muted = false },
+            { id = 2, time = 1, length = 0.25, key = 64, velocity = 100, muted = false },
+        })
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.state("note.list", fake.notes[101])
+        fake.clear()
+
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(0, 105, 127) -- Function down
+        fake.cc(0, 106, 127) -- Function + Pad Up
+        assert(fake.last("clip.setLength").params.length == 8, "the clip plays twice as long")
+        local added = fake.last("note.add")
+        assert(#added.params.notes == 2, "both notes are copied")
+        assert(added.params.notes[1].time == 4 and added.params.notes[1].key == 60, "the first bar repeats")
+        assert(added.params.notes[2].time == 5 and added.params.notes[2].key == 64, "the second note repeats")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Doubled")), "the screen says it")
+
+        fake.clear()
+        fake.cc(0, 107, 127) -- Function + Pad Down
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Grid")), "the screen names the grid")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "1/8")), "the first step is an eighth")
+        fake.cc(0, 107, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "1/4")), "then a quarter")
+        fake.clear()
+        fake.message(suhina.midi.note_on(0, 98, 100), 5000) -- step 3, at 2 beats on a quarter grid
+        assert(fake.last("note.add").params.notes[1].time == 2, "the pads step by the chosen grid")
+        fake.cc(0, 105, 0) -- Function up
+        "##,
+    );
+}
+
+#[test]
 fn the_sequencer_takes_the_selected_tracks_first_clip_and_pages_its_steps() {
     let fake = started(4, 2, 8);
     fake.run(

@@ -63,16 +63,19 @@ reset and leaves DAW mode.
   clip's 16-step editor, and each further Shift + DAW press returns to the launcher or the editor
   again. The device reports the DAW pad on Channel 7 as its pad-mode report (CC 29, value 2) on
   every press, and the script toggles its two pages on that report (it accepts the pad's own note
-  too, if a firmware sends it). Each pad is a
-  sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
-  Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
+  too, if a firmware sends it). Each pad is a step of the chosen grid, a sixteenth of a beat at
+  first; a step with a note takes the clip's color, an empty step is dark, and Pad Up and Pad
+  Down page through a clip longer than a page. A press takes out the notes that
   start at that step, or adds the last chord played on the keyboard (the keys still down at its
   newest press, even after they are let go) on the selected track with the pad's velocity and
   sounds it through that track's instrument; with no key played since the previous step it adds
   one at the nearest note's key (C3 for a clip with no notes). Shift + a step selects it for the
   note editor instead of toggling it: encoders 1 to 4 change the step's velocity, its length in
   steps, its fine length in tenths of a step, and its nudge from -20% to +70% of a step, and
-  Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor. The selected clip opens in
+  Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor. Function + Pad
+  Up doubles the clip's length and writes its notes again in the second half; Function + Pad
+  Down cycles the step grid through 1/16, 1/8, 1/4 and 1/2 of a beat, and the screen names the
+  grid. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
   selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
   and writes that step in; deleting the clip does not make another.
@@ -84,7 +87,8 @@ reset and leaves DAW mode.
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color, and the screen says `Lower row` with `Clip`, `Stop`,
   `Mute` or `Solo`. In the sequencer it says `Lower row` / `Step editor`, as the lower row is
-  the step editor then.
+  the step editor then, and holding it gives Pad Up the clip doubling and Pad Down the step
+  grid.
 - **Faders**: the first eight set the eight tracks' volume, the ninth the main output. The fader
   buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
   switches them to Select mode, where they select tracks and light the selected one white. Each

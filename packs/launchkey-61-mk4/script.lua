@@ -97,6 +97,10 @@ local seq = {
     -- step's key, and the step Shift + a pad selected for the note editor.
     last_step_at = nil,
     edit_step = nil,
+    -- The step grid's place in `GRIDS`: 1/16 first, then 1/8, 1/4 and 1/2, and whether
+    -- Function is held for the duplicate and grid commands.
+    grid = 1,
+    function_down = false,
     slot_key = nil,
     creating = nil,
     create_failed = nil,
@@ -109,6 +113,8 @@ local seq = {
     DEFAULT_KEY = 60,
 }
 seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
+-- The step sizes Function + Pad Down cycles through, in content beats.
+seq.GRIDS = { { beats = 0.25, name = "1/16" }, { beats = 0.5, name = "1/8" }, { beats = 1, name = "1/4" }, { beats = 2, name = "1/2" } }
 
 -- The Transport encoder mode's last readouts: the zoom's direction and the marker it jumped
 -- to. They stay on the encoder screens until the next turn.
@@ -160,7 +166,7 @@ local bank = 0
 local bank_device = nil
 -- Whether the fader buttons arm tracks or select them.
 local fader_mode_buttons = "arm"
--- Shift is held while its button is down.
+-- Shift is held while its button is down; Function's is in `seq` with the sequencer's state.
 local shift_down = false
 
 -- What each LED last had, so a refresh writes only what changed: pads by note, buttons by
@@ -1447,6 +1453,67 @@ function seq.edit_note(index, value)
     end
 end
 
+-- Function + Pad Up: the selected clip plays twice as long and its notes play again in the
+-- second half, as one undo step.
+function seq.double_content()
+    local clip = seq.selected()
+    if clip == nil or clip.kind ~= "notes" then
+        return
+    end
+    local length = type(clip.length) == "number" and clip.length or 0
+    if length <= 0 then
+        return
+    end
+    local current, error = suhina.read("note.list", { track = clip.track, clip = clip.id })
+    if error ~= nil or type(current) ~= "table" then
+        return
+    end
+    local ok, failure = suhina.command("clip.setLength", {
+        track = clip.track,
+        clip = clip.id,
+        length = length * 2,
+    })
+    if not ok then
+        transport.error(failure)
+        return
+    end
+    if #current > 0 then
+        local notes = {}
+        for _, note in ipairs(current) do
+            notes[#notes + 1] = {
+                time = note.time + length,
+                length = note.length,
+                key = note.key,
+                velocity = note.velocity,
+            }
+        end
+        local added, why = suhina.command("note.add", {
+            track = clip.track,
+            clip = clip.id,
+            notes = notes,
+        })
+        if not added then
+            transport.error(why)
+            return
+        end
+    end
+    transport.say("Clip", "Doubled")
+    refresh()
+end
+
+-- Function + Pad Down: the pads step by 1/16, 1/8, 1/4 or 1/2 of a beat, the page showing
+-- sixteen of them.
+function seq.cycle_grid()
+    seq.grid = (seq.grid % #seq.GRIDS) + 1
+    local grid = seq.GRIDS[seq.grid]
+    seq.STEP_BEATS = grid.beats
+    seq.STEP_PAGE_BEATS = seq.STEPS * grid.beats
+    seq.page = 0
+    seq.edit_step = nil
+    transport.say("Grid", grid.name)
+    refresh()
+end
+
 -- The values the faders and encoders set, from a 0-127 control position.
 local function fader_db(value)
     if value <= 0 then
@@ -1864,6 +1931,14 @@ end
 
 local function pad_bank(direction)
     if seq.mode == "sequencer" then
+        if seq.function_down then
+            if direction < 0 then
+                seq.double_content()
+            else
+                seq.cycle_grid()
+            end
+            return
+        end
         if shift_down and seq.edit_step ~= nil then
             seq.edit_move(direction)
             return
@@ -2132,6 +2207,9 @@ local function cc_received(channel, controller, value, timestamp)
     end
     if channel == CHANNEL_BUTTONS then
         -- The buttons, the fader buttons among them, carry the Shift button's own state too.
+        if controller == FUNCTION then
+            seq.function_down = value > 0
+        end
         if controller == SHIFT_CC then
             shift_down = value > 0
             if not shift_down then
@@ -2445,6 +2523,7 @@ suhina.on_ports(function(inputs, outputs)
     bank_device = nil
     fader_mode_buttons = "arm"
     shift_down = false
+    seq.function_down = false
     reported_window = nil
     screen_cache = nil
     screen_selected_track = nil
@@ -2457,6 +2536,9 @@ suhina.on_ports(function(inputs, outputs)
     seq.mode = "clip"
     seq.current, seq.notes, seq.page = nil, nil, 0
     seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
+    seq.grid = 1
+    seq.STEP_BEATS = seq.GRIDS[1].beats
+    seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
