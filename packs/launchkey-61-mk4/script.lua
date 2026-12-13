@@ -275,6 +275,17 @@ local function screen_text(text, cap)
     return table.concat(out)
 end
 
+-- A short notice on the global screen: a page change, or why a press did nothing.
+function transport.say(title, text)
+    screen_set(SCREEN_GLOBAL, 0, title)
+    screen_set(SCREEN_GLOBAL, 1, screen_text(text, 16))
+    screen_trigger(SCREEN_GLOBAL)
+end
+
+function transport.error(text)
+    transport.say("Suhina", tostring(text or "failed"))
+end
+
 -- The names a panel and a screen share, shortened to the row the device gives them.
 local PARAM_ABBREVIATIONS = {
     frequency = "Freq",
@@ -698,36 +709,62 @@ local function device_dials()
     if device == nil or is_nil(device.params) then
         return nil
     end
-    if not is_nil(device.dials) and #device.dials > 0 then
-        local by_id = {}
-        for _, param in ipairs(device.params) do
-            by_id[tostring(param.id)] = param
+    local by_id = {}
+    for _, param in ipairs(device.params) do
+        by_id[tostring(param.id)] = param
+    end
+    local dials, seen = {}, {}
+    local function add(param)
+        local id = tostring(param.id)
+        if not seen[id] then
+            seen[id] = true
+            dials[#dials + 1] = param
         end
-        local dials = {}
+    end
+    if not is_nil(device.dials) and #device.dials > 0 then
         for _, id in ipairs(device.dials) do
             local param = by_id[tostring(id)]
             if param ~= nil then
-                dials[#dials + 1] = param
+                add(param)
             end
         end
-        return dials
+    else
+        -- An `.sd` or older reading names its controls rather than its dials; a switch or a
+        -- choice is a control too.
+        local controls = {
+            knob = true,
+            log_knob = true,
+            slider = true,
+            log_slider = true,
+            number = true,
+            vertical_slider = true,
+            integer = true,
+            toggle = true,
+            choice = true,
+        }
+        for _, param in ipairs(device.params) do
+            local continuous = (not is_nil(param.kind) and (param.kind == "continuous" or param.kind == "integer"))
+                or (not is_nil(param.control) and controls[param.control] == true)
+                or (is_nil(param.kind) and is_nil(param.control) and type(param.min) == "number" and type(param.max) == "number")
+            if continuous then
+                add(param)
+            end
+        end
     end
-    local dials = {}
-    local controls = {
-        knob = true,
-        log_knob = true,
-        slider = true,
-        log_slider = true,
-        number = true,
-        vertical_slider = true,
-        integer = true,
-    }
-    for _, param in ipairs(device.params) do
-        local continuous = (not is_nil(param.kind) and (param.kind == "continuous" or param.kind == "integer"))
-            or (not is_nil(param.control) and controls[param.control] == true)
-            or (is_nil(param.kind) and is_nil(param.control) and type(param.min) == "number" and type(param.max) == "number")
-        if continuous then
-            dials[#dials + 1] = param
+    -- Switches and lists come after the dials, so a device's sliders keep the first pages; a
+    -- reading that has no switch list still names its toggles and choices in `params`.
+    if not is_nil(device.switches) then
+        for _, id in ipairs(device.switches) do
+            local param = by_id[tostring(id)]
+            if param ~= nil then
+                add(param)
+            end
+        end
+    else
+        for _, param in ipairs(device.params) do
+            if param.kind == "toggle" or param.kind == "choice" then
+                add(param)
+            end
         end
     end
     return dials
@@ -1061,9 +1098,9 @@ function seq.sync()
         end
         -- A pad pressed on the blank slot that just got this clip: write its step in now.
         if seq.pending ~= nil and seq.pending.track == clip.track and seq.pending.scene == clip.scene then
-            local step = seq.pending.step
+            local pending = seq.pending
             seq.pending = nil
-            seq.toggle(step)
+            seq.toggle(pending.step, pending.velocity)
         end
         return
     end
@@ -1173,7 +1210,8 @@ end
 
 -- A step press: take out every note that starts there, or add one at the nearest existing
 -- note's key (C3 on an empty clip) for the selected track's instrument.
-function seq.toggle(step)
+function seq.toggle(step, velocity)
+    velocity = math.max(1, math.min(127, math.floor((velocity or 100) + 0.5)))
     local clip = seq.selected()
     if clip == nil or clip.kind ~= "notes" then
         -- A pad on a blank selected slot is the request to write: make the clip, then put
@@ -1181,7 +1219,7 @@ function seq.toggle(step)
         if clip == nil then
             local slot = seq.slot()
             if slot ~= nil and is_nil(slot.clip) then
-                seq.pending = { track = slot.track, scene = slot.scene, step = step }
+                seq.pending = { track = slot.track, scene = slot.scene, step = step, velocity = velocity }
                 seq.create_on_open = tostring(slot.track) .. ":" .. tostring(slot.scene)
                 seq.creating, seq.create_failed = nil, nil
                 seq.sync()
@@ -1210,7 +1248,7 @@ function seq.toggle(step)
             time = step * seq.STEP_BEATS,
             length = seq.STEP_BEATS,
             key = key,
-            velocity = 100,
+            velocity = velocity,
         }
         suhina.command("note.add", {
             track = clip.track,
@@ -1222,7 +1260,7 @@ function seq.toggle(step)
         suhina.command("preview.noteOn", {
             track = clip.track,
             key = key,
-            velocity = 100,
+            velocity = velocity,
             length = seq.STEP_BEATS,
         })
     end
@@ -1358,7 +1396,15 @@ local function plugin_encoder(index, value)
     -- gives its value in the plug-in's own range, and `device.setParam` refuses normalized for
     -- it.
     local builtin = device.kind == "builtin" or device.kind == "sd" or device.kind == "faust"
-    if builtin and type(param.normalized) == "number" then
+    if param.kind == "toggle" then
+        -- A knob has no on or off halfway: past the middle it is on, below it off.
+        local on = value >= 64
+        if builtin then
+            args.normalized = on and 1 or 0
+        else
+            args.value = on and param.max or param.min
+        end
+    elseif builtin and type(param.normalized) == "number" then
         args.normalized = value / 127
     else
         args.value = stepped_value(param, param.min + (value / 127) * (param.max - param.min))
@@ -1370,6 +1416,7 @@ local function plugin_encoder(index, value)
     )
     if not ok then
         screen_encoder(index, "Suhina", "Error", screen_text(tostring(error or "failed"), 16))
+        transport.error(error)
     end
 end
 
@@ -1714,7 +1761,9 @@ local function transport_button(controller)
             return
         end
         if shift_down and state ~= nil and state.running == true then
-            suhina.command("transport.stop")
+            -- Pause/continue: the marker stays where the transport stopped, so Play resumes
+            -- from there rather than from the start marker.
+            suhina.command("transport.stop", { ["return"] = "here" })
         else
             suhina.command("transport.play")
         end
@@ -1773,17 +1822,23 @@ local function button(controller)
     elseif controller == CAPTURE then
         -- The command reports why it could not: no empty slot selected, a track that is not
         -- MIDI, or no notes in the last eight bars.
-        suhina.command("clip.capture", {})
+        local ok, error = suhina.command("clip.capture", {})
+        if not ok then
+            transport.error(error)
+        end
     elseif controller == QUANTISE then
         -- The selected clip's notes, with the piano roll's default quantize settings.
-        suhina.command("clip.quantize", {})
+        local ok, error = suhina.command("clip.quantize", {})
+        if not ok then
+            transport.error(error)
+        end
     end
 end
 
 -- A pad press: the upper row always launches clips; the lower row does what its page says.
 -- While Shift is held, the DAW pad (the bottom-left one, pad 9) turns the pads between the
 -- launcher and the selected clip's step editor.
-local function pad_press(note, timestamp)
+local function pad_press(note, velocity, timestamp)
     if pad_mode ~= PAD_DAW then
         return
     end
@@ -1796,7 +1851,7 @@ local function pad_press(note, timestamp)
     if seq.mode == "sequencer" then
         local step = seq.step(note)
         if step ~= nil then
-            seq.toggle(step)
+            seq.toggle(step, velocity)
         end
         return
     end
@@ -2203,7 +2258,7 @@ suhina.on_port_message(function(bytes, port, timestamp)
     end
     if message.kind == "note_on" then
         if message.channel == 0 and message.velocity > 0 then
-            pad_press(message.note, timestamp)
+            pad_press(message.note, message.velocity, timestamp)
         end
     elseif message.kind == "cc" then
         cc_received(message.channel, message.controller, message.value, timestamp)

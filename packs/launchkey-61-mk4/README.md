@@ -67,7 +67,7 @@ reset and leaves DAW mode.
   sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
   Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
   start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
-  selected track and sounds it through that track's instrument. The selected clip opens in
+  selected track with the pad's velocity and sounds it through that track's instrument. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
   selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
   and writes that step in; deleting the clip does not make another.
@@ -77,7 +77,9 @@ reset and leaves DAW mode.
   `Sequencer`.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
-  Function button takes the page's color.
+  Function button takes the page's color, and the screen says `Lower row` with `Clip`, `Stop`,
+  `Mute` or `Solo`. In the sequencer it says `Lower row` / `Step editor`, as the lower row is
+  the step editor then.
 - **Faders**: the first eight set the eight tracks' volume, the ninth the main output. The fader
   buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
   switches them to Select mode, where they select tracks and light the selected one white. Each
@@ -86,6 +88,8 @@ reset and leaves DAW mode.
   by eight. The pad window and the mixer bank follow the selected track.
 - **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
   Bank buttons page the bank, and Shift + Encoder Bank steps to the previous or next device.
+  A device's switches and lists follow its dials in the same banks, so a toggle is turned past
+  the middle and a list or stepped value rounds to its steps.
   Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return; the
   Encoder Bank buttons page the returns, and a track with no send to the shown return gets one
   when its encoder turns.
@@ -99,19 +103,23 @@ reset and leaves DAW mode.
   the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
   its eighth encoder.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
-  sequencer, where Play launches the selected clip and Stop stops its track; Metronome toggles
-  the click; Undo and Shift + Undo run undo and redo. Capture MIDI makes a clip in the selected
-  empty Launcher slot of the selected MIDI track from the notes the keyboard played in the last
-  eight bars, keeping their played timing; its light is on while there are notes to take.
+  sequencer, where Play launches the selected clip and Stop stops its track; Shift + Play pauses
+  where it is and Play resumes from there; Metronome toggles the click; Undo and Shift + Undo run
+  undo and redo. Capture MIDI makes a clip in the selected empty Launcher slot of the selected
+  MIDI track from the notes the keyboard played in the last eight bars, keeping their played
+  timing; its light is on while there are notes to take, and a refused capture says why on the
+  screen.
   Quantise quantizes the selected MIDI clip's notes to a 1/16 grid at 100%, starts only, as the
-  piano roll's default does; its light is on while a MIDI clip is selected. The Play, Stop,
+  piano roll's default does; its light is on while a MIDI clip is selected, and a refused
+  quantise says why on the screen. The Play, Stop,
   Record, Loop, Metronome, Undo, Capture and Quantise lights follow the session.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 
 Not yet: the faders' own temporary displays (a fader's raw control name), the Custom encoder and
-pad modes, aftertouch, and the sequencer's note key from the keyboard or its per-step velocity,
-length and nudge (a step takes the nearest note's key, or C3 when the clip is empty). The fader
+pad modes, aftertouch, and the sequencer's note key from the keyboard or its per-step length and
+nudge (a step takes the nearest note's key, or C3 when the clip is empty; its velocity is the
+pad's). The fader
 buttons' Select page uses the selected white and a dim gray because the track reading carries no
 track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on

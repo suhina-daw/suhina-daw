@@ -14,6 +14,7 @@ local fake = {
     subscriptions = {},
     handlers = {},
     quit_reset = nil,
+    failures = {},
 }
 
 suhina = { version = "test", null = setmetatable({}, { __name = "null" }) }
@@ -74,6 +75,9 @@ suhina.midi = {
 
 function suhina.command(id, params, gesture)
     fake.commands[#fake.commands + 1] = { id = id, params = params or {}, gesture = gesture }
+    if fake.failures[id] ~= nil then
+        return false, fake.failures[id]
+    end
     -- The engine's reading follows the command, as the real one does before the answer: a
     -- relative step can be tested across two clicks.
     local current = fake.reads["launcher.state"]

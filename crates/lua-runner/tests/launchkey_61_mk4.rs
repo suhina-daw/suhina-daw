@@ -318,6 +318,30 @@ fn the_plugin_encoders_turn_the_selected_devices_dials_in_banks_of_eight() {
 }
 
 #[test]
+fn plugin_mode_reaches_a_switch_after_the_dials() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local selection = fake.selection(1, 8, "FM")
+        selection.device.params[#selection.device.params + 1] = {
+            id = "mode", name = "Mode", value = 0, min = 0, max = 1, normalized = 0, kind = "toggle",
+        }
+        selection.device.switches = { "mode" }
+        fake.state("project.selection", selection)
+
+        fake.cc(0, 52, 127) -- the next encoder bank, where the switch sits
+        fake.clear()
+        fake.cc(15, 21, 127)
+        local on = fake.last("device.setParam")
+        assert(on.params.param == "mode" and on.params.normalized == 1, "the switch turns on")
+        fake.cc(15, 21, 0)
+        local off = fake.last("device.setParam")
+        assert(off.params.param == "mode" and off.params.normalized == 0, "the switch turns off")
+        "##,
+    );
+}
+
+#[test]
 fn plugin_mode_uses_the_plugins_own_range_for_a_plug_in() {
     let fake = started(4, 2, 8);
     fake.run(
@@ -433,6 +457,19 @@ fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome(
 }
 
 #[test]
+fn a_failed_capture_shows_why_on_the_screen() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local header = "\x00\x20\x29\x02\x14"
+        fake.failures["clip.capture"] = "no notes here"
+        fake.cc(0, 74, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "no notes here")), "the screen says why")
+        "##,
+    );
+}
+
+#[test]
 fn capture_midi_sends_the_command_and_lights_while_notes_wait() {
     let fake = started(4, 2, 8);
     fake.run(
@@ -516,6 +553,22 @@ fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
         fake.cc(15, 92, 65) -- encoder 8: tempo on
         fake.state("launcher.state", fake.reads["launcher.state"])
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x1C\x02" .. "121.0 BPM")), "the tempo screen follows the tempo")
+        "##,
+    );
+}
+
+#[test]
+fn shift_play_pauses_and_play_resumes() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.state("launcher.state", fake.playback(true, 120, false))
+        fake.cc(6, 63, 127)
+        fake.cc(0, 115, 127)
+        fake.cc(6, 63, 0)
+        assert(fake.last("transport.stop").params["return"] == "here", "Shift + Play pauses where it is")
+        fake.cc(0, 115, 127)
+        assert(fake.last("transport.play"), "Play resumes")
         "##,
     );
 }
@@ -817,6 +870,7 @@ fn a_step_pad_on_a_blank_slot_makes_the_clip_and_writes_the_step() {
         assert(added.params.track == 1 and added.params.clip == 102, "the step goes into the clip")
         assert(added.params.notes[1].time == 0, "the pressed pad is the first step")
         assert(added.params.notes[1].key == 60, "an empty clip starts at C3")
+        assert(added.params.notes[1].velocity == 127, "the pad's velocity is kept")
         assert(fake.last("preview.noteOn").params.key == 60, "the step sounds")
         assert(#fake.commands_of("clip.create") == 1, "one clip, not one per state update")
         "##,
