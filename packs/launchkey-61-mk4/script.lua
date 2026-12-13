@@ -93,14 +93,27 @@ local seq = {
     requested = nil,
     viewed = nil,
     last_toggle_at = nil,
-    -- The live-clock time of the last step press, so a chord played since then is the next
-    -- step's key, and the step Shift + a pad selected for the note editor.
-    last_step_at = nil,
+    -- The step Shift + a pad selected for the note editor, the step copied with Function, and
+    -- whether the Scene Launch button is showing the clip select page.
     edit_step = nil,
+    copied = nil,
+    selecting = false,
     -- The step grid's place in `GRIDS`: 1/16 first, then 1/8, 1/4 and 1/2, and whether
     -- Function is held for the duplicate and grid commands.
     grid = 1,
     function_down = false,
+    -- The project scale last sent to the device, so an unchanged one is not sent again.
+    scale_key = nil,
+    -- The device's scale roots and the seven types whose values the user guide's first column
+    -- gives; the device's scale switch itself is left to the player.
+    SCALE_ROOTS = {
+        C = 0, ["C#"] = 1, D = 2, ["D#"] = 3, E = 4, F = 5,
+        ["F#"] = 6, G = 7, ["G#"] = 8, A = 9, ["A#"] = 10, B = 11,
+    },
+    SCALE_TYPES = {
+        major = 0, minor = 1, dorian = 2, mixolydian = 3,
+        lydian = 4, phrygian = 5, locrian = 6,
+    },
     slot_key = nil,
     creating = nil,
     create_failed = nil,
@@ -705,7 +718,11 @@ local function draw_pads()
         return
     end
     if seq.mode == "sequencer" then
-        seq.draw()
+        if seq.selecting then
+            seq.draw_select()
+        else
+            seq.draw()
+        end
         return
     end
     if is_nil(grid) then
@@ -1245,6 +1262,8 @@ function seq.set_mode(mode)
     seq.mode = mode
     seq.page = 0
     seq.edit_step = nil
+    seq.copied = nil
+    seq.selecting = false
     seq.requested = nil
     seq.viewed = nil
     -- Opening the sequencer on an empty selected slot gives it a clip to write in. A slot
@@ -1278,9 +1297,6 @@ function seq.entry_keys(at)
     end
     local keys, when = project.last_keys, project.last_key_at
     if type(keys) ~= "table" or #keys == 0 or type(when) ~= "number" or when <= 0 then
-        return nil
-    end
-    if seq.last_step_at ~= nil and when <= seq.last_step_at then
         return nil
     end
     if type(at) == "number" and at > 0 and when > at then
@@ -1365,9 +1381,6 @@ function seq.toggle(step, velocity, at)
                 length = seq.STEP_BEATS,
             })
         end
-    end
-    if type(at) == "number" and at > 0 then
-        seq.last_step_at = at
     end
 end
 
@@ -1494,6 +1507,137 @@ function seq.edit_note(index, value)
         seq.nudge_step(clip, in_step, fraction)
         transport.say("Nudge", string.format("%+d%%", math.floor(fraction * 100 + 0.5)))
     end
+end
+
+-- Function + a step: the first press copies the notes that start there, the presses after it
+-- paste them at their step, keeping each note's place inside the step, its length, key and
+-- velocity. Function's release ends the copy.
+function seq.duplicate(step)
+    local clip = seq.selected()
+    if clip == nil or clip.kind ~= "notes" then
+        return
+    end
+    if seq.copied == nil then
+        local current, error = suhina.read("note.list", { track = clip.track, clip = clip.id })
+        if error ~= nil or type(current) ~= "table" then
+            return
+        end
+        local in_step = seq.step_notes(current, step)
+        if #in_step == 0 then
+            transport.say("Duplicate", "No notes")
+            return
+        end
+        local start = step * seq.STEP_BEATS
+        local notes = {}
+        for _, note in ipairs(in_step) do
+            notes[#notes + 1] = {
+                time = note.time - start,
+                length = note.length,
+                key = note.key,
+                velocity = note.velocity,
+            }
+        end
+        seq.copied = { notes = notes }
+        transport.say("Duplicate", "Copied")
+        return
+    end
+    local start = step * seq.STEP_BEATS
+    local notes = {}
+    for _, note in ipairs(seq.copied.notes) do
+        notes[#notes + 1] = {
+            time = start + note.time,
+            length = note.length,
+            key = note.key,
+            velocity = note.velocity,
+        }
+    end
+    local ok, failure = suhina.command("note.add", {
+        track = clip.track,
+        clip = clip.id,
+        notes = notes,
+        replace = true,
+    })
+    if not ok then
+        transport.error(failure)
+        return
+    end
+    transport.say("Duplicate", "Pasted")
+end
+
+-- The Scene Launch button's clip select page: the 2x8 window's clips in their colours, empty
+-- slots red, and a pad picks the clip to sequence.
+function seq.draw_select()
+    for track = 0, TRACKS - 1 do
+        local id = track_id(track)
+        for scene = 0, 1 do
+            local note = (scene == 0) and (PAD_TOP + track) or (PAD_BOTTOM + track)
+            local slot = id ~= nil and slot_at(track, scene) or nil
+            if slot == nil or is_nil(slot.clip) then
+                pad_led(note, PAD_STATIC, id ~= nil and RED or OFF)
+            else
+                local r, g, b = color_rgb(slot.color)
+                if r ~= nil then
+                    pad_rgb(note, r, g, b)
+                else
+                    pad_led(note, PAD_STATIC, nearest_color(slot.color))
+                end
+            end
+        end
+    end
+end
+
+-- A pad on the clip select page: a notes clip becomes the sequencer's, an empty slot is
+-- selected so a step can make its clip, and an audio clip is left alone.
+function seq.select_pad(note)
+    local track, scene
+    if note >= PAD_TOP and note <= PAD_TOP + TRACKS - 1 then
+        track, scene = note - PAD_TOP, 0
+    elseif note >= PAD_BOTTOM and note <= PAD_BOTTOM + TRACKS - 1 then
+        track, scene = note - PAD_BOTTOM, 1
+    else
+        return
+    end
+    local id = track_id(track)
+    if id == nil then
+        return
+    end
+    local slot = slot_at(track, scene)
+    if slot == nil then
+        return
+    end
+    if not is_nil(slot.clip) then
+        if slot.kind == "audio" or is_nil(slot.id) then
+            return
+        end
+        suhina.command("clip.select", { track = id, clip = slot.id })
+    else
+        suhina.command("slot.select", { track = id, scene = window_scene(scene) })
+    end
+    seq.selecting = false
+    seq.show_mode()
+    refresh()
+end
+
+-- Sends the project's scale root and type to the device, so Chord Map and Arp use the
+-- project's key. The device's scale switch stays where the player left it; a mode outside the
+-- first seven is left to the device until its protocol values are confirmed.
+function seq.sync_scale()
+    local scale = (not is_nil(info) and not is_nil(info.default_scale)) and info.default_scale or nil
+    if type(scale) ~= "table" then
+        return
+    end
+    local root = seq.SCALE_ROOTS[scale.root]
+    local mode = seq.SCALE_TYPES[scale.mode]
+    if root == nil or mode == nil then
+        return
+    end
+    local key = tostring(root) .. ":" .. tostring(mode)
+    if key == seq.scale_key then
+        return
+    end
+    seq.scale_key = key
+    send(suhina.midi.cc(CHANNEL_FEATURE, 61, root))
+    send(suhina.midi.cc(CHANNEL_FEATURE, 62, mode))
 end
 
 -- Function + Pad Up: the selected clip plays twice as long and its notes play again in the
@@ -2023,6 +2167,14 @@ end
 
 local function scene_launch_button()
     if seq.mode == "sequencer" then
+        seq.selecting = not seq.selecting
+        seq.edit_step = nil
+        if seq.selecting then
+            transport.say("Select Clip", "Press a pad")
+        else
+            seq.show_mode()
+        end
+        refresh()
         return
     end
     if shift_down then
@@ -2216,7 +2368,7 @@ local function pad_press(note, velocity, timestamp)
     if shift_down then
         if note == PAD_BOTTOM then
             seq.toggle_mode(timestamp)
-        elseif seq.mode == "sequencer" then
+        elseif seq.mode == "sequencer" and not seq.selecting then
             local step = seq.step(note)
             if step ~= nil then
                 seq.edit(step)
@@ -2225,6 +2377,17 @@ local function pad_press(note, velocity, timestamp)
         return
     end
     if seq.mode == "sequencer" then
+        if seq.selecting then
+            seq.select_pad(note)
+            return
+        end
+        if seq.function_down then
+            local step = seq.step(note)
+            if step ~= nil then
+                seq.duplicate(step)
+            end
+            return
+        end
         local step = seq.step(note)
         if step ~= nil then
             seq.toggle(step, velocity, timestamp)
@@ -2303,6 +2466,9 @@ local function cc_received(channel, controller, value, timestamp)
         -- The buttons, the fader buttons among them, carry the Shift button's own state too.
         if controller == FUNCTION then
             seq.function_down = value > 0
+            if not seq.function_down then
+                seq.copied = nil
+            end
         end
         if controller == SHIFT_CC then
             shift_down = value > 0
@@ -2384,7 +2550,7 @@ local function refresh_buttons()
 
     -- The scene's own button, and the lower row's page, which a sequencer leaves alone.
     if seq.mode == "sequencer" then
-        button_led(SCENE_LAUNCH, OFF)
+        button_led(SCENE_LAUNCH, seq.selecting and GREEN or WHITE_DIM)
         button_led(FUNCTION, OFF)
     else
         if scene_playing(0) then
@@ -2639,6 +2805,9 @@ suhina.on_ports(function(inputs, outputs)
     seq.grid = 1
     seq.STEP_BEATS = seq.GRIDS[1].beats
     seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
+    seq.selecting = false
+    seq.copied = nil
+    seq.scale_key = nil
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
@@ -2656,6 +2825,7 @@ suhina.on_ports(function(inputs, outputs)
     screen_set(seq.SCREEN_DRUM_NAME, 0, "Drum")
     reset_pads()
     refresh()
+    seq.sync_scale()
     screen_track(true)
     screen_selected_track = selected_track_key()
 end)
@@ -2690,6 +2860,7 @@ suhina.on_state(function(token, value)
         record_state = value
     elseif kind == "info" then
         info = value
+        seq.sync_scale()
     elseif kind == "notes" then
         seq.notes = value
     end

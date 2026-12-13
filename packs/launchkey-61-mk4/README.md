@@ -71,14 +71,20 @@ reset and leaves DAW mode.
   Down page through a clip longer than a page. A press takes out the notes that
   start at that step, or adds the last chord played on the keyboard (the keys still down at its
   newest press, even after they are let go) on the selected track with the pad's velocity and
-  sounds it through that track's instrument; with no key played since the previous step it adds
-  one at the nearest note's key (C3 for a clip with no notes). Shift + a step selects it for the
-  note editor instead of toggling it: encoders 1 to 4 change the step's velocity, its length in
-  steps, its fine length in tenths of a step, and its nudge from -20% to +70% of a step, and
-  Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor. Function + Pad
-  Up doubles the clip's length and writes its notes again in the second half; Function + Pad
-  Down cycles the step grid through 1/16, 1/8, 1/4 and 1/2 of a beat, and the screen names the
-  grid. The selected clip opens in
+  sounds it through that track's instrument; the chord stays the entry key until another key is
+  played, so a drum note or a chord can be placed on several steps, and with no key played yet
+  the step takes the nearest note's key (C3 for a clip with no notes). Shift + a step selects it
+  for the note editor instead of toggling it: encoders 1 to 4 change the step's velocity, its
+  length in steps, its fine length in tenths of a step, and its nudge from -20% to +70% of a
+  step, and Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor.
+  Function + a step copies the notes that start there (`Copied`) and the next step presses
+  paste them (`Pasted`), keeping their length, key and velocity; releasing Function ends the
+  copy. Function + Pad Up doubles the clip's length and writes its notes again in the second
+  half; Function + Pad Down cycles the step grid through 1/16, 1/8, 1/4 and 1/2 of a beat, and
+  the screen names the grid. Scene Launch opens the clip select page: the pads show the window's
+  clips in their colors and empty slots red, a pad picks a notes clip (or an empty slot) and
+  returns to the step editor, and Scene Launch again goes back without choosing; an audio clip
+  is left alone. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
   selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
   and writes that step in; deleting the clip does not make another.
@@ -90,8 +96,8 @@ reset and leaves DAW mode.
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color, and the screen says `Lower row` with `Clip`, `Stop`,
   `Mute` or `Solo`. In the sequencer it says `Lower row` / `Step editor`, as the lower row is
-  the step editor then, and holding it gives Pad Up the clip doubling and Pad Down the step
-  grid.
+  the step editor then, and holding it gives Pad Up the clip doubling, Pad Down the step grid
+  and the step pads the copy and paste.
 - **Faders**: the first eight set the eight tracks' volume, the ninth the main output, and a
   move shows the track's name and its level in dB on the screen (Main for the ninth). The fader
   buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
@@ -135,6 +141,11 @@ reset and leaves DAW mode.
   piano roll's default does; its light is on while a MIDI clip is selected, and a refused
   quantise says why on the screen. The Play, Stop,
   Record, Loop, Metronome, Undo, Capture and Quantise lights follow the session.
+- **Scale**: when the project's scale is major, minor, dorian, mixolydian, lydian, phrygian or
+  locrian, the script sends its root and type to the device (Channel 7, CC 61 and 62), so Chord
+  Map and Arp follow the project's key. The device's own scale switch is left where the player
+  put it, and a mode outside those seven is left to the device until its protocol values are
+  confirmed.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 

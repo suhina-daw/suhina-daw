@@ -823,7 +823,7 @@ fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
 }
 
 #[test]
-fn a_chord_played_on_the_keyboard_sets_the_next_steps() {
+fn a_chord_played_on_the_keyboard_keys_the_following_steps() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
@@ -849,21 +849,152 @@ fn a_chord_played_on_the_keyboard_sets_the_next_steps() {
         assert(added.params.notes[1].time == 0.25 and added.params.notes[1].length == 0.25, "as one sixteenth step")
         assert(#fake.commands_of("preview.noteOn") == 3, "the chord sounds through the instrument")
 
-        -- The same chord does not count again: the nearest note's key continues the line.
+        -- The chord stays the entry key: a drum note or a chord can be placed on several steps.
         fake.clear()
         fake.message(suhina.midi.note_on(0, 98, 100), 2200000)
         local next_step = fake.last("note.add")
-        assert(#next_step.params.notes == 1 and next_step.params.notes[1].key == 60,
-            "without a new key the nearest note's key is kept")
-        assert(#fake.commands_of("preview.noteOn") == 1, "one note sounds")
+        assert(#next_step.params.notes == 3, "the same chord goes on the next step")
+        assert(next_step.params.notes[1].key == 60 and next_step.params.notes[3].key == 67,
+            "the remembered keys are kept")
+        assert(#fake.commands_of("preview.noteOn") == 3, "the chord sounds again")
 
-        -- A key played after the previous step press is the next step's key.
+        -- A newly played key replaces the remembered chord.
         project.last_keys = { 72 }
         project.last_key_at = 2300000
         fake.clear()
         fake.message(suhina.midi.note_on(0, 99, 100), 2400000)
         assert(#fake.last("note.add").params.notes == 1 and fake.last("note.add").params.notes[1].key == 72,
             "the newly played key is taken")
+        "##,
+    );
+}
+
+#[test]
+fn function_copies_a_step_and_pastes_it() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.set_notes(101, {
+            { id = 1, time = 0.25, length = 0.5, key = 60, velocity = 100, muted = false },
+            { id = 2, time = 0.25, length = 0.25, key = 64, velocity = 80, muted = false },
+        })
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.state("note.list", fake.notes[101])
+        fake.clear()
+
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(0, 105, 127) -- Function down
+        fake.note(0, 97, 127) -- step 2: copy
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Duplicate")), "the screen says duplicate")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Copied")), "the step is copied")
+        assert(#fake.commands_of("note.delete") == 0, "Function does not toggle the step")
+        assert(#fake.commands_of("note.add") == 0, "copying writes nothing")
+
+        fake.clear()
+        fake.note(0, 99, 127) -- step 4: paste
+        local added = fake.last("note.add")
+        assert(#added.params.notes == 2, "both notes are pasted")
+        assert(added.params.notes[1].time == 0.75 and added.params.notes[1].length == 0.5,
+            "the first note lands on step 4 with its length")
+        assert(added.params.notes[1].key == 60 and added.params.notes[1].velocity == 100, "and its key and velocity")
+        assert(added.params.notes[2].key == 64 and added.params.notes[2].velocity == 80, "the second note too")
+        assert(added.params.replace == true, "the paste makes room")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Pasted")), "the screen says pasted")
+
+        fake.clear()
+        fake.note(0, 100, 127) -- step 5: another paste while Function is held
+        assert(fake.last("note.add").params.notes[1].time == 1, "the copy can be pasted again")
+
+        fake.cc(0, 105, 0) -- Function up ends the copy
+        fake.cc(0, 105, 127) -- Function down again
+        fake.clear()
+        fake.note(0, 101, 127) -- step 6, empty: nothing to copy
+        assert(#fake.commands_of("note.add") == 0, "an empty step is not pasted")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "No notes")), "the screen says there is nothing")
+        fake.cc(0, 105, 0)
+        fake.clear()
+        fake.note(0, 97, 127)
+        assert(fake.last("note.delete").params.notes[1].id ~= nil, "without Function the step toggles again")
+        "##,
+    );
+}
+
+#[test]
+fn scene_launch_selects_a_clip_to_sequence() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.clip(grid, 2, 1, "#4FC3F7")
+        fake.clip(grid, 4, 0, "#B38BFF")
+        grid.tracks[4].slots[1].kind = "audio"
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.clear()
+
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(0, 104, 127) -- Scene Launch
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Select Clip")), "the screen says select clip")
+        assert(fake.sent_note(0, 98) == 5, "an empty slot is red")
+        fake.clear()
+        fake.note(0, 113, 127) -- track 2, bottom row
+        assert(fake.last("clip.select").params.clip == 202, "the pad selects its clip")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Sequencer")), "back to the step editor")
+
+        fake.clear()
+        fake.cc(0, 104, 127)
+        fake.note(0, 99, 127) -- track 4's audio clip
+        assert(#fake.commands_of("clip.select") == 0, "an audio clip is left alone")
+        local rgb_pad = suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, 99, 89, 69, 127))
+        assert(fake.sent(rgb_pad), "the audio clip still shows its colour")
+
+        fake.note(0, 97, 127) -- track 2, empty slot
+        local slot = fake.last("slot.select")
+        assert(slot.params.track == 2 and slot.params.scene == 0, "an empty slot is selected")
+        assert(#fake.commands_of("clip.create") == 0, "the select page does not make a clip")
+
+        fake.cc(0, 104, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Sequencer")), "Scene Launch leaves the page")
+        "##,
+    );
+}
+
+#[test]
+fn the_projects_scale_goes_to_the_device() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local project = fake.info(false, true, false)
+        project.default_scale = { root = "A", mode = "minor" }
+        fake.state("project.info", project)
+        assert(fake.sent("\xB6\x3D\x09"), "the tonic is A")
+        assert(fake.sent("\xB6\x3E\x01"), "the type is minor")
+
+        fake.clear()
+        project.default_scale = { root = "C", mode = "major" }
+        fake.state("project.info", project)
+        assert(fake.sent("\xB6\x3D\x00"), "C is the zero tonic")
+        assert(fake.sent("\xB6\x3E\x00"), "major is the zero type")
+
+        fake.clear()
+        project.default_scale = { root = "F#", mode = "blues" }
+        fake.state("project.info", project)
+        assert(not fake.sent("\xB6\x3D\x06"), "a mode beyond the seven is left to the device")
+        assert(not fake.sent("\xB6\x3E\x0C"), "and its type is not guessed")
+
+        fake.clear()
+        fake.state("project.info", project)
+        assert(not fake.sent("\xB6\x3D\x06"), "an unchanged scale is not sent again")
         "##,
     );
 }
@@ -985,10 +1116,10 @@ fn function_doubles_the_clip_and_cycles_the_step_grid() {
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "1/8")), "the first step is an eighth")
         fake.cc(0, 107, 127)
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "1/4")), "then a quarter")
+        fake.cc(0, 105, 0) -- Function up: the step pads go back to entering notes
         fake.clear()
         fake.message(suhina.midi.note_on(0, 98, 100), 5000) -- step 3, at 2 beats on a quarter grid
         assert(fake.last("note.add").params.notes[1].time == 2, "the pads step by the chosen grid")
-        fake.cc(0, 105, 0) -- Function up
         "##,
     );
 }

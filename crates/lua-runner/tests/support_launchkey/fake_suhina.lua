@@ -260,6 +260,7 @@ function fake.clip(grid, track, scene, color)
     slot.track = track
     slot.clip = "Clip " .. track .. "-" .. scene
     slot.id = track * 100 + scene + 1
+    slot.kind = "notes"
     slot.color = color or "#00ff00"
     return slot
 end
@@ -394,6 +395,7 @@ function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
         capture_notes = capture_notes or 0,
         last_keys = {},
         last_key_at = 0,
+        default_scale = suhina.null,
     }
 end
 

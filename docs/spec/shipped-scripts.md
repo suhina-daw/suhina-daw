@@ -42,11 +42,12 @@ covers:
   pages, Scene Launch, the pad and track banks, the faders and their arm/select buttons, the
   Plugin/Mixer/Sends encoders, the transport and workflow buttons, the Launcher window, the
   selected-track and per-encoder screens, the 16-step sequencer Shift + the DAW pad opens on the
-  selected clip, its steps taking the keyboard's last chord and its Shift + step note editor
-  (velocity, length, fine length and nudge, with the selected step moving), Function's clip
-  doubling and step grid, the Launcher's slot record, the track colors of the Select page, the
-  fader, bank and device screen notices, the pad-mode names and the beat-synced queued blink,
-  and the reset. Each whole script's run through the
+  selected clip, its steps taking the keyboard's last chord (kept until another key) and its
+  Shift + step note editor (velocity, length, fine length and nudge, with the selected step
+  moving), Function's clip doubling, step grid and copy/paste, the Scene Launch clip select
+  page, the Launcher's slot record, the project's scale sent as CC 61/62, the track colors of
+  the Select page, the fader, bank and device screen notices, the pad-mode names and the
+  beat-synced queued blink, and the reset. Each whole script's run through the
   real supervisor — the APC40's mode message, clip stop, activator, solo and record arm, and
   their LEDs; the Launchkey's DAW mode, mode messages, transport, screen and reset — is covered
   in `crates/lua-runner/tests/programs.rs`.

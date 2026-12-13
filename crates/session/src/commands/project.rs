@@ -221,6 +221,13 @@ fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError
                         "scene_id": scene_id(p, number as usize),
                         "id": clip.id.0,
                         "clip": p.content(clip.content).map(|c| c.name.as_str()),
+                        "kind": p.content(clip.content).map(|c| {
+                            if c.lanes.iter().any(|lane| matches!(&lane.data, suhina_model::LaneData::Notes(_))) {
+                                "notes"
+                            } else {
+                                "audio"
+                            }
+                        }),
                         "color": clip.color.or(track_color).map(rgb_text),
                         "length": clip.length,
                         "loop": clip.loop_range.is_some(),
