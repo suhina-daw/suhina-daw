@@ -8,7 +8,7 @@ browser suhina-studio 1a65cc25d1adab2a
 browser-plug-ins suhina-studio d0e00e54266df9e4
 browser-search suhina-studio de665ed991935097
 clip-audio suhina-studio 1f2c4ceb58a23e12
-clip-midi suhina-studio ee9fc99a2bdd9389
+clip-midi suhina-studio e02ba2fdcfc9f96e
 color-menu-saved suhina-studio e286c1dd03094c9c
 color-picker suhina-studio 778226dc4c43f21f
 color-picker-field suhina-studio 35a6d9d00fdf3914
@@ -30,7 +30,7 @@ expanded-multiband suhina-studio b502e8c37e609aef
 expanded-reverb suhina-studio 0e30c35b10b5e94c
 expanded-vinyl-distortion suhina-studio 026369ad18c34c16
 export-dialog suhina-studio 65df080e9bf87768
-grid-menu suhina-studio 4836ce5c1f6e1945
+grid-menu suhina-studio 33d5f922927556c7
 instrument-instrument suhina-studio eda9690e5c4842c7
 instrument-sampler suhina-studio ec6f1f46c82198e6
 launcher suhina-studio 1356df0afc458616
@@ -41,7 +41,7 @@ launcher-toggles suhina-studio 317d6acd08af0503
 menu suhina-studio 54b8c5e264559a38
 missing-files suhina-studio 06408b613034fddd
 new-theme-dialog suhina-studio 7b3c242c390a17c4
-piano-roll suhina-studio 3c56bc9672a3c9d9
+piano-roll suhina-studio abb6a8ab02044bd7
 project-dialog suhina-studio 58f732a673bc74a6
 quantize-menu suhina-studio d3dfe066430b5cba
 quick-add suhina-studio 6dea986cb443fc2d
@@ -53,7 +53,7 @@ settings-appearance suhina-studio 102a0acfc665222b
 settings-audio suhina-studio 84faf9b3a205d6ca
 settings-browser suhina-studio 96d3b383136c5ea4
 settings-devices suhina-studio 327050320acdd046
-settings-keys suhina-studio ec322b1c5631816f
+settings-keys suhina-studio 510c4c5ff07c34a5
 settings-launcher suhina-studio cc2a1e166330e234
 settings-menu suhina-studio 2bb9a08a21dcd1a2
 settings-midi suhina-studio ab44f50b3c9f4b6b
