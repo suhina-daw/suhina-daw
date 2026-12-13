@@ -639,6 +639,8 @@ scan asks the registry, and when every one is off the next scan drops its Audio 
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
 missing, so it never loads.
+- **ARA clip editing** in the plug-in manager controls clip hosting separately for each class.
+  An ARA-disabled plug-in remains available as an insert and a scan cannot undo that choice.
 - Plug-ins can be marked as owned (`plugin.setOwned`, the plug-in manager): a mark only, listed
 by `plugin.list` (`owned`), that changes nothing a session offers or loads; the manager's
 **Turn off the rest** of a vendor switches off its plug-ins not marked

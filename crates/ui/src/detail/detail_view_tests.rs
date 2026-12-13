@@ -2995,3 +2995,40 @@ fn the_ara_panels_list_their_clips_after_reassignment() {
     p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[1].id);
     assert_eq!(lists(&p), [vec![], vec!["Take (beat 0)", "Take (beat 4)"]]);
 }
+
+#[test]
+fn the_ara_tab_can_float_and_dock_the_editor_of_its_own_host() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices[0].clip_host = true;
+    for (embedded, label, float) in [(Some((300, 180)), "Float Verb", true), (None, "Dock Verb", false)] {
+        let detail = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| {
+                Some(PluginReport { ara: true, editor_embedded: embedded, ..report(PluginStatus::Running, true) })
+            },
+            crate::detail::device_widgets::Lists::default(),
+        );
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+        harness.run();
+        harness.get_by_label("ARA tab").click();
+        harness.run();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(
+            harness
+                .state()
+                .iter()
+                .any(|a| a.id == "view.araFloat" && a.params == json!({"track":1,"device":0,"float":float}))
+        );
+    }
+}

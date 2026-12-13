@@ -139,7 +139,7 @@ fn with_ara_tabs<'a>(
     let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
     let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
     let key = Id::unique(("ara-tab-shown", chain.track.0));
-    let mut ara = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let mut ara = ara_tab_shown(ui.ctx(), chain.track);
     if let Some(picked) = ara_tabs(ui, painter, tabs, chain.track, ara) {
         ara = picked;
         ui.data_mut(|d| d.insert_temp(key, ara));
@@ -149,6 +149,11 @@ fn with_ara_tabs<'a>(
     }
     let hosts = Chain { devices: chain.hosts.clone(), hosts: Vec::new(), ..chain.clone() };
     (rest, std::borrow::Cow::Owned(hosts))
+}
+
+/// The layout uses the same tab as the row when deciding whether its height is adjustable.
+pub(crate) fn ara_tab_shown(ctx: &egui::Context, track: TrackId) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(Id::unique(("ara-tab-shown", track.0)))).unwrap_or(false)
 }
 
 /// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
@@ -1660,6 +1665,32 @@ fn device_panel(
                 "device.setAra",
                 json!({ "track": track.0, "device": device.at.value(), "on": !switch.host }),
             ));
+        }
+    }
+    if device.ara.as_ref().is_some_and(|switch| switch.host)
+        && let Some(plugin) = &device.plugin
+        && matches!(plugin.state, PluginState::Running)
+    {
+        let float = !plugin.editor_open || plugin.embedded.is_some();
+        let text = if float { "Float" } else { "Dock" };
+        let font = theme::ui_font(theme::TEXT_TINY);
+        let width = widgets::text_width(ui, text, font.clone()) + 8.0;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 16.0));
+        kind_right = button.left() - 4.0;
+        let label = format!("{text} {}", device.name);
+        let response = widgets::button_area(ui, button, Id::unique(("ara-window", track.0, device.index)), &label)
+            .on_hover_text(&label);
+        painter.text(
+            button.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font,
+            if response.hovered() { bright } else { dim },
+        );
+        if response.clicked() {
+            actions
+                .push(Action::new("view.araFloat", json!({"track": track.0, "device": device.index, "float": float})));
         }
     }
     // On the ARA tab the header shows the count, with the full list on hover and for readers.

@@ -171,6 +171,7 @@ pub struct PluginRow {
     pub hosting: String,
     /// It edits clips over ARA: its instances share their document's process, never one each.
     pub ara: bool,
+    pub ara_disabled: bool,
 }
 
 /// What the page or the plug-in manager asks the app to do with the plug-in library.
@@ -188,6 +189,7 @@ pub enum PluginRequest {
     SetFolderEnabled(String, bool),
     /// Switch a plug-in (by spec) on or off.
     SetEnabled(String, bool),
+    SetAraEnabled(String, bool),
     /// Switch several plug-ins (by spec) on or off together (#725).
     SetEnabledMany(Vec<String>, bool),
     /// Mark several plug-ins (by spec) as owned, or take the mark away.

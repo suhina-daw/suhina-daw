@@ -23,11 +23,19 @@ the scan marks each VST3 plug-in that supports ARA (`PluginInfo::ara`, shown
 by `plugin.list`): its module declares a class in the category `ARA Main Factory Class`
 with the plug-in's class name, as `ARAVST3.h` pairs them, or the module has one of each. It
 is read from `moduleinfo.json` without loading anything, or from the factory's class list in
-the scan worker without making any object. The catalog keeps it (version 4; an older
-catalog's VST3 files are read again so installed ARA plug-ins are found). `plugin.setHosting
+the scan worker without making any object. Catalog version 5 clears ambiguous ARA marks from version 4
+multi-class VST3 files and schedules them for the next **Scan for new**. Earlier versions
+rescan all VST3 files. Until then, a genuine editor in a shared module may be absent. `plugin.setHosting
 ... instance` is refused for such a plug-in, and an `instance` choice saved before its
 support was known starts it in its file's process. The factory's API generations are checked
 when an instance is bound.
+
+The host binds the instance before its first edit and registers the playback regions
+with the renderers inside that edit. This lets editors that start reading at the first
+`endEditing` see their audio. An offline render gives the editors together 400 ms for
+their first model update and waits up to 30 seconds in total for reported analysis.
+A plug-in that exports no analysis types can still report progress for its own editor.
+A negative answer about notes cannot end that analysis while progress is arriving.
 
 The 32-bit Windows host binds no ARA document: the bindings are generated for 64-bit
 processors, so it builds `ara_off.rs` in place of `ara.rs`, and a 32-bit plug-in is never
@@ -266,9 +274,9 @@ the list below, in a first form). Where it differs from the decisions above it i
   named differently, say, or a catalog from before the scan read ARA) is then remembered by the
   catalog as an ARA plug-in, in any project. The device is not loaded again: an insert stays an
   insert, and only a clip host is bound to the clips. The answer
-  counts only beside an ARA factory class in its module that can pair with it (by name, or any
-  class when the factory names pair none; `scan::may_edit_clips`): a shell module whose components
-  all answer `IPlugInEntryPoint` but that declares no ARA factory holds no ARA plug-in
+  counts only for a unique matching audio and factory class name, or one audio class and
+  one factory in the entire module (`scan::may_edit_clips`). A shell that answers
+  `IPlugInEntryPoint` on all components cannot qualify them all with one unmatched factory
   ([#1673](https://github.com/suhina-daw/suhina-daw/issues/1673)). A device an earlier build made
   a clip host that way, whose plug-in the catalog does not list as ARA, loses the mark at the next
   device edit, in that edit's undo step, and shows in its chain again.

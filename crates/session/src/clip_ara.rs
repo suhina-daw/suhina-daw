@@ -92,7 +92,11 @@ pub(crate) fn drop_false_hosts(session: &mut Session) -> bool {
         for (at, device) in channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host) {
             let Some((found, _)) = crate::plugins::device_plugin(&env.catalog, device) else { continue };
             let spec = found.plugin.spec();
-            if !found.plugin.ara && !session.plugins.found_to_edit_clips(&spec) && !session.plugins.awaits_ara(&spec) {
+            if env.catalog.ara_enabled(&spec)
+                && !found.plugin.ara
+                && !session.plugins.found_to_edit_clips(&spec)
+                && !session.plugins.awaits_ara(&spec)
+            {
                 false_hosts.push((channel_at, at));
             }
         }
@@ -224,7 +228,16 @@ fn host_for(session: &mut Session, track: TrackId, wanted: Option<&str>) -> Resu
     let chain = session.project.channel_of_track(track).map(|c| c.devices.clone()).unwrap_or_default();
     let found = hosts.iter().copied().find(|&at| match &kind {
         Some(kind) => chain.get(at).is_some_and(|d| d.kind == *kind),
-        None => true,
+        None => chain.get(at).is_some_and(|device| {
+            session
+                .plugins
+                .env()
+                .and_then(|env| {
+                    crate::plugins::device_plugin(&env.catalog, device)
+                        .map(|(found, _)| env.catalog.ara_enabled(&found.plugin.spec()))
+                })
+                .unwrap_or(true)
+        }),
     });
     let at = match found {
         Some(at) => at,
@@ -272,5 +285,8 @@ fn plugin_kind(session: &Session, plugin: &str) -> Result<suhina_model::DeviceKi
         .find(plugin)
         .or_else(|| env.catalog.plugins().find(|p| p.spec() == plugin))
         .ok_or_else(|| format!("no plug-in {plugin:?} in the catalog; plugin.list lists them"))?;
+    if !env.catalog.ara_enabled(&found.spec()) {
+        return Err("ARA is disabled for this plug-in".into());
+    }
     Ok(crate::rack::device_kind(found))
 }

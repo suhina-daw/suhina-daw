@@ -3050,6 +3050,9 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         .or_else(|| env.catalog.plugins().find(|p| p.spec() == name))
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
+    if params["clip_host"] == true && !env.catalog.ara_enabled(&plugin.spec()) {
+        return Err("ARA is disabled for this plug-in".into());
+    }
     let instrument = crate::is_instrument(&plugin);
     let device = Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin));
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {

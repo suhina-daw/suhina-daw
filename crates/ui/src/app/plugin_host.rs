@@ -399,6 +399,7 @@ impl App {
                             owned: p["owned"].as_bool().unwrap_or(false),
                             hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
                             ara: p["ara"].as_bool().unwrap_or(false),
+                            ara_disabled: p["ara_disabled"].as_bool().unwrap_or(false),
                         }
                     })
                     .collect();
@@ -438,6 +439,7 @@ impl App {
                     | PluginRequest::RemoveFolder(..)
                     | PluginRequest::SetFolderEnabled(..)
                     | PluginRequest::SetEnabled(..)
+                    | PluginRequest::SetAraEnabled(..)
                     | PluginRequest::SetEnabledMany(..)
                     | PluginRequest::SetOwnedMany(..)
                     | PluginRequest::SetHostingMany(..)
@@ -475,6 +477,17 @@ impl App {
                         if enabled { "on" } else { "off" },
                         if enabled { "looks in it" } else { "drops its plug-ins" }
                     ));
+                }
+                self.plugins_read = false;
+            }
+            PluginRequest::SetAraEnabled(spec, enabled) => {
+                match self.projects.execute("plugin.setAraEnabled", &json!({ "plugin": spec, "enabled": enabled })) {
+                    Ok(result) => {
+                        let name = result["plugin"].as_str().unwrap_or_default();
+                        let state = if enabled { "on" } else { "off" };
+                        self.status = Status::Done(format!("ARA is {state} for {name}"));
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 self.plugins_read = false;
             }

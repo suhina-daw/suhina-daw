@@ -1381,7 +1381,9 @@ impl Session {
             .filter(|p| p.ara)
             .find(melodyne)
             .or_else(|| catalog.plugins().find(|p| p.ara))
-            .or_else(|| catalog.plugins().filter(|p| p.spec().starts_with("vst3:")).find(melodyne))?;
+            .or_else(|| {
+            catalog.plugins().filter(|p| p.spec().starts_with("vst3:") && catalog.ara_enabled(&p.spec())).find(melodyne)
+        })?;
         Some((chosen.name.clone(), chosen.spec()))
     }
 

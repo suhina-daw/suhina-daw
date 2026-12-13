@@ -32,7 +32,7 @@ current theme: switching the theme changes the manager with the rest of the app.
   **Enabled**, **Disabled**, **Owned** (the
   plug-ins marked as owned, below) and **Needs attention** (the files that failed and those built for another processor), each with how
   many rows it holds; under **Needs attention**, **Failed** and **Other processor** apart. Below,
-  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3 and VST2
+  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3, VST2 and ARA
   checkboxes, and AU on macOS; none ticked shows every format, a file's format comes from its
   extension and a library file counts as VST2) and **Vendor** (a drop-down of every vendor
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
@@ -130,6 +130,16 @@ plug-in the search hides, or a rescan removed, is left alone. When the row is no
 right-click picks it and the menu acts on that plug-in alone. They go through one
 `plugin.setEnabled` with the list, saved once; a name not found changes none of them and shows its error. The menu
 entries wait while a scan runs, as the checkbox does.
+
+## Switching ARA clip editing off
+
+The **ARA** format filter shows detected clip editors and those switched off for ARA.
+Select one row and switch **ARA clip editing** off to keep it available as an ordinary
+insert while removing it from the clip menu. The switch applies to this plug-in class only.
+Existing clip assignments stay in the project and are bypassed during playback and export
+until enabled again. The filter keeps that row visible so the switch can be turned back on.
+`plugin.setAraEnabled { plugin, enabled }` saves exceptions in `plugin-ara-disabled.json`
+across restarts and rescans. `plugin.list` reports effective `ara` and the override `ara_disabled`.
 
 ## Marking a plug-in as owned
 

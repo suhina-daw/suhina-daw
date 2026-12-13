@@ -23,6 +23,7 @@ const MAX_FOLDERS: usize = 256;
 const FOLDERS_FILE: &str = "plugin-folders.json";
 const CATALOG_FILE: &str = "plugin-catalog.json";
 const HOSTING_FILE: &str = "plugin-hosting.json";
+const ARA_DISABLED_FILE: &str = "plugin-ara-disabled.json";
 const DISABLED_FILE: &str = "plugin-disabled.json";
 /// The plug-ins the user marked as owned, by [`product_key`].
 const OWNED_FILE: &str = "plugin-owned.json";
@@ -378,6 +379,9 @@ impl Library {
         if let Some(text) = read_bounded(&folder.join(DISABLED_FILE), MAX_HOSTING_BYTES) {
             self.disabled = parse_disabled(&text);
         }
+        if let Some(text) = read_bounded(&folder.join(ARA_DISABLED_FILE), MAX_HOSTING_BYTES) {
+            self.catalog.ara_disabled = parse_disabled(&text);
+        }
         if let Some(text) = read_bounded(&folder.join(OWNED_FILE), MAX_HOSTING_BYTES) {
             self.owned = parse_disabled(&text);
             // Marks written before they named the product were a file's spec: each one the
@@ -628,6 +632,16 @@ impl Library {
         }
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
+    }
+
+    /// Allow or suppress clip editing without changing ordinary insert availability.
+    pub fn set_ara_enabled(&mut self, spec: &str, enabled: bool) -> Result<(), String> {
+        self.load();
+        let mut marks = self.catalog.ara_disabled.clone();
+        mark(&mut marks, &[spec.to_owned()], !enabled, "disabled for ARA")?;
+        self.save(ARA_DISABLED_FILE, &json!(marks).to_string())?;
+        self.catalog.ara_disabled = marks;
+        Ok(())
     }
 
     /// Remembers that the plug-in `spec` edits clips over ARA ([`Catalog::mark_ara`]) and saves

@@ -165,7 +165,7 @@ fn an_audio_units_bundle_survives_the_catalog() {
         { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
           "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
     ] });
-    let catalog = Catalog { entries: audio_unit_entries(&value) };
+    let catalog = Catalog { entries: audio_unit_entries(&value), ..Catalog::default() };
     let plugin = catalog.plugins().next().unwrap();
     assert_eq!(
         catalog.bundle_for(plugin),
@@ -329,8 +329,9 @@ fn a_component_edits_clips_only_beside_an_ara_factory_that_can_pair_with_it() {
     let mixed = names(&["Tune", "Delay Stereo"]);
     assert!(may_edit_clips("Tune", &mixed, &names(&["Tune"])));
     assert!(!may_edit_clips("Delay Stereo", &mixed, &names(&["Tune"])));
-    // A factory named after none of the classes: any may, as the scan cannot tell.
-    assert!(may_edit_clips("Delay Stereo", &mixed, &names(&["Tune (ARA)"])));
+    // An unmatched shell factory or a duplicate class name cannot identify a processor.
+    assert!(!may_edit_clips("Tune", &names(&["Tune", "Tune"]), &names(&["Tune"])));
+    assert!(!may_edit_clips("Delay Stereo", &mixed, &names(&["Tune (ARA)"])));
     // One class and one factory pair whatever their names, as the scan pairs them.
     assert!(may_edit_clips("Tune", &names(&["Tune"]), &names(&["Tune ARA"])));
 }
@@ -373,4 +374,21 @@ fn the_flatpak_reads_the_computers_plug_in_folders_under_run_host() {
     assert_eq!(host[0], PathBuf::from("/run/host/usr/lib/clap"));
     assert_eq!(host[3], PathBuf::from("/run/host/usr/local/lib/vst3"));
     assert!(under_flatpak_host(&[PathBuf::from("relative/vst3")]).is_empty(), "only absolute folders move");
+}
+
+#[test]
+fn old_shell_marks_are_cleared_until_the_next_scan() {
+    let mut catalog = Catalog::new();
+    let mut delay = plugin("ABCDEF019182FAEB49746D78426E6477");
+    delay.ara = true;
+    let mut bass = delay.clone();
+    bass.id = "ABCDEF019182FAEB49746D78426E6478".into();
+    catalog.insert(delay.path.clone(), vec![delay, bass]);
+    let mut old: Value = serde_json::from_str(&catalog.to_json()).unwrap();
+    old["version"] = json!(4);
+    old["entries"][0]["modified"] = json!(123);
+    let read = Catalog::from_json(&old.to_string());
+    assert_eq!(read.plugins().count(), 2);
+    assert!(read.plugins().all(|p| !p.ara));
+    assert_eq!(read.entries()[0].modified, 0);
 }

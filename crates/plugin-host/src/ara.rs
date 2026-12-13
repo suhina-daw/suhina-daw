@@ -892,18 +892,8 @@ impl Document {
         };
         let new_sources = made.shared.borrow().open_new_sources(document)?;
         let dc = made.shared.borrow().controller().ok_or("the plug-in has no document controller")?;
-        let shared = Rc::clone(&made.shared);
-        let built = shared.borrow_mut().edit_with(&dc, |s| {
-            s.take_context_and_sources(&dc, document, new_sources)?;
-            made.make_sequence(s, &dc)?;
-            let regions = made.regions_in(s, document)?;
-            for region in &regions {
-                made.add_region(s, &dc, region)?;
-            }
-            Ok::<(), String>(())
-        })?;
-        built?;
-
+        // Bind before publishing the initial edit. A renderer that listens for the
+        // controller's endEditing must see its regions in that first notification.
         // Every role, through the newer entry point when the plug-in has it.
         let roles =
             (kARAPlaybackRendererRole | kARAEditorRendererRole | kARAEditorViewRole) as ARAPlugInInstanceRoleFlags;
@@ -923,8 +913,26 @@ impl Document {
         made.editor_view = (!extension.editorViewRef.is_null() && !extension.editorViewInterface.is_null())
             .then_some((extension.editorViewRef, extension.editorViewInterface));
         made.extension = extension;
-        let all = Edited { added: made.regions.clone(), removed: Vec::new() };
-        made.renderers(&all);
+        suhina_plugins::trace!(
+            "ara bound: playback {}, editor {}, view {}, analysis types {:?}",
+            !extension.playbackRendererInterface.is_null(),
+            !extension.editorRendererInterface.is_null(),
+            made.editor_view.is_some(),
+            made.shared.borrow().analysable_types()
+        );
+        let shared = Rc::clone(&made.shared);
+        let built = shared.borrow_mut().edit_with(&dc, |s| {
+            s.take_context_and_sources(&dc, document, new_sources)?;
+            made.make_sequence(s, &dc)?;
+            let regions = made.regions_in(s, document)?;
+            for region in &regions {
+                made.add_region(s, &dc, region)?;
+            }
+            made.renderers(&Edited { added: made.regions.clone(), removed: Vec::new() });
+            Ok::<(), String>(())
+        })?;
+        built?;
+
         made.shared.borrow().notify_model_updates();
         Ok(made)
     }
@@ -1587,6 +1595,7 @@ unsafe extern "C" fn create_reader(
     source: ARAAudioSourceHostRef,
     wide: ARABool,
 ) -> ARAAudioReaderHostRef {
+    suhina_plugins::trace!("ara creates an audio reader: wide {}", wide != 0);
     let reader = Box::new(Reader { source: source.cast::<Source>().cast_const(), wide: wide != 0 });
     Box::into_raw(reader).cast()
 }
@@ -1907,6 +1916,11 @@ fn settle_analysis(
     let done: Vec<usize> = listed
         .into_iter()
         .filter(|&(_, source, quiet)| {
+            // Some editors analyse internally but expose no content types. Asking
+            // about notes then returns false even while progress is advancing.
+            if types.is_empty() {
+                return quiet;
+            }
             !incomplete(source, notes_type) && (quiet || types.iter().all(|&kind| !incomplete(source, kind)))
         })
         .map(|(key, _, _)| key)

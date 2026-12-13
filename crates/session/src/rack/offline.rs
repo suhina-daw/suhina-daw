@@ -76,6 +76,7 @@ pub(crate) fn start_offline_without(
     // The render's ARA plug-ins share documents as the playing ones do, so it sounds as heard;
     // a key of its own keeps them apart from the playing ones in the same host process.
     let ara_document = next_ara_document();
+    let mut analyzing = Vec::new();
     for found in plugin_devices(project) {
         if found.track.is_some_and(|track| without.contains(&track)) {
             continue;
@@ -106,9 +107,15 @@ pub(crate) fn start_offline_without(
                     .without_parameters(&unmatched)
                     .with_instrument_transport(started.instrument, sample_rate);
                 offline.plugins.insert(found.key, info, Box::new(hosted));
+                if !started._ara_sources.is_empty() {
+                    analyzing.push((offline.controls.len(), false));
+                }
                 offline.controls.push(started.control);
                 offline._ara_sources.extend(started._ara_sources);
             }
+            Ok(None)
+                if device.clip_host
+                    && find(&env.catalog, device).is_some_and(|(m, _)| !env.catalog.ara_enabled(&m.plugin.spec())) => {}
             Ok(None) => missing.push(device.name.clone()),
             Err(e) => offline.notices.push(format!("{} could not start: {e}", device.name)),
         }
@@ -116,7 +123,34 @@ pub(crate) fn start_offline_without(
     if !missing.is_empty() {
         offline.notices.push(format!("not installed, passed through: {}", missing.join(", ")));
     }
+    if !analyzing.is_empty() && !wait_for_analysis(&mut offline.controls, &mut analyzing) {
+        offline.notices.push("ARA analysis was still running when the render started".into());
+    }
     offline
+}
+
+/// An offline render can outrun an editor that reads the source in the background.
+/// Give all editors one model update (250 ms plus scheduling room) together. Only
+/// those reporting progress need a longer wait. Never block live audio or wait forever.
+fn wait_for_analysis(controls: &mut [Plugin], pending: &mut Vec<(usize, bool)>) -> bool {
+    let start = Instant::now();
+    loop {
+        let initial = start.elapsed() < Duration::from_millis(400);
+        pending.retain_mut(|(index, active)| {
+            let Some(control) = controls.get_mut(*index) else { return false };
+            if let Some(progress) = control.take_ara_analysis() {
+                *active = progress.is_some();
+            }
+            initial || *active
+        });
+        if pending.is_empty() {
+            return true;
+        }
+        if start.elapsed() >= Duration::from_secs(30) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Starts the one plug-in device `key` of `project` as [`start_offline`] starts each: the same
@@ -132,7 +166,14 @@ pub fn start_offline_device(
     state: Option<SavedState>,
 ) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(found) = plugin_devices(project).into_iter().find(|d| d.key == key) else { return Ok(None) };
-    start_one(project, audio, env, &found, sample_rate, &next_ara_document(), state)
+    let mut device = start_one(project, audio, env, &found, sample_rate, &next_ara_document(), state)?;
+    if let Some(started) = &mut device
+        && !started._ara_sources.is_empty()
+        && !wait_for_analysis(std::slice::from_mut(&mut started.control), &mut vec![(0, false)])
+    {
+        return Err(PluginError::Timeout("ARA analysis"));
+    }
+    Ok(device)
 }
 
 fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
@@ -173,12 +214,15 @@ fn start_one(
             )
         }
     };
+    if device.clip_host && !env.catalog.ara_enabled(&spec) {
+        return Ok(None);
+    }
     let state = state.or_else(|| saved_state(device));
     let mut ara_sources = Vec::new();
     // Bound to its clips as the live rack binds it ([`crate::ara::binds_clips`]).
     let ara = found
         .track
-        .filter(|_| crate::ara::binds_clips(device, state.as_ref()))
+        .filter(|_| env.catalog.ara_enabled(&spec) && crate::ara::binds_clips(device, state.as_ref()))
         .and_then(|t| crate::ara::Layout::of(project, audio, t, found.position).document(audio));
     let ara = ara.map(|(mut document, sources)| {
         ara_sources = sources;

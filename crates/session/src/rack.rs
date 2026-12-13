@@ -861,13 +861,13 @@ impl Rack {
     /// Whether a host found the plug-in `spec` to edit clips over ARA in this session, the
     /// catalog maybe not saying so yet.
     pub(crate) fn found_to_edit_clips(&self, spec: &str) -> bool {
-        self.ara_plugins.contains(spec)
+        self.ara_plugins.contains(spec) && self.env.as_ref().is_none_or(|env| env.catalog.ara_enabled(spec))
     }
 
     /// Whether the plug-in `spec` edits clips over ARA: the catalog marks it, or a host found it
     /// to (ADR 0033).
     fn can_edit_clips(&self, spec: &str) -> bool {
-        self.ara_plugins.contains(spec)
+        self.found_to_edit_clips(spec)
             || self.env.as_ref().is_some_and(|env| env.catalog.plugins().any(|p| p.ara && p.spec() == spec))
     }
 
@@ -1690,11 +1690,16 @@ impl Rack {
                     )
                 }
             };
+            if device.clip_host && !env.catalog.ara_enabled(&spec) {
+                // Keep the project assignment and stored edits for when the user turns ARA back on.
+                self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
+                continue;
+            }
             let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
             // A clip host, or a device bound to its clips before (its state holds their edits),
             // gets its track's audio clips; any other plug-in is an insert, whatever it supports
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
-            let edits_clips = crate::ara::binds_clips(device, state.as_ref());
+            let edits_clips = env.catalog.ara_enabled(&spec) && crate::ara::binds_clips(device, state.as_ref());
             let layout =
                 found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t, found.position));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
@@ -1909,8 +1914,10 @@ impl Rack {
                 && instance.control.is_some()
                 && found.track.is_some()
                 && let Some(device) = device
-                && (device.clip_host || device.is_ara_insert())
-                && device.clip_host != instance.ara_layout.is_some()
+                && ((instance.ara_layout.is_some()
+                    && self.env.as_ref().is_some_and(|env| !env.catalog.ara_enabled(&instance.spec)))
+                    || ((device.clip_host || device.is_ara_insert())
+                        && device.clip_host != instance.ara_layout.is_some()))
             {
                 rebind.push(found.key);
                 continue;
@@ -2412,7 +2419,9 @@ impl Rack {
         if !float {
             instance.force_floating = false;
         }
-        if instance.editor_open && instance.editor_embedded == float {
+        if !instance.editor_open {
+            self.open_editor(key)?;
+        } else if instance.editor_embedded == float {
             self.close_editor(key)?;
             if let Some(instance) = self.instances.get_mut(&key) {
                 instance.reopen_editor = true;

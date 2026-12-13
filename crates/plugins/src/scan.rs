@@ -36,7 +36,7 @@ const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// again, except one saved in 2 or 3, which is read (2: plug-ins list what they replace; 3: entries
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
 /// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again).
-const CATALOG_VERSION: u64 = 4;
+const CATALOG_VERSION: u64 = 5;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
 pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -332,6 +332,8 @@ pub struct Report {
 /// Every plug-in file found so far, with what reading it gave.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalog {
+    // User preferences travel with a session snapshot but live outside the scan cache.
+    pub(crate) ara_disabled: std::collections::BTreeSet<String>,
     entries: Vec<Entry>,
 }
 
@@ -683,31 +685,20 @@ pub const ARA_FACTORY_CLASS: &str = "ARA Main Factory Class";
 /// processor of the same class name; a module with one of each pairs them whatever their names,
 /// as nothing else could be meant.
 pub fn pair_ara(plugins: &mut [PluginInfo], ara_classes: &[String]) {
-    if ara_classes.is_empty() {
-        return;
-    }
-    if let ([plugin], [_]) = (&mut *plugins, ara_classes) {
-        plugin.ara = true;
-        return;
-    }
-    for plugin in plugins.iter_mut() {
-        plugin.ara = ara_classes.contains(&plugin.name);
+    let names: Vec<_> = plugins.iter().map(|p| p.name.clone()).collect();
+    for plugin in plugins {
+        plugin.ara = may_edit_clips(&plugin.name, &names, ara_classes);
     }
 }
 
-/// Whether the audio class `name` of a VST3 module may edit clips over ARA, as far as the
-/// module's class list tells, for a component that answers `IPlugInEntryPoint` when it loads.
-/// `ARAVST3.h` has a module that supports ARA declare an [`ARA_FACTORY_CLASS`], paired with the
-/// audio class of the same name, so a module that declares none has no ARA plug-in, whatever its
-/// components answer: a shell module holding many plug-ins may answer for every one of them
-/// (#1673). When the factory names pair some of the module's `audio_classes`, only those may;
-/// when they pair none (the factory named differently), any may, as [`pair_ara`] cannot tell.
+/// A shell can answer IPlugInEntryPoint on every component. Require the same unambiguous
+/// factory pairing at load time as at scan time, even if no factory name matches (#1673).
 pub fn may_edit_clips(name: &str, audio_classes: &[String], ara_classes: &[String]) -> bool {
-    if ara_classes.is_empty() {
-        return false;
+    if let ([audio], [_]) = (audio_classes, ara_classes) {
+        return audio == name;
     }
-    let paired = |class: &str| ara_classes.iter().any(|ara| ara == class);
-    if audio_classes.iter().any(|class| paired(class)) { paired(name) } else { true }
+    let unique = |classes: &[String]| classes.iter().filter(|s| s.as_str() == name).count() == 1;
+    !name.trim().is_empty() && unique(audio_classes) && unique(ara_classes)
 }
 
 /// Fills in [`PluginInfo::replaces`] from a VST3 compatibility list: an array of
@@ -801,6 +792,9 @@ impl Catalog {
     /// host found when it loaded (a scan from before Suhina read ARA, or one that missed it).
     /// Returns whether anything changed.
     pub fn mark_ara(&mut self, spec: &str) -> bool {
+        if !self.ara_enabled(spec) {
+            return false;
+        }
         let mut changed = false;
         for entry in &mut self.entries {
             if let Scanned::Plugins(plugins) = &mut entry.scanned {
@@ -860,9 +854,19 @@ impl Catalog {
         for entry in &mut catalog.entries {
             if let Scanned::Plugins(plugins) = &mut entry.scanned {
                 plugins.retain(|p| !off(p));
+                for plugin in plugins {
+                    if plugin.ara && catalog.ara_disabled.contains(&plugin.spec()) {
+                        plugin.ara = false;
+                    }
+                }
             }
         }
         catalog
+    }
+
+    /// Whether the user allows this specific class to use ARA.
+    pub fn ara_enabled(&self, spec: &str) -> bool {
+        !self.ara_disabled.contains(spec)
     }
 
     /// The plug-in with this id, or else the first whose name matches (ignoring case).
@@ -1058,7 +1062,7 @@ impl Catalog {
                         let size = e.get("size")?.as_u64()?;
                         let tried = e.get("tried").and_then(Value::as_u64).unwrap_or(0);
                         let incompatible = e.get("incompatible").and_then(Value::as_str);
-                        let scanned = match e.get("failed").and_then(Value::as_str) {
+                        let mut scanned = match e.get("failed").and_then(Value::as_str) {
                             _ if incompatible.is_some() => Scanned::Incompatible(short_reason(incompatible?)),
                             Some(NO_PLUGINS) if version == Some(2) => Scanned::NoPlugins,
                             Some(why) => Scanned::Failed(short_reason(why)),
@@ -1067,15 +1071,25 @@ impl Catalog {
                                 scanned => scanned,
                             },
                         };
-                        if before_ara && is_vst3(&path) && matches!(scanned, Scanned::Plugins(_)) {
-                            modified = 0;
+                        if is_vst3(&path)
+                            && let Scanned::Plugins(plugins) = &mut scanned
+                        {
+                            // v4 learned false ARA flags from shell components. Never offer
+                            // those before a fresh scan can pair the classes again.
+                            if before_ara || (version == Some(4) && plugins.len() > 1 && plugins.iter().any(|p| p.ara))
+                            {
+                                for plugin in plugins {
+                                    plugin.ara = false;
+                                }
+                                modified = 0;
+                            }
                         }
                         Some(Entry { path, bundle, modified, size, scanned, tried })
                     })
                     .collect()
             })
             .unwrap_or_default();
-        Self { entries }
+        Self { entries, ..Self::default() }
     }
 }
 

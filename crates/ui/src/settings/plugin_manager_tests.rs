@@ -42,6 +42,7 @@ fn plugin(name: &str, vendor: &str, kind: &str, format: &str, enabled: bool) -> 
         owned: false,
         hosting: "binary".into(),
         ara: false,
+        ara_disabled: false,
     }
 }
 
@@ -399,4 +400,18 @@ fn the_audio_unit_format_filter_keeps_only_audio_units() {
 fn an_audio_units_registered_component_is_not_read_as_a_vst2_file() {
     assert_eq!(file_format("au:aufx/lpas/appl"), "au");
     assert_eq!(file_format("au3:aufx/tsu3/Suhn"), "au");
+}
+
+#[test]
+fn ara_filter_keeps_disabled_editors_available_to_switch_back_on() {
+    let mut plugins = view();
+    let mut editor = plugin("Tune", "Pitch", "effect", "vst3", true);
+    editor.ara = true;
+    plugins.found.push(editor.clone());
+    let state = ManagerState { formats: vec!["ara".into()], ..ManagerState::default() };
+    assert_eq!(names(&plugins, &state), ["Tune"]);
+    editor.ara = false;
+    editor.ara_disabled = true;
+    *plugins.found.last_mut().unwrap() = editor;
+    assert_eq!(names(&plugins, &state), ["Tune"]);
 }

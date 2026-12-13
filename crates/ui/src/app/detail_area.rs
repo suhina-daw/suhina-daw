@@ -270,12 +270,18 @@ impl App {
         // An editor embedded in a panel: the area opens tall enough for it, once, as it opens;
         // after that the user sets the height and the editor is fitted to it (#689). An ARA
         // editor in the clip's place is fitted to the room there instead.
+        let ara_tab = (clip.is_none() || self.detail_showing == detail_view::Showing::Devices)
+            && clip.map(ClipRef::track).or(track).is_some_and(|t| {
+                detail_view::ara_tab_shown(ui.ctx(), t)
+                    && self.session().is_some_and(|session| !session.project().clip_hosts(t).is_empty())
+            });
         let embedded: Vec<_> = reports
             .iter()
-            .filter(|(_, r)| !r.ara && r.editor_embedded.is_some())
+            .filter(|(_, r)| r.ara == ara_tab && r.editor_embedded.is_some())
             .map(|(k, r)| (k.clone(), r.editor_embedded))
             .collect();
-        self.editor_in_chain = !embedded.is_empty();
+        // The ARA tab keeps its adjustable height even while an editor floats.
+        self.editor_in_chain = ara_tab || !embedded.is_empty();
         // What an editor in the chain needs at its full size: it may take the view's room above.
         let scale = ui.ctx().pixels_per_point();
         let editor_needs = embedded

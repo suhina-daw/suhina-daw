@@ -153,7 +153,7 @@ pub struct ManagerState {
     pub anchor: Option<String>,
     pub shelf: Shelf,
     pub types: TypeFilter,
-    /// The formats ticked (`vst3`, `clap`, `vst2`, `au`); none ticked shows every format.
+    /// The formats ticked (`vst3`, `clap`, `vst2`, `au`, `ara`); none ticked shows every format.
     pub formats: Vec<String>,
     pub vendor: Option<String>,
     /// The column widths as dragged, in points; a column with none (or 0) has its width at first.
@@ -473,6 +473,7 @@ fn kept(line: &Line, plugins: &PluginsView, state: &ManagerState) -> bool {
     let format = state.formats.is_empty() || {
         let format = plugin.map_or_else(|| file_format(&line.file), |p| p.format.to_ascii_lowercase());
         state.formats.contains(&format)
+            || (state.formats.iter().any(|f| f == "ara") && plugin.is_some_and(|p| p.ara || p.ara_disabled))
     };
     let vendor = state.vendor.as_ref().is_none_or(|v| plugin.is_some_and(|p| &p.vendor == v));
     shelf && kind && format && vendor
@@ -941,7 +942,7 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 8.0;
     heading(painter, row(&mut y, 18.0), "Format");
-    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU")]
+    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU"), ("ara", "ARA")]
         .into_iter()
         .filter(|(format, _)| *format != "au" || cfg!(target_os = "macos"))
     {
@@ -1870,6 +1871,21 @@ fn selected(
         );
         widgets::text_in(painter, words, Align2::LEFT_CENTER, "Owned", small.clone(), ink().primary);
         y = toggle.bottom() + 12.0;
+        if plugin.ara || plugin.ara_disabled {
+            let toggle = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(36.0, 20.0));
+            let label = format!("ARA: {}", plugin.name);
+            let id = Id::unique(("manager-ara", &plugin.spec));
+            let response = switch(ui, painter, toggle, id, !plugin.ara_disabled, &label, !plugins.scanning);
+            if response.clicked() {
+                out.request = Some(PluginRequest::SetAraEnabled(plugin.spec.clone(), plugin.ara_disabled));
+            }
+            let words = Rect::from_min_max(
+                Pos2::new(toggle.right() + 10.0, toggle.top()),
+                Pos2::new(rect.right(), toggle.bottom()),
+            );
+            widgets::text_in(painter, words, Align2::LEFT_CENTER, "ARA clip editing", small.clone(), ink().primary);
+            y = toggle.bottom() + 12.0;
+        }
         rule(y);
         y += 10.0;
     }
