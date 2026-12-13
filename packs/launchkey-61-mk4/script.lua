@@ -1656,6 +1656,11 @@ end
 
 local function function_button()
     if seq.mode == "sequencer" then
+        -- The lower row is the step editor: it has no pages to change, and the press is said
+        -- so rather than seeming dead.
+        screen_set(SCREEN_GLOBAL, 0, "Lower row")
+        screen_set(SCREEN_GLOBAL, 1, "Step editor")
+        screen_trigger(SCREEN_GLOBAL)
         return
     end
     if page == PAGE_CLIP then
@@ -1667,6 +1672,13 @@ local function function_button()
     else
         page = PAGE_CLIP
     end
+    local name = (page == PAGE_STOP and "Stop")
+        or (page == PAGE_MUTE and "Mute")
+        or (page == PAGE_SOLO and "Solo")
+        or "Clip"
+    screen_set(SCREEN_GLOBAL, 0, "Lower row")
+    screen_set(SCREEN_GLOBAL, 1, name)
+    screen_trigger(SCREEN_GLOBAL)
     refresh()
 end
 

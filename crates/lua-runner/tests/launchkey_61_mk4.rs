@@ -241,15 +241,19 @@ fn the_lower_row_pages_stop_mute_and_solo_and_function_takes_the_page_color() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(0, 105, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Stop")), "the screen says the Stop page")
         fake.clear()
         fake.note(0, 112, 127)
         assert(fake.last("track.stop").params.track == 1, "the Stop page stops the track")
         fake.cc(0, 105, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Mute")), "the screen says the Mute page")
         fake.note(0, 112, 127)
         local mute = fake.last("track.setMute")
         assert(mute.params.tracks[1] == 1 and mute.params.mute == true, "the Mute page mutes")
         fake.cc(0, 105, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Solo")), "the screen says the Solo page")
         fake.note(0, 112, 127)
         assert(fake.last("track.setSolo").params.solo == true, "the Solo page solos")
         assert(fake.sent_cc(0, 105) == 41, "Function is blue on the Solo page")
