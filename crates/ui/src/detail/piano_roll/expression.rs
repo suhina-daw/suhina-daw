@@ -531,13 +531,19 @@ pub(super) fn draw_center(painter: &egui::Painter, line: &[Pos2], width: f32) {
     painter.extend(Shape::dashed_line(line, Stroke::new(width, ink), 6.0, 4.0));
 }
 
+/// The selected notes the MPE layer edits and draws: a muted note has none of it (it plays
+/// nothing for its expression to shape), so its curves, points and LFOs are neither drawn nor
+/// edited.
+pub(super) fn mpe_selected(clip: &PianoClip, state: &PianoRollState) -> Vec<usize> {
+    state.selected.iter().copied().filter(|&i| clip.notes.get(i).is_some_and(|n| !n.muted)).collect()
+}
+
 /// Where the selected notes' bends end, as heights of the pitch they end at: the key column marks
 /// each with a dot. A bend that ends back on its own key has none.
 pub(super) fn bend_ends(layout: &Layout, clip: &PianoClip, state: &PianoRollState) -> Vec<f32> {
-    state
-        .selected
-        .iter()
-        .filter_map(|&i| {
+    mpe_selected(clip, state)
+        .into_iter()
+        .filter_map(|i| {
             let note = clip.notes.get(i)?;
             let curve = shown_curve(state, (i, clip.notes.id(i)), note, ExpressionKind::Pitch);
             let last = curve.last().filter(|p| p.value.abs() >= 0.5)?;
@@ -649,11 +655,16 @@ pub(super) fn draw(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRoll
     draw_lfo_preview(ui, layout, clip, state, &inks);
 }
 
-/// While the clip panel's MPE LFO is chosen, what Apply would write, dashed over the notes it
-/// acts on (the selected ones, else every note), within the time selected when there is one.
+/// While the clip panel's MPE LFO is chosen and the pointer is away from the grid (at the tool's
+/// settings), what Apply would write, dashed over the notes it acts on (the selected ones, else
+/// every sounding note), within the time selected when there is one. Over the grid it is not
+/// drawn: there it would be taken for the notes' own curves.
 fn draw_lfo_preview(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRollState, inks: &Inks) {
     use crate::detail::midi_tools::{ToolsTab, Transform};
     if !(state.tools_open && state.tools_tab == ToolsTab::Transform && state.transform == Transform::MpeLfo) {
+        return;
+    }
+    if ui.ctx().pointer_hover_pos().is_some_and(|p| layout.grid.contains(p)) {
         return;
     }
     let (kind, lfo, mode) = state.tools.lfo(clip.bar_beats);
@@ -662,7 +673,7 @@ fn draw_lfo_preview(ui: &Ui, layout: &Layout, clip: &PianoClip, state: &PianoRol
     let painter = ui.painter_at(area);
     let span = lfo_span(state, kind);
     for (index, note) in clip.notes.iter().enumerate() {
-        if !(state.selected.is_empty() || state.selected.contains(&index)) {
+        if note.muted || !(state.selected.is_empty() || state.selected.contains(&index)) {
             continue;
         }
         if span.is_some_and(|(from, to)| from >= note.time + note.duration || to <= note.time) {
@@ -701,6 +712,9 @@ fn draw_curves(
     let painter = ui.painter_at(area);
     let font = crate::kit::theme::ui_font(crate::kit::theme::TEXT_SMALL);
     for (index, note) in notes.iter().enumerate() {
+        if note.muted {
+            continue;
+        }
         let id = clip.notes.id(index);
         let dragged_lfo = with_lfo_drag(state, id, note.clone());
         let note = &dragged_lfo;
@@ -827,7 +841,7 @@ fn draw_release(ui: &Ui, layout: &Layout, notes: &[Note], state: &PianoRollState
         return;
     }
     let painter = ui.painter_at(rect);
-    for (index, note) in notes.iter().enumerate() {
+    for (index, note) in notes.iter().enumerate().filter(|(_, n)| !n.muted) {
         let selected = state.selected.contains(&index);
         let value = match &state.mpe.release {
             Some((notes, value)) if notes.contains(&index) => *value,
@@ -1041,7 +1055,7 @@ pub(super) fn handle_points(
     let mut busy = header_toggles(&cx, state);
     busy |= lanes(&cx, state, actions);
     busy |= draw_strokes(&cx, state, actions);
-    let selected: Vec<usize> = state.selected.iter().copied().collect();
+    let selected = mpe_selected(clip, state);
     let kinds: Vec<ExpressionKind> = std::iter::once(ExpressionKind::Pitch)
         .chain(state.mpe.rects.iter().filter_map(|(lane, _)| lane.kind()))
         .collect();
@@ -1146,11 +1160,12 @@ fn lanes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>) -> 
             && let Some((scaled, _, factor)) = state.mpe.scale.take()
             && scaled == kind
             && (factor - 1.0).abs() > 1e-3
-            && !state.selected.is_empty()
+            && let sounding = mpe_selected(cx.clip, state)
+            && !sounding.is_empty()
         {
             let mut params = cx.clip.address.clone();
             if let Some(map) = params.as_object_mut() {
-                map.insert("notes".into(), json!(state.selected.iter().collect::<Vec<_>>()));
+                map.insert("notes".into(), json!(sounding));
                 map.insert("kind".into(), json!(kind.name()));
                 map.insert("factor".into(), json!(factor.clamp(0.0, 127.0)));
             }
@@ -1177,15 +1192,14 @@ fn release_lane(
             .notes
             .iter()
             .enumerate()
-            .filter(|(_, n)| (cx.layout.x_of(n.time) - pos.x).abs() <= HANDLE)
+            .filter(|(_, n)| !n.muted && (cx.layout.x_of(n.time) - pos.x).abs() <= HANDLE)
             .min_by(|a, b| {
                 let d = |n: &Note| (cx.layout.x_of(n.time) - pos.x).abs();
                 d(a.1).total_cmp(&d(b.1))
             })
             .map(|(i, _)| i)
     {
-        let notes =
-            if state.selected.contains(&index) { state.selected.iter().copied().collect() } else { vec![index] };
+        let notes = if state.selected.contains(&index) { mpe_selected(cx.clip, state) } else { vec![index] };
         state.mpe.release = Some((notes, lane_value(rect, pos.y)));
     }
     if response.dragged()
@@ -1218,7 +1232,7 @@ fn draw_strokes(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Actio
     let kinds: Vec<ExpressionKind> = std::iter::once(ExpressionKind::Pitch)
         .chain(state.mpe.rects.iter().filter_map(|(lane, _)| lane.kind()))
         .collect();
-    let selected: Vec<usize> = state.selected.iter().copied().collect();
+    let selected = mpe_selected(cx.clip, state);
     for kind in kinds {
         let Some(area) = area_of(state, cx.layout, kind) else { continue };
         for &index in &selected {
@@ -1993,7 +2007,7 @@ pub(super) fn select_all_points(clip: &PianoClip, state: &mut PianoRollState) ->
         return false;
     }
     let Some(&index) = state.selected.first() else { return false };
-    let Some(note) = clip.notes.get(index) else { return false };
+    let Some(note) = clip.notes.get(index).filter(|n| !n.muted) else { return false };
     let kind = state.mpe.last_kind;
     let count = own_curve(note, kind).len();
     if count == 0 {
@@ -2011,7 +2025,7 @@ pub(super) fn note_for_point(layout: &Layout, clip: &PianoClip, state: &PianoRol
         .selected
         .iter()
         .filter_map(|&i| clip.notes.get(i).map(|n| (i, n)))
-        .filter(|(_, n)| beat >= n.time && beat <= n.time + n.duration)
+        .filter(|(_, n)| !n.muted && beat >= n.time && beat <= n.time + n.duration)
         .min_by(|(_, a), (_, b)| {
             let distance = |n: &Note| pitch_y(layout, f64::from(n.key)).map_or(f32::INFINITY, |y| (y - pos.y).abs());
             distance(a).total_cmp(&distance(b))
@@ -2027,7 +2041,7 @@ pub(super) fn lane_note(layout: &Layout, clip: &PianoClip, state: &PianoRollStat
         .selected
         .iter()
         .filter_map(|&i| clip.notes.get(i).map(|n| (i, n)))
-        .filter(|(_, n)| beat >= n.time && beat <= n.time + n.duration)
+        .filter(|(_, n)| !n.muted && beat >= n.time && beat <= n.time + n.duration)
         .max_by(|(_, a), (_, b)| a.time.total_cmp(&b.time))
         .map(|(i, _)| i)
 }

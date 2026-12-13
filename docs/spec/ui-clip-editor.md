@@ -946,7 +946,9 @@ notes are untouched, and a clip that holds audio refuses them.
   stroke back at once.
 - A muted note is drawn as the note it is, with a faded body, a dashed edge and no velocity stem
   in the lane standing out (its stem is drawn faint), so it is clearly still there and clearly not
-  playing. The note's name and its position on the grid are unchanged.
+  playing. The note's name and its position on the grid are unchanged. It has no MPE layer: its
+  expression is kept in the project but not drawn (no band, curve, point or LFO bar) or edited,
+  and the MPE tools leave it out.
 - Mute is part of the project ([ADR 0001](../decisions/0001-daw-neutral-model.md) › Amendment:
   muted notes): saving writes `"muted": true` on those notes only, so a project without muted
   notes is written as before, and reading a file from before this reads its notes as unmuted. A
@@ -1331,13 +1333,15 @@ button opens its clip in the editor.
 ### MPE LFO
 
 **Built:** the clip panel's Transform tab lists **MPE LFO**. It puts a low-frequency oscillation on
-one curve of each selected note (every note when none is selected), one `note.lfoExpression`,
+one curve of each selected note (every note when none is selected; a muted note takes none),
+one `note.lfoExpression`,
 one undo step ([MPE](mpe.md#lfos)). It covers the time selected (`from`, `to`) or, with none and a
 point of the target's curve selected (Shift and a click), the stretch from that point to the next
 one (or to the note's end); otherwise the whole note. Apply says which ("…, in the time selected",
 "…, after the selected point"). Outside the stretch the curve stays; Attack and Decay are parts of
-the stretch. While it is chosen and MPE is on, what it would make is drawn dashed over those notes,
-and the panel shows the wave over one bar under Target and Mode.
+the stretch. While it is chosen and MPE is on, what it would make is drawn dashed over those notes
+while the pointer is away from the grid (at the tool's settings); over the grid it is not drawn,
+where it would be taken for the notes' own curves. The panel shows the wave over one bar under Target and Mode.
 
 - **Target:** Pitch, Slide or Pressure.
 - **Mode:** **Keep** (the default) keeps the wave on the notes as settings riding on the curve,

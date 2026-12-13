@@ -102,6 +102,12 @@ fn kind_of(args: &Args<'_>) -> Result<ExpressionKind, CommandError> {
         .ok_or_else(|| format!("kind must be \"pitch\", \"pressure\" or \"timbre\", not {name:?}").into())
 }
 
+/// The notes an LFO is written to or kept on: [`notes_or_all`] less the muted ones, which take
+/// no expression (a muted note plays nothing for it to shape).
+fn sounding(params: &Value, notes: &suhina_model::Notes) -> Result<Vec<usize>, CommandError> {
+    Ok(notes_or_all(params, notes)?.into_iter().filter(|&i| notes.get(i).is_some_and(|n| !n.muted)).collect())
+}
+
 /// The notes a command acts on: `notes` when given, every note of the clip when not.
 fn notes_or_all(params: &Value, notes: &suhina_model::Notes) -> Result<Vec<usize>, CommandError> {
     if Args::new(params).value("notes").is_some() { indices(params, notes) } else { Ok((0..notes.len()).collect()) }
@@ -257,7 +263,7 @@ pub(crate) fn lfo_expression(session: &mut Session, params: &Value) -> Result<Va
         return keep_lfo(session, params, kind, range, lfo);
     }
     let notes = notes_of(&session.project, params)?;
-    let chosen = notes_or_all(params, notes)?;
+    let chosen = sounding(params, notes)?;
     let curves: Vec<(usize, Vec<ExpressionPoint>)> = chosen
         .iter()
         .filter_map(|&i| notes.get(i).map(|n| (i, n)))
@@ -302,7 +308,7 @@ fn keep_lfo(
     lfo: Lfo,
 ) -> Result<Value, CommandError> {
     let notes = notes_of(&session.project, params)?;
-    let chosen = notes_or_all(params, notes)?;
+    let chosen = sounding(params, notes)?;
     let kept: Vec<(usize, NoteLfo)> = chosen
         .iter()
         .filter_map(|&i| notes.get(i).map(|n| (i, n)))

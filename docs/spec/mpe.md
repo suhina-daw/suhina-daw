@@ -238,7 +238,7 @@ version (ADR 0039 › Amendment: expression versioned alone).
 An LFO is a wave with a shape, a cycle in beats (1/32 to 64), a time shift, an amount (pitch up to
 96 semitones either way, pressure and timbre up to 1), an attack and a decay (parts of the
 stretch it covers, together at most 1) and, for the random wave, a seed. `note.lfoExpression`
-draws one over the chosen notes (all when none are given), within `from` to `to` in the clip's
+draws one over the chosen notes (all when none are given), leaving out muted ones, within `from` to `to` in the clip's
 beats when given, three ways (`mode`):
 
 - **replace** writes it as points around `base`, replacing the curve over that stretch;

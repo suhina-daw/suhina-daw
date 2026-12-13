@@ -486,6 +486,23 @@ fn a_kept_lfo_rides_on_the_curve_and_is_edited_removed_and_baked() {
 }
 
 #[test]
+fn a_muted_note_takes_no_lfo() {
+    let muted = Note { muted: true, ..note(2.0, 2.0, 64) };
+    let mut session = session(vec![note(0.0, 2.0, 60), muted]);
+    for mode in ["keep", "replace"] {
+        run(
+            &mut session,
+            "note.lfoExpression",
+            with(json!({ "kind": "pitch", "period": 1, "amount": 1, "mode": mode })),
+        )
+        .unwrap();
+    }
+    assert_eq!(lfos(&session, 0).len(), 1, "the sounding note keeps one");
+    assert!(pitch(&session, 0).len() > 1, "and is written one");
+    assert!(notes(&session)[1].expression().is_none(), "the muted one takes neither");
+}
+
+#[test]
 fn a_kept_lfo_goes_with_its_note_through_a_split() {
     let mut session = session(vec![note(0.0, 4.0, 60)]);
     run(&mut session, "note.lfoExpression", with(json!({ "kind": "pitch", "period": 1, "amount": 1, "mode": "keep" })))

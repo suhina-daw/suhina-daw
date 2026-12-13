@@ -529,7 +529,8 @@ pub(super) fn draw(
             &note,
             suhina_engine::model::ExpressionKind::Pitch,
         );
-        let band = super::expression::band_line(layout, &note, &curve);
+        // A muted note has no expression drawn: it plays nothing for it to shape (› MPE).
+        let band = if note.muted { Vec::new() } else { super::expression::band_line(layout, &note, &curve) };
         let band_rect = Rect::from_points(&band).expand(layout.key_height);
         if !rect.intersects(layout.grid) && !(band.len() > 1 && band_rect.intersects(layout.grid)) {
             continue;
