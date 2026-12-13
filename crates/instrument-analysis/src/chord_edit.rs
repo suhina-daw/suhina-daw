@@ -695,11 +695,9 @@ fn stood_before(
             stood.extend(band.carriers.iter().map(|_| f64::INFINITY));
             continue;
         }
-        // Two frames: the first, whose window is the strike's, is not used.
-        let length = size + hop;
-        let signal: Vec<f64> = (0..length)
+        let signal: Vec<f64> = (0..size)
             .map(|n| {
-                let frame = (start + n).checked_sub(length);
+                let frame = (start + n).checked_sub(size);
                 frame.and_then(|at| samples.get(at * channels + fitted)).map_or(0.0, |x| f64::from(*x))
             })
             .collect();
@@ -714,7 +712,7 @@ fn stood_before(
             .filter(|hz| *hz > low - reach && *hz < high + reach)
             .collect();
         let mut own: Vec<f64> = band.carriers.iter().map(|c| c.hz).collect();
-        let measured = measure(&signal, rate, size, hop, &mut own, &context, 0);
+        let measured = measure(&signal, rate, size, hop, false, &mut own, &context, 0);
         let powers: Vec<f64> = (0..own.len())
             .map(|carrier| {
                 measured.get(carrier).and_then(|frames| frames.last()).map_or(0.0, |[p, q, ..]| p * p + q * q)
@@ -881,7 +879,7 @@ fn build(signals: &[Vec<f64>], rate: f64, fitted: usize, mut frequencies: Vec<(f
         for (position, channel) in order.iter().enumerate() {
             let signal = signals.get(*channel).map_or(&[][..], Vec::as_slice);
             let passes = if position == 0 { passes } else { 0 };
-            let measured = measure(signal, rate, size, hop, &mut own, &context, passes);
+            let measured = measure(signal, rate, size, hop, true, &mut own, &context, passes);
             for (carrier, frames) in band.carriers.iter_mut().zip(measured) {
                 if let Some(slot) = carrier.frames.get_mut(*channel) {
                     *slot = frames;
@@ -913,12 +911,16 @@ fn window(size: usize, rate: f64, first: bool) -> Vec<f64> {
 /// `signal` measured in Hann frames of `size` every `hop` samples from its start: for each of
 /// `own`'s carriers and each frame, the cosine and sine amplitudes at the frame's centre and
 /// their change to its end. `context` carriers take part in the solve and are dropped. Each
-/// refinement pass moves `own` by the frequency error the slopes show and measures again.
+/// refinement pass moves `own` by the frequency error the slopes show and measures again. A
+/// signal that is `struck` starts at a strike, and its first frame has the strike's window;
+/// one that is not is measured in Hann frames throughout.
+#[allow(clippy::too_many_arguments)]
 fn measure(
     signal: &[f64],
     rate: f64,
     size: usize,
     hop: usize,
+    struck: bool,
     own: &mut [f64],
     context: &[f64],
     passes: usize,
@@ -980,7 +982,11 @@ fn measure(
             Some((root, columns, cholesky(gram, unknowns)?))
         };
         let valid = |f: usize| signal.len().saturating_sub(f * hop).min(size);
-        let (Some(opening), Some(steady)) = (system(true, valid(0)), system(false, size)) else { return result };
+        let Some(steady) = system(false, size) else { return result };
+        let opening = match struck.then(|| system(true, valid(0))) {
+            Some(None) => return result,
+            opening => opening.flatten(),
+        };
         // The last frame reaches past the end of the signal; solved with what it has of it, when
         // that can be solved.
         let closing =
@@ -991,9 +997,9 @@ fn measure(
         let mut evidence = vec![(0.0, 0.0); own.len()];
         for f in 0..frames {
             let from = f * hop;
-            let (root, columns, factor) = match (&closing, f) {
-                (_, 0) => &opening,
-                (Some(closing), f) if f + 1 == frames => closing,
+            let (root, columns, factor) = match (&opening, &closing, f) {
+                (Some(opening), _, 0) => opening,
+                (_, Some(closing), f) if f + 1 == frames => closing,
                 _ => &steady,
             };
             for (n, slot) in frame.iter_mut().enumerate() {
