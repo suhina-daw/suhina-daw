@@ -59,7 +59,8 @@ reset and leaves DAW mode.
   Scene Launch stops every clip.
 - **Drum mode**: Shift + the Drum pad puts the pads in the controller's Drum layout, and the
   screen says `Pad Mode` / `Drum`. The script takes the DAW Drum layout (`B6 54 01`): the pads
-  light in the selected track's colour and brighten under a press, and their notes go to the
+  light in the selected track's colour (or the first armed track's when the selection has no
+  colour) and brighten under a press, and their notes go to the
   armed track's instrument and the capture buffer through `midi.play`, so they play and record
   like the keyboard. Polyphonic aftertouch is not forwarded yet. The other pad choices name
   themselves the same way: `User Chord`, `Custom 1` to `Custom 4`, `Arp Pattern` and `Chord

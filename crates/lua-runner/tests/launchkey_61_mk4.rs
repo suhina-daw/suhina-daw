@@ -741,6 +741,39 @@ fn drum_mode_lights_the_selected_tracks_color_and_forwards_pads() {
         fake.cc(6, 29, 15) -- the DAW Drum layout
         local rgb = suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, 0x28, 121, 106, 32))
         assert(fake.sent(rgb), "the pads take the selected track's colour")
+        assert(fake.sent_note(9, 0x28) == 13, "the Drum colour note carries the nearest palette colour")
+
+        fake.clear()
+        fake.state("project.selection", fake.selection(1, 8, "Utility")) -- track 1 is orange
+        assert(fake.sent_note(9, 0x28) == 9, "orange stays the palette's orange")
+        fake.state("project.selection", fake.selection(4, 8, "Utility")) -- track 4 is purple
+        assert(fake.sent_note(9, 0x28) == 49, "purple stays the palette's purple")
+        local strips = fake.tracks(4)
+        strips[1].color = "#2ECC71" -- a green with some blue in it
+        fake.state("project.tracks", strips)
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        assert(fake.sent_note(9, 0x28) == 21, "green does not fall to cyan")
+        strips[1].color = "#FF6B9D" -- pink
+        fake.state("project.tracks", strips)
+        local pink = fake.sent_note(9, 0x28)
+        assert(pink == 54, "pink does not fall to red (got " .. tostring(pink) .. ")")
+
+        -- Two tracks with the same purple: switching between them must not clear the pads.
+        strips[1].color = "#B38BFF"
+        strips[4].color = "#B38BFF"
+        fake.state("project.tracks", strips)
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        fake.clear()
+        fake.state("project.selection", fake.selection(4, 8, "Utility"))
+        assert(not fake.sent("\x90\x60\x00"), "a same-colour track change does not clear the pads")
+        fake.clear()
+        strips[1].color = "#FF9A3C"
+        fake.state("project.tracks", strips)
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        fake.clear()
+        strips[1].color = "#AC91FF" -- Suhina's first purple
+        fake.state("project.tracks", strips)
+        assert(fake.sent_note(9, 0x28) == 49, "the palette's first purple is purple, not blue")
 
         fake.clear()
         fake.message(suhina.midi.note_on(9, 36, 100), 1000)
@@ -756,6 +789,31 @@ fn drum_mode_lights_the_selected_tracks_color_and_forwards_pads() {
         fake.clear()
         fake.cc(6, 29, 2) -- back to the DAW layout
         assert(fake.last("midi.play").params.kind == "allNotesOff", "leaving Drum lets every held pad go")
+        "##,
+    );
+}
+
+#[test]
+fn drum_mode_falls_back_to_the_armed_track_and_repaints_on_a_tick() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local strips = fake.tracks(4)
+        strips[1].armed = true
+        fake.state("project.tracks", strips)
+        local main = fake.selection(1, 8, "Utility")
+        main.track = suhina.null
+        fake.state("project.selection", main)
+        fake.clear()
+        fake.cc(6, 29, 15)
+        assert(fake.sent_note(9, 0x28) == 9, "the armed track's colour stands in")
+
+        strips[1].armed = false
+        strips[2].armed = true
+        strips[2].color = "#AC91FF"
+        fake.clear()
+        fake.handlers.tick()
+        assert(fake.sent_note(9, 0x28) == 49, "the repaint takes the new armed track's purple")
         "##,
     );
 }

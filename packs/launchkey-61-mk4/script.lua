@@ -102,6 +102,8 @@ local seq = {
     -- Function is held for the duplicate and grid commands.
     grid = 1,
     function_down = false,
+    -- Ticks left to repaint the Drum page after it opens, for a reading that arrived late.
+    drum_repaint = 0,
     -- The project scale last sent to the device, so an unchanged one is not sent again.
     scale_key = nil,
     -- The Drum layout: the mode values the device reports, the MIDI channel the DAW-controlled
@@ -111,6 +113,18 @@ local seq = {
     DRUM_CHANNEL = 9,
     DRUM_TOP = { 0x28, 0x29, 0x2A, 0x2B, 0x30, 0x31, 0x32, 0x33 },
     DRUM_BOTTOM = { 0x24, 0x25, 0x26, 0x27, 0x2C, 0x2D, 0x2E, 0x2F },
+    -- The same physical pads' DAW LED indices, for the custom-RGB SysEx where the device
+    -- addresses the pads that way in either layout.
+    DRUM_DAW = {
+        [0x28] = 96, [0x29] = 97, [0x2A] = 98, [0x2B] = 99,
+        [0x30] = 100, [0x31] = 101, [0x32] = 102, [0x33] = 103,
+        [0x24] = 112, [0x25] = 113, [0x26] = 114, [0x27] = 115,
+        [0x2C] = 116, [0x2D] = 117, [0x2E] = 118, [0x2F] = 119,
+    },
+    -- The palette's teal, magenta and pink, beside the greys and brights the module names.
+    TEAL = 22,
+    MAGENTA = 53,
+    PINK = 54,
     -- The device's scale roots and the seven types whose values the user guide's first column
     -- gives; the device's scale switch itself is left to the player.
     SCALE_ROOTS = {
@@ -635,24 +649,40 @@ local function nearest_color(text)
     if brightest < 32 then
         return DIM
     end
-    if r > g * 1.4 and r > b * 1.4 then
-        return RED
-    elseif g > r * 1.3 and b > r * 1.3 then
-        return CYAN
-    elseif g > r * 1.3 and g > b * 1.3 then
-        return GREEN
-    elseif b > r * 1.3 and b > g * 1.3 then
-        return BLUE
-    elseif r > b * 1.4 and g > b * 1.2 then
+    -- Orange and yellow come before red: an orange has a lot of green beside its red, while
+    -- the palette's red does not. Pink, purple and teal sit on the same "more than one channel"
+    -- boundary as blue and cyan, and are checked before them.
+    if r > b * 1.4 and g > b * 1.2 then
         if g > r * 0.85 then
             return YELLOW
         end
         return ORANGE
-    elseif r > g * 1.2 and b > g * 1.2 then
+    elseif b > g * 1.15 and r > b * 1.2 and r > g * 1.3 then
+        return seq.PINK
+    elseif r > g * 1.4 and r > b * 1.4 then
+        return RED
+    elseif g > r * 1.2 and b > r * 1.2 then
+        if b > g * 1.1 then
+            return CYAN
+        elseif g > b * 1.3 then
+            return GREEN
+        end
+        return seq.TEAL
+    elseif g > r * 1.3 and g > b * 1.3 then
+        return GREEN
+    elseif r > g * 1.15 and b > g * 1.2 then
+        if r > b * 0.85 and b > r * 0.85 then
+            return seq.MAGENTA
+        end
         return PURPLE
+    elseif b > r * 1.3 and b > g * 1.3 then
+        return BLUE
     end
     return WHITE
 end
+
+-- The palette matcher, named for the tests that check the colour families.
+seq.nearest_color = nearest_color
 
 -- The lower row's pads: their page's meaning and color.
 local function lower_pad(track, note)
@@ -720,8 +750,8 @@ end
 
 local function draw_pads()
     if seq.drum_mode() then
-        -- The DAW layout's own lights are cleared before the Drum ones take over.
-        clear_pads()
+        -- The DAW layout's own lights are cleared once, when the mode changes; a refresh
+        -- must not clear them, or a colour the caches already sent would not come back.
         seq.draw_drum()
         return
     end
@@ -1658,23 +1688,68 @@ function seq.drum_mode()
     return pad_mode == seq.PAD_DRUM or pad_mode == seq.PAD_DRUM_DAW
 end
 
--- The selected track's colour as the three numbers a pad takes, or nil.
-function seq.track_color_rgb()
+-- The selected track's colour as text, and as the three numbers a pad takes, or nil.
+function seq.track_color()
     if is_nil(selection) or is_nil(selection.track) then
         return nil
     end
     local strip = strip_by_id(selection.track)
-    if strip == nil then
-        return nil
-    end
-    return color_rgb(strip.color)
+    return strip ~= nil and strip.color or nil
 end
 
--- One Drum pad in the selected track's colour.
+function seq.track_color_rgb()
+    return color_rgb(seq.track_color())
+end
+
+-- The colour the Drum pads take: the selected track's, or the first armed track's when no
+-- track with a colour is selected (the pads play the armed track either way).
+function seq.drum_track_color()
+    local text = seq.track_color()
+    if text ~= nil and not is_nil(text) then
+        return text
+    end
+    for _, strip in ipairs(type(strips) == "table" and strips or {}) do
+        if strip.armed == true and type(strip.color) == "string" then
+            return strip.color
+        end
+    end
+    return nil
+end
+
+-- Forgets every Drum colour, so the next paint writes all sixteen pads even when a colour
+-- matches the one before.
+function seq.forget_drum_colors()
+    for index = 1, 8 do
+        for _, note in ipairs({ seq.DRUM_TOP[index], seq.DRUM_BOTTOM[index] }) do
+            leds["d" .. note] = nil
+            leds["p" .. note] = nil
+            local daw = seq.DRUM_DAW[note]
+            if daw ~= nil then
+                leds["p" .. daw] = nil
+            end
+        end
+    end
+end
+
+-- One Drum pad in the selected track's colour. The Drum channels take a palette colour by
+-- note velocity (channel 10 is the stationary colour), and the custom-RGB SysEx is sent too,
+-- for the exact colour where the device takes it.
 function seq.drum_color(note)
-    local r, g, b = seq.track_color_rgb()
+    local text = seq.drum_track_color()
+    local palette = nearest_color(text)
+    local key = "d" .. note
+    local previous = leds[key]
+    if previous == nil or previous.color ~= palette then
+        send(suhina.midi.note_on(seq.DRUM_CHANNEL, note, palette))
+        leds[key] = { mode = PAD_STATIC, color = palette }
+    end
+    local r, g, b = color_rgb(text)
+    local daw = seq.DRUM_DAW[note]
     if r ~= nil then
         pad_rgb(note, r, g, b)
+        if daw ~= nil then
+            pad_rgb(daw, r, g, b)
+        end
     else
         pad_led(note, PAD_STATIC, DIM)
     end
@@ -1699,7 +1774,13 @@ function seq.drum_press(note, velocity)
             velocity = velocity,
             channel = seq.DRUM_CHANNEL,
         })
+        send(suhina.midi.note_on(seq.DRUM_CHANNEL, note, WHITE))
+        leds["d" .. note] = { mode = PAD_STATIC, color = WHITE }
         pad_rgb(note, 255, 255, 255)
+        local daw = seq.DRUM_DAW[note]
+        if daw ~= nil then
+            pad_rgb(daw, 255, 255, 255)
+        end
     else
         suhina.command("midi.play", {
             kind = "noteOff",
@@ -2519,6 +2600,15 @@ local function cc_received(channel, controller, value, timestamp)
                 -- layout so their colours and notes are the script's.
                 send(suhina.midi.cc(CHANNEL_FEATURE, 84, 1))
             end
+            if changed and seq.drum_mode() then
+                -- A fresh Drum page starts with the device's own lights: clear the DAW
+                -- layout's LEDs once and forget every Drum colour, so the paint below writes
+                -- all sixteen pads even when a colour matches the one before. Two ticks
+                -- repaint once more in case the selection or track reading arrives late.
+                clear_pads()
+                seq.forget_drum_colors()
+                seq.drum_repaint = 2
+            end
             if changed then
                 if was_drum and not seq.drum_mode() then
                     suhina.command("midi.play", { kind = "allNotesOff" })
@@ -2851,6 +2941,7 @@ suhina.on_ports(function(inputs, outputs)
         seq.mode = "clip"
         seq.current, seq.notes, seq.page = nil, nil, 0
         seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
+        seq.drum_repaint = 0
         -- A Drum pad still held when the cable goes must not stay down in the instrument.
         suhina.command("midi.play", { kind = "allNotesOff" })
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
@@ -2889,6 +2980,7 @@ suhina.on_ports(function(inputs, outputs)
     seq.selecting = false
     seq.copied = nil
     seq.scale_key = nil
+    seq.drum_repaint = 0
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
@@ -2910,6 +3002,18 @@ suhina.on_ports(function(inputs, outputs)
     seq.sync_scale()
     screen_track(true)
     screen_selected_track = selected_track_key()
+end)
+
+-- Two looks after a Drum page opens repaint it once more, in case the selection or the track
+-- list was still arriving when the mode report landed.
+suhina.on_tick(function()
+    if seq.drum_repaint > 0 then
+        seq.drum_repaint = seq.drum_repaint - 1
+        if seq.drum_mode() then
+            seq.forget_drum_colors()
+            seq.draw_drum()
+        end
+    end
 end)
 
 suhina.on_port_message(function(bytes, port, timestamp)
