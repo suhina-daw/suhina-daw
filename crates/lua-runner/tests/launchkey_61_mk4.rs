@@ -43,6 +43,7 @@ fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset()
         assert(fake.sent("\xB6\x1D\x02"), "the pads take the DAW layout")
         assert(fake.sent("\xB6\x1E\x02"), "the encoders take Plugin")
         assert(fake.sent("\xB6\x1F\x01"), "the faders take Volume")
+        assert(fake.sent("\xB6\x54\x00"), "Drum mode's pads stay on the regular MIDI port")
         local header = "\x00\x20\x29\x02\x14"
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x20\x61")), "the stationary screen is a name and value")
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x21\x61")), "the pop-up screen is a name and value")

@@ -2170,6 +2170,9 @@ suhina.on_ports(function(inputs, outputs)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
     send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
+    -- Drum mode's pads stay on the regular MIDI port (Programmer's Reference, CC 84 = 0),
+    -- which this script does not claim: their notes reach Suhina's armed tracks like the keys.
+    send(suhina.midi.cc(CHANNEL_FEATURE, 84, 0))
     screen_configure(SCREEN_STATIONARY, SCREEN_NAME_VALUE)
     screen_configure(SCREEN_GLOBAL, SCREEN_NAME_VALUE)
     for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
