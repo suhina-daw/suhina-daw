@@ -290,8 +290,12 @@ local function screen_message(command, target, value, text)
     return suhina.midi.sysex(data)
 end
 
-local function screen_configure(target, arrangement)
-    send(screen_message(SCREEN_CONFIGURE, target, SCREEN_AUTO | arrangement, nil))
+local function screen_configure(target, arrangement, auto)
+    local config = arrangement
+    if auto ~= false then
+        config = SCREEN_AUTO | arrangement
+    end
+    send(screen_message(SCREEN_CONFIGURE, target, config, nil))
 end
 
 local function screen_set(target, field, text)
@@ -2993,6 +2997,12 @@ suhina.on_ports(function(inputs, outputs)
     screen_configure(SCREEN_GLOBAL, SCREEN_NAME_VALUE)
     for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
         screen_configure(target, SCREEN_THREE_LINE)
+    end
+    -- The faders' own temporary displays would show the raw number over our track/volume
+    -- pop-up, so their automatic change and touch displays are turned off; the global pop-up
+    -- is the only one that names a fader move.
+    for target = FADER_FIRST, FADER_MAIN do
+        screen_configure(target, SCREEN_NAME_VALUE, false)
     end
     -- The device's own pad-mode display names: the DAW page and Drum.
     screen_set(seq.SCREEN_PAD_NAME, 0, seq.mode == "sequencer" and "Sequencer" or "Clip")
