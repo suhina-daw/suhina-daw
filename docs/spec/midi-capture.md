@@ -31,8 +31,10 @@ project's capture buffer (`crates/session/src/capture.rs`):
   empty again;
 - at most 4096 completed notes and 2048 held keys are kept, and a note older than three minutes
   is forgotten, so a long session cannot grow it;
-- an MPE input's per-note occurrences are not read by the buffer, and the sustain pedal, pitch
-  bend and aftertouch are not captured: a captured note lasts until its key goes up.
+- a key released while its source's sustain pedal is down lasts until the pedal comes up (or
+  the key is pressed again, or an all-notes-off arrives), and the pedal is kept per source;
+- an MPE input's per-note occurrences are not read by the buffer, and pitch bend and aftertouch
+  are not captured.
 
 A port a surface program claims is opened raw for that program and does not feed the buffer
 (ADR 0019 › 10): the Launchkey's DAW port and pads are the surface's, while its keyboard plays
@@ -68,6 +70,6 @@ Quantise is still left dark.
 
 ## Not yet
 
-- Sustain-pedal release times, MPE occurrences, pitch bend and aftertouch in the captured notes.
+- MPE occurrences, pitch bend and aftertouch in the captured notes.
 - A chosen window or a capture longer than eight bars.
 - A window start, quantization or scale chosen at capture time.

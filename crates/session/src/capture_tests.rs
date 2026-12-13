@@ -105,6 +105,68 @@ fn the_buffer_drops_its_oldest_notes_past_the_cap() {
 }
 
 #[test]
+fn the_sustain_pedal_holds_a_released_key_until_it_comes_up() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, LiveEvent::Sustain { on: true }, 1_100);
+    capture.record(port, note_off(60), 1_200);
+    capture.record(port, LiveEvent::Sustain { on: false }, 2_000);
+    let notes = capture.take(3_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].key, notes[0].start, notes[0].end), (60, 1_000, 2_000), "the pedal release ends the note");
+}
+
+#[test]
+fn a_key_still_down_when_the_pedal_comes_up_ends_at_its_own_release() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, LiveEvent::Sustain { on: true }, 1_100);
+    capture.record(port, note_on(64, 0.5), 1_200);
+    capture.record(port, note_off(60), 1_300);
+    capture.record(port, LiveEvent::Sustain { on: false }, 1_400);
+    capture.record(port, note_off(64), 1_500);
+    let notes = capture.take(2_000);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].end, 1_400, "the pedal ends the released key");
+    assert_eq!(notes[1].end, 1_500, "the held key ends at its own release");
+}
+
+#[test]
+fn the_pedal_holds_only_its_own_source_and_a_repress_ends_its_note() {
+    let capture = Capture::default();
+    let a = source(7, 0);
+    let b = source(7, 1);
+    capture.record(a, LiveEvent::Sustain { on: true }, 900);
+    capture.record(a, note_on(60, 0.5), 1_000);
+    capture.record(b, note_on(60, 0.5), 1_000);
+    capture.record(a, note_off(60), 1_100);
+    capture.record(b, note_off(60), 1_200);
+    capture.record(a, note_on(60, 0.5), 1_300);
+    capture.record(a, note_off(60), 1_400);
+    capture.record(a, LiveEvent::Sustain { on: false }, 1_500);
+    let notes = capture.take(2_000);
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes[0].end, 1_200, "source B's release stands");
+    assert_eq!((notes[1].start, notes[1].end), (1_000, 1_300), "a new press ends the pedal-held note");
+    assert_eq!((notes[2].start, notes[2].end), (1_300, 1_500), "the pedal then holds the new note");
+}
+
+#[test]
+fn all_notes_off_closes_the_keys_the_pedal_holds() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, LiveEvent::Sustain { on: true }, 900);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, note_off(60), 1_100);
+    capture.record(port, LiveEvent::AllNotesOff, 1_500);
+    let notes = capture.take(2_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].end, 1_500, "all notes off ends it");
+}
+
+#[test]
 fn the_last_chord_is_the_keys_of_the_newest_press() {
     let capture = Capture::default();
     let port = source(7, 0);

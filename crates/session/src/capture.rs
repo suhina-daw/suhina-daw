@@ -42,6 +42,11 @@ struct Held {
 #[derive(Debug)]
 struct State {
     held: VecDeque<Held>,
+    /// Keys whose own release came while their source's pedal was down: they sound until the
+    /// pedal comes up.
+    sustained: VecDeque<Held>,
+    /// The sources whose sustain pedal is down.
+    pedals: Vec<LiveSource>,
     done: VecDeque<CapturedNote>,
     /// The newest event time seen, so notes read and taken together keep one span.
     latest: u64,
@@ -54,6 +59,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             held: VecDeque::with_capacity(MAX_HELD),
+            sustained: VecDeque::with_capacity(MAX_HELD),
+            pedals: Vec::new(),
             done: VecDeque::with_capacity(MAX_NOTES),
             latest: 0,
             last: None,
@@ -70,8 +77,9 @@ pub(crate) struct Capture {
 
 impl Capture {
     /// Records one live event at `time` on the live clock (0 for none), keeping the keys a note
-    /// needs and closing one on its release, an all-notes-off or the next press of the key.
-    /// Expression, wheels, pressure and the sustain pedal are not captured yet.
+    /// needs and closing one on its release, an all-notes-off or the next press of the key. A
+    /// release while the source's sustain pedal is down waits for the pedal. Expression, wheels
+    /// and pressure are not captured yet.
     pub(crate) fn record(&self, source: LiveSource, event: LiveEvent, time: u64) {
         let time = if time == 0 { suhina_engine::live_now() } else { time };
         let mut state = self.lock();
@@ -90,9 +98,45 @@ impl Capture {
                 keys.dedup();
                 state.last = Some((keys, time));
             }
-            LiveEvent::NoteOff { key } => close_key(&mut state, source, key, time),
+            LiveEvent::NoteOff { key } => {
+                if state.pedals.contains(&source) {
+                    if let Some(index) = state.held.iter().position(|held| held.source == source && held.key == key)
+                        && let Some(held) = state.held.remove(index)
+                    {
+                        if state.sustained.len() >= MAX_HELD
+                            && let Some(old) = state.sustained.pop_front()
+                        {
+                            push_note(&mut state, old, time);
+                        }
+                        state.sustained.push_back(held);
+                    }
+                } else {
+                    close_key(&mut state, source, key, time);
+                }
+            }
+            LiveEvent::Sustain { on: true } => {
+                if !state.pedals.contains(&source) && state.pedals.len() < MAX_HELD {
+                    state.pedals.push(source);
+                }
+            }
+            LiveEvent::Sustain { on: false } => {
+                state.pedals.retain(|pedal| *pedal != source);
+                let mut index = 0;
+                while index < state.sustained.len() {
+                    if state.sustained[index].source == source {
+                        if let Some(held) = state.sustained.remove(index) {
+                            push_note(&mut state, held, time.max(held.start));
+                        }
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
             LiveEvent::AllNotesOff => {
                 while let Some(old) = state.held.pop_front() {
+                    push_note(&mut state, old, time);
+                }
+                while let Some(old) = state.sustained.pop_front() {
                     push_note(&mut state, old, time);
                 }
             }
@@ -109,17 +153,21 @@ impl Capture {
         while let Some(old) = state.held.pop_front() {
             push_note(&mut state, old, now.max(old.start));
         }
+        while let Some(old) = state.sustained.pop_front() {
+            push_note(&mut state, old, now.max(old.start));
+        }
         state.latest = state.latest.max(now);
         trim(&mut state, now);
         state.done.drain(..).collect()
     }
 
-    /// How many notes wait to be captured: the keys still held, and the notes completed.
+    /// How many notes wait to be captured: the keys still held, the keys the pedal holds, and
+    /// the notes completed.
     pub(crate) fn notes(&self) -> usize {
         let mut state = self.lock();
         let now = suhina_engine::live_now().max(state.latest);
         trim(&mut state, now);
-        state.held.len() + state.done.len()
+        state.held.len() + state.sustained.len() + state.done.len()
     }
 
     /// The keys of the last chord the MIDI inputs played, with the live-clock time of its newest
@@ -134,11 +182,19 @@ impl Capture {
     }
 }
 
-/// Closes the held key on `source` at `time`, when it is down.
+/// Closes the key on `source` at `time`, when it is down or the pedal holds it: a new press of
+/// a key, an all-notes-off, or a release after the pedal came up.
 fn close_key(state: &mut State, source: LiveSource, key: u8, time: u64) {
-    if let Some(index) = state.held.iter().position(|held| held.source == source && held.key == key)
-        && let Some(held) = state.held.remove(index)
-    {
+    remove_key(state, source, key, time, false);
+    remove_key(state, source, key, time, true);
+}
+
+/// Removes one key from the held or the pedal-held queue and closes it at `time`.
+fn remove_key(state: &mut State, source: LiveSource, key: u8, time: u64, sustained: bool) {
+    let queue = if sustained { &mut state.sustained } else { &mut state.held };
+    let held =
+        queue.iter().position(|held| held.source == source && held.key == key).and_then(|index| queue.remove(index));
+    if let Some(held) = held {
         push_note(state, held, time.max(held.start));
     }
 }
