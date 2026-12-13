@@ -246,13 +246,13 @@ impl App {
         let target = self.drop_target(&items, pointer);
         // Samples on a MIDI track that holds clips, or MIDI files on such an audio track, are
         // refused, with the pointer saying so (#945).
-        let refused = self.refused_drop(&items, target);
+        let refused = self.refused_drop(&items, target.clone());
         if refused.is_some() && !released {
             ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
         }
         let separate = ctrl != self.settings.drop_separate;
         if let Some(pointer) = pointer {
-            self.drag_label(ui, pointer, &items, target, separate);
+            self.drag_label(ui, pointer, &items, target.clone(), separate);
         }
         if released {
             self.browser.drag = None;
@@ -398,8 +398,8 @@ impl App {
             return;
         }
         let target = match self.shown {
-            View::Session => self.view.drop.as_ref().and_then(|p| p.target),
-            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target),
+            View::Session => self.view.drop.as_ref().and_then(|p| p.target.clone()),
+            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target.clone()),
         };
         let to = match target {
             Some(
@@ -475,7 +475,7 @@ impl App {
         if !dropped {
             self.system_separate = Some(separate);
             if let Some(pointer) = pointer {
-                self.drag_label(ui, pointer, &items, target, separate);
+                self.drag_label(ui, pointer, &items, target.clone(), separate);
             }
             return;
         }
@@ -509,13 +509,13 @@ impl App {
             && items[0].kind == crate::interaction::drop::ItemKind::Sample
             && let Some((_, track, device)) = self.sample_drops.iter().find(|(area, _, _)| area.contains(pointer))
         {
-            return Some(DropTarget::Sampler { track: *track, device: *device });
+            return Some(DropTarget::Sampler { track: *track, device: device.clone() });
         }
         let target = match self.shown {
-            View::Session => self.view.drop.as_ref().and_then(|p| p.target),
-            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target),
+            View::Session => self.view.drop.as_ref().and_then(|p| p.target.clone()),
+            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target.clone()),
         };
-        match (target, pointer, self.detail_drop) {
+        match (target.clone(), pointer, self.detail_drop) {
             (None, Some(pointer), Some((detail, track)))
                 if detail.contains(pointer)
                     && items.iter().any(|i| i.kind.is_device() || i.kind == drop::ItemKind::Sample) =>
@@ -673,8 +673,8 @@ impl App {
         let (released, escape, pointer) =
             ui.input(|i| (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.pointer.latest_pos()));
         let target = match self.shown {
-            View::Session => self.view.drop.as_ref().and_then(|p| p.target),
-            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target),
+            View::Session => self.view.drop.as_ref().and_then(|p| p.target.clone()),
+            View::Arrangement => self.arrangement.drop.as_ref().and_then(|p| p.target.clone()),
         };
         if escape || released {
             self.carry = None;
@@ -968,7 +968,7 @@ impl App {
         {
             let mut plan = drop::plan(
                 items,
-                DropTarget::Sampler { track: track_id, device: 0 },
+                DropTarget::Sampler { track: track_id, device: vec![0] },
                 separate,
                 self.settings.warp_mode.param(),
                 false,

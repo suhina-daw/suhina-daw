@@ -133,7 +133,9 @@ fn sample_channel_peaks(source: &suhina_engine::AudioData, range: (usize, usize)
     peaks
 }
 
-pub(crate) type SampleTarget = (Rect, TrackId, usize);
+/// A Sampler's waveform under the pointer while a sample is dragged, with the device's path on
+/// the track (a Sampler inside a group is named by the path, not its last step).
+pub(crate) type SampleTarget = (Rect, TrackId, Vec<usize>);
 pub(crate) fn sample_targets_id() -> egui::Id {
     egui::Id::unique("sampler-drop-targets")
 }
@@ -336,6 +338,7 @@ fn sample_waveform(
     parameters: &[GraphParameter],
     track: TrackId,
     device: usize,
+    path: &[usize],
     address: serde_json::Value,
     actions: &mut Vec<Action>,
     inline_recording: bool,
@@ -348,7 +351,7 @@ fn sample_waveform(
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
     ui.ctx().data_mut(|data| {
-        data.get_temp_mut_or_default::<Vec<SampleTarget>>(sample_targets_id()).push((visible, track, device))
+        data.get_temp_mut_or_default::<Vec<SampleTarget>>(sample_targets_id()).push((visible, track, path.to_vec()))
     });
     let source = ui.ctx().data(|data| data.get_temp::<Arc<suhina_engine::AudioData>>(sample_source_id(track, device)));
     let painter = ui.painter_at(visible);
@@ -2584,6 +2587,7 @@ pub(crate) fn show(
                 parameters,
                 track,
                 device,
+                &at.0,
                 at.value(),
                 actions,
                 !canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleRecording))),

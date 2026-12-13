@@ -255,7 +255,7 @@ fn files_from_the_system_outline_the_target_they_hover_and_change_nothing_until_
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Groove.mid")), ..Default::default() };
     harness.input_mut().hovered_files.push(file);
     harness.step();
-    let target = harness.state().view.drop.as_ref().and_then(|p| p.target);
+    let target = harness.state().view.drop.as_ref().and_then(|p| p.target.clone());
     assert!(matches!(target, Some(DropTarget::Slot { scene: 0, .. })), "{target:?}");
     // A project or a theme hovering is not a drag into the project.
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Song.suhina")), ..Default::default() };
@@ -539,7 +539,7 @@ fn empty_midi_track_drop_adds_sampler_before_loading_source() {
     );
     // On its slot or lane: a clip, as on any track (the empty MIDI track becomes an audio one).
     for target in [DropTarget::Slot { track: TrackId(1), scene: 0 }, DropTarget::Lane { track: TrackId(1), beat: 0. }] {
-        let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+        let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
         assert_eq!(plan.commands[0].0, "clip.addFiles", "{target:?}");
     }
     let stems = drop::system_file(Path::new("/test.stem.mp4")).unwrap();
@@ -2754,7 +2754,7 @@ fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
     app.set_session(session, &[]);
     let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
     let target = DropTarget::Pad { track, device: 0, pad: 1 };
-    let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
     assert_eq!(plan.commands.len(), 1);
     assert_eq!(plan.commands[0].0, "device.loadSample");
     assert_eq!(plan.commands[0].1["device"], "0/1/0");
@@ -2766,7 +2766,7 @@ fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
         .unwrap()
         .execute("device.remove", &json!({"track": track.0, "device": "0/1/0"}))
         .unwrap();
-    let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
     assert_eq!(plan.commands[0].0, "device.add");
     assert_eq!(plan.commands[0].1["position"], "0/1/0");
     assert_eq!(plan.commands[0].1["id"], "sampler");

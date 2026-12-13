@@ -24,9 +24,9 @@ fn source_tempo(path: &std::path::Path, audio: &suhina_engine::AudioData, fallba
 }
 
 fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) -> Result<Option<f64>, CommandError> {
-    let channel = device_channel(session, params)?;
-    let index = device_index(channel.devices.len(), params)?;
-    let device = channel.devices.get(index).ok_or("device is missing")?;
+    let channel = device_channel_read(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &path).ok_or("device is missing")?;
     if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler")
         || (!detect && device.params.iter().any(|p| p.id == "source_bpm"))
     {
@@ -52,59 +52,63 @@ fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) ->
 pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(std::path::Path::new(path));
-    let channel = device_channel(session, params)?;
-    let index = device_index(channel.devices.len(), params)?;
-    let sdk = channel.devices.get(index).is_some_and(|d| d.kind == DeviceKind::Sd && d.sample_file().is_some());
-    if !sdk
-        && !channel.devices.get(index).is_some_and(
-            |d| matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")),
-        )
-    {
-        return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
-    }
+    let (target, sdk) = {
+        let channel = device_channel_read(session, params)?;
+        let target = device_path(&channel.devices, params, "device")?;
+        let device = device_at(&channel.devices, &target).ok_or("device is missing")?;
+        let sdk = device.kind == DeviceKind::Sd && device.sample_file().is_some();
+        if !sdk && !matches!(&device.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")) {
+            return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
+        }
+        (target, sdk)
+    };
     let audio = session.decoded_audio(&path)?;
     if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
         return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
     }
-    if let Some(device) = device_channel(session, params)?.devices.get_mut(index)
-        && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
     {
-        device.set_sample_file(&path.display().to_string());
-        device.clear_sample_edits();
-        if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
-            source.value = 1.0;
-        } else {
-            device.params.push(DeviceParam::new("source", 1.0));
+        let channel = device_channel(session, params)?;
+        if let Some(device) = device_at_mut(&mut channel.devices, &target)
+            && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
+        {
+            device.set_sample_file(&path.display().to_string());
+            device.clear_sample_edits();
+            if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
+                source.value = 1.0;
+            } else {
+                device.params.push(DeviceParam::new("source", 1.0));
+            }
+            let off = crate::automation::override_lane(&mut device.automation, |lane| lane.param == "source");
+            return Ok(with_override(
+                json!({"device":path_value(&target),"path":path.display().to_string(),"frames":audio.frames(),"source":"sample"}),
+                off,
+            ));
         }
-        let off = crate::automation::override_lane(&mut device.automation, |lane| lane.param == "source");
-        return Ok(with_override(
-            json!({"device":index,"path":path.display().to_string(),"frames":audio.frames(),"source":"sample"}),
-            off,
-        ));
     }
     if sdk {
         let asset =
             suhina_device_sdk::sample_resource::SampleAsset::new(audio.clone(), audio.sample_rate, audio.channels)
                 .map_err(|e| e.to_string())?;
-        let graph = sd_graph(device_channel(session, params)?.devices.get(index).ok_or("device is missing")?)?;
+        let graph =
+            sd_graph(device_at(&device_channel_read(session, params)?.devices, &target).ok_or("device is missing")?)?;
         if graph.role != suhina_device_sdk::DeviceRole::MidiEffect {
             let mut samples = suhina_device_sdk::sample_resource::PreparedSamples::default();
             samples.insert("sample", std::sync::Arc::new(asset)).map_err(|e| e.to_string())?;
             suhina_device_registry::compile_graph_with_samples(&graph, 48000., &samples).map_err(|e| e.to_string())?;
         }
-        device_channel(session, params)?
-            .devices
-            .get_mut(index)
+        let channel = device_channel(session, params)?;
+        device_at_mut(&mut channel.devices, &target)
             .ok_or("device is missing")?
             .set_sample_file(&path.display().to_string());
-        return Ok(json!({"device":index,"path":path.display().to_string(),"frames":audio.frames()}));
+        return Ok(json!({"device":path_value(&target),"path":path.display().to_string(),"frames":audio.frames()}));
     }
     let file = path.display().to_string();
     let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
     let bpm = source_tempo(&path, &audio, 0.);
     let beats = (audio.frames() as f64 / f64::from(audio.sample_rate) * if bpm > 0. { bpm } else { fallback } / 60.)
         .clamp(0.25, 1024.);
-    let device = device_channel(session, params)?.devices.get_mut(index).ok_or("device is missing")?;
+    let channel = device_channel(session, params)?;
+    let device = device_at_mut(&mut channel.devices, &target).ok_or("device is missing")?;
     device.set_sample_file(&file);
     device.clear_sample_edits();
     for param in &mut device.params {
@@ -124,7 +128,7 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
             device.params.push(DeviceParam::new(id, value));
         }
     }
-    Ok(json!({"device": index, "path": file, "frames": audio.frames(), "source_bpm": bpm}))
+    Ok(json!({"device": path_value(&target), "path": file, "frames": audio.frames(), "source_bpm": bpm}))
 }
 
 pub(crate) fn set_sample_slices(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

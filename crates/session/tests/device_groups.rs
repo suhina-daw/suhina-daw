@@ -496,3 +496,33 @@ fn a_drum_kit_refuses_branches_ungrouping_and_a_second_instrument() {
     let mut audio = audio;
     assert!(run(&mut audio, "device.addDrumKit", json!({ "track": 1 })).is_err(), "no instruments on an audio track");
 }
+
+#[test]
+fn a_sample_loads_into_a_sampler_inside_a_drum_kit() {
+    let folder = std::env::temp_dir().join(format!("suhina-drum-kit-load-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("kick.wav");
+    let mut writer = hound::WavWriter::create(
+        &file,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    let loaded =
+        run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/1/0", "path": file })).unwrap();
+    assert_eq!(loaded["device"], "0/1/0");
+    let sampler = device_at(devices(&session), &[0, 1, 0]).expect("the pad's Sampler");
+    assert_eq!(sampler.sample_file(), Some(file.display().to_string().as_str()));
+    // A path that is not a Sampler still refuses the load.
+    assert!(run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/1", "path": file })).is_err());
+}

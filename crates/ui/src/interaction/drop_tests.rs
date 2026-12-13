@@ -54,11 +54,11 @@ fn files_on_a_lane_become_one_add_files_command() {
 
 #[test]
 fn sampler_drop_replaces_source_without_creating_clips() {
-    let target = DropTarget::Sampler { track: TrackId(3), device: 0 };
+    let target = DropTarget::Sampler { track: TrackId(3), device: vec![0] };
     let items = [item("/s/a.wav", ItemKind::Sample)];
-    let result = plan(&items, target, false, "rhythmic", false, &name).unwrap();
+    let result = plan(&items, target.clone(), false, "rhythmic", false, &name).unwrap();
     assert_eq!(result.commands, vec![("device.loadSample", json!({"track":3, "device":0, "path":"/s/a.wav"}))]);
-    assert!(plan(&[item("/s/a.mid", ItemKind::Midi)], target, false, "rhythmic", false, &name).is_none());
+    assert!(plan(&[item("/s/a.mid", ItemKind::Midi)], target.clone(), false, "rhythmic", false, &name).is_none());
     assert!(plan(&[items[0].clone(), items[0].clone()], target, false, "rhythmic", false, &name).is_none());
 }
 
