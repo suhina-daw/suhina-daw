@@ -30,6 +30,8 @@ mod clip_panel;
 mod clip_properties;
 mod expanded;
 mod group_panel;
+mod lfo_panel;
+pub(crate) use lfo_panel::{KeptPanel, kept_lfo_panel};
 mod midi_panel;
 mod model;
 mod parameters;
