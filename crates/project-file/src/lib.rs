@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 26;
+pub const VERSION: u64 = 27;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -613,7 +613,7 @@ fn device_value(d: &Device) -> Value {
         if d.instrument {
             map.insert("instrument".into(), json!(true));
         }
-        // From version 26: the plug-in parameters its panel leaves out, and those it draws as
+        // From version 27: the plug-in parameters its panel leaves out, and those it draws as
         // knobs, in order, each once; left out when it has none, so every other device keeps its
         // shape.
         for (key, ids) in [("hidden_params", &d.hidden_params), ("knob_params", &d.knob_params)] {
@@ -1061,9 +1061,16 @@ fn clip_value(c: &Clip) -> Value {
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
-        // Only a clip edited by its channel's ARA plug-in says so (#990).
-        if c.ara {
-            map.insert("ara".into(), json!(true));
+        // Only a clip edited by an ARA plug-in names it: its clip host's device id (#990, version
+        // 17), or `true` for a clip from before clips named one, its channel's first clip host.
+        match c.ara {
+            Some(id) if id.is_some() => {
+                map.insert("ara".into(), json!(id.0));
+            }
+            Some(_) => {
+                map.insert("ara".into(), json!(true));
+            }
+            None => {}
         }
         // Only a clip whose audio state is not the starting one carries it: a clip of notes
         // never does.
@@ -1172,6 +1179,21 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => whole(o, key, at).map(Some),
+    }
+}
+
+/// A clip's `ara`: the device id of the clip host it plays through (version 26), `true` for its
+/// channel's first clip host (a file from before clips named theirs), or none.
+fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
+    match c.get("ara") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(DeviceId::NONE)),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0 && n != u32::MAX)
+            .map(|n| Some(DeviceId(n)))
+            .ok_or_else(|| ProjectFileError(format!("{at}.ara: expected a device id or true"))),
     }
 }
 
@@ -1592,7 +1614,7 @@ fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
         .collect()
 }
 
-/// A device's `hidden_params` or `knob_params` (version 26 on): plug-in parameter ids, whole
+/// A device's `hidden_params` or `knob_params` (version 27 on): plug-in parameter ids, whole
 /// numbers within `max`.
 fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec<u32>, ProjectFileError> {
     let listed = list(d, key, at)?;
@@ -2294,7 +2316,7 @@ fn read_clip(value: &Value, at: &str, legacy: &Legacy) -> Result<Clip, ProjectFi
         follow_action: read_follow(c, at)?,
         launch: read_launch(c, at)?,
         color: read_color(c.get("color"), at)?,
-        ara: flag(c, "ara", false, at)?,
+        ara: read_ara(c, at)?,
         audio,
         swing: read_swing(c, at)?,
         extensions: extensions(c, at)?,

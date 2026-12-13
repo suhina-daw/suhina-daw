@@ -228,7 +228,7 @@ pub(crate) fn consolidate(session: &mut Session, params: &Value) -> Result<Value
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Default::default(),

@@ -53,6 +53,7 @@ fn device(hidden: Vec<u32>) -> (TrackId, DeviceBox) {
         average_process_us: 0,
         state_refused: None,
         ara: false,
+        can_edit_clips: false,
         params: Some(vec![param(1, "Mix"), param(2, "Drive")].into()),
     };
     let Detail::Devices(chain) = build_with_configured(

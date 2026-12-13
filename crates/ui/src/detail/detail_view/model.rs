@@ -69,6 +69,11 @@ pub struct DeviceBox {
     /// For a device on the track itself that reads a key (sidechain): its key and the tracks
     /// it can read one from (`docs/spec/sidechain.md` › Choosing a source).
     pub sidechain: Option<SidechainBox>,
+    /// For a plug-in on the track itself that edits clips over ARA: whether it is a clip host,
+    /// which its header's ARA button switches (`device.setAra`, ADR 0033 › Amendment: several ARA
+    /// plug-ins on a track), and whether it holds a saved state of its own, which does not carry
+    /// over to its ARA form.
+    pub ara: Option<AraSwitch>,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -545,15 +550,27 @@ pub fn bars_beats(beats: f64, bar_beats: f64, from_one: u64) -> String {
     format!("{bar}.{beat}")
 }
 
+/// A plug-in's ARA switch ([`DeviceBox::ara`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AraSwitch {
+    /// Arrangement clip names with start beats to distinguish copies of the same take.
+    pub clips: Vec<String>,
+    /// It is one of the track's clip hosts.
+    pub host: bool,
+    /// It holds a saved state of its own.
+    pub has_state: bool,
+}
+
 /// A track's device chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chain {
     pub track: TrackId,
     pub name: String,
     pub devices: Vec<DeviceBox>,
-    /// The channel's clip host, the plug-in that edits its clips (#990): not among `devices`, as
-    /// it belongs to the clips, but its editor shows in the clip's place.
-    pub host: Option<DeviceBox>,
+    /// The channel's clip hosts, the plug-ins that edit its clips (#990, ADR 0033 › Amendment:
+    /// several ARA plug-ins on a track): not among `devices`, as they belong to the clips; their
+    /// editors show in the clip's place, and the area's ARA tab shows their panels.
+    pub hosts: Vec<DeviceBox>,
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
@@ -938,13 +955,26 @@ pub(super) fn chain(
                 .collect()
         })
         .unwrap_or_default();
-    let host = channel.and_then(|c| {
-        c.devices
-            .iter()
-            .enumerate()
-            .find(|(_, d)| d.clip_host)
-            .map(|(index, d)| device_box(d, &[index], id, plugins, configured))
-    });
+    let mut hosts: Vec<DeviceBox> = channel
+        .map(|c| {
+            c.devices
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.clip_host)
+                .map(|(index, d)| device_box(d, &[index], id, plugins, configured.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !hosts.is_empty() {
+        for clip in project.arrangement.lanes.iter().filter(|l| l.track == Some(id)).flat_map(|l| &l.clips) {
+            let Some(at) = project.clip_host_of(id, clip) else { continue };
+            if let Some(switch) = hosts.iter_mut().find(|h| h.index == at).and_then(|h| h.ara.as_mut()) {
+                let name =
+                    project.content(clip.content).map(|c| c.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("Clip");
+                switch.clips.push(format!("{name} (beat {})", clip.start));
+            }
+        }
+    }
     let mut devices: Vec<DeviceBox> = devices;
     if let Some(channel) = channel {
         let mut sources = None;
@@ -957,7 +987,7 @@ pub(super) fn chain(
         }
     }
     let frozen = project.track(id).is_some_and(|t| t.frozen);
-    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone(), frozen }
+    Chain { track: id, name: track_name, devices, hosts, nam, collapsed: project.collapsed_devices.clone(), frozen }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a
@@ -1131,6 +1161,9 @@ pub(super) fn device_box(
             // its project set leaves out (`device.setPluginParamShown`).
             _ => graph,
         },
+        ara: (path.len() == 1
+            && (d.clip_host || report.as_ref().and_then(Option::as_ref).is_some_and(|r| r.can_edit_clips)))
+        .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some(), clips: Vec::new() }),
         plugin: report.map(|report| {
             let mut plugin = PluginBox::from_report(report);
             plugin.hidden = d.hidden_params.clone();

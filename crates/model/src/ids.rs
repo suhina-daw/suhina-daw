@@ -347,6 +347,22 @@ impl Project {
         self.channel_mut(id)
     }
 
+    /// The index in `track`'s chain of the clip host `clip` plays through (ADR 0033 › 2,
+    /// amendment: several ARA plug-ins on a track): the clip host with the device id the clip
+    /// names, or, for a clip saved before clips named their plug-in ([`DeviceId::NONE`]), the
+    /// chain's first one. `None` when the clip names none, or no clip host of the chain.
+    pub fn clip_host_of(&self, track: TrackId, clip: &crate::Clip) -> Option<usize> {
+        let wanted = clip.ara?;
+        let devices = &self.channel_of_track(track)?.devices;
+        devices.iter().position(|d| d.clip_host && (d.id == wanted || !wanted.is_some()))
+    }
+
+    /// The indices in `track`'s chain of its clip hosts, first to last (they lead the chain).
+    pub fn clip_hosts(&self, track: TrackId) -> Vec<usize> {
+        let Some(channel) = self.channel_of_track(track) else { return Vec::new() };
+        channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host).map(|(at, _)| at).collect()
+    }
+
     /// The channels the sound of channel `from` passes through after it, nearest first: its
     /// output, that channel's output, and so on (#764 › 7). A channel with no output ends the
     /// walk (it plays into the main output), and so does an output that names no channel, after

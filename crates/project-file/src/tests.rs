@@ -569,19 +569,25 @@ fn a_launch_mappings_scene_counts_from_0_from_version_8() {
     assert!(read(8, -1).is_err());
 }
 
-/// A clip edited by its channel's ARA plug-in and the channel's clip host survive a round trip
-/// (#990); neither is written when not set.
+/// A clip edited by an ARA plug-in and the channel's clip host survive a round trip (#990); neither
+/// is written when not set. The clip names its host by its device id (version 26); one from a file
+/// before that, `true`, names the channel's first clip host and is written back as it was.
 #[test]
 fn a_clip_host_and_its_ara_clips_survive_a_round_trip() {
     let mut project = everything();
     assert!(!to_json(&project).contains("\"clip_host\"") && !to_json(&project).contains("\"ara\""));
-    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
-    lane.clips[0].ara = true;
     let channel = project.channels.iter_mut().find(|c| !c.devices.is_empty()).unwrap();
     channel.devices[0].clip_host = true;
+    let host = channel.devices[0].id;
+    assert!(host.is_some(), "the fixture's devices have ids");
+    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && l.clips.len() > 1).unwrap();
+    lane.clips[0].ara = Some(host);
+    lane.clips[1].ara = Some(DeviceId::NONE);
     let text = to_json(&project);
-    assert!(text.contains("\"clip_host\": true") && text.contains("\"ara\": true"), "{text}");
+    assert!(text.contains("\"clip_host\": true"), "{text}");
+    assert!(text.contains(&format!("\"ara\": {}", host.0)) && text.contains("\"ara\": true"), "{text}");
     assert_eq!(from_json(&text), Ok(project));
+    assert!(from_json(&text.replace("\"ara\": true", "\"ara\": \"yes\"")).is_err());
 }
 
 /// Take lanes (#909) are written under the arrangement with their track, name and clips, the
@@ -1620,7 +1626,7 @@ fn every_feature() -> Project {
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
-    // Version 26: plug-in parameters left out of its generated panel, and one drawn as a knob.
+    // Version 27: plug-in parameters left out of its generated panel, and one drawn as a knob.
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
@@ -1780,8 +1786,8 @@ fn a_file_of_every_version_reads() {
                 track.midi_output = MidiOutput::default();
             }
         }
-        if version < 26 {
-            // A plug-in's hidden and knob parameters came with version 26 (docs/spec/plugin-hosting.md).
+        if version < 27 {
+            // A plug-in's hidden and knob parameters came with version 27 (docs/spec/plugin-hosting.md).
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
                 device.hidden_params.clear();
                 device.knob_params.clear();
@@ -2112,7 +2118,7 @@ fn a_notes_velocity_range_round_trips_and_is_checked() {
 }
 
 /// A plug-in's hidden parameters and its knobs are written only when it has some, read back as
-/// they were, and a value that is not a parameter id refuses the file (version 26).
+/// they were, and a value that is not a parameter id refuses the file (version 27).
 #[test]
 fn a_devices_hidden_plugin_parameters_round_trip_and_are_checked() {
     let mut project = every_feature();
