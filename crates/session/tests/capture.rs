@@ -81,6 +81,42 @@ fn capture_makes_a_clip_from_the_notes_played() {
 }
 
 #[test]
+fn capture_refuses_a_frozen_track_and_keeps_the_notes() {
+    let mut projects = opened(project());
+    select_slot(&mut projects, 0);
+    run(&mut projects, "track.freeze", json!({ "track": 1 })).unwrap();
+    let base = live_now();
+    play(&projects, base, &[(1.0, 1.5, 60, 1.0)]);
+    let error = run(&mut projects, "clip.capture", json!({})).unwrap_err();
+    assert!(error.contains("frozen"), "{error}");
+    assert_eq!(
+        run(&mut projects, "project.info", json!({})).unwrap()["capture_notes"],
+        1,
+        "the refused capture did not take the buffer"
+    );
+    run(&mut projects, "track.unfreeze", json!({ "track": 1 })).unwrap();
+    run(&mut projects, "clip.capture", json!({})).unwrap();
+}
+
+#[test]
+fn a_capture_with_nothing_in_the_window_keeps_the_buffer() {
+    let mut projects = opened(project());
+    select_slot(&mut projects, 0);
+    // At 120 BPM eight 4/4 bars are sixteen seconds; this note starts before that window and
+    // ends thirty seconds in, so it is the newest end but nothing started inside the window.
+    let base = live_now();
+    play(&projects, base, &[(0.0, 30.0, 60, 1.0)]);
+    assert_eq!(run(&mut projects, "project.info", json!({})).unwrap()["capture_notes"], 1);
+    let error = run(&mut projects, "clip.capture", json!({})).unwrap_err();
+    assert!(error.contains("no notes"), "{error}");
+    assert_eq!(
+        run(&mut projects, "project.info", json!({})).unwrap()["capture_notes"],
+        1,
+        "a failed capture changes nothing"
+    );
+}
+
+#[test]
 fn capture_creates_nothing_without_notes() {
     let mut projects = opened(project());
     select_slot(&mut projects, 0);

@@ -20,6 +20,10 @@ pub struct Selection {
     /// The selected Launcher slot's scene on the selected track, filled or empty. An
     /// arrangement clip has no slot.
     slot: Option<usize>,
+    /// The selected slot was empty when it was selected, so a clip that appears there is taken
+    /// as the selection. A clip deleted from the slot leaves this false: undo brings the clip
+    /// back but never the selection.
+    slot_empty: bool,
 }
 
 impl Selection {
@@ -53,12 +57,14 @@ impl Selection {
         self.device = None;
         self.clip = None;
         self.slot = None;
+        self.slot_empty = false;
     }
 
     /// Lets go of the clip and its slot, keeping the track and device selected.
     pub fn clear_clip(&mut self) {
         self.clip = None;
         self.slot = None;
+        self.slot_empty = false;
     }
 
     /// Lets go of the slot, keeping the track and device selected; a clip in it goes too.
@@ -66,6 +72,7 @@ impl Selection {
         if self.slot.is_some() {
             self.slot = None;
             self.clip = None;
+            self.slot_empty = false;
         }
     }
 
@@ -81,6 +88,7 @@ impl Selection {
         }
         self.slot = Some(scene);
         self.clip = slot.clip.as_ref().map(|clip| clip.id);
+        self.slot_empty = slot.clip.is_none();
         true
     }
 
@@ -97,6 +105,7 @@ impl Selection {
                 }
                 self.slot = None;
                 self.clip = Some(id);
+                self.slot_empty = false;
                 true
             }
         }
@@ -116,6 +125,16 @@ impl Selection {
     /// track still, so it stays selected and stepping can reach its children. Undo restores the
     /// project, never the selection — it is not an edit.
     pub fn prune(&mut self, project: &Project) {
+        self.prune_inner(project, true);
+    }
+
+    /// [`Self::prune`] after undo or redo: a clip restored into an empty selected slot is not
+    /// taken as the selection, and the slot is marked as no longer waiting for a new clip.
+    pub(crate) fn prune_after_history(&mut self, project: &Project) {
+        self.prune_inner(project, false);
+    }
+
+    fn prune_inner(&mut self, project: &Project, adopt: bool) {
         if let Some(track) = self.track
             && project.track(track).is_none()
             && project.channel_of_track(track).is_none()
@@ -126,29 +145,55 @@ impl Selection {
         if self.device.is_some() && self.device_path(project).is_none() {
             self.device = None;
         }
-        if let Some(scene) = self.slot {
-            match self
+        if self.clip.is_some() {
+            // The clip is the anchor: it keeps its selection wherever it moves on the selected
+            // track, and a slot selection follows it to its new scene. A clip that left the
+            // track, was removed, or was swapped out is let go; the slot, if any, stays selected
+            // and does not take whatever moved into it.
+            if let Some(id) = self.clip {
+                match (project.clip_place(id), self.clip(project)) {
+                    (Some(ClipPlace::Slot { slot, .. }), Some(_)) => {
+                        self.slot = Some(slot);
+                        self.slot_empty = false;
+                    }
+                    (Some(ClipPlace::Lane { .. }), Some(_)) => {
+                        self.slot = None;
+                        self.slot_empty = false;
+                    }
+                    _ => {
+                        self.clip = None;
+                        self.slot_empty = false;
+                    }
+                }
+            }
+        } else if self.slot_empty
+            && let Some(scene) = self.slot
+        {
+            // An empty slot selected for writing takes the clip that is made in it. This is the
+            // only way a clip appears in the selection without being selected by id.
+            let current = self
                 .track
                 .and_then(|track| project.launcher.columns.iter().find(|column| column.track == track))
                 .and_then(|column| column.slots.get(scene))
-            {
-                Some(slot) => self.clip = slot.clip.as_ref().map(|clip| clip.id),
-                None => {
-                    self.slot = None;
-                    self.clip = None;
+                .and_then(|slot| slot.clip.as_ref())
+                .map(|clip| clip.id);
+            if current.is_some() {
+                if adopt {
+                    self.clip = current;
                 }
+                self.slot_empty = false;
             }
-        } else if let Some(id) = self.clip {
-            match project.clip_place(id) {
-                None => self.clip = None,
-                Some(ClipPlace::Slot { slot, .. }) => {
-                    if self.clip(project).is_some() {
-                        self.slot = Some(slot);
-                    } else {
-                        self.clip = None;
-                    }
-                }
-                Some(ClipPlace::Lane { .. }) => {}
+        }
+        if let Some(scene) = self.slot {
+            let exists = self
+                .track
+                .and_then(|track| project.launcher.columns.iter().find(|column| column.track == track))
+                .and_then(|column| column.slots.get(scene))
+                .is_some();
+            if !exists {
+                self.slot = None;
+                self.clip = None;
+                self.slot_empty = false;
             }
         }
     }
@@ -167,6 +212,7 @@ impl Selection {
             .filter(|id| id.is_some());
         self.clip = None;
         self.slot = None;
+        self.slot_empty = false;
     }
 
     /// Selects `id` on `track`, selecting the track too.
@@ -174,6 +220,7 @@ impl Selection {
         if self.track != Some(track) {
             self.clip = None;
             self.slot = None;
+            self.slot_empty = false;
         }
         self.track = Some(track);
         self.device = Some(id);

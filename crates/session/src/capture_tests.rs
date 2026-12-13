@@ -56,6 +56,22 @@ fn a_second_press_finishes_the_note_before() {
 }
 
 #[test]
+fn all_notes_off_closes_only_the_source_that_sent_it() {
+    let capture = Capture::default();
+    let a = source(7, 0);
+    let b = source(8, 0);
+    capture.record(a, note_on(60, 0.5), 1_000);
+    capture.record(b, note_on(62, 0.5), 1_100);
+    capture.record(a, LiveEvent::AllNotesOff, 2_000);
+    let notes = capture.take(3_000);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].key, 60);
+    assert_eq!(notes[0].end, 2_000, "the source that went away lets its key go");
+    assert_eq!(notes[1].key, 62);
+    assert_eq!(notes[1].end, 3_000, "the other source's key is still down");
+}
+
+#[test]
 fn all_notes_off_finishes_every_held_key() {
     let capture = Capture::default();
     let port = source(7, 0);
@@ -182,6 +198,63 @@ fn the_last_chord_is_the_keys_of_the_newest_press() {
     capture.record(port, note_off(67), 2_200);
     capture.record(port, note_on(72, 0.5), 2_300);
     assert_eq!(capture.last(), Some((vec![72], 2_300)), "a single key after the chord replaces it");
+}
+
+#[test]
+fn a_held_key_is_still_part_of_the_next_chord_after_a_capture() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    let _ = capture.take(2_000);
+    capture.record(port, note_on(64, 0.5), 3_000);
+    assert_eq!(capture.last(), Some((vec![60, 64], 3_000)), "C is still physically held");
+}
+
+#[test]
+fn notes_expire_even_when_an_older_release_arrives_after_a_newer_one() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    let base = suhina_engine::live_now() + KEEP_US + 10_000_000;
+    // A newer note arrives first; an older release with a trailing timestamp follows it.
+    capture.record(port, note_on(60, 0.5), base);
+    capture.record(port, note_off(60), base + 2_000);
+    capture.record(port, note_on(64, 0.5), base - KEEP_US);
+    capture.record(port, note_off(64), base - KEEP_US + 1_000);
+    assert_eq!(capture.notes(), 1, "the older note is forgotten behind the fresh one");
+}
+
+#[test]
+fn finishing_an_active_project_closes_held_keys_and_clears_its_pedals() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, LiveEvent::Sustain { on: true }, 900);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.finish(1_500);
+    let finished = capture.take(2_000);
+    assert_eq!(finished.len(), 1, "the completed note stays");
+    assert_eq!(finished[0].end, 1_500, "the held key ended at the handoff");
+    // The pedal did not survive the handoff: a new release is not held.
+    capture.record(port, note_on(64, 0.5), 2_100);
+    capture.record(port, note_off(64), 2_200);
+    let notes = capture.take(3_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].end, 2_200, "the next key is not sustained");
+}
+
+#[test]
+fn a_capture_with_nothing_in_the_window_can_check_before_taking() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    let base = suhina_engine::live_now();
+    capture.record(port, note_on(60, 0.5), base);
+    capture.record(port, note_off(60), base + 500);
+    assert!(capture.has_notes_since(base + 1_000, 1_000), "the note started inside the window");
+    assert!(!capture.has_notes_since(base + 1_000, 400), "the note is older than the window");
+    let notes = capture.take(base + 1_000);
+    assert_eq!(notes.len(), 1);
+    capture.restore(notes);
+    assert_eq!(capture.notes(), 1, "a failed command can put the take back");
+    assert_eq!(capture.take(base + 1_000).len(), 1);
 }
 
 #[test]

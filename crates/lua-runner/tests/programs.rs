@@ -547,9 +547,12 @@ fn quitting_the_launchkey_program_leaves_daw_mode_and_turns_the_surface_off() {
     let mut fixture = Fixture::claiming("launchkey-61-mk4", include_str!("../../../packs/launchkey-61-mk4/script.lua"));
     fixture.start();
     fixture.expect(|e| *e == programs::Event::Running, "running");
-    let daw_mode = [0x9F, 0x0C, 0x7F];
-    fixture
-        .pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == daw_mode), "the DAW mode message");
+    // Wait past the startup lights: the last lower-row pad's off message, so the pad reset the
+    // quit writes cannot be mistaken for startup's.
+    fixture.pump_until(
+        |f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == [0x90, 0x77, 0x00]),
+        "the startup pad reset",
+    );
     let before = fixture.midi.written_for("APC out").len();
     assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
     let written = fixture.midi.written_for("APC out");

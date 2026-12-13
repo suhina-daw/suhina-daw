@@ -43,6 +43,31 @@ fn a_surface_outline_follows_launcher_columns_not_visible_column_numbers() {
     assert_eq!(surface_track_runs(&surface, folded), [span(10.0, 30.0)], "folded launcher 1 leaves no gap");
 }
 
+/// The two named surfaces keep their own colors, and further surfaces alternate the accent
+/// and the selection color among themselves whatever their positions in the list.
+#[test]
+fn further_surface_outlines_alternate_apart_from_the_named_ones() {
+    let window = |id: &str| suhina_session::ControlSurfaceWindow {
+        id: id.into(),
+        name: id.into(),
+        track: 0,
+        scene: 0,
+        tracks: 1,
+        scenes: 1,
+    };
+    assert_eq!(surface_outline_color(&window("apc40-mkii"), 0), surface_outline_color(&window("apc40-mkii"), 1));
+    assert_eq!(
+        surface_outline_color(&window("launchkey-61-mk4"), 0),
+        surface_outline_color(&window("launchkey-61-mk4"), 1)
+    );
+    let first = surface_outline_color(&window("first"), 0);
+    let second = surface_outline_color(&window("second"), 1);
+    assert_ne!(first, second, "the other surfaces take different colors");
+    assert_eq!(surface_outline_color(&window("third"), 0), first, "the pair repeats");
+    assert!(named_surface(&window("apc40-mkii")) && named_surface(&window("launchkey-61-mk4")));
+    assert!(!named_surface(&window("first")));
+}
+
 /// The most the mixer grows leaves the body the slot rows and the room a track column's border and
 /// padding add around them, so the stop row under the last scene shows whole (#1336).
 #[test]

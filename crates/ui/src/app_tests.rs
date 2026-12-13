@@ -114,6 +114,27 @@ fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     assert_eq!(harness.state().0.session().unwrap().project(), &before);
 }
 
+/// A surface program's window action waits while a dialog holds the window's actions instead of
+/// being drained and lost; it runs on the frame after the dialog closes.
+#[test]
+fn a_dialogs_frame_keeps_a_view_request_until_it_closes() {
+    let mut session = Session::new(crate::demo::demo_project());
+    session.execute("view.detail", &json!({})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let before = app.detail_open;
+    app.about_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert_eq!(harness.state().detail_open, before, "the dialog holds the request");
+    harness.state_mut().about_open = false;
+    harness.run();
+    assert_eq!(harness.state().detail_open, !before, "the request runs once the dialog closes");
+}
+
 #[test]
 fn every_long_group_name_in_the_removal_dialog_can_be_read() {
     use egui_kittest::kittest::Queryable;

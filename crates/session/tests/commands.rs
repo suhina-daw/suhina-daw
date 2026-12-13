@@ -160,6 +160,16 @@ fn reads_project_tracks_and_clips() {
 }
 
 #[test]
+fn project_info_names_each_open_project_apart() {
+    let mut first = Session::new(project());
+    let mut second = Session::new(project());
+    let id = |session: &mut Session| run(session, "project.info", json!({})).unwrap()["project_id"].as_u64().unwrap();
+    let (a, b) = (id(&mut first), id(&mut second));
+    assert!(a > 0 && b > 0);
+    assert_ne!(a, b, "a surface's cached report tells the tabs apart");
+}
+
+#[test]
 fn edits_record_one_undo_step_each() {
     let mut session = Session::new(project());
     run(&mut session, "transport.setTempo", json!({ "bpm": 128 })).unwrap();

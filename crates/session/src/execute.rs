@@ -36,8 +36,13 @@ impl Session {
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         let result = if id == "track.setArm" { self.arm(params) } else { self.run(id, params) };
         // A removal takes the selection with it before an undo can bring the object back; a
-        // command that leaves it in place keeps it.
-        self.selection.prune(&self.project);
+        // command that leaves it in place keeps it. Undo and redo never adopt a restored clip
+        // into an empty selected slot.
+        if matches!(id, "edit.undo" | "edit.redo") {
+            self.selection.prune_after_history(&self.project);
+        } else {
+            self.selection.prune(&self.project);
+        }
         // A copied sender lets go of a destination as soon as it is gone, before a track added
         // later can take its id.
         self.clipboards.whole_tracks.prune(&self.project);

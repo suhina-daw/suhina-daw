@@ -689,6 +689,15 @@ pub(crate) fn create_clip(session: &mut Session, params: &Value) -> Result<Value
     {
         done["index"] = json!(index);
     }
+    // A clip made in the slot the session has selected becomes the selection, even when the
+    // slot's earlier clip was deleted or moved away (the empty-slot flag no longer adopts it,
+    // so undo cannot bring a removed clip's selection back).
+    if let Some(scene) = scene
+        && session.selected_slot() == Some((track, scene))
+        && let Some(id) = id
+    {
+        session.selection.select_clip(&session.project, id);
+    }
     Ok(done)
 }
 

@@ -1700,10 +1700,9 @@ impl App {
             return;
         }
         let (Some(track), _, window_clip, window_slot, shown) = window else { return };
-        let shown_before = window_before.4;
+        let (_, _, clip_before, slot_before, shown_before) = window_before;
         let Some(session) = self.session() else { return };
         let selected_track = session.selected_track();
-        let selected_clip = session.selected_clip();
         let selected_slot = session.selected_slot();
         if selected_track != Some(track) {
             self.run(&Action::new("track.select", json!({ "track": track.0 })));
@@ -1719,9 +1718,19 @@ impl App {
         // A clip clicked in the Launcher or the Arrangement is published by its track and id;
         // an empty Launcher slot by slot.select, which clears any clip and keeps the slot. A clip
         // cleared in the shown view is published as off. Switching views keeps the selection in
-        // the other one; only a pick in the shown view changes it.
+        // the other one; only a pick in the shown view changes it. Compare the clip and slot with
+        // the frame's start, not the session: a device-only change must not publish the window's
+        // older clip pick again after a command cleared it.
         let empty_slot = window_slot.filter(|_| window_clip.is_none());
-        if empty_slot.is_none() && window_clip != selected_clip && (window_clip.is_some() || shown == shown_before) {
+        let slot_picked = window_slot != slot_before;
+        // In the Launcher a clip is picked by picking its slot; the slot's contents can change
+        // under a command without the window picking anything. The Arrangement keeps the clip
+        // itself, so there a changed clip is the pick.
+        let clip_picked = match shown {
+            View::Session => slot_picked,
+            View::Arrangement => window_clip != clip_before,
+        };
+        if empty_slot.is_none() && clip_picked && (window_clip.is_some() || shown == shown_before) {
             let params = match window_clip {
                 Some((clip_track, clip)) => json!({ "track": clip_track.0, "clip": clip.0 }),
                 None => json!({ "off": true }),
@@ -1730,10 +1739,10 @@ impl App {
         }
         if shown == shown_before {
             if let Some((slot_track, scene)) = empty_slot {
-                if selected_slot != Some((slot_track, scene)) {
+                if slot_picked {
                     self.run(&Action::new("slot.select", json!({ "track": slot_track.0, "scene": scene })));
                 }
-            } else if window_slot.is_none() && selected_slot.is_some() && window_clip.is_none() {
+            } else if slot_picked && selected_slot.is_some() && window_clip.is_none() {
                 self.run(&Action::new("slot.select", json!({ "off": true })));
             }
         }

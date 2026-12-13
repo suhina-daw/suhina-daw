@@ -3,7 +3,7 @@ description: The selection an open project carries - the selected track, the sel
 read_when: selected track, selected slot, selected clip, selected device, selection, track.select, slot.select, clip.select, device.select, project.selection, controller focus, mapping selected target, what the knobs control
 type: spec
 status: current
-last_verified: 2026-12-03
+last_verified: 2026-11-29
 covers:
   - crates/session/src/selection.rs
   - crates/session/src/commands/selection.rs
@@ -49,10 +49,14 @@ covers:
 - **A device inside a group can be selected** by its path, with the same addressing every other
   device command uses (`"2/1/0"` — [`track.devices`](midi-mapping.md) lists the paths).
 - **A clip is held by its stable id**, found where it sits now: selecting a track clears the
-  clip when it is another track's. A Launcher slot can be selected while empty: `slot.select`
-  takes its track and scene, and `project.selection` carries it with no clip, so a surface can
-  make a clip there. `clip.select` takes a clip by id or by its track with a scene or arrangement
-  index, or clears the clip with `off`.
+  clip when it is another track's. A clip moved within its track, in the Launcher or the
+  Arrangement, stays selected, and a selected Launcher slot follows it to its new scene; a clip
+  moved to another track leaves the clip selection, and the selected slot's own `clip` reading
+  follows the slot's contents while the clip selection stays empty. A Launcher slot can be
+  selected while empty: `slot.select` takes its track and scene,
+  and `project.selection` carries it with no clip, so a surface can make a clip there; a clip
+  created, pasted or moved into it becomes selected. `clip.select` takes a clip by id or by its
+  track with a scene or arrangement index, or clears the clip with `off`.
 - **A presentation folder is a track** with no mixer channel or devices: it can be selected and
   stepped through, so next reaches its first child and previous returns to the folder.
 
@@ -74,8 +78,9 @@ agent attached to the app may run them (the selection is project state, not sett
 
 - When the selected track, clip or device is removed, that part of the selection is gone: the
   window's highlight is gone and `project.selection` answers with nothing for it. A clip moved to
-  another track leaves the clip selection too. Undoing the removal does not bring the selection
-  back — the selection is not an edit.
+  another track leaves the clip selection too, and the clip selection does not take the clip
+  swapped into its old slot. Undoing the removal does not bring the selection back — the
+  selection is not an edit.
 
 ## The reading
 
@@ -85,7 +90,7 @@ agent attached to the app may run them (the selection is project state, not sett
 - `slot` — the selected Launcher slot's track and `scene`, and its `clip` id (nothing while it
   is empty); nothing when an arrangement clip is selected or no slot is. A surface's 16-step
   sequencer creates a clip in an empty selected slot.
-- `clip` — the selected clip's id, track, name, kind (`notes` or `audio`), length, colour and
+- `clip` — the selected clip's id, track, name, kind (`notes` or `audio`), length, color and
   its Launcher `scene` or Arrangement `index`; nothing without a clip. A surface's 16-step
   sequencer reads it and opens its piano roll with `view.clip`.
 - `device` — the selected device's entry as [`track.devices`](midi-mapping.md) lists it: its
@@ -162,16 +167,20 @@ controller's ring uses the same normalized position either way
 ## Testing
 
 - The commands and the reading: select, step, read back; the selected track's first device; a
-  slot selected while empty, a clip created there, and `off` clearing it; a clip selected by id
-  or by track and scene, its reading, and `off` clearing it;
+  slot selected while empty, a clip created, pasted or moved there (also after the slot's earlier
+  clip went away), and `off` clearing it; a clip selected by id or by track and scene, its
+  reading, and `off` clearing it; a clip moved in its track keeping
+  its selection and its slot following, a swap not taking the other clip, and a move to another
+  track clearing the clip;
   the already-selected track changing nothing; the ends, the empty chain and no selected track
   doing nothing and not erroring; a named bad device or track refused with its reason; the
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
   dials in panel order and a page change moving them; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
   the plug-in's.
-- A removal clearing the selection before a later read, and undo not restoring it. Stepping
-  through a folder into its child and back; Main staying selected.
+- A removal clearing the selection before a later read, and undo not restoring it, including a
+  deleted Launcher clip while its slot stays selected. Stepping through a folder into its child
+  and back; Main staying selected.
 - The window: a command-set selection showing (the highlight, the slot, the clip and the chain),
   a click changing the reading (an empty slot included), a device or clip clicked with another
   track published together, `view.clip` opening the clip's editor, and a removed track's

@@ -220,7 +220,7 @@ fn select_clip(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     let args = Args::new(params);
     session.selection.prune(&session.project);
     if args.flag("off")? {
-        for key in ["clip", "index", "scene"] {
+        for key in ["clip", "track", "index", "scene"] {
             if args.has(key) {
                 return Err(format!("give off or {key}, not both").into());
             }

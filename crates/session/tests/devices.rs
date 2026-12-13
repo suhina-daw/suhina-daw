@@ -1737,6 +1737,20 @@ fn a_grouped_eq_is_auditioned() {
     assert!(block.iter().all(|s| s.is_finite()));
 }
 
+/// `device.audition` owns the EQ's audition controls: none of them is offered as a switch a
+/// controller's encoder may turn, while the EQ's own switches still are.
+#[test]
+fn an_eqs_audition_controls_are_not_controller_switches() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    let read = run(&mut session, "device.read", json!({ "track": "Keys", "device": 0 })).unwrap();
+    let switches = read["switches"].as_array().unwrap_or_else(|| panic!("the switches: {read}"));
+    for name in ["audition", "auditionKind"] {
+        assert!(!switches.iter().any(|s| s == name), "{name} is not a switch: {switches:?}");
+    }
+    assert!(!switches.is_empty(), "the EQ still offers its own switches: {switches:?}");
+}
+
 /// `device.audition` reaches only the engine: the project keeps no audition value, so nothing is
 /// saved or undone; `device.setParam` cannot store one either (docs/spec/eq.md › Audition).
 #[test]

@@ -3774,7 +3774,9 @@ impl App {
         self.ui_content(ui);
         // The surface programs read this from `project.info`: the Arrangement keeps the
         // transport's Play/Stop even while the pads show the sequencer.
-        let vertical_zoom = self.selected_track().map(|track| self.arrangement.lane_height(track)).unwrap_or(0.0);
+        // The row as it is drawn: Main and returns have heights of their own, which
+        // `lane_height` does not describe.
+        let vertical_zoom = self.selected_track().map(|track| self.arrangement.row_height(track)).unwrap_or(0.0);
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_arrangement_shown(self.shown == View::Arrangement);
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
@@ -3958,9 +3960,10 @@ impl App {
         self.frame_trace.mark("plug-ins");
         // A surface program's View buttons reach the window as commands; run their window
         // actions now (the commands only queue them). A dialog holds the window's actions, as
-        // it holds the menu's and the keys': the queued view actions are passed over.
-        let view_actions = self.projects.take_view_actions();
+        // it holds the menu's and the keys': the queued view actions wait for the next frame
+        // after it closes rather than being lost, so a program's request is not dropped.
         if !self.dialog_holds_actions() {
+            let view_actions = self.projects.take_view_actions();
             let mut actions = Vec::new();
             for (id, _) in view_actions {
                 self.do_action(&id, &mut actions);

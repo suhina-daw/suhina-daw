@@ -86,6 +86,8 @@ function suhina.command(id, params, gesture)
             current.tempo_bpm = params.bpm
         elseif id == "transport.jump" and type(params.beats) == "number" then
             current.beat = params.beats
+        elseif id == "transport.setPosition" and type(params.beats) == "number" then
+            current.beat = params.beats
         end
     end
     return true, nil
@@ -148,14 +150,31 @@ function fake.ports(input, output)
     fake.handlers.ports({ input }, { output })
 end
 
+-- Opens the claimed ports as the host gives them: lists of names.
+function fake.ports_all(inputs, outputs)
+    fake.handlers.ports(inputs, outputs)
+end
+
 -- The controller unplugged: no input or output port is left.
 function fake.unplugged()
     fake.handlers.ports({}, {})
 end
 
+--- The host's heartbeat: the script's periodic work runs once.
+function fake.tick()
+    if fake.handlers.tick ~= nil then
+        fake.handlers.tick()
+    end
+end
+
 -- A message from the controller.
 function fake.message(bytes, timestamp)
     fake.handlers.port_message(bytes, "in", timestamp or 0)
+end
+
+-- A message from a named claimed input.
+function fake.message_from(port, bytes, timestamp)
+    fake.handlers.port_message(bytes, port, timestamp or 0)
 end
 
 function fake.cc(ch, controller, value)
@@ -387,6 +406,7 @@ end
 
 function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
     return {
+        project_id = 1,
         time_signature = "4/4",
         view = "session",
         loop = { enabled = loop_enabled, start = 0, ["end"] = 4 },

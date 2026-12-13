@@ -36,7 +36,7 @@ DAW interface:
 the `*Launchkey MK4*DAW*` names on macOS and Linux, and the second `MIDIIN2`/`MIDIOUT2`
 interface (including the `LKMK4` name) on Windows, so the keyboard and the regular MIDI port
 stay with Suhina's armed tracks. The Drum pads take the DAW Drum layout (`B6 54 01`), so the
-script owns their colours and forwards their notes to the armed track (and the capture buffer)
+script owns their colors and forwards their notes to the armed track (and the capture buffer)
 through `midi.play`.
 
 No part of it comes from another product's code, content or script. Suhina's own content:
@@ -48,8 +48,10 @@ hardware the script is for — no endorsement.
 
 On its ports opening the script enters DAW mode, sets the pads to the DAW layout, the encoders to
 Plugin and the faders to Volume, and reports the 2x8 Launcher window (`surface.setWindow`);
-unplugging clears the outline (`surface.clearWindow`), and quitting sends the controller's own
-reset and leaves DAW mode.
+unplugging clears the outline (`surface.clearWindow`), switching to another project reports the
+new project's window, and quitting sends the controller's own reset and leaves DAW mode. When
+two controllers are connected, each one's feedback goes to the output paired with the input that
+sent the last message.
 
 - **Pads**: the upper row launches the upper scene of the two-row window, the lower row the
   lower one, and a second press on a playing or queued clip stops its track. A slot with a clip
@@ -59,8 +61,8 @@ reset and leaves DAW mode.
   Scene Launch stops every clip.
 - **Drum mode**: Shift + the Drum pad puts the pads in the controller's Drum layout, and the
   screen says `Pad Mode` / `Drum`. The script takes the DAW Drum layout (`B6 54 01`): the pads
-  light in the selected track's colour (or the first armed track's when the selection has no
-  colour) and brighten under a press, and their notes go to the
+  light in the selected track's color (or the first armed track's when the selection has no
+  color) and brighten under a press, and their notes go to the
   armed track's instrument and the capture buffer through `midi.play`, so they play and record
   like the keyboard. Polyphonic aftertouch is not forwarded yet. The other pad choices name
   themselves the same way: `User Chord`, `Custom 1` to `Custom 4`, `Arp Pattern` and `Chord
@@ -71,20 +73,25 @@ reset and leaves DAW mode.
   every press, and the script toggles its two pages on that report (it accepts the pad's own note
   too, if a firmware sends it). Each pad is a step of the chosen grid, a sixteenth of a beat at
   first; a step with a note takes the clip's color, an empty step is dark, and Pad Up and Pad
-  Down page through a clip longer than a page. A press takes out the notes that
+  Down page through a clip longer than a page, and a step past the clip's end stays unwritten. A
+  press takes out the notes that
   start at that step, or adds the last chord played on the keyboard (the keys still down at its
   newest press, even after they are let go) on the selected track with the pad's velocity and
   sounds it through that track's instrument; the chord stays the entry key until another key is
   played, so a drum note or a chord can be placed on several steps, and with no key played yet
-  the step takes the nearest note's key (C3 for a clip with no notes). Shift + a step selects it
+  the step takes the nearest note's key (C3 for a clip with no notes). A note the session refuses
+  is not sounded, and the screen says why. A step pressed while a blank slot's clip is being made
+  waits for it at the beat and length of the grid it was pressed on. Shift + a step selects it
   for the note editor instead of toggling it: encoders 1 to 4 change the step's velocity, its
   length in steps, its fine length in tenths of a step, and its nudge from -20% to +70% of a
-  step, and Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor.
+  step, and Shift + Pad Up/Down moves the selected step; a length stops at the clip's end from
+  the note's own beat. Releasing Shift ends the editor, and another clip starts it cleared.
   Function + a step copies the notes that start there (`Copied`) and the next step presses
   paste them (`Pasted`), keeping their length, key and velocity; releasing Function ends the
-  copy. Function + Pad Up doubles the clip's length and writes its notes again in the second
-  half; Function + Pad Down cycles the step grid through 1/16, 1/8, 1/4 and 1/2 of a beat, and
-  the screen names the grid. Scene Launch opens the clip select page: the pads show the window's
+  copy. Function + Pad Up doubles the clip's length and extends its loop and writes its notes
+  again in the second half, with the Transport encoders too; Function + Pad Down cycles the step
+  grid through 1/16, 1/8, 1/4 and
+  1/2 of a beat, and the screen names the grid. Scene Launch opens the clip select page: the pads show the window's
   clips in their colors and empty slots red, a pad picks a notes clip (or an empty slot) and
   returns to the step editor, and Scene Launch again goes back without choosing; an audio clip
   is left alone. The selected clip opens in
@@ -118,10 +125,12 @@ reset and leaves DAW mode.
   the middle and a list or stepped value rounds to its steps.
   Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return; the
   Encoder Bank buttons page the returns, and a track with no send to the shown return gets one
-  when its encoder turns.
+  when its encoder turns. Each return's turns make one undo step, so another send is another.
   Transport gives the eight encoders the Arrangement: playhead scrub (the screen shows bar and
   beat), horizontal zoom, vertical zoom of the selected track, loop start, loop end, marker
-  selection, and tempo; Pad Up adds a marker at the playhead. Each encoder's screen shows its
+  selection, and tempo; each scrub detent adds its beat even before the engine publishes the
+  one before, and Pad Up adds a marker at the playhead unless the sequencer's Function turned it
+  into the clip doubling. Each encoder's screen shows its
   value; the zoom screens show points per beat and the selected track's height, with In or Out
   until the window reports them.
 - **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,

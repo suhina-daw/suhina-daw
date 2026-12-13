@@ -382,17 +382,23 @@ fn surface_track_runs(
 
 /// The outline color of a control surface's Launcher window: the APC40 MkII's window in the
 /// recording red and the Launchkey 61 MK4's in the surface orange, whatever order the two
-/// arrive in; a further surface takes the accent and then the selection color.
-fn surface_outline_color(surface: &suhina_session::ControlSurfaceWindow, index: usize) -> egui::Color32 {
+/// arrive in; a further surface takes the accent and then the selection color, counted among
+/// the other surfaces alone so the two named ones do not shift the alternation.
+fn surface_outline_color(surface: &suhina_session::ControlSurfaceWindow, other: usize) -> egui::Color32 {
     match surface.id.as_str() {
         "apc40-mkii" => crate::kit::element::error_ink(),
         "launchkey-61-mk4" => crate::kit::element::surface_outline_second_ink(),
-        _ => match index % 2 {
+        _ => match other % 2 {
             0 => crate::kit::element::accent_ink(),
             _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
                 .unwrap_or_else(crate::kit::element::accent_ink),
         },
     }
+}
+
+/// Whether a surface has an outline color of its own rather than one of the alternating pair.
+fn named_surface(surface: &suhina_session::ControlSurfaceWindow) -> bool {
+    matches!(surface.id.as_str(), "apc40-mkii" | "launchkey-61-mk4")
 }
 
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
@@ -606,7 +612,8 @@ pub fn show(
     // APC40 MkII stays the recording red, the Launchkey 61 MK4 is the surface orange, and more
     // take the accent and the selection color in turn.
     let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
-    for (index, surface) in grid.control_surfaces.iter().enumerate() {
+    let mut other = 0;
+    for surface in &grid.control_surfaces {
         let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
         let runs = surface_track_runs(surface, visible);
         let scene_end = (surface.scene + surface.scenes).min(grid.scenes.len());
@@ -615,7 +622,10 @@ pub fn show(
         }
         let top = bands.top + surface.scene as f32 * slot_pitch();
         let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
-        let color = surface_outline_color(surface, index);
+        let color = surface_outline_color(surface, other);
+        if !named_surface(surface) {
+            other += 1;
+        }
         for x in runs {
             let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
             slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);

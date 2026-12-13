@@ -384,6 +384,9 @@ impl PreparedDawproject {
 
 pub struct Session {
     project: Project,
+    /// This open project's identity, counted from the process's first session: a reading that
+    /// must be told apart from another tab's (`project.info`), never saved.
+    identity: u64,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
@@ -472,6 +475,10 @@ const MAX_CONTROL_SURFACES: usize = 16;
 const DEVICE_FILE_OUTSIDE: &str =
     "the file is outside the project's folder and what Suhina trusts: choose it again to load it";
 
+/// The next open project's identity: starting at 1 so a missing reading is never mistaken for
+/// a real one.
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Session {
     /// A session on `project`. Its lanes, clips and scenes without an id get one, so commands can
     /// name them (ADR 0025).
@@ -483,6 +490,7 @@ impl Session {
         project.fill_track_colors();
         Self {
             project,
+            identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),

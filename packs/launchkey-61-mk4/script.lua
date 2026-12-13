@@ -156,7 +156,15 @@ seq.GRIDS = { { beats = 0.25, name = "1/16" }, { beats = 0.5, name = "1/8" }, { 
 
 -- The Transport encoder mode's last readouts: the zoom's direction and the marker it jumped
 -- to. They stay on the encoder screens until the next turn.
-local transport = { zoom_h = "", zoom_v = "", marker = "", last_stop_at = nil, device_popup = false }
+local transport = {
+    zoom_h = "", zoom_v = "", marker = "", last_stop_at = nil, device_popup = false,
+    -- The selected track the window last followed, so a grid update from another edit does not
+    -- pull a manually banked window back to the selection.
+    followed_track = nil, followed_index = nil,
+    -- The scrub's own place: a seek is queued before the monitor shows it, so a second detent
+    -- that still reads the old beat continues from the first one's target.
+    scrub_seen = nil, scrub_pending = nil,
+}
 
 -- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
 -- after a control's temporary display) and on the global temporary screen (shown on a
@@ -181,11 +189,36 @@ local grid, state, strips, selection, record_state, info = nil, nil, nil, nil, n
 -- follow the track bank; Shift + Track moves it by eight, and the selection keeps its track in
 -- view. Pad Bank moves the scene window by two.
 local track_offset, scene_offset = 0, 0
--- The window last reported, so a box follows it without a command on every look.
-local reported_window = nil
--- Whether the controller's DAW ports are open: the outline goes while it is unplugged.
-local ports_open = false
-local out = nil
+-- The controller's ports and the window: whether its DAW ports are open (the outline goes
+-- while it is unplugged), the output feedback goes to, the window last reported so a box
+-- follows it without a command on every look, and the claimed names, so feedback can go to the
+-- output paired with the input that sent a message when two devices are connected.
+local surface = { open = false, out = nil, reported = nil, inputs = {}, outputs = {} }
+
+-- The output that belongs to an input port: the same name for the DAW pair, or the
+-- MIDIIN2/MIDIOUT2 and In/Out pairings the manifest names; the first output when there is no
+-- match.
+local function paired_output(port)
+    if type(port) ~= "string" then
+        return surface.outputs[1]
+    end
+    local lower = port:lower()
+    local wanted = {
+        lower,
+        lower:gsub("midiin", "midiout", 1),
+        lower:gsub("in$", "out"),
+        lower:gsub("input$", "output"),
+    }
+    for _, name in ipairs(surface.outputs) do
+        local other = name:lower()
+        for _, candidate in ipairs(wanted) do
+            if other == candidate then
+                return name
+            end
+        end
+    end
+    return surface.outputs[1]
+end
 
 -- The device's modes, as its reports give them. They start at the values the DAW mode sets on
 -- the device; a user's change on the surface arrives on channel 7.
@@ -197,7 +230,7 @@ local page = PAGE_CLIP
 local mixer_page = 0
 local send_index = 0
 -- What the pads' sequencer shows is in `seq` above: the mode, the clip (id, track, length and
--- colour), the note list the subscription last gave, the first step of the page, and the tokens
+-- color), the note list the subscription last gave, the first step of the page, and the tokens
 -- and guards around them.
 -- The bank of eight device dials the encoders show.
 local bank = 0
@@ -229,8 +262,8 @@ local function is_nil(value)
 end
 
 local function send(bytes)
-    if out ~= nil then
-        suhina.send(out, bytes)
+    if surface.out ~= nil then
+        suhina.send(surface.out, bytes)
     end
 end
 
@@ -685,7 +718,7 @@ local function nearest_color(text)
     return WHITE
 end
 
--- The palette matcher, named for the tests that check the colour families.
+-- The palette matcher, named for the tests that check the color families.
 seq.nearest_color = nearest_color
 
 -- The lower row's pads: their page's meaning and color.
@@ -707,14 +740,18 @@ end
 
 local function clip_pad(track, scene, note)
     local slot = slot_at(track, scene)
+    -- A take records into the slot before its clip exists: its pulse comes first, and an
+    -- empty slot with no take stays dark.
+    if slot_recording(track, scene) then
+        pad_led(note, PAD_PULSE, RED)
+        return
+    end
     if slot == nil or is_nil(slot.clip) then
         pad_led(note, PAD_STATIC, OFF)
         return
     end
     local target = window_scene(scene)
-    if slot_recording(track, scene) then
-        pad_led(note, PAD_PULSE, RED)
-    elseif playing_scene(track) == target then
+    if playing_scene(track) == target then
         pad_led(note, PAD_PULSE, GREEN)
     elseif queued_scene(track) == target then
         -- A queued clip blinks on the beat: bright on even beats, dark on odd ones, so the
@@ -755,7 +792,7 @@ end
 local function draw_pads()
     if seq.drum_mode() then
         -- The DAW layout's own lights are cleared once, when the mode changes; a refresh
-        -- must not clear them, or a colour the caches already sent would not come back.
+        -- must not clear them, or a color the caches already sent would not come back.
         seq.draw_drum()
         return
     end
@@ -966,6 +1003,10 @@ local function follow_selection()
     if index == nil then
         return
     end
+    if selection.track == transport.followed_track and index == transport.followed_index then
+        return
+    end
+    transport.followed_track, transport.followed_index = selection.track, index
     if index < track_offset then
         track_offset = index
     elseif index >= track_offset + TRACKS then
@@ -974,7 +1015,7 @@ local function follow_selection()
     clamp_window()
 end
 
--- The selected clip, as `project.selection` gives it: id, track, kind, length, colour and the
+-- The selected clip, as `project.selection` gives it: id, track, kind, length, color and the
 -- slot or arrangement index it sits at.
 function seq.selected()
     if is_nil(selection) or is_nil(selection.clip) then
@@ -1059,17 +1100,21 @@ function seq.step(note)
     return seq.page * seq.STEPS + row
 end
 
--- The notes that start in a step: the step is lit while one is, and pressing it takes them out.
-function seq.step_notes(notes, step)
+-- The notes that start in a span of beats, `start` up to but not including `stop`.
+function seq.notes_in(notes, start, stop)
     local found = {}
-    local start = step * seq.STEP_BEATS
-    local stop = start + seq.STEP_BEATS
     for _, note in ipairs(notes) do
         if type(note.time) == "number" and note.time >= start and note.time < stop then
             found[#found + 1] = note
         end
     end
     return found
+end
+
+-- The notes that start in a step: the step is lit while one is, and pressing it takes them out.
+function seq.step_notes(notes, step)
+    local start = step * seq.STEP_BEATS
+    return seq.notes_in(notes, start, start + seq.STEP_BEATS)
 end
 
 -- The key a new step takes: the nearest note's, so a melody written on one key continues on it,
@@ -1088,8 +1133,8 @@ function seq.key(notes, step)
     return key or seq.DEFAULT_KEY
 end
 
--- The selected clip's colour, or the Launcher slot's, snapped from #rrggbb to the three numbers
--- the pads' custom colour takes.
+-- The selected clip's color, or the Launcher slot's, snapped from #rrggbb to the three numbers
+-- the pads' custom color takes.
 function seq.color()
     local clip = seq.selected()
     if clip == nil then
@@ -1110,7 +1155,7 @@ function seq.color()
     return color_rgb(color)
 end
 
--- The 16-step editor: a lit pad is a step with a note, its colour the clip's. Empty steps are
+-- The 16-step editor: a lit pad is a step with a note, its color the clip's. Empty steps are
 -- dark; the Pad Up and Down buttons page through a clip longer than a bar.
 function seq.draw()
     local clip = seq.selected()
@@ -1199,6 +1244,8 @@ function seq.sync()
                 suhina.unsubscribe(seq.token)
                 kinds[seq.token] = nil
             end
+            -- A step picked in another clip must not carry its index into this one.
+            seq.edit_step = nil
             seq.current = { id = clip.id, track = clip.track, length = clip.length, color = clip.color }
             seq.notes = nil
             seq.token = suhina.subscribe("note.list", { track = clip.track, clip = clip.id })
@@ -1213,19 +1260,35 @@ function seq.sync()
             seq.viewed = clip.id
             suhina.command("view.clip", {})
         end
-        -- A pad pressed on the blank slot that just got this clip: write its step in now.
+        -- Pads pressed on the blank slot that just got this clip: write their steps in now, on
+        -- the beats and lengths their own grid gave them, even if the grid changed meanwhile.
         if seq.pending ~= nil and seq.pending.track == clip.track and seq.pending.scene == clip.scene then
             local pending = seq.pending
             seq.pending = nil
-            seq.toggle(pending.step, pending.velocity, pending.at)
+            for _, press in ipairs(pending.steps) do
+                seq.toggle(press.step, press.velocity, press.at, press.beat, press.length)
+            end
         end
         return
+    end
+    local slot = seq.slot()
+    -- A clip this sequencer asked for is selected once the launcher update carries it. The
+    -- selection does not adopt a clip after the slot's own clip was deleted, so undo cannot
+    -- bring the selection back; the create in flight is what makes the new clip selectable.
+    if clip == nil and slot ~= nil then
+        local creating_key = tostring(slot.track) .. ":" .. tostring(slot.scene)
+        local found = seq.clip_in_slot(slot.track, slot.scene)
+        if seq.creating == creating_key and found ~= nil and found.kind == "notes" then
+            seq.create_on_open = nil
+            seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+            suhina.command("clip.select", { track = slot.track, clip = found.id })
+            return
+        end
     end
     -- An empty Launcher slot is a place to write only when the sequencer was opened on it:
     -- `set_mode` marked that slot, and its clip is made once, then selected when the launcher
     -- update carries its id. Selecting a blank slot later leaves it empty (deleting the clip
     -- leaves it empty too), and only a notes track gets one.
-    local slot = seq.slot()
     if slot ~= nil and is_nil(slot.clip) then
         local found = seq.clip_in_slot(slot.track, slot.scene)
         if found ~= nil then
@@ -1265,12 +1328,16 @@ function seq.sync()
                 seq.create_failed = key
                 seq.pending = nil
             end
+        elseif seq.create_failed == key then
+            -- The slot cannot be written: the steps pressed for it have nowhere to go.
+            seq.pending = nil
         end
         return
     end
-    -- No MIDI clip is selected: take the selected track's first clip, once, and let the
-    -- selection subscription bring it back.
-    if clip == nil and not is_nil(selection) and not is_nil(selection.track) then
+    -- With no slot or clip selected, take the selected track's first clip, once, and let the
+    -- selection subscription bring it back. A selected slot with a clip but no clip selection
+    -- (its clip was moved away and another swapped in) stays as it is.
+    if clip == nil and slot == nil and not is_nil(selection) and not is_nil(selection.track) then
         local found = seq.first_clip(selection.track)
         if found ~= nil and seq.requested ~= found.id then
             seq.requested = found.id
@@ -1352,37 +1419,49 @@ function seq.entry_keys(at)
     return keys
 end
 
--- The next note that starts after a step's own start: a note's length stops there.
-function seq.next_start(notes, step)
-    local start = step * seq.STEP_BEATS
-    local next_at = nil
-    for _, note in ipairs(notes) do
-        if type(note.time) == "number" and note.time > start and (next_at == nil or note.time < next_at) then
-            next_at = note.time
-        end
-    end
-    return next_at
-end
-
 -- A step press: take out every note that starts there, or add the last played chord (or one
 -- note at the nearest existing note's key, C3 on an empty clip) for the selected track's
--- instrument.
-function seq.toggle(step, velocity, at)
+-- instrument. A press beyond a clip's end writes nothing, as its dark pad says; a pending
+-- press keeps the beat and length of the grid it was made on.
+function seq.toggle(step, velocity, at, beat, note_length)
     velocity = math.max(1, math.min(127, math.floor((velocity or 100) + 0.5)))
     local clip = seq.selected()
     if clip == nil or clip.kind ~= "notes" then
-        -- A pad on a blank selected slot is the request to write: make the clip, then put
-        -- this step in as soon as its selection arrives.
+        -- A pad on a blank selected slot is the request to write: make the clip once, then put
+        -- every step pressed meanwhile in as soon as its selection arrives.
         if clip == nil then
             local slot = seq.slot()
             if slot ~= nil and is_nil(slot.clip) then
-                seq.pending = { track = slot.track, scene = slot.scene, step = step, velocity = velocity, at = at }
+                if seq.pending == nil
+                    or seq.pending.track ~= slot.track
+                    or seq.pending.scene ~= slot.scene then
+                    seq.pending = { track = slot.track, scene = slot.scene, steps = {} }
+                end
+                seq.pending.steps[#seq.pending.steps + 1] = {
+                    step = step,
+                    beat = beat or step * seq.STEP_BEATS,
+                    length = note_length or seq.STEP_BEATS,
+                    velocity = velocity,
+                    at = at,
+                }
                 seq.create_on_open = tostring(slot.track) .. ":" .. tostring(slot.scene)
-                seq.creating, seq.create_failed = nil, nil
+                -- The creation in flight keeps its slot; a second press does not replace it.
+                if seq.creating ~= seq.create_on_open then
+                    seq.create_failed = nil
+                    seq.creating = nil
+                end
                 seq.sync()
             end
         end
         return
+    end
+    local start = beat or step * seq.STEP_BEATS
+    local length = note_length or seq.STEP_BEATS
+    if type(clip.length) == "number" and clip.length > 0 then
+        if start >= clip.length then
+            return
+        end
+        length = math.min(length, clip.length - start)
     end
     local params = { track = clip.track, clip = clip.id }
     local current, error = suhina.read("note.list", params)
@@ -1392,7 +1471,7 @@ function seq.toggle(step, velocity, at)
     if type(current) ~= "table" then
         current = {}
     end
-    local in_step = seq.step_notes(current, step)
+    local in_step = seq.notes_in(current, start, start + length)
     if #in_step > 0 then
         local notes = {}
         for _, note in ipairs(in_step) do
@@ -1407,25 +1486,29 @@ function seq.toggle(step, velocity, at)
         local notes = {}
         for _, key in ipairs(keys) do
             notes[#notes + 1] = {
-                time = step * seq.STEP_BEATS,
-                length = seq.STEP_BEATS,
+                time = start,
+                length = length,
                 key = key,
                 velocity = velocity,
             }
         end
-        suhina.command("note.add", {
+        local ok, failure = suhina.command("note.add", {
             track = clip.track,
             clip = clip.id,
             notes = notes,
             replace = true,
         })
+        if not ok then
+            transport.error(failure)
+            return
+        end
         -- Sound the step through the selected track's instrument, as the piano roll's keys do.
         for _, note in ipairs(notes) do
             suhina.command("preview.noteOn", {
                 track = clip.track,
                 key = note.key,
                 velocity = velocity,
-                length = seq.STEP_BEATS,
+                length = length,
             })
         end
     end
@@ -1452,19 +1535,46 @@ function seq.edit_move(direction)
 end
 
 -- Sets every note that starts in the selected step to `length` beats, stopping at the next
--- note's start and at the clip's end so a longer note does not run over them.
-function seq.resize_step(clip, current, notes, length)
+-- note's start and at the clip's end, each measured from the note's own (possibly nudged)
+-- start, so no note is stored past the clip. False when the room left is shorter than the
+-- editor's smallest length: nothing changes then.
+function seq.resize_step(clip, current, in_step, length)
     local step = seq.edit_step
-    if step == nil then
-        return
+    if step == nil or #in_step == 0 then
+        return false
     end
     local start = step * seq.STEP_BEATS
-    local next_at = seq.next_start(current, step)
-    if next_at ~= nil and start + length > next_at then
-        length = math.max(seq.STEP_BEATS / 10, next_at - start)
+    local room = nil
+    for _, note in ipairs(in_step) do
+        local own = type(note.time) == "number" and note.time or start
+        local limit = nil
+        for _, other in ipairs(current) do
+            if type(other.time) == "number" and other.time > own + 0.000001 then
+                local gap = other.time - own
+                if limit == nil or gap < limit then
+                    limit = gap
+                end
+            end
+        end
+        if type(clip.length) == "number" and clip.length > 0 then
+            local gap = clip.length - own
+            if limit == nil or gap < limit then
+                limit = gap
+            end
+        end
+        if limit ~= nil and (room == nil or limit < room) then
+            room = limit
+        end
     end
-    if type(clip.length) == "number" and clip.length > 0 and start + length > clip.length then
-        length = math.max(seq.STEP_BEATS / 10, clip.length - start)
+    if room ~= nil and length > room then
+        length = room
+    end
+    if length < seq.STEP_BEATS / 10 then
+        return false
+    end
+    local notes = {}
+    for _, note in ipairs(in_step) do
+        notes[#notes + 1] = { id = note.id }
     end
     suhina.command("note.resize", {
         track = clip.track,
@@ -1472,6 +1582,7 @@ function seq.resize_step(clip, current, notes, length)
         notes = notes,
         length = length,
     })
+    return true
 end
 
 -- Moves every note that starts in the selected step by a fraction of a step, kept inside the
@@ -1543,12 +1654,18 @@ function seq.edit_note(index, value)
         transport.say("Velocity", tostring(velocity))
     elseif index == 1 then
         local steps = math.max(1, math.min(seq.STEPS, math.floor(value * seq.STEPS / 127 + 0.5)))
-        seq.resize_step(clip, current, notes, steps * seq.STEP_BEATS)
-        transport.say("Length", tostring(steps) .. "/16")
+        if seq.resize_step(clip, current, in_step, steps * seq.STEP_BEATS) then
+            transport.say("Length", tostring(steps) .. "/16")
+        else
+            transport.say("Length", "No room")
+        end
     elseif index == 2 then
         local tenths = 1 + math.floor(value * 15 / 127 + 0.5)
-        seq.resize_step(clip, current, notes, tenths * seq.STEP_BEATS / 10)
-        transport.say("Fine", string.format("%d.%d steps", math.floor(tenths / 10), tenths % 10))
+        if seq.resize_step(clip, current, in_step, tenths * seq.STEP_BEATS / 10) then
+            transport.say("Fine", string.format("%d.%d steps", math.floor(tenths / 10), tenths % 10))
+        else
+            transport.say("Fine", "No room")
+        end
     elseif index == 3 then
         local fraction = -0.2 + (value / 127) * 0.9
         seq.nudge_step(clip, in_step, fraction)
@@ -1591,12 +1708,24 @@ function seq.duplicate(step)
     local start = step * seq.STEP_BEATS
     local notes = {}
     for _, note in ipairs(seq.copied.notes) do
-        notes[#notes + 1] = {
-            time = start + note.time,
-            length = note.length,
-            key = note.key,
-            velocity = note.velocity,
-        }
+        local time = start + note.time
+        -- A paste past the clip's end writes nothing there, as a dark step pad says.
+        if type(clip.length) ~= "number" or clip.length <= 0 or time < clip.length then
+            local length = note.length
+            if type(clip.length) == "number" and clip.length > 0 then
+                length = math.min(length, clip.length - time)
+            end
+            notes[#notes + 1] = {
+                time = time,
+                length = length,
+                key = note.key,
+                velocity = note.velocity,
+            }
+        end
+    end
+    if #notes == 0 then
+        transport.say("Duplicate", "Outside clip")
+        return
     end
     local ok, failure = suhina.command("note.add", {
         track = clip.track,
@@ -1611,7 +1740,7 @@ function seq.duplicate(step)
     transport.say("Duplicate", "Pasted")
 end
 
--- The Scene Launch button's clip select page: the 2x8 window's clips in their colours, empty
+-- The Scene Launch button's clip select page: the 2x8 window's clips in their colors, empty
 -- slots red, and a pad picks the clip to sequence.
 function seq.draw_select()
     for track = 0, TRACKS - 1 do
@@ -1692,7 +1821,7 @@ function seq.drum_mode()
     return pad_mode == seq.PAD_DRUM or pad_mode == seq.PAD_DRUM_DAW
 end
 
--- The selected track's colour as text, and as the three numbers a pad takes, or nil.
+-- The selected track's color as text, and as the three numbers a pad takes, or nil.
 function seq.track_color()
     if is_nil(selection) or is_nil(selection.track) then
         return nil
@@ -1705,8 +1834,8 @@ function seq.track_color_rgb()
     return color_rgb(seq.track_color())
 end
 
--- The colour the Drum pads take: the selected track's, or the first armed track's when no
--- track with a colour is selected (the pads play the armed track either way).
+-- The color the Drum pads take: the selected track's, or the first armed track's when no
+-- track with a color is selected (the pads play the armed track either way).
 function seq.drum_track_color()
     local text = seq.track_color()
     if text ~= nil and not is_nil(text) then
@@ -1720,7 +1849,7 @@ function seq.drum_track_color()
     return nil
 end
 
--- Forgets every Drum colour, so the next paint writes all sixteen pads even when a colour
+-- Forgets every Drum color, so the next paint writes all sixteen pads even when a color
 -- matches the one before.
 function seq.forget_drum_colors()
     for index = 1, 8 do
@@ -1735,9 +1864,9 @@ function seq.forget_drum_colors()
     end
 end
 
--- One Drum pad in the selected track's colour. The Drum channels take a palette colour by
--- note velocity (channel 10 is the stationary colour), and the custom-RGB SysEx is sent too,
--- for the exact colour where the device takes it.
+-- One Drum pad in the selected track's color. The Drum channels take a palette color by
+-- note velocity (channel 10 is the stationary color), and the custom-RGB SysEx is sent too,
+-- for the exact color where the device takes it.
 function seq.drum_color(note)
     local text = seq.drum_track_color()
     local palette = nearest_color(text)
@@ -1759,7 +1888,7 @@ function seq.drum_color(note)
     end
 end
 
--- The Drum layout's sixteen pads, all in the selected track's colour.
+-- The Drum layout's sixteen pads, all in the selected track's color.
 function seq.draw_drum()
     for index = 1, 8 do
         seq.drum_color(seq.DRUM_TOP[index])
@@ -1795,49 +1924,17 @@ function seq.drum_press(note, velocity)
     end
 end
 
--- Function + Pad Up: the selected clip plays twice as long and its notes play again in the
--- second half, as one undo step.
+-- Function + Pad Up: the selected clip plays twice as long, its loop grows with it, and its
+-- notes play again in the second half, as one undo step.
 function seq.double_content()
     local clip = seq.selected()
     if clip == nil or clip.kind ~= "notes" then
         return
     end
-    local length = type(clip.length) == "number" and clip.length or 0
-    if length <= 0 then
-        return
-    end
-    local current, error = suhina.read("note.list", { track = clip.track, clip = clip.id })
-    if error ~= nil or type(current) ~= "table" then
-        return
-    end
-    local ok, failure = suhina.command("clip.setLength", {
-        track = clip.track,
-        clip = clip.id,
-        length = length * 2,
-    })
+    local ok, failure = suhina.command("clip.double", { track = clip.track, clip = clip.id })
     if not ok then
         transport.error(failure)
         return
-    end
-    if #current > 0 then
-        local notes = {}
-        for _, note in ipairs(current) do
-            notes[#notes + 1] = {
-                time = note.time + length,
-                length = note.length,
-                key = note.key,
-                velocity = note.velocity,
-            }
-        end
-        local added, why = suhina.command("note.add", {
-            track = clip.track,
-            clip = clip.id,
-            notes = notes,
-        })
-        if not added then
-            transport.error(why)
-            return
-        end
     end
     transport.say("Clip", "Doubled")
     refresh()
@@ -2048,11 +2145,12 @@ local function sends_encoder(index, value)
         return
     end
     -- A track with no send to this return yet gets one: the command makes it, at the level the
-    -- encoder was turned to.
+    -- encoder was turned to. The return is in the gesture key, so turning another send is
+    -- another undo step.
     suhina.command(
         "track.setSend",
         { track = id, ["return"] = ret.id, level = send_db(value) },
-        "launchkey-61-mk4 send " .. id
+        "launchkey-61-mk4 send " .. id .. ":" .. tostring(ret.id)
     )
 end
 
@@ -2169,10 +2267,20 @@ local function transport_encoder(index, value)
     if index == 0 then
         local current = read_state()
         if current ~= nil and type(current.beat) == "number" then
+            -- The monitor keeps the last drained position, so two detents before a look both
+            -- read the same beat. While it has not moved since the last detent, continue from
+            -- that seek's target; once it moves, it is the truth again.
+            local from = current.beat
+            if transport.scrub_pending ~= nil and transport.scrub_seen == current.beat then
+                from = transport.scrub_pending
+            end
             -- An immediate seek: `transport.jump` would snap to the launch quantization while
             -- playing, so a scrub click could jump a bar or more instead of one beat.
-            local beat = math.max(0, math.min(120000, current.beat + delta))
-            suhina.command("transport.setPosition", { beats = beat })
+            local seen = current.beat
+            local beat = math.max(0, math.min(120000, from + delta))
+            if suhina.command("transport.setPosition", { beats = beat }) then
+                transport.scrub_seen, transport.scrub_pending = seen, beat
+            end
         end
     elseif index == 1 then
         transport.zoom_h = delta > 0 and "In" or "Out"
@@ -2427,6 +2535,7 @@ local function transport_button(controller, timestamp)
                 and now - transport.last_stop_at < 400000 then
                 -- A second Stop within four tenths of a second returns to the start.
                 suhina.command("transport.setPosition", { beats = 0 })
+                transport.scrub_seen, transport.scrub_pending = nil, nil
                 transport.last_stop_at = nil
             else
                 suhina.command("transport.stop")
@@ -2486,7 +2595,11 @@ local function button(controller, timestamp)
     elseif controller == ENCODER_DOWN then
         encoder_bank(1)
     elseif controller == PAD_UP then
-        if encoder_mode == "transport" then
+        -- The sequencer's Function shortcut comes first: with the encoders in Transport mode
+        -- it doubles the clip, while an unmodified Pad Up still adds a marker there.
+        if seq.mode == "sequencer" and seq.function_down then
+            pad_bank(-1)
+        elseif encoder_mode == "transport" then
             transport.add_marker()
         else
             pad_bank(-1)
@@ -2563,10 +2676,15 @@ local function pad_press(note, velocity, timestamp)
     end
     if scene == 0 or page == PAGE_CLIP then
         local slot = slot_at(track, scene)
-        if slot == nil or is_nil(slot.clip) then
+        -- An active take fills an empty slot: its pad ends the take through `clip.launch`,
+        -- which handles the open take before it looks for a clip.
+        if slot == nil or (is_nil(slot.clip) and not slot_recording(track, scene)) then
             return
         end
-        if playing_scene(track) == window_scene(scene) or queued_scene(track) == window_scene(scene) then
+        if slot_recording(track, scene) then
+            -- A second press on a recording take ends it, not the track.
+            suhina.command("clip.launch", { track = id, scene = window_scene(scene) })
+        elseif playing_scene(track) == window_scene(scene) or queued_scene(track) == window_scene(scene) then
             suhina.command("track.stop", { track = id })
         else
             suhina.command("clip.launch", { track = id, scene = window_scene(scene) })
@@ -2601,13 +2719,13 @@ local function cc_received(channel, controller, value, timestamp)
             pad_mode = value
             if value == seq.PAD_DRUM then
                 -- Standalone Drum would keep the pads on the regular port; take the DAW
-                -- layout so their colours and notes are the script's.
+                -- layout so their colors and notes are the script's.
                 send(suhina.midi.cc(CHANNEL_FEATURE, 84, 1))
             end
             if changed and seq.drum_mode() then
                 -- A fresh Drum page starts with the device's own lights: clear the DAW
-                -- layout's LEDs once and forget every Drum colour, so the paint below writes
-                -- all sixteen pads even when a colour matches the one before. Two ticks
+                -- layout's LEDs once and forget every Drum color, so the paint below writes
+                -- all sixteen pads even when a color matches the one before. Two ticks
                 -- repaint once more in case the selection or track reading arrives late.
                 clear_pads()
                 seq.forget_drum_colors()
@@ -2615,7 +2733,9 @@ local function cc_received(channel, controller, value, timestamp)
             end
             if changed then
                 if was_drum and not seq.drum_mode() then
-                    suhina.command("midi.play", { kind = "allNotesOff" })
+                    -- The pads' own source is on channel 9: the default channel would leave
+                    -- their notes down in the instrument.
+                    suhina.command("midi.play", { kind = "allNotesOff", channel = seq.DRUM_CHANNEL })
                 end
                 -- A mode chosen on the device names itself. Coming back to the DAW layout
                 -- shows the page the pads are on.
@@ -2764,15 +2884,19 @@ end
 
 -- Tells the window which slots this surface sees, for its outline in the Launcher.
 local function report_window()
-    if not ports_open or is_nil(grid) then
+    if not surface.open or is_nil(grid) then
         return
     end
-    local key = tostring(#grid.tracks) .. ":" .. tostring(#grid.scenes) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset)
-    if key == reported_window then
+    -- The project is part of the key: another tab with the same grid and offsets is another
+    -- window and needs its own outline.
+    local project = (not is_nil(info) and info.project_id ~= nil) and tostring(info.project_id) or ""
+    local key = project .. ":" .. tostring(#grid.tracks) .. ":" .. tostring(#grid.scenes) .. ":"
+        .. tostring(track_offset) .. ":" .. tostring(scene_offset)
+    local failed = "failed:" .. key
+    if key == surface.reported or (surface.reported == failed and (transport.window_retry or 0) > 0) then
         return
     end
-    reported_window = key
-    suhina.command("surface.setWindow", {
+    local ok = suhina.command("surface.setWindow", {
         id = "launchkey-61-mk4",
         name = "Launchkey 61 MK4",
         track = track_offset,
@@ -2780,6 +2904,14 @@ local function report_window()
         tracks = TRACKS,
         scenes = SCENES,
     })
+    if ok then
+        surface.reported = key
+    else
+        -- A refused outline (the project's cap) is not reported: retry after the backoff, or
+        -- sooner when the window itself changes.
+        surface.reported = failed
+        transport.window_retry = 30
+    end
 end
 
 -- The selected track's name and volume, with M/S/R for mute, solo and record arm. A fader's
@@ -2929,10 +3061,12 @@ end
 
 -- The ports opening and closing.
 suhina.on_ports(function(inputs, outputs)
-    out = outputs[1]
-    ports_open = #inputs + #outputs > 0
-    if not ports_open then
-        reported_window = nil
+    surface.inputs, surface.outputs = inputs, outputs
+    surface.out = outputs[1]
+    surface.open = #inputs + #outputs > 0
+    if not surface.open then
+        surface.reported = nil
+        transport.window_retry = nil
         leds = {}
         screen_cache = nil
         screen_selected_track = nil
@@ -2947,7 +3081,7 @@ suhina.on_ports(function(inputs, outputs)
         seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
         seq.drum_repaint = 0
         -- A Drum pad still held when the cable goes must not stay down in the instrument.
-        suhina.command("midi.play", { kind = "allNotesOff" })
+        suhina.command("midi.play", { kind = "allNotesOff", channel = seq.DRUM_CHANNEL })
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
     end
@@ -2966,7 +3100,8 @@ suhina.on_ports(function(inputs, outputs)
     fader_mode_buttons = "arm"
     shift_down = false
     seq.function_down = false
-    reported_window = nil
+    surface.reported = nil
+    transport.window_retry = nil
     screen_cache = nil
     screen_selected_track = nil
     screen_encoder_cache = {}
@@ -2990,7 +3125,7 @@ suhina.on_ports(function(inputs, outputs)
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
     send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
     -- The Drum pads take the DAW's layout (Programmer's Reference, CC 84 = 1), so the script
-    -- owns their colours and forwards their notes through `midi.play`; the keyboard stays on
+    -- owns their colors and forwards their notes through `midi.play`; the keyboard stays on
     -- the regular MIDI port with Suhina.
     send(suhina.midi.cc(CHANNEL_FEATURE, 84, 1))
     screen_configure(SCREEN_STATIONARY, SCREEN_NAME_VALUE)
@@ -3017,6 +3152,15 @@ end)
 -- Two looks after a Drum page opens repaint it once more, in case the selection or the track
 -- list was still arriving when the mode report landed.
 suhina.on_tick(function()
+    -- A refused window report is tried again after a short wait, so a full project does not
+    -- take a command every look and does not stay without its outline either.
+    if transport.window_retry ~= nil and transport.window_retry > 0 then
+        transport.window_retry = transport.window_retry - 1
+        if transport.window_retry == 0 then
+            surface.reported = nil
+            report_window()
+        end
+    end
     if seq.drum_repaint > 0 then
         seq.drum_repaint = seq.drum_repaint - 1
         if seq.drum_mode() then
@@ -3030,6 +3174,12 @@ suhina.on_port_message(function(bytes, port, timestamp)
     local message = suhina.midi.parse(bytes)
     if message == nil then
         return
+    end
+    -- Answer on the device that sent this: two connected controllers each get their own
+    -- lights, and the one last touched keeps them for state-driven refreshes.
+    local paired = paired_output(port)
+    if paired ~= nil then
+        surface.out = paired
     end
     if message.kind == "note_on" or message.kind == "note_off" then
         if message.channel == seq.DRUM_CHANNEL and seq.drum_mode() then

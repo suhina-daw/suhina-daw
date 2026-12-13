@@ -669,6 +669,9 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         info.params
             .iter()
             .filter(|p| matches!(p.kind, ParamKind::Toggle | ParamKind::Choice(_)))
+            // The EQ's audition controls belong to `device.audition`; the encoder would report
+            // an error rather than turn one.
+            .filter(|p| !(info.id == "eq" && suhina_model::EQ_PASSING.contains(&p.id.as_ref())))
             .map(|p| json!(p.id))
             .collect::<Vec<Value>>()
     });
@@ -2342,7 +2345,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     let mut off = false;
     let mut all_live = true;
     for (param_index, id, value) in edits {
-        match device.params.iter_mut().find(|p| p.id == id) {
+        // A project may hold duplicate ids; the reading and engine keep the last, so the edit
+        // must reach that one.
+        match device.params.iter_mut().rev().find(|p| p.id == id) {
             Some(stored) => stored.value = value,
             None => device.params.push(DeviceParam::new(id.clone(), value)),
         }

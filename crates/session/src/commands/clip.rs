@@ -784,6 +784,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.double",
+        label: "Double a MIDI clip's content: its length twice as long, a whole-clip loop extended to the new length, and its notes play again in the second half; one undo step",
+        params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
+        kind: CommandKind::EDIT,
+        run: crate::clip_shape::double,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.crop",
         label: "Crop a MIDI clip to a stretch of its content (the piano roll's time selection): its start marker and length become the stretch's, its loop is cut to it (off where they do not meet), notes outside it are deleted and those across an edge cut at it. An arrangement clip moves with its start marker, so what is left plays where it played; a looping one keeps its end",
         params: &[
@@ -1002,6 +1010,9 @@ fn capture(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     if !is_midi {
         return Err(format!("track {name:?} is not a MIDI track").into());
     }
+    // The freeze check runs after the command's edit; refuse before taking the buffer, or the
+    // take would be lost to the rollback.
+    crate::freeze_lock::refuse(&session.project, track, "clips")?;
     let column = session
         .project
         .launcher
@@ -1022,12 +1033,21 @@ fn capture(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     }
     let bar_beats = session.project.transport.meter().start_bar_beats();
     let window_us = (CAPTURE_BARS * bar_beats * 60_000_000.0 / bpm).round() as u64;
-    let played = session.capture.take(suhina_engine::live_now());
+    let now = suhina_engine::live_now();
+    let no_notes = || format!("no notes were played on the MIDI inputs in the last {CAPTURE_BARS:.0} bars");
+    // A capture with nothing inside the window changes nothing, as the spec says: check before
+    // taking, so stale notes do not empty the buffer and turn the Capture light off.
+    if !session.capture.has_notes_since(now, window_us) {
+        return Err(no_notes().into());
+    }
+    let played = session.capture.take(now);
+    let restore = played.clone();
     let latest = played.iter().map(|note| note.end).max().unwrap_or(0);
     let cutoff = latest.saturating_sub(window_us);
     let mut kept: Vec<_> = played.into_iter().filter(|note| note.start >= cutoff).collect();
     if kept.is_empty() {
-        return Err(format!("no notes were played on the MIDI inputs in the last {CAPTURE_BARS:.0} bars").into());
+        session.capture.restore(restore);
+        return Err(no_notes().into());
     }
     let first = kept.iter().map(|note| note.start).min().unwrap_or(0);
     let beats = |micros: u64| {
@@ -1053,14 +1073,30 @@ fn capture(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         .fold(0.0, f64::max);
     let length = (last / bar_beats - 1e-9).ceil().max(1.0) * bar_beats;
     let count = notes.len();
-    let made = crate::files::create_clip(session, &json!({ "track": track.0, "scene": scene, "length": length }))?;
-    let clip = made
+    let made = match crate::files::create_clip(session, &json!({ "track": track.0, "scene": scene, "length": length }))
+    {
+        Ok(made) => made,
+        Err(error) => {
+            session.capture.restore(restore);
+            return Err(error);
+        }
+    };
+    let clip = match made
         .get("clip")
         .and_then(Value::as_u64)
         .and_then(|id| u32::try_from(id).ok())
         .map(suhina_model::ClipId)
-        .ok_or("the captured clip was not made")?;
-    crate::notes::add(session, &json!({ "track": track.0, "clip": clip.0, "notes": notes }))?;
+    {
+        Some(clip) => clip,
+        None => {
+            session.capture.restore(restore);
+            return Err("the captured clip was not made".into());
+        }
+    };
+    if let Err(error) = crate::notes::add(session, &json!({ "track": track.0, "clip": clip.0, "notes": notes })) {
+        session.capture.restore(restore);
+        return Err(error);
+    }
     session.selection.select_clip(&session.project, clip);
     Ok(json!({
         "track": track.0,
@@ -1344,6 +1380,28 @@ enum PasteAt {
     Slot(usize),
 }
 
+/// A clip placed in the slot the session has selected becomes the clip selection when none is
+/// selected: a clip pasted or moved into an empty selected slot after its own clip went away,
+/// and undo cannot be the reason (undo never adopts a restored clip).
+fn select_unselected_slot_clip(session: &mut Session, track: TrackId, scene: usize, clip: suhina_model::ClipId) {
+    if session.selected_clip().is_none() && session.selected_slot() == Some((track, scene)) {
+        session.selection.select_clip(&session.project, clip);
+    }
+}
+
+/// The clip in a Launcher slot now, if it has one.
+fn slot_clip_at(session: &Session, track: TrackId, scene: usize) -> Option<suhina_model::ClipId> {
+    session
+        .project()
+        .launcher
+        .columns
+        .iter()
+        .find(|column| column.track == track)
+        .and_then(|column| column.slots.get(scene))
+        .and_then(|slot| slot.clip.as_ref())
+        .map(|clip| clip.id)
+}
+
 fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     // A time selection copied with only automation in it pastes onto its own tracks.
     let span_only = session.clipboards.clips.is_empty() && session.clipboards.span.is_some();
@@ -1387,7 +1445,11 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         && !session.clipboards.slots.is_empty()
     {
         let column = column_index(&session.project, params)?;
-        return super::slot_block::paste(session, params, column, scene);
+        let result = super::slot_block::paste(session, params, column, scene)?;
+        if let Some(clip) = slot_clip_at(session, track, scene) {
+            select_unselected_slot_clip(session, track, scene, clip);
+        }
+        return Ok(result);
     }
     {
         let p = &session.project;
@@ -1426,13 +1488,15 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         let replaced = slot.clip.is_some();
         slot.clip = Some(placed);
         let scene_id = scene_id(p, scene);
-        return Ok(json!({
+        let result = json!({
             "clip": placed_id.0,
             "track": track.0,
             "scene": scene,
             "scene_id": scene_id,
             "replaced": replaced,
-        }));
+        });
+        select_unselected_slot_clip(session, track, scene, placed_id);
+        return Ok(result);
     }
     let start = match at {
         PasteAt::Beat(start) => start,
@@ -2042,7 +2106,25 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
 /// clip's kind: notes or audio.
 fn move_slot(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     if Args::new(params).has("slots") {
-        return super::slot_block::move_block(session, params);
+        let from_column = column_index(session.project(), params)?;
+        let from_scene = scene_index(session.project(), params)?;
+        let from_track = session
+            .project()
+            .launcher
+            .columns
+            .get(from_column)
+            .map(|column| column.track)
+            .ok_or("the track has no clip slots")?;
+        let to_track = match Args::new(params).value("toTrack") {
+            None => from_track,
+            Some(_) => track_at(&session.project, params, "toTrack")?,
+        };
+        let to_scene = opt_scene_at(&session.project, params, "toScene")?.unwrap_or(from_scene);
+        let result = super::slot_block::move_block(session, params)?;
+        if let Some(clip) = slot_clip_at(session, to_track, to_scene) {
+            select_unselected_slot_clip(session, to_track, to_scene, clip);
+        }
+        return Ok(result);
     }
     let from_column = column_index(session.project(), params)?;
     let from_scene = scene_index(session.project(), params)?;
@@ -2129,6 +2211,7 @@ fn move_slot(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         Some(clip) => clip,
         None => return Err("the slot has no clip to move".into()),
     };
+    let moved_id = from_clip.id;
     let back = project
         .launcher
         .columns
@@ -2145,13 +2228,15 @@ fn move_slot(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         .and_then(|c| c.slots.get_mut(from_scene))
         .ok_or("the slot is missing")?
         .clip = back;
-    Ok(json!({
+    let result = json!({
         "moved": true,
         "track": to_track.0,
         "scene": to_scene,
         "scene_id": scene_id(project, to_scene),
         "swapped": swapped,
-    }))
+    });
+    select_unselected_slot_clip(session, to_track, to_scene, moved_id);
+    Ok(result)
 }
 
 fn launch_clip(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

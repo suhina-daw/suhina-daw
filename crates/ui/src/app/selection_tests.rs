@@ -200,6 +200,57 @@ fn a_clip_click_is_published_and_a_command_selects_one_in_the_window() {
     assert_eq!(app.view.selected_slot, Some((track, 1)), "the window keeps its own pick");
 }
 
+/// A device-only click does not republish the window's old clip pick after a command cleared the
+/// clip selection: the clear stands until the window picks a clip itself.
+#[test]
+fn a_device_click_does_not_republish_a_cleared_clip() {
+    let (mut app, track) = window_on_two_devices();
+    let clip = app
+        .session()
+        .and_then(|session| session.project().launcher.columns[0].slots[0].clip.as_ref().map(|clip| clip.id))
+        .unwrap_or_else(|| panic!("the demo's first clip"));
+    app.projects_mut().execute("clip.select", &json!({ "track": track.0, "scene": 0 })).unwrap();
+    app.follow_session_selection();
+    app.projects_mut().execute("clip.select", &json!({ "off": true })).unwrap();
+    app.follow_session_selection();
+    assert_eq!(app.session().and_then(Session::selected_clip), None);
+    let before = app.window_selection();
+    app.selected_device = Some((track, detail_view::DeviceAt::at(1)));
+    app.publish_session_selection(before);
+    assert_eq!(app.session().and_then(Session::selected_clip), None, "the device click did not bring back {clip:?}");
+}
+
+/// A command that moves a clip under the window's selected slot does not make the clip now in
+/// that slot the window's pick: the session follows the moved clip, not the slot's new contents.
+#[test]
+fn a_command_moving_a_clip_is_not_republished_as_the_slots_new_clip() {
+    let mut app = App::new();
+    let mut session = Session::new(crate::demo::demo_project());
+    let track = session.project().tracks[0].id;
+    let first = session.project().launcher.columns[0].slots[0]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's first clip"));
+    let second = session.project().launcher.columns[0].slots[1]
+        .clip
+        .as_ref()
+        .map(|clip| clip.id)
+        .unwrap_or_else(|| panic!("the demo's second clip"));
+    session.execute("clip.select", &json!({ "track": track.0, "scene": 0 })).unwrap();
+    app.set_session(session, &[]);
+    app.follow_session_selection();
+    let before = app.window_selection();
+    app.projects_mut().execute("clip.moveSlot", &json!({ "track": track.0, "scene": 0, "toScene": 1 })).unwrap();
+    assert_eq!(app.session().and_then(Session::selected_clip), Some((track, first)));
+    app.publish_session_selection(before);
+    assert_eq!(
+        app.session().and_then(Session::selected_clip),
+        Some((track, first)),
+        "the slot's new clip {second:?} did not become the selection"
+    );
+}
+
 /// `view.clip` shows the selected clip's editor: the Launcher for a slot clip, with the detail
 /// area open on the piano roll.
 #[test]

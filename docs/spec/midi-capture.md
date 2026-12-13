@@ -8,6 +8,7 @@ covers:
   - crates/session/src/capture.rs
   - crates/session/src/capture_tests.rs
   - crates/session/src/midi.rs
+  - crates/session/src/projects.rs
   - crates/session/src/commands/clip.rs
   - crates/session/tests/capture.rs
   - packs/launchkey-61-mk4/script.lua
@@ -29,8 +30,12 @@ project's capture buffer (`crates/session/src/capture.rs`):
   at;
 - the buffer of each project is filled only while that project is active, and a taken buffer is
   empty again;
-- at most 4096 completed notes and 2048 held keys are kept, and a note older than three minutes
-  is forgotten, so a long session cannot grow it;
+- when another project takes the MIDI input, the old project's held keys are finished at that
+  moment and its pedals are cleared; completed notes stay, so a key held across the switch is not
+  stretched through the time away and a pedal let go in the other project does not hold it;
+- at most 4096 completed notes and 2048 held keys are kept, and a note older than four minutes
+  is forgotten, so a long session cannot grow it; four minutes cover the last eight bars at
+  20 BPM in 8/4 (192 seconds);
 - a key released while its source's sustain pedal is down lasts until the pedal comes up (or
   the key is pressed again, or an all-notes-off arrives), and the pedal is kept per source;
 - an MPE input's per-note occurrences are not read by the buffer, and pitch bend and aftertouch
@@ -56,8 +61,10 @@ on the performance port, which stays with Suhina.
    removes the clip and its notes together.
 
 The command's result names the track, the scene, the clip, its length and the note count. A
-failed capture (no slot, a filled slot, a track that is not MIDI, no notes) changes nothing.
-The buffer counts as `capture_notes` in `project.info`; a take empties it. `project.info` also
+failed capture (no slot, a filled slot, a track that is not MIDI or is frozen, no notes in the
+window) changes nothing: it checks those cases before taking the buffer, and a later failure
+puts the take back. The buffer counts as `capture_notes` in `project.info`; a successful take
+empties it. `project.info` also
 reports the keys of the last chord played (`last_keys`, lowest first) and the live-clock time of
 its newest press (`last_key_at`), which a surface's sequencer uses to key a new step; they stay
 after a take, as the memory of what was played last rather than notes waiting.

@@ -759,6 +759,7 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let last = session.capture.last();
     let last_keys = last.as_ref().map(|(keys, _)| keys.clone()).unwrap_or_default();
     Ok(json!({
+        "project_id": session.identity,
         "source": session.source().map(|s| s.display().to_string()),
         "unsaved_changes": session.has_unsaved_changes(),
         "tempo_bpm": p.transport.tempo_bpm,

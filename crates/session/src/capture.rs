@@ -17,8 +17,9 @@ const MAX_NOTES: usize = 4096;
 /// The most keys that may be held at once. More than any keyboard sends; past it the oldest
 /// held key is closed so the ones still down stay exact.
 const MAX_HELD: usize = 2048;
-/// How long a note stays capturable: eight bars at the slowest tempo a project plays fit in it.
-pub(crate) const KEEP_US: u64 = 180_000_000;
+/// How long a note stays capturable: eight bars at 20 BPM in 8/4 take 192 s, and the extra room
+/// keeps that promise before a note is forgotten.
+pub(crate) const KEEP_US: u64 = 240_000_000;
 
 /// A key played and let go, as the buffer keeps it: its velocity 0 to 1 and the live-clock times
 /// in microseconds.
@@ -42,6 +43,9 @@ struct Held {
 #[derive(Debug)]
 struct State {
     held: VecDeque<Held>,
+    /// The keys physically down now, apart from what waits to be captured: a take closes its
+    /// own held keys but leaves these, so a chord still held is known to the next step.
+    physical: VecDeque<Held>,
     /// Keys whose own release came while their source's pedal was down: they sound until the
     /// pedal comes up.
     sustained: VecDeque<Held>,
@@ -59,6 +63,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             held: VecDeque::with_capacity(MAX_HELD),
+            physical: VecDeque::with_capacity(MAX_HELD),
             sustained: VecDeque::with_capacity(MAX_HELD),
             pedals: Vec::new(),
             done: VecDeque::with_capacity(MAX_NOTES),
@@ -93,12 +98,18 @@ impl Capture {
                     push_note(&mut state, old, time);
                 }
                 state.held.push_back(Held { source, key, velocity, start: time });
-                let mut keys: Vec<u8> = state.held.iter().map(|held| held.key).collect();
+                state.physical.retain(|held| !(held.source == source && held.key == key));
+                if state.physical.len() >= MAX_HELD {
+                    state.physical.pop_front();
+                }
+                state.physical.push_back(Held { source, key, velocity, start: time });
+                let mut keys: Vec<u8> = state.physical.iter().map(|held| held.key).collect();
                 keys.sort_unstable();
                 keys.dedup();
                 state.last = Some((keys, time));
             }
             LiveEvent::NoteOff { key } => {
+                state.physical.retain(|held| !(held.source == source && held.key == key));
                 if state.pedals.contains(&source) {
                     if let Some(index) = state.held.iter().position(|held| held.source == source && held.key == key)
                         && let Some(held) = state.held.remove(index)
@@ -133,12 +144,30 @@ impl Capture {
                 }
             }
             LiveEvent::AllNotesOff => {
-                while let Some(old) = state.held.pop_front() {
-                    push_note(&mut state, old, time);
+                // Only the source whose port went away lets go: another input's held keys are
+                // still down. The engine's live path does the same.
+                let mut index = 0;
+                while index < state.held.len() {
+                    if state.held[index].source == source {
+                        if let Some(old) = state.held.remove(index) {
+                            push_note(&mut state, old, time.max(old.start));
+                        }
+                    } else {
+                        index += 1;
+                    }
                 }
-                while let Some(old) = state.sustained.pop_front() {
-                    push_note(&mut state, old, time);
+                let mut index = 0;
+                while index < state.sustained.len() {
+                    if state.sustained[index].source == source {
+                        if let Some(old) = state.sustained.remove(index) {
+                            push_note(&mut state, old, time.max(old.start));
+                        }
+                    } else {
+                        index += 1;
+                    }
                 }
+                state.pedals.retain(|pedal| *pedal != source);
+                state.physical.retain(|held| held.source != source);
             }
             _ => {}
         }
@@ -159,6 +188,54 @@ impl Capture {
         state.latest = state.latest.max(now);
         trim(&mut state, now);
         state.done.drain(..).collect()
+    }
+
+    /// Finishes the keys still held and clears the pedals, keeping the completed notes. The
+    /// active project calls it when another project takes the MIDI input, so a key held across
+    /// the switch is not stretched through the time away and a pedal let go there does not hold
+    /// later notes. It does not empty the buffer.
+    pub(crate) fn finish(&self, now: u64) {
+        let now = if now == 0 { suhina_engine::live_now() } else { now };
+        let mut state = self.lock();
+        while let Some(old) = state.held.pop_front() {
+            push_note(&mut state, old, now.max(old.start));
+        }
+        while let Some(old) = state.sustained.pop_front() {
+            push_note(&mut state, old, now.max(old.start));
+        }
+        state.pedals.clear();
+        state.physical.clear();
+        state.latest = state.latest.max(now);
+        trim(&mut state, now);
+    }
+
+    /// Puts completed notes back after a capture failed before its edit was committed. The
+    /// buffer is not part of the project, so the command's rollback cannot restore it.
+    pub(crate) fn restore(&self, notes: Vec<CapturedNote>) {
+        if notes.is_empty() {
+            return;
+        }
+        let now = suhina_engine::live_now();
+        let mut state = self.lock();
+        for note in notes.into_iter().rev() {
+            if state.done.len() >= MAX_NOTES {
+                state.done.pop_back();
+            }
+            state.done.push_front(note);
+        }
+        state.latest = state.latest.max(now);
+        trim(&mut state, now);
+    }
+
+    /// Whether any held or completed note started at or after the window's start, without
+    /// changing the buffer: a capture with nothing to take leaves it as it was.
+    pub(crate) fn has_notes_since(&self, now: u64, window_us: u64) -> bool {
+        let now = if now == 0 { suhina_engine::live_now() } else { now };
+        let state = self.lock();
+        let latest = state.latest.max(now);
+        let cutoff = latest.saturating_sub(window_us);
+        state.held.iter().chain(&state.sustained).any(|held| held.start >= cutoff)
+            || state.done.iter().any(|note| note.start >= cutoff)
     }
 
     /// How many notes wait to be captured: the keys still held, the keys the pedal holds, and
@@ -207,12 +284,11 @@ fn push_note(state: &mut State, held: Held, end: u64) {
     state.done.push_back(CapturedNote { key: held.key, velocity: held.velocity, start: held.start, end });
 }
 
-/// Forgets notes older than [`KEEP_US`] before `now`.
+/// Forgets notes older than [`KEEP_US`] before `now`. A release from a port whose timestamps
+/// trail another's can put an older end behind a newer one, so every entry is checked.
 fn trim(state: &mut State, now: u64) {
     let cutoff = now.saturating_sub(KEEP_US);
-    while state.done.front().is_some_and(|note| note.end < cutoff) {
-        state.done.pop_front();
-    }
+    state.done.retain(|note| note.end >= cutoff);
 }
 
 #[cfg(test)]
