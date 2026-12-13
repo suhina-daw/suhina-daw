@@ -3774,8 +3774,10 @@ impl App {
         self.ui_content(ui);
         // The surface programs read this from `project.info`: the Arrangement keeps the
         // transport's Play/Stop even while the pads show the sequencer.
+        let vertical_zoom = self.selected_track().map(|track| self.arrangement.lane_height(track)).unwrap_or(0.0);
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_arrangement_shown(self.shown == View::Arrangement);
+            session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
     }

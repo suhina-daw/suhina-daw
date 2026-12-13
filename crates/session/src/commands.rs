@@ -755,6 +755,8 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "can_redo": session.can_redo(),
         "capture_notes": session.capture.notes(),
         "view": if session.arrangement_shown { "arrangement" } else { "session" },
+        "zoom_h": session.arrangement_zoom.0,
+        "zoom_v": session.arrangement_zoom.1,
     }))
 }
 

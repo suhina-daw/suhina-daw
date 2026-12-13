@@ -96,7 +96,8 @@ reset and leaves DAW mode.
   Transport gives the eight encoders the Arrangement: playhead scrub (the screen shows bar and
   beat), horizontal zoom, vertical zoom of the selected track, loop start, loop end, marker
   selection, and tempo; Pad Up adds a marker at the playhead. Each encoder's screen shows its
-  value, and a zoom turn shows its direction.
+  value; the zoom screens show points per beat and the selected track's height, with In or Out
+  until the window reports them.
 - **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
   on the stationary two-line display; a track change brings it up as a temporary display.
   Each encoder's own three-line display shows the track's name, an abbreviated parameter name and

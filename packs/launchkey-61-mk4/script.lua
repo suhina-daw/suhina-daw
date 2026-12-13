@@ -2137,9 +2137,13 @@ local function screen_encoders()
         local start = loop and transport.beat_text(loop.start) or ""
         local finish = loop and transport.beat_text(loop["end"]) or ""
         local tempo = state ~= nil and type(state.tempo_bpm) == "number" and state.tempo_bpm or nil
+        local zoom_h = (not is_nil(info) and type(info.zoom_h) == "number" and info.zoom_h > 0)
+            and string.format("%.0f pt", info.zoom_h) or transport.zoom_h
+        local zoom_v = (not is_nil(info) and type(info.zoom_v) == "number" and info.zoom_v > 0)
+            and string.format("%.0f px", info.zoom_v) or transport.zoom_v
         screen_encoder(0, "Transport", "Position", position)
-        screen_encoder(1, "Transport", "Zoom H", transport.zoom_h)
-        screen_encoder(2, "Transport", "Zoom V", transport.zoom_v)
+        screen_encoder(1, "Transport", "Zoom H", zoom_h)
+        screen_encoder(2, "Transport", "Zoom V", zoom_v)
         screen_encoder(3, "Transport", "Loop Start", start)
         screen_encoder(4, "Transport", "Loop End", finish)
         screen_encoder(5, "Transport", "Marker", transport.marker)

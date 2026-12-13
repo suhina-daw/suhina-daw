@@ -115,7 +115,7 @@ NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launc
   per-encoder screens, Drum mode's standalone-port routing, the sequencer's step pads and the
   pad's velocity, empty-slot clip creation (opening the mode or pressing a step on a blank slot),
   a refused capture's screen, the Arrangement keeping Play/Stop on the transport, the double-tap
-  Stop and the encoder-mode screen, clip choice, pages,
+  Stop and the encoder-mode screen, the zoom readouts, clip choice, pages,
   Play/Stop, Capture MIDI's command and light, Quantise's command and light, the Sends mode's
   return pages and a send made on a track that had none, the Transport encoders' scrub, zoom,
   loop, marker and tempo commands with their screens, and the reset.

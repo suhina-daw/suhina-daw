@@ -143,7 +143,10 @@ fn reads_project_tracks_and_clips() {
     assert_eq!(info["can_undo"], false);
     assert_eq!(info["view"], "session");
     session.set_arrangement_shown(true);
-    assert_eq!(run(&mut session, "project.info", json!({})).unwrap()["view"], "arrangement");
+    session.set_arrangement_zoom(100.0, 72.0);
+    let arranged = run(&mut session, "project.info", json!({})).unwrap();
+    assert_eq!(arranged["view"], "arrangement");
+    assert_eq!((arranged["zoom_h"].clone(), arranged["zoom_v"].clone()), (json!(100.0), json!(72.0)));
 
     let tracks = run(&mut session, "project.tracks", json!({})).unwrap();
     assert_eq!(tracks[0]["name"], "Bass");

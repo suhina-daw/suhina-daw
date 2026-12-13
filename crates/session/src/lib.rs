@@ -422,6 +422,9 @@ pub struct Session {
     /// Whether the window shows the Arrangement: a surface's sequencer Play/Stop then follows
     /// the transport, not the selected Launcher clip. Not saved, not an undo step.
     pub(crate) arrangement_shown: bool,
+    /// The Arrangement's zoom as the window shows it: points per beat, and the selected track's
+    /// lane height in points (0 until the first frame). Not saved, not an undo step.
+    pub(crate) arrangement_zoom: (f32, f32),
     /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
     /// layer's live input (not saved, not an undo step).
     pub(crate) capture: Arc<capture::Capture>,
@@ -496,6 +499,7 @@ impl Session {
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
+            arrangement_zoom: (0.0, 0.0),
             capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
             control_surfaces: Vec::new(),
@@ -1136,6 +1140,11 @@ impl Session {
     /// sequencer Play/Stop can follow the transport there instead of the selected clip.
     pub fn set_arrangement_shown(&mut self, shown: bool) {
         self.arrangement_shown = shown;
+    }
+
+    /// Tells the session the Arrangement's zoom, for a surface's Transport screens.
+    pub fn set_arrangement_zoom(&mut self, horizontal: f32, vertical: f32) {
+        self.arrangement_zoom = (horizontal, vertical);
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked

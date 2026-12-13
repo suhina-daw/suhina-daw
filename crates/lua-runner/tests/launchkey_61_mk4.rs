@@ -515,6 +515,8 @@ fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
         local project = fake.info(true, true, false)
         project.loop.start = 0
         project.loop["end"] = 8
+        project.zoom_h = 100
+        project.zoom_v = 72
         fake.reads["project.info"] = project
         fake.state("project.info", project)
         fake.reads["project.markers"] = {
@@ -522,6 +524,8 @@ fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
             { index = 1, beat = 8, name = "Chorus" },
         }
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x15\x02" .. "1.1")), "the position screen shows bar and beat")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x16\x02" .. "100 pt")), "horizontal zoom is points a beat")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x17\x02" .. "72 px")), "vertical zoom is the track height")
         fake.reads["launcher.state"].position = "9.1"
         fake.state("launcher.state", fake.reads["launcher.state"])
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x15\x02" .. "9.1")), "the screen follows the engine's position")
@@ -529,7 +533,6 @@ fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
 
         fake.cc(15, 86, 65) -- encoder 2: horizontal zoom in
         assert(fake.last("view.zoomHorizontalIn"), "encoder 2 zooms the timeline in")
-        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x16\x02" .. "In")), "the zoom screen shows the direction")
         fake.cc(15, 87, 63) -- encoder 3: vertical zoom out
         assert(fake.last("view.zoomVerticalOut"), "encoder 3 zooms the track out")
 
