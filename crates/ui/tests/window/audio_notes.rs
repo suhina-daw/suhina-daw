@@ -1113,11 +1113,16 @@ fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
         let rect = harness.get_by_label(label).rect();
         egui::pos2(rect.left() + 20.0, rect.center().y)
     };
+    // A clipboard button is named with its key as this system writes it (Ctrl+C, or the Mac's).
+    let press = |harness: &mut Harness<'static, App>, name: &str, action: &str| {
+        let key = harness.state().keymap().label(action).unwrap_or_else(|| panic!("{action} has no key"));
+        click(harness, &format!("{name} ({key})"));
+    };
     assert!(harness.query_by_label_contains("Editor grid:").is_some(), "the grid is in the header");
 
     // With no note picked there is nothing to copy; nothing is copied, so nothing to paste.
-    click(&mut harness, "Copy (Ctrl+C)");
-    click(&mut harness, "Paste (Ctrl+V)");
+    press(&mut harness, "Copy", "selection.copy");
+    press(&mut harness, "Paste", "selection.paste");
     assert_eq!((harness.state().audio_editor().notes().copied(), added(&harness)), (0, Vec::new()));
 
     // Draw: one click on an empty row adds a note there, two rows above the fifth.
@@ -1154,11 +1159,11 @@ fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
     click(&mut harness, "Select (1)");
     drag_from_to(&mut harness, fifth, fifth);
     assert_eq!(picked(&harness), [(0, Ok(67))]);
-    click(&mut harness, "Copy (Ctrl+C)");
+    press(&mut harness, "Copy", "selection.copy");
     assert_eq!(harness.state().audio_editor().notes().copied(), 1);
-    click(&mut harness, "Paste (Ctrl+V)");
+    press(&mut harness, "Paste", "selection.paste");
     assert_eq!((added(&harness), picked(&harness)), (vec![(67, 0.0)], vec![(0, Err(0))]));
-    click(&mut harness, "Cut (Ctrl+X)");
+    press(&mut harness, "Cut", "selection.cut");
     assert!(added(&harness).is_empty());
     // What the button copied, Ctrl+V pastes.
     paste(&mut harness);
@@ -1168,6 +1173,6 @@ fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
     (short["added"], short["length"]) = (json!(0), json!(0.2));
     harness.state_mut().run(&Action::new("clip.setNote", short));
     harness.run();
-    click(&mut harness, "Duplicate (Ctrl+D)");
+    press(&mut harness, "Duplicate", "selection.duplicate");
     assert_eq!(added(&harness), [(67, 0.0), (67, 0.0)]);
 }
