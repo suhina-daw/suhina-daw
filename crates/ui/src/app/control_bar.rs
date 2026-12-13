@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::kit::element::{Look, caption_ink, error_ink, hint_ink, value_ink};
-use suhina_engine::model::TimeSignature;
+use suhina_engine::model::{Scale, ScaleMode, TimeSignature};
 
 /// Seconds between the tempo sent while the tempo field is dragged.
 const TEMPO_SEND: f64 = 0.1;
@@ -149,6 +149,7 @@ impl App {
                 // reflows the bar.
                 "tempo" => tempo_width(ui),
                 "signature" => signature_width(ui).max(40.0),
+                "scale" => scale_width(ui),
                 "keys" => keys_width(ui),
                 "grid" => GRID_MENU + if captions { caption_width(ui, GRID_CAPTION) } else { 0.0 },
                 "count-in" => COUNT_IN_MENU + if captions { caption_width(ui, COUNT_IN_CAPTION) } else { 0.0 },
@@ -196,7 +197,7 @@ impl App {
         let mut candidates: Vec<Vec<Item>> = Vec::new();
         for Step { captions, count_in, agent, map, performance } in steps {
             let mut items = vec![Item::named("group", "toolbar-start")];
-            let start = ["browser", "tempo", "signature", "keys", "grid"]
+            let start = ["browser", "tempo", "signature", "scale", "keys", "grid"]
                 .into_iter()
                 .chain(count_in.then_some(["count-in", "metronome"]).into_iter().flatten());
             items.extend(start.filter_map(|id| item(id, captions, performance)).map(|i| i.in_group(0)));
@@ -275,6 +276,10 @@ impl App {
                 if self.session().is_some() {
                     signature_field(ui, painter, outer, grid, Some(scope), actions);
                 }
+            }
+            "scale" => {
+                scope.paint_with(painter, outer, surface(box_fill));
+                self.scale_field(ui, painter, rect, scope, actions);
             }
             "keys" => {
                 // The computer keyboard: lit while its keys play notes, with the octave of A (#944).
@@ -491,6 +496,79 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The project's default scale field: the scale new MIDI clips take, or *No scale*. A click
+    /// lists the root and the mode, each a choice in a submenu, and **No scale**; each runs
+    /// `project.setDefaultScale`, one undo step. The field reads the active project every frame, so
+    /// every tab shows and sets its own.
+    fn scale_field(
+        &self,
+        ui: &mut Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        scope: &crate::kit::element::Entered,
+        actions: &mut Vec<Action>,
+    ) {
+        let current = self.session().and_then(|s| s.project().default_scale);
+        let shown = current.map_or_else(
+            || "No scale".into(),
+            |scale| {
+                format!(
+                    "{} {}",
+                    crate::interaction::key_name::pitch_class_name(scale.root()),
+                    scale.mode.label().to_lowercase()
+                )
+            },
+        );
+        let response = widgets::button_area(ui, rect, Id::unique("project-scale"), format!("Project scale: {shown}"));
+        let ink = scope.color();
+        let text =
+            Rect::from_min_max(rect.min + Vec2::new(PAD, 0.0), rect.max - Vec2::new(PAD + SIGNATURE_CHEVRON, 0.0));
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, &shown, theme::ui_font(theme::TEXT), ink);
+        widgets::chevron(painter, Pos2::new(rect.right() - PAD - 6.0, rect.center().y), false, ink);
+        let (root, mode) = current.map_or((0, ScaleMode::Major), |scale| (scale.root(), scale.mode));
+        let root_name = crate::interaction::key_name::pitch_class_name(root);
+        let mut chosen = None;
+        egui::Popup::menu(&response)
+            .id(response.id.with("menu"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(SCALE_MENU)
+            .show(|ui| {
+                crate::kit::menu::heading(ui, "Project scale");
+                crate::kit::menu::submenu(ui, &format!("Root: {root_name}"), current.is_some(), |ui| {
+                    for class in 0..12u8 {
+                        let name = crate::interaction::key_name::pitch_class_name(class);
+                        if crate::kit::menu::item(ui, name, current == Scale::new(class, mode)).clicked() {
+                            chosen = Scale::new(class, mode).map(Some);
+                            ui.close();
+                        }
+                    }
+                });
+                crate::kit::menu::submenu(ui, &format!("Mode: {}", mode.label()), current.is_some(), |ui| {
+                    for choice in ScaleMode::ALL {
+                        if crate::kit::menu::item(ui, choice.label(), current.is_some_and(|s| s.mode == choice))
+                            .clicked()
+                        {
+                            chosen = Scale::new(root, choice).map(Some);
+                            ui.close();
+                        }
+                    }
+                });
+                crate::kit::menu::separator(ui);
+                if crate::kit::menu::item(ui, "No scale", current.is_none()).clicked() {
+                    chosen = Some(None);
+                    ui.close();
+                }
+            });
+        response.on_hover_text("Project scale: the key and mode new MIDI clips take, and control surfaces sync to");
+        if let Some(scale) = chosen {
+            let params = match scale {
+                Some(scale) => json!({ "root": scale.root_name(), "mode": scale.mode.name() }),
+                None => json!({ "off": true }),
+            };
+            actions.push(Action::new("project.setDefaultScale", params));
         }
     }
 
@@ -960,6 +1038,20 @@ const SIGNATURE_CHEVRON: f32 = 14.0;
 /// The width the time-signature field needs for its widest value, its padding and its chevron.
 pub(super) fn signature_width(ui: &Ui) -> f32 {
     widgets::text_width(ui, "99 / 16", theme::mono_font(theme::TEXT)) + 2.0 * PAD + SIGNATURE_CHEVRON
+}
+
+/// The width of the project scale's menu, its rows' words.
+const SCALE_MENU: f32 = 180.0;
+
+/// The width the project scale's field needs for its widest scale, its padding and its chevron.
+fn scale_width(ui: &Ui) -> f32 {
+    let font = theme::ui_font(theme::TEXT);
+    let longest = ScaleMode::ALL
+        .iter()
+        .map(|mode| format!("F# {}", mode.label().to_lowercase()))
+        .max_by_key(String::len)
+        .unwrap_or_default();
+    widgets::text_width(ui, &longest, font) + 2.0 * PAD + SIGNATURE_CHEVRON
 }
 
 /// What is being typed into the time signature: the numerator's and the denominator's digits,
