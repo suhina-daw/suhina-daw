@@ -118,8 +118,9 @@ instrument on a track that plays no notes, an instrument after the first, an eff
 instrument, or a group that breaks the group rules.
 
 Splitting notes between branches by key or velocity (a bass on the low keys, a pad on the high
-ones) is not in the first version: every branch hears every note. It is its own issue
-(*Implementation plan*, 9), because it needs per-branch ranges in the model and a way to edit them.
+ones) is built for every group's branches: an ordinary branch keeps the full key and velocity
+range and plays every note, while a drum kit's pads use their ranges. It was its own issue
+(*Implementation plan*, 9), built with the drum kit below.
 
 ### Drum kits
 

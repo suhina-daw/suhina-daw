@@ -4,8 +4,8 @@
 //! Drum kit presets: a kit's device group saved into the library and added back as a kit
 //! (`docs/spec/drum-kit.md` › Presets). The file is the group preset format of
 //! `docs/spec/device-groups.md`, written without the source's ids; loading it gives the kit new
-//! ones. The samples keep the paths they had when the kit was saved and are decoded as the kit
-//! is added; a missing one leaves its pad silent and is named in the result.
+//! ones. The samples are written by the file each pad plays from and decoded as the kit is
+//! added; a missing one leaves its pad silent and is named in the result.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,38 @@ pub(crate) fn read(path: &Path) -> Result<Option<Device>, CommandError> {
         .and_then(|file| file.take(cap + 1).read_to_end(&mut data))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     suhina_project_file::read_group_preset(&data).map_err(|e| CommandError::new(format!("{}: {e}", path.display())))
+}
+
+/// Fills `out` with the files a pad's Sampler reads: the file the preset stores, or its own
+/// relative name when an older file has no absolute one, made absolute as the add reads it.
+fn sample_files(device: &Device, out: &mut Vec<PathBuf>) {
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(device)) {
+        if let Some(file) = inner
+            .sample_absolute_file()
+            .map(|file| crate::files::absolute(Path::new(file)))
+            .or_else(|| inner.sample_file().map(|file| crate::files::absolute(Path::new(file))))
+        {
+            out.push(file);
+        }
+    }
+}
+
+/// The files a drum kit preset reads from disk, or an empty list for another preset: its pads'
+/// samples and Faust sources, made absolute as the add reads them. The automation server
+/// confines these paths to an agent's read root before `device.add` or `track.add` runs them;
+/// the desktop user's own commands do not pass through that check.
+pub fn group_preset_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
+    let Some(device) = read(path)? else { return Ok(Vec::new()) };
+    let mut files = Vec::new();
+    sample_files(&device, &mut files);
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+        if let DeviceKind::Faust { path } = &inner.kind {
+            files.push(crate::files::absolute(Path::new(path)));
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 /// `device.savePreset` for a drum kit: writes the kit's device group into
@@ -106,15 +138,8 @@ pub(crate) fn add(
             Ok(path_value(&path))
         })?
     };
-    let mut samples: Vec<PathBuf> = suhina_model::walk_devices(std::slice::from_ref(&device))
-        .into_iter()
-        .filter_map(|(_, inner)| {
-            inner
-                .sample_absolute_file()
-                .map(PathBuf::from)
-                .or_else(|| inner.sample_file().map(|file| crate::files::absolute(Path::new(file))))
-        })
-        .collect();
+    let mut samples = Vec::new();
+    sample_files(&device, &mut samples);
     samples.sort();
     samples.dedup();
     let mut missing = Vec::new();

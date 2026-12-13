@@ -1488,7 +1488,7 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
-    /// The drum kit at this path does not have exactly [`MAX_BRANCHES`] pads.
+    /// The drum kit at this path does not have exactly [`MAX_DRUM_PADS`] pads.
     DrumKitPads {
         channel: ChannelId,
         device: Vec<usize>,

@@ -1593,6 +1593,14 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
 }
 
 #[test]
+fn a_group_preset_over_the_cap_is_refused_when_it_is_written() {
+    let mut kit = Device::drum_kit("Kit", vec![Branch::pad("Pad 1", 0)]);
+    // A state this large would be a preset its own reader refuses: base64 grows it past the cap.
+    kit.state = Some(vec![0; MAX_GROUP_PRESET_BYTES * 3 / 4 + 1].into());
+    assert!(group_preset_json(&kit, "Huge").is_err());
+}
+
+#[test]
 fn a_branch_range_that_does_not_read_is_an_error() {
     let with = |range: &str| {
         from_json(&format!(

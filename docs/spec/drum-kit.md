@@ -10,6 +10,7 @@ covers:
   - crates/engine/src/group.rs
   - crates/session/src/device_groups.rs
   - crates/session/src/commands/pad.rs
+  - crates/session/src/group_presets.rs
   - crates/ui/src/detail/detail_view/group_panel.rs
   - crates/ui/src/app/drops.rs
 ---
@@ -114,17 +115,18 @@ A pad whose first device is another instrument is left alone; its own instrument
 edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
 shows, because the pad drop addresses a kit on the track.
 
-The panel keeps the group header (switch, name, Mix, Gain and remove). Mix is hidden for a drum
-kit because an instrument group has no dry signal.
+The panel keeps the group header (switch, name, Gain and remove). Mix is hidden for a drum kit
+because an instrument group has no dry signal.
 
 ## Presets
 
 A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) or with
-`device.savePreset {track, device, name}`. The file is
+`device.savePreset {track, device, name}`. An MCP agent's read root covers the preset's
+samples and Faust sources, as it covers the preset file itself. The file is
 `Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
 ([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 1, the
 name, and the group's device as the project file writes it, with the source's ids forgotten. A
-preset is capped at 16 MiB and checked before it is read.
+preset is capped at 16 MiB, checked when it is written and before it is read.
 
 `device.add {preset}` adds the kit to a track, and `track.add {preset}` makes a MIDI track with
 it. The browser lists saved kits under **Instruments › Drum Kit**. The kit's pads, ranges, choke
@@ -138,11 +140,13 @@ later. A plug-in the machine does not have comes in with its state kept and is n
 
 - A pad's own sends to return tracks are a follow-up; a pad's output goes to its track, and the
   kit's Gain and the track mix it.
-- The note and velocity ranges are commands and project data; the panel shows them but lets the
-  user change the note with `pad.setNote` from the CLI or MCP for now.
+- The note and velocity ranges are commands and project data; the pad grid shows the key range,
+  but neither range has an editor in the panel yet, and `pad.setNote` is the note command.
 - Importing a Live Set's Drum Rack onto a kit is #101; this spec gives the device it maps onto.
 - The kit's pads hold Samplers by default. The sampler zones (#739) are independent and not a
   dependency.
+- A full kit is 128 branches, the most one group holds. The group copies every block into each
+  pad's buffer and runs each pad's chain, empty or not, so a kit is the engine's largest group.
 
 ## Tests
 

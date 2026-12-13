@@ -222,7 +222,7 @@ fn a_pending_quit_check_continues_after_the_close_event_is_gone() {
 
 /// One frame with the main window's content at `main` on the desktop; returns where a drag
 /// is in the main window.
-fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>) -> Option<Pos2> {
+fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>, screen: Option<(i32, i32)>) -> Option<Pos2> {
     let ctx = egui::Context::default();
     let mut input = egui::RawInput::default();
     if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
@@ -232,7 +232,7 @@ fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>) -> Option<Pos2>
         input.events.push(egui::Event::PointerMoved(p));
     }
     let mut found = None;
-    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer(ui.ctx()));
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
     output.textures_delta.clear();
     found
 }
@@ -318,14 +318,16 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     let mut app = App::new();
     let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
     // A drag in the main window itself: its own pointer.
-    assert_eq!(drag_pointer_in(&app, main, Some(Pos2::new(40.0, 50.0))), Some(Pos2::new(40.0, 50.0)));
+    assert_eq!(drag_pointer_in(&app, main, Some(Pos2::new(40.0, 50.0)), None), Some(Pos2::new(40.0, 50.0)));
     // From the map's window: the desktop position, moved onto the main window.
     app.map_window.drag =
         Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), released: false, escape: false, ctrl: false });
-    assert_eq!(drag_pointer_in(&app, main, None), Some(Pos2::new(100.0, 300.0)));
+    assert_eq!(drag_pointer_in(&app, main, None, None), Some(Pos2::new(100.0, 300.0)));
     // Where the map's window cannot tell (no pointer over it yet), nothing is under the drag.
     app.map_window.drag = Some(RemoteDrag { screen: None, released: false, escape: false, ctrl: false });
-    assert_eq!(drag_pointer_in(&app, main, None), None);
+    assert_eq!(drag_pointer_in(&app, main, None, None), None);
+    // A windowing layer that stopped reporting the map's pointer uses the desktop pointer.
+    assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));
 }
 
 #[test]

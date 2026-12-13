@@ -35,7 +35,7 @@ pub struct DeviceGroup {
     pub branches: Vec<Branch>,
     /// Always [`MACROS`]; a macro without mappings is still there (its name and value are kept).
     pub macros: Vec<Macro>,
-    /// A drum kit: exactly [`MAX_BRANCHES`] pads, an instrument even while empty, shown as a pad
+    /// A drum kit: exactly [`MAX_DRUM_PADS`] pads, an instrument even while empty, shown as a pad
     /// grid. Each branch is a pad with a key range and a choke group.
     pub drum_kit: bool,
 }

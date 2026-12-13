@@ -60,6 +60,43 @@ fn paths_agents_give_must_be_inside_the_read_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A drum kit preset's samples are read by `device.add` and `track.add` from paths inside
+/// the preset, so they get the same read-root check as the preset file itself.
+#[test]
+fn a_kit_presets_embedded_sample_files_are_confined_too() {
+    let (dir, workspace) = roots("kit-preset");
+    let preset = |sample: &Path| {
+        let mut sampler = suhina_model::Device::new("Sampler", suhina_model::DeviceKind::Builtin("sampler".into()));
+        sampler.set_sample_file(&sample.display().to_string());
+        let pads = (0..suhina_model::MAX_DRUM_PADS)
+            .map(|i| {
+                let mut pad = suhina_model::Branch::pad(format!("Pad {}", i + 1), i as u8);
+                if i == 0 {
+                    pad.devices.push(sampler.clone());
+                }
+                pad
+            })
+            .collect();
+        suhina_project_file::group_preset_json(&suhina_model::Device::drum_kit("Kit", pads), "Kit").unwrap()
+    };
+    let inside = dir.join("inside/pack/inside.preset.suhina");
+    std::fs::write(&inside, preset(&dir.join("inside/pack/kick.wav"))).unwrap();
+    for id in ["device.add", "track.add"] {
+        assert!(
+            confine(&workspace, id, json!({ "track": 1, "preset": inside.display().to_string() }), None).is_ok(),
+            "{id} with an inside sample"
+        );
+    }
+    let outside = dir.join("inside/pack/outside.preset.suhina");
+    std::fs::write(&outside, preset(&dir.join("outside/secret.wav"))).unwrap();
+    assert!(
+        confine(&workspace, "device.add", json!({ "track": 1, "preset": outside.display().to_string() }), None)
+            .is_err(),
+        "a sample outside the read root is refused"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn project_collect_writes_only_below_the_write_root() {
     let (dir, read_only) = roots("collect");

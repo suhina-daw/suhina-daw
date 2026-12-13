@@ -1342,6 +1342,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     harness.run();
     assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
     assert!(harness.query_by_label("Save as preset…").is_some());
+    assert!(harness.query_by_label("Add branch").is_none(), "a kit's pads are fixed");
     // Clicking the name's field leaves the menu open, so the name can be typed there.
     harness.get_by_label("Preset name for Drum Kit").click();
     harness.run();

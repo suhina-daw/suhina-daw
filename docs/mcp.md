@@ -461,7 +461,8 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), and the panel
   also lets a sample be dropped on a pad. `device.savePreset {track, device, name}` saves a kit
   under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
-  result names any sample files it could not read.
+  result names any sample files it could not read. The preset's embedded sample and Faust paths
+  are confined to the agent's read root, like the preset file itself.
 
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo

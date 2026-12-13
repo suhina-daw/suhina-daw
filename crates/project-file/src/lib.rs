@@ -734,6 +734,9 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
     });
     let text = serde_json::to_string_pretty(&root)
         .map_err(|e| ProjectFileError(format!("the preset could not be written: {e}")))?;
+    if text.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024)).into());
+    }
     Ok(text.into_bytes())
 }
 
