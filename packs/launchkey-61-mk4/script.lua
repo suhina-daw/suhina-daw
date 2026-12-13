@@ -132,8 +132,8 @@ local seq = {
         ["F#"] = 6, G = 7, ["G#"] = 8, A = 9, ["A#"] = 10, B = 11,
     },
     SCALE_TYPES = {
-        major = 0, minor = 1, dorian = 2, mixolydian = 3,
-        lydian = 4, phrygian = 5, locrian = 6,
+        major = 1, minor = 2, dorian = 3, mixolydian = 4,
+        lydian = 5, phrygian = 6, locrian = 7,
     },
     slot_key = nil,
     creating = nil,

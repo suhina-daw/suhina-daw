@@ -1064,13 +1064,13 @@ fn the_projects_scale_goes_to_the_device() {
         project.default_scale = { root = "A", mode = "minor" }
         fake.state("project.info", project)
         assert(fake.sent("\xB6\x3D\x09"), "the tonic is A")
-        assert(fake.sent("\xB6\x3E\x01"), "the type is minor")
+        assert(fake.sent("\xB6\x3E\x02"), "the type is minor")
 
         fake.clear()
         project.default_scale = { root = "C", mode = "major" }
         fake.state("project.info", project)
         assert(fake.sent("\xB6\x3D\x00"), "C is the zero tonic")
-        assert(fake.sent("\xB6\x3E\x00"), "major is the zero type")
+        assert(fake.sent("\xB6\x3E\x01"), "major is the first type")
 
         fake.clear()
         project.default_scale = { root = "F#", mode = "blues" }
