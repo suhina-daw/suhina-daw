@@ -309,6 +309,31 @@ fn the_plugin_encoders_turn_the_selected_devices_dials_in_banks_of_eight() {
 }
 
 #[test]
+fn plugin_mode_uses_the_plugins_own_range_for_a_plug_in() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local selection = fake.selection(1, 8, "Piano")
+        selection.device.kind = "vst3"
+        selection.device.params = {
+            { id = 0.0, name = "Gain", value = 0.5, min = 0, max = 2, unit = "", kind = "continuous" },
+        }
+        selection.device.dials = { 0.0 }
+        fake.state("project.selection", selection)
+        fake.clear()
+
+        fake.cc(15, 21, 127)
+        local set = fake.last("device.setParam")
+        assert(set.params.value == 2, "the plug-in's own range is used")
+        assert(set.params.normalized == nil, "a plug-in takes no normalized position")
+        assert(set.params.param == "0", "a whole-number id is text as an integer, not 0.0")
+        fake.cc(15, 21, 0)
+        assert(fake.last("device.setParam").params.value == 0, "the low end is the minimum")
+        "##,
+    );
+}
+
+#[test]
 fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
     let fake = started(4, 2, 8);
     fake.run(
@@ -344,7 +369,7 @@ fn the_transport_encoders_scrub_and_turn_the_tempo_across_clicks() {
         assert(fake.last("transport.setTempo").params.bpm == 121, "a click below the pivot steps back")
         fake.reads["launcher.state"].beat = 4
         fake.cc(15, 85, 65)
-        assert(fake.last("transport.jump").params.beats == 5, "encoder 1 scrubs a beat")
+        assert(fake.last("transport.setPosition").params.beats == 5, "encoder 1 seeks a beat, not a launch-quantized jump")
         "##,
     );
 }
@@ -405,6 +430,59 @@ fn quantise_sends_the_clip_command_and_lights_for_a_midi_clip() {
         assert(fake.last("clip.quantize"), "Quantise runs the clip command")
         fake.state("project.selection", fake.selection(1, 8, "Utility"))
         assert(fake.sent_cc(0, 75) == 0, "Quantise goes dark with no clip")
+        "##,
+    );
+}
+
+#[test]
+fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(6, 30, 5) -- Transport mode, relative encoders on CC 85-92
+        local project = fake.info(true, true, false)
+        project.loop.start = 0
+        project.loop["end"] = 8
+        fake.reads["project.info"] = project
+        fake.state("project.info", project)
+        fake.reads["project.markers"] = {
+            { index = 0, beat = 4, name = "Verse" },
+            { index = 1, beat = 8, name = "Chorus" },
+        }
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x15\x02" .. "1.1")), "the position screen shows bar and beat")
+        fake.reads["launcher.state"].position = "9.1"
+        fake.state("launcher.state", fake.reads["launcher.state"])
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x15\x02" .. "9.1")), "the screen follows the engine's position")
+        fake.clear()
+
+        fake.cc(15, 86, 65) -- encoder 2: horizontal zoom in
+        assert(fake.last("view.zoomHorizontalIn"), "encoder 2 zooms the timeline in")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x16\x02" .. "In")), "the zoom screen shows the direction")
+        fake.cc(15, 87, 63) -- encoder 3: vertical zoom out
+        assert(fake.last("view.zoomVerticalOut"), "encoder 3 zooms the track out")
+
+        fake.cc(15, 88, 65) -- encoder 4: loop start on
+        local loop = fake.last("transport.setLoop").params
+        assert(loop.start == 1 and loop["end"] == 8, "loop start moves a beat")
+        assert(fake.last("transport.setLoop").gesture == "launchkey-61-mk4 loop start", "the turn is one gesture")
+        project.loop.start = 1
+        fake.state("project.info", project)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x18\x02" .. "1.2")), "the loop start screen shows the point")
+        fake.cc(15, 89, 63) -- encoder 5: loop end back
+        loop = fake.last("transport.setLoop").params
+        assert(loop.start == 1 and loop["end"] == 7, "loop end moves back a beat")
+
+        fake.cc(15, 90, 65) -- encoder 6: next marker
+        assert(fake.last("marker.jump").params.index == 0, "the next marker after beat 0 is chosen")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x1A\x02" .. "Verse")), "the marker screen shows its name")
+
+        fake.cc(0, 106, 127) -- Pad Up adds a marker at the playhead
+        assert(fake.last("marker.add").params.beat == 0, "the marker is added at the playhead")
+
+        fake.cc(15, 92, 65) -- encoder 8: tempo on
+        fake.state("launcher.state", fake.reads["launcher.state"])
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x1C\x02" .. "121.0 BPM")), "the tempo screen follows the tempo")
         "##,
     );
 }

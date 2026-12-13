@@ -140,6 +140,17 @@ impl App {
             "view.editor" => {}
             "view.devices" => self.toggle_devices(),
             "view.clip" => self.show_clip_editor(),
+            "view.zoomHorizontalIn" | "view.zoomHorizontalOut" => {
+                let factor = if action == "view.zoomHorizontalIn" { 1.25 } else { 0.8 };
+                let center = self.session().and_then(|s| s.player()).map_or(0.0, |p| p.monitor().beat());
+                self.arrangement.zoom_horizontal(factor, center);
+            }
+            "view.zoomVerticalIn" | "view.zoomVerticalOut" => {
+                let factor = if action == "view.zoomVerticalIn" { 1.25 } else { 0.8 };
+                if let Some(track) = self.selected_track() {
+                    self.arrangement.zoom_track(track, factor);
+                }
+            }
             "view.araEditor" => self.open_ara_editor(),
             "view.gainEnvelope" => match self.shown_clip() {
                 Some(ClipRef::Arrangement(track, clip))

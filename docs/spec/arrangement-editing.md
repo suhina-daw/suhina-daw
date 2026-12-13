@@ -152,6 +152,11 @@ goes straight to the beat, so lines stay on the bar; from the beat it goes to th
 8 bars and so on. A value of a bar or more is never drawn finer than it is. So with `1/16`, zoomed
 in, a beat has four lines; zoomed out, lines fall on beats, then on bars.
 
+A surface can zoom too: `view.zoomHorizontalIn` and `view.zoomHorizontalOut` queue the
+Arrangement's timeline zoom around the playhead, and `view.zoomVerticalIn` and
+`view.zoomVerticalOut` change the selected track's lane height, as the Launchkey's Transport
+encoders do.
+
 **Zoom range.** Ctrl and the wheel zoom between 4 000 points a beat and 1 point a beat, or further
 out when the project needs it: always far enough to see it whole, from its start to its last
 clip's end and the 16 bars after it (songs laid end to end, say).

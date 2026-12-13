@@ -4,6 +4,7 @@
 //! The Arrangement's view state: zoom, scroll, selection, the drag under way and the settings it was given.
 
 use super::*;
+use crate::kit::time_axis::{ARRANGEMENT_BEAT_WIDTHS, clamp_beat_width};
 
 /// What a drag in the loop brace row changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -868,6 +869,28 @@ impl ArrangementViewState {
         self.lane_zoom = (self.lane_zoom * factor).clamp(MIN_LANE / base, MAX_LANE / base);
         let ratio = if before > 0.0 { content(self) / before } else { 1.0 };
         self.scroll.y = ((self.scroll.y + anchor) * ratio - anchor).max(0.0);
+    }
+
+    /// Zooms the timeline by `factor` around the beat `center` (the playhead), keeping it in the
+    /// middle of the view as the Launchkey's Transport encoder does.
+    pub(crate) fn zoom_horizontal(&mut self, factor: f32, center: f64) {
+        if !factor.is_finite() || factor <= 0.0 || self.beat_width <= 0.0 {
+            return;
+        }
+        let left = f64::from(self.scroll.x / self.beat_width);
+        let right = self.zoom_reach.max(left + 1.0);
+        let view_width = ((right - left) as f32 * self.beat_width).max(1.0);
+        self.beat_width = clamp_beat_width(self.beat_width * factor, &ARRANGEMENT_BEAT_WIDTHS);
+        self.scroll.x = (center.max(0.0) as f32 * self.beat_width - view_width / 2.0).max(0.0);
+        self.zoom_reach = f64::from((self.scroll.x + view_width) / self.beat_width);
+    }
+
+    /// Changes `track`'s lane height by `factor`, as the Launchkey's vertical zoom does.
+    pub(crate) fn zoom_track(&mut self, track: TrackId, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        self.set_lane_height(track, self.kept_height(track) * factor);
     }
 
     /// Alt and the wheel over the lanes, `offset` points below their top (#957): every track lane

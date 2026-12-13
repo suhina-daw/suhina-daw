@@ -2009,6 +2009,19 @@ fn view_commands_queue_the_windows_actions() {
     assert_eq!(session.take_view_actions().len(), 8);
 }
 
+#[test]
+fn the_arrangement_zoom_commands_queue_their_window_actions() {
+    let mut session = Session::new(project());
+    for id in ["view.zoomHorizontalIn", "view.zoomHorizontalOut", "view.zoomVerticalIn", "view.zoomVerticalOut"] {
+        assert_eq!(run(&mut session, id, json!({})).unwrap()["queued"], true, "{id}");
+    }
+    let queued: Vec<String> = session.take_view_actions().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        queued,
+        ["view.zoomHorizontalIn", "view.zoomHorizontalOut", "view.zoomVerticalIn", "view.zoomVerticalOut"]
+    );
+}
+
 /// A control surface reports the Launcher window it shows, and the window reads it back.
 #[test]
 fn a_control_surface_reports_its_launcher_window() {

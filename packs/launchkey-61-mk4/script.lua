@@ -103,6 +103,10 @@ local seq = {
 }
 seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
 
+-- The Transport encoder mode's last readouts: the zoom's direction and the marker it jumped
+-- to. They stay on the encoder screens until the next turn.
+local transport = { zoom_h = "", zoom_v = "", marker = "" }
+
 -- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
 -- after a control's temporary display) and on the global temporary screen (shown on a
 -- selection change).
@@ -1288,21 +1292,36 @@ local function plugin_encoder(index, value)
     if param == nil or type(param.min) ~= "number" or type(param.max) ~= "number" then
         return
     end
+    -- A plug-in's parameter id is a whole number and `device.setParam` reads it as text: a Lua
+    -- number that prints as `0.0` would be refused, so print it as an integer.
+    local id = param.id
+    if type(id) == "number" then
+        id = string.format("%d", math.floor(id + 0.5))
+    else
+        id = tostring(id)
+    end
     local args = {
         track = selection.track,
         device = device.path,
-        param = tostring(param.id),
+        param = id,
     }
-    if type(param.normalized) == "number" then
+    -- Only a built-in, `.sd` or Faust device takes a normalized position. A plug-in's panel
+    -- gives its value in the plug-in's own range, and `device.setParam` refuses normalized for
+    -- it.
+    local builtin = device.kind == "builtin" or device.kind == "sd" or device.kind == "faust"
+    if builtin and type(param.normalized) == "number" then
         args.normalized = value / 127
     else
         args.value = stepped_value(param, param.min + (value / 127) * (param.max - param.min))
     end
-    suhina.command(
+    local ok, error = suhina.command(
         "device.setParam",
         args,
-        "launchkey-61-mk4 device " .. tostring(selection.track) .. ":" .. tostring(device.path) .. ":" .. tostring(param.id)
+        "launchkey-61-mk4 device " .. tostring(selection.track) .. ":" .. tostring(device.path) .. ":" .. id
     )
+    if not ok then
+        screen_encoder(index, "Suhina", "Error", screen_text(tostring(error or "failed"), 16))
+    end
 end
 
 local function mixer_encoder(index, value)
@@ -1338,9 +1357,111 @@ local function sends_encoder(index, value)
     )
 end
 
--- Transport mode's relative encoders: encoder 1 scrubs, encoder 8 turns the tempo, and the
--- others are left to the device (its panel has no zoom, loop-point or marker commands yet).
--- The protocol's relative mode pivots on 64: 65 is one step clockwise, 63 one anticlockwise.
+-- Bars and beats for the Transport screens: the project's time signature, or 4/4 before it
+-- arrives. They live on `transport` rather than as more chunk locals, as the script is at Lua's
+-- local limit.
+function transport.bar_beats()
+    local text = (not is_nil(info) and type(info.time_signature) == "string") and info.time_signature or "4/4"
+    local numerator, denominator = text:match("^(%d+)/(%d+)$")
+    numerator, denominator = tonumber(numerator), tonumber(denominator)
+    if numerator == nil or denominator == nil or numerator == 0 or denominator == 0 then
+        return 4
+    end
+    return numerator * 4 / denominator
+end
+
+function transport.beat_text(beat)
+    if type(beat) ~= "number" then
+        return ""
+    end
+    local bar = math.floor(beat / transport.bar_beats()) + 1
+    local in_bar = beat - (bar - 1) * transport.bar_beats()
+    return string.format("%d.%d", bar, math.floor(in_bar) + 1)
+end
+
+-- The loop region as it is now. The subscribed reading can trail a burst of turns, so the
+-- encoder reads the project before it moves the point.
+function transport.loop()
+    local value, error = suhina.read("project.info", {})
+    local project = (error == nil and type(value) == "table") and value or info
+    if is_nil(project) or is_nil(project.loop) then
+        return nil
+    end
+    if type(project.loop.start) ~= "number" or type(project.loop["end"]) ~= "number" then
+        return nil
+    end
+    return project.loop
+end
+
+function transport.move_loop(which, delta)
+    local loop = transport.loop()
+    local start, finish = 0, transport.bar_beats() * 4
+    if loop ~= nil then
+        start, finish = loop.start, loop["end"]
+    end
+    if which == "start" then
+        start = math.max(0, math.min(finish - 1, start + delta))
+    else
+        finish = math.max(start + 1, math.min(120000, finish + delta))
+    end
+    suhina.command("transport.setLoop", { start = start, ["end"] = finish }, "launchkey-61-mk4 loop " .. which)
+    refresh()
+end
+
+-- The arrangement's markers, in beat order, for the marker encoder.
+function transport.markers()
+    local value, error = suhina.read("project.markers", {})
+    if error == nil and type(value) == "table" then
+        return value
+    end
+    return {}
+end
+
+function transport.move_marker(delta)
+    local markers = transport.markers()
+    if #markers == 0 then
+        transport.marker = "none"
+        refresh()
+        return
+    end
+    local beat = (state ~= nil and type(state.beat) == "number") and state.beat or 0
+    local target = nil
+    if delta > 0 then
+        for _, marker in ipairs(markers) do
+            if marker.beat > beat + 0.000001 then
+                target = marker
+                break
+            end
+        end
+        if target == nil then
+            target = markers[1]
+        end
+    else
+        for i = #markers, 1, -1 do
+            if markers[i].beat < beat - 0.000001 then
+                target = markers[i]
+                break
+            end
+        end
+        if target == nil then
+            target = markers[#markers]
+        end
+    end
+    transport.marker = (not is_nil(target.name)) and target.name or ""
+    suhina.command("marker.jump", { index = target.index })
+    refresh()
+end
+
+function transport.add_marker()
+    local beat = (state ~= nil and type(state.beat) == "number") and state.beat or 0
+    suhina.command("marker.add", { beat = math.max(0, math.min(120000, beat)) })
+    transport.marker = "added"
+    refresh()
+end
+
+-- Transport mode's relative encoders: position, horizontal and vertical zoom, loop start and
+-- end, marker selection, and tempo, with the screens each one shows. The protocol's relative
+-- mode pivots on 64: 65 is one step clockwise, 63 one anticlockwise.
 local function transport_encoder(index, value)
     local delta = value - 64
     if delta == 0 then
@@ -1349,9 +1470,25 @@ local function transport_encoder(index, value)
     if index == 0 then
         local current = read_state()
         if current ~= nil and type(current.beat) == "number" then
+            -- An immediate seek: `transport.jump` would snap to the launch quantization while
+            -- playing, so a scrub click could jump a bar or more instead of one beat.
             local beat = math.max(0, math.min(120000, current.beat + delta))
-            suhina.command("transport.jump", { beats = beat })
+            suhina.command("transport.setPosition", { beats = beat })
         end
+    elseif index == 1 then
+        transport.zoom_h = delta > 0 and "In" or "Out"
+        suhina.command(delta > 0 and "view.zoomHorizontalIn" or "view.zoomHorizontalOut", {})
+        refresh()
+    elseif index == 2 then
+        transport.zoom_v = delta > 0 and "In" or "Out"
+        suhina.command(delta > 0 and "view.zoomVerticalIn" or "view.zoomVerticalOut", {})
+        refresh()
+    elseif index == 3 then
+        transport.move_loop("start", delta)
+    elseif index == 4 then
+        transport.move_loop("end", delta)
+    elseif index == 5 then
+        transport.move_marker(delta)
     elseif index == 7 then
         set_tempo(current_tempo() + delta, "launchkey-61-mk4 tempo")
     end
@@ -1559,7 +1696,11 @@ local function button(controller)
     elseif controller == ENCODER_DOWN then
         encoder_bank(1)
     elseif controller == PAD_UP then
-        pad_bank(-1)
+        if encoder_mode == "transport" then
+            transport.add_marker()
+        else
+            pad_bank(-1)
+        end
     elseif controller == PAD_DOWN then
         pad_bank(1)
     elseif controller == SCENE_LAUNCH then
@@ -1850,14 +1991,20 @@ local function screen_encoders()
             end
         end
     elseif encoder_mode == "transport" then
-        for index = 0, TRACKS - 1 do
-            if index == 7 then
-                local tempo = state ~= nil and type(state.tempo_bpm) == "number" and state.tempo_bpm or nil
-                screen_encoder(index, "Transport", "Tempo", tempo and string.format("%.1f BPM", tempo) or "")
-            else
-                screen_encoder(index, "Transport", "", "")
-            end
-        end
+        local loop = (not is_nil(info) and not is_nil(info.loop)) and info.loop or nil
+        local position = (state ~= nil and type(state.position) == "string") and state.position
+            or ((state ~= nil and type(state.beat) == "number") and transport.beat_text(state.beat) or "")
+        local start = loop and transport.beat_text(loop.start) or ""
+        local finish = loop and transport.beat_text(loop["end"]) or ""
+        local tempo = state ~= nil and type(state.tempo_bpm) == "number" and state.tempo_bpm or nil
+        screen_encoder(0, "Transport", "Position", position)
+        screen_encoder(1, "Transport", "Zoom H", transport.zoom_h)
+        screen_encoder(2, "Transport", "Zoom V", transport.zoom_v)
+        screen_encoder(3, "Transport", "Loop Start", start)
+        screen_encoder(4, "Transport", "Loop End", finish)
+        screen_encoder(5, "Transport", "Marker", transport.marker)
+        screen_encoder(6, "Transport", "", "")
+        screen_encoder(7, "Transport", "Tempo", tempo and string.format("%.1f BPM", tempo) or "")
     else
         for index = 0, TRACKS - 1 do
             screen_encoder(index, "", "", "")

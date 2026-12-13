@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The window actions a command may ask for: the detail area's show/hide, its Clip / Devices
-//! switch, and a selected clip's editor. A surface program's buttons reach the window through
-//! these; the window runs the action at its next frame.
+//! switch, a selected clip's editor, and the Arrangement's zoom. A surface program's buttons
+//! reach the window through these; the window runs the action at its next frame.
 
 use super::*;
 
@@ -30,6 +30,38 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[],
         kind: CommandKind::on(Target::Project, Effect::Change),
         run: show_clip,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "view.zoomHorizontalIn",
+        label: "Zoom the Arrangement's timeline in around the playhead, as Ctrl and the wheel do",
+        params: &[],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: zoom_horizontal_in,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "view.zoomHorizontalOut",
+        label: "Zoom the Arrangement's timeline out around the playhead, as Ctrl and the wheel do",
+        params: &[],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: zoom_horizontal_out,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "view.zoomVerticalIn",
+        label: "Make the selected track's lane taller in the Arrangement, as Alt and the wheel do",
+        params: &[],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: zoom_vertical_in,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "view.zoomVerticalOut",
+        label: "Make the selected track's lane shorter in the Arrangement, as Alt and the wheel do",
+        params: &[],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: zoom_vertical_out,
         policy: Policy::DEFAULT,
     },
 ];
@@ -61,4 +93,20 @@ fn show_clip(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         return Err("no clip is selected; clip.select, or click a clip".into());
     }
     queue(session, "view.clip", json!({}))
+}
+
+fn zoom_horizontal_in(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    queue(session, "view.zoomHorizontalIn", json!({}))
+}
+
+fn zoom_horizontal_out(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    queue(session, "view.zoomHorizontalOut", json!({}))
+}
+
+fn zoom_vertical_in(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    queue(session, "view.zoomVerticalIn", json!({}))
+}
+
+fn zoom_vertical_out(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    queue(session, "view.zoomVerticalOut", json!({}))
 }

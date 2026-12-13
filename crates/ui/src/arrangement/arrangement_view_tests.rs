@@ -113,6 +113,31 @@ fn a_long_project_zooms_out_until_it_is_seen_whole() {
 }
 
 #[test]
+fn a_horizontal_zoom_keeps_the_playhead_in_the_middle() {
+    let mut state = ArrangementViewState::default();
+    state.scroll.x = 100.0;
+    state.beat_width = 50.0;
+    state.zoom_reach = 16.0;
+    state.zoom_horizontal(2.0, 8.0);
+    assert_eq!(state.beat_width, 100.0);
+    // The 700-point view around beats 2 to 16 stays 700 points wide; the playhead at beat 8 is
+    // 350 points into it.
+    assert_eq!(state.scroll.x, 450.0);
+    assert!((state.zoom_reach - 11.5).abs() < 1e-6, "{}", state.zoom_reach);
+}
+
+#[test]
+fn a_vertical_zoom_changes_only_the_selected_tracks_height() {
+    let mut state = ArrangementViewState::default();
+    state.set_lane_height(TrackId(1), 100.0);
+    state.zoom_track(TrackId(1), 1.5);
+    assert_eq!(state.lane_height(TrackId(1)), 150.0);
+    state.zoom_track(TrackId(1), 1.0 / 1.5);
+    assert_eq!(state.lane_height(TrackId(1)), 100.0);
+    assert_eq!(state.lane_height(TrackId(2)), DEFAULT_LANE, "another track keeps its height");
+}
+
+#[test]
 fn volume_sits_at_85_percent_for_0_db() {
     assert_eq!(volume_position(f64::NEG_INFINITY), 0.0);
     assert_eq!(volume_position(-70.0), 0.0);

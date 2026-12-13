@@ -80,9 +80,11 @@ reset and leaves DAW mode.
   by eight. The pad window and the mixer bank follow the selected track.
 - **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
   Bank buttons page the bank, and Shift + Encoder Bank steps to the previous or next device.
-  Mixer pages track volume and pan, Sends pages the eight tracks' sends to each return, and
-  Transport turns the first encoder into a relative playhead scrub and the eighth into a
-  relative tempo control.
+  Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return.
+  Transport gives the eight encoders the Arrangement: playhead scrub (the screen shows bar and
+  beat), horizontal zoom, vertical zoom of the selected track, loop start, loop end, marker
+  selection, and tempo; Pad Up adds a marker at the playhead. Each encoder's screen shows its
+  value, and a zoom turn shows its direction.
 - **Screen**: the selected track's name and volume, with M/S/R for mute, solo and record arm,
   on the stationary two-line display; a track change brings it up as a temporary display.
   Each encoder's own three-line display shows the track's name, an abbreviated parameter name and
@@ -99,10 +101,9 @@ reset and leaves DAW mode.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 
-Not yet: the faders' own temporary displays (a fader's raw control name), the Transport mode's
-zoom, loop points and markers, the Custom encoder and pad modes, aftertouch, and the sequencer's
-note key from the keyboard or its per-step velocity, length and nudge (a step takes the nearest
-note's key, or C3 when the clip is empty). The fader
+Not yet: the faders' own temporary displays (a fader's raw control name), the Custom encoder and
+pad modes, aftertouch, and the sequencer's note key from the keyboard or its per-step velocity,
+length and nudge (a step takes the nearest note's key, or C3 when the clip is empty). The fader
 buttons' Select page uses the selected white and a dim gray because the track reading carries no
 track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on

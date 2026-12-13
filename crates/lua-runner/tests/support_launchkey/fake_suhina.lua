@@ -298,7 +298,15 @@ function fake.selection(track, count, name, clip, slot)
         track_name = "Track " .. track,
         clip = clip or suhina.null,
         slot = slot or suhina.null,
-        device = { path = 0, device_id = 7000 + track, name = name or "Device", enabled = true, params = params, dials = dials },
+        device = {
+            path = 0,
+            device_id = 7000 + track,
+            name = name or "Device",
+            kind = "builtin",
+            enabled = true,
+            params = params,
+            dials = dials,
+        },
     }
 end
 
@@ -323,7 +331,17 @@ end
 
 -- A launcher state: `playing` maps a 1-based track index to { scene = n, queued = n? }.
 function fake.playback(running, tempo, metronome, playing)
-    local state = { running = running, tempo_bpm = tempo, metronome = metronome, beat = 0, tracks = {} }
+    local state = {
+        running = running,
+        tempo_bpm = tempo,
+        metronome = metronome,
+        beat = 0,
+        position = "1.1",
+        start_beat = 0,
+        time_signature = "4/4",
+        follows_tempo_map = true,
+        tracks = {},
+    }
     for track = 1, 16 do
         local entry = { track = track, playing = suhina.null, queued = suhina.null, plays_arrangement = true }
         local slot = playing and playing[track]
@@ -344,6 +362,7 @@ end
 
 function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
     return {
+        time_signature = "4/4",
         loop = { enabled = loop_enabled, start = 0, ["end"] = 4 },
         can_undo = can_undo,
         can_redo = can_redo,
