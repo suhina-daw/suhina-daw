@@ -343,15 +343,15 @@ fn kept(h: &Harness<'static, App>) -> suhina_engine::model::NoteLfo {
 }
 
 #[test]
-fn a_picked_lfos_panel_over_it_edits_it_at_once() {
+fn a_picked_lfos_panel_beside_its_note_edits_it_at_once() {
     let mut h = kept_app();
     assert!(h.query_by_label("LFO wave: Sine").is_none(), "no panel before the LFO is picked");
     h.get_by_label("LFO").click();
     h.run();
-    // The panel stands over the bar, with the LFO's own settings.
+    // The panel stands beside the note, clear of its bar, with the LFO's own settings.
     let bar = rect(&h, "LFO");
     let wave = rect(&h, "LFO wave: Sine");
-    assert!(wave.bottom() < bar.top(), "the panel is over the bar: {wave:?} {bar:?}");
+    assert!(wave.left() >= bar.right() || wave.right() <= bar.left(), "the panel is beside the note: {wave:?} {bar:?}");
     h.get_by_label("LFO wave: Sine").click();
     h.run();
     h.get_by_label("Square").click();

@@ -517,9 +517,18 @@ pub(super) fn center_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint
     (line.len() > 1).then_some(line)
 }
 
-/// The color of [`center_line`] and of the key column's bend-end marks (`piano-pitch-center`).
-pub(super) fn center_ink() -> Color32 {
-    crate::kit::element::PIANO_PITCH_CENTER.look().color()
+/// The color of [`center_line`] and of the key column's bend-end marks (`piano-pitch-center`),
+/// and the halo around them (its `background-color`) that keeps them seen over a note.
+pub(super) fn center_inks() -> (Color32, Color32) {
+    let look = crate::kit::element::PIANO_PITCH_CENTER.look();
+    (look.color(), look.background())
+}
+
+/// Draws [`center_line`]'s dashes `width` wide, each in its halo.
+pub(super) fn draw_center(painter: &egui::Painter, line: &[Pos2], width: f32) {
+    let (ink, halo) = center_inks();
+    painter.extend(Shape::dashed_line(line, Stroke::new(width + 2.0, halo), 6.0, 4.0));
+    painter.extend(Shape::dashed_line(line, Stroke::new(width, ink), 6.0, 4.0));
 }
 
 /// Where the selected notes' bends end, as heights of the pitch they end at: the key column marks
@@ -716,12 +725,13 @@ fn draw_curves(
             painter.add(Shape::line(line.clone(), Stroke::new(4.0, inks.edge.gamma_multiply(0.8))));
         }
         if !bent {
+            painter.add(Shape::line(line, Stroke::new(if selected { 1.75 } else { 1.0 }, color)));
+            // Its middle, dashed over it.
             if kind == ExpressionKind::Pitch
                 && let Some(center) = center_line(layout, note, &curve)
             {
-                painter.extend(Shape::dashed_line(&center, Stroke::new(1.0, center_ink()), 4.0, 3.0));
+                draw_center(&painter, &center, 1.5);
             }
-            painter.add(Shape::line(line, Stroke::new(if selected { 1.75 } else { 1.0 }, color)));
         }
         if kind == ExpressionKind::Pitch
             && state.mpe.bend_targets
@@ -1582,11 +1592,7 @@ fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
     }
     let Some(note) = cx.clip.notes.position(id).and_then(|i| cx.clip.notes.get(i)) else { return false };
     let Some(kept) = note.expression().and_then(|e| e.lfos.get(lfo)).copied() else { return false };
-    let Some(area) = area_of(state, cx.layout, kept.kind) else { return false };
     let drawn = with_lfo_drag(state, Some(id), note.clone());
-    let Some((_, bar)) = kept_bars(cx.layout, &drawn, kept.kind, area).into_iter().find(|(i, _)| *i == lfo) else {
-        return false;
-    };
     // What a drag of its bar leaves it, so the fields follow the drag.
     let shown_lfo = drawn.expression().and_then(|e| e.lfos.get(lfo)).copied().unwrap_or(kept);
     let panel = crate::detail::detail_view::KeptPanel {
@@ -1594,7 +1600,8 @@ fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
         note: id,
         index: lfo,
         lfo: shown_lfo,
-        bar,
+        note_rect: cx.layout.note_rect(note),
+        room: cx.layout.grid,
         bar_beats: cx.clip.bar_beats,
     };
     let shown = crate::detail::detail_view::kept_lfo_panel(cx.ui.ctx(), &panel, actions);

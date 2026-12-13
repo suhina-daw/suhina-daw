@@ -17,12 +17,14 @@ use crate::detail::midi_tools::{LFO_RATES, LFO_WAVES};
 use crate::kit::theme;
 use crate::kit::widgets::{self, Action};
 
-/// The width of each of the panel's fields, which stand in one row.
-const COLUMN: f32 = 72.0;
+/// The panel's width: its fields stand two to a row, a box beside the note.
+const WIDTH: f32 = 210.0;
+/// How far from the note the panel stands.
+const BESIDE: f32 = 10.0;
 /// Its title row's height.
 const TITLE: f32 = 16.0;
 
-/// The kept LFO the panel edits, and where its bar is.
+/// The kept LFO the panel edits, and where its note is.
 pub(crate) struct KeptPanel<'a> {
     /// The clip's address, as its commands take it.
     pub address: &'a Value,
@@ -30,8 +32,11 @@ pub(crate) struct KeptPanel<'a> {
     /// Which of the note's LFOs, from 0.
     pub index: usize,
     pub lfo: NoteLfo,
-    /// Its bar on screen: the panel stands over it.
-    pub bar: Rect,
+    /// Its note on screen: the panel stands beside it, right of it where there is room, else
+    /// left of it.
+    pub note_rect: Rect,
+    /// The room the panel stays in: the piano roll's grid.
+    pub room: Rect,
     /// Beats in the clip's bar, for the rate.
     pub bar_beats: f64,
 }
@@ -40,7 +45,7 @@ pub(crate) struct KeptPanel<'a> {
 pub(crate) struct PanelResult {
     /// Where it is on screen.
     pub rect: Rect,
-    /// Its close button was pressed.
+    /// Its close or delete button was pressed.
     pub closed: bool,
 }
 
@@ -62,19 +67,19 @@ fn shown(value: f64, places: usize, unit: &str) -> String {
     if unit.is_empty() { text } else { format!("{text} {unit}") }
 }
 
-/// The panel over `panel.bar`, its edits pushed to `actions`.
+/// The panel beside `panel.note_rect`, its edits pushed to `actions`.
 pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions: &mut Vec<Action>) -> PanelResult {
     let id = Id::unique("piano-mpe-lfo-panel");
-    let height = TITLE + (NAME + FIELD + GAP) + 4.0;
-    let width = columns(&panel.lfo) as f32 * (COLUMN + GAP) - GAP;
+    let height = TITLE + 4.0 * (NAME + FIELD + GAP) + 4.0;
+    let (pivot, at) = beside(panel.note_rect, panel.room, Vec2::new(WIDTH, height) + Vec2::splat(FRAME));
     let mut closed = false;
     let area = crate::kit::floating::area(ctx, id, crate::kit::floating::Kind::Popup)
         .order(egui::Order::Foreground)
-        .pivot(Align2::LEFT_BOTTOM)
-        .fixed_pos(panel.bar.left_top() - Vec2::new(0.0, 6.0))
+        .pivot(pivot)
+        .fixed_pos(at)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDTH, height), Sense::hover());
                 let painter = ui.painter().clone();
                 closed = fields(ui, &painter, rect, panel, actions);
             });
@@ -82,13 +87,31 @@ pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions
     PanelResult { rect: area.response.rect, closed }
 }
 
-/// How many fields stand in the panel's row: Wave, Rate, Shape, Shift, Amount, Attack and
-/// Decay, and Reseed for the random wave.
-fn columns(lfo: &NoteLfo) -> usize {
-    if lfo.lfo.wave == LfoWave::Random { 8 } else { 7 }
+/// What a popup frame adds around the panel's contents, both sides together, near enough to keep
+/// it inside its room.
+const FRAME: f32 = 16.0;
+
+/// Where a panel of `size` stands beside `note` in `room`: its pivot and that pivot's place.
+/// Right of the note where it fits, else left of it, else at the room's right edge; level with the
+/// note's middle, kept inside the room.
+fn beside(note: Rect, room: Rect, size: Vec2) -> (Align2, Pos2) {
+    let half = size.y / 2.0;
+    let y = if room.height() > size.y {
+        note.center().y.clamp(room.top() + half, room.bottom() - half)
+    } else {
+        room.center().y
+    };
+    if note.right() + BESIDE + size.x <= room.right() {
+        (Align2::LEFT_CENTER, Pos2::new(note.right() + BESIDE, y))
+    } else if note.left() - BESIDE - size.x >= room.left() {
+        (Align2::RIGHT_CENTER, Pos2::new(note.left() - BESIDE, y))
+    } else {
+        (Align2::RIGHT_CENTER, Pos2::new(room.right() - 4.0, y))
+    }
 }
 
-/// The panel's title and its fields in one row in `rect`; true when its close button was pressed.
+/// The panel's title and its fields, two to a row, in `rect`; true when its close or delete
+/// button was pressed.
 fn fields(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -128,14 +151,32 @@ fn fields(
     let response = widgets::button_area(ui, close, Id::unique("piano-mpe-lfo-panel-close"), "Close the LFO panel");
     let ink = if response.hovered() { super::title_ink() } else { super::caption_ink() };
     widgets::text_in(painter, close, Align2::CENTER_CENTER, "×", theme::ui_font(theme::TEXT_SMALL), ink);
-    let closed = response.clicked();
-    let half = COLUMN;
-    let cell = |column: usize| {
-        let top = title.bottom() + 4.0;
-        let left = rect.left() + column as f32 * (COLUMN + GAP);
+    let mut closed = response.clicked();
+    // Delete, beside the close button: the LFO goes and the panel with it.
+    let delete_width = 44.0;
+    let delete =
+        Rect::from_min_size(Pos2::new(close.left() - delete_width - 4.0, title.top()), Vec2::new(delete_width, TITLE));
+    let response = widgets::button_area(ui, delete, Id::unique("piano-mpe-lfo-panel-delete"), "Delete the LFO");
+    let ink = if response.hovered() { super::title_ink() } else { super::caption_ink() };
+    widgets::text_in(painter, delete, Align2::CENTER_CENTER, "Delete", theme::ui_font(theme::TEXT_SMALL), ink);
+    if response.clicked() {
+        let mut params = panel.address.clone();
+        params["note"] = json!({ "id": panel.note.0 });
+        params["lfo"] = json!(panel.index);
+        actions.push(Action::new("note.removeLfo", params));
+        closed = true;
+    }
+    let half = (rect.width() - GAP) / 2.0;
+    // Field `i` (Wave, Rate, Shape, Shift, Amount, Attack, Decay, Reseed) by its row and column:
+    // Reseed stands beside Amount, Attack and Decay on the last row.
+    let cell = |i: usize| {
+        let (row, column) =
+            [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0), (3, 1), (2, 1)].get(i).copied().unwrap_or((0, 0));
+        let top = title.bottom() + 4.0 + row as f32 * (NAME + FIELD + GAP);
+        let left = rect.left() + column as f32 * (half + GAP);
         (
-            Rect::from_min_size(Pos2::new(left, top), Vec2::new(COLUMN, NAME)),
-            Rect::from_min_size(Pos2::new(left, top + NAME), Vec2::new(COLUMN, FIELD)),
+            Rect::from_min_size(Pos2::new(left, top), Vec2::new(half, NAME)),
+            Rect::from_min_size(Pos2::new(left, top + NAME), Vec2::new(half, FIELD)),
         )
     };
     // Wave and rate.
@@ -271,5 +312,60 @@ mod tests {
         assert_eq!(rate_of(0.25, 4.0), sixteenth);
         let bar = LFO_RATES.iter().position(|(n, _)| *n == "1").unwrap_or(usize::MAX);
         assert_eq!(rate_of(3.0, 3.0), bar);
+    }
+
+    #[test]
+    fn the_panel_stands_right_of_its_note_else_left_of_it() {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
+        let size = Vec2::new(220.0, 200.0);
+        let short = Rect::from_min_size(Pos2::new(100.0, 300.0), Vec2::new(100.0, 10.0));
+        assert_eq!(beside(short, room, size), (Align2::LEFT_CENTER, Pos2::new(210.0, 305.0)));
+        let late = Rect::from_min_size(Pos2::new(700.0, 300.0), Vec2::new(250.0, 10.0));
+        assert_eq!(beside(late, room, size), (Align2::RIGHT_CENTER, Pos2::new(690.0, 305.0)));
+        let wide = Rect::from_min_size(Pos2::new(50.0, 590.0), Vec2::new(900.0, 10.0));
+        assert_eq!(beside(wide, room, size), (Align2::RIGHT_CENTER, Pos2::new(996.0, 500.0)), "kept in the room");
+    }
+
+    #[test]
+    fn delete_removes_the_lfo_and_closes_the_panel() {
+        use egui_kittest::kittest::Queryable;
+        let address = json!({ "track": 0, "clip": 0 });
+        let lfo = suhina_engine::model::Lfo {
+            wave: LfoWave::Sine,
+            shape: 0.0,
+            period: 1.0,
+            shift: 0.0,
+            amount: 1.0,
+            base: 0.0,
+            attack: 0.0,
+            decay: 0.0,
+            seed: 0,
+        };
+        let panel = KeptPanel {
+            address: &address,
+            note: NoteId(7),
+            index: 1,
+            lfo: NoteLfo::new(ExpressionKind::Pitch, (0.0, 2.0), lfo),
+            note_rect: Rect::from_min_size(Pos2::new(20.0, 200.0), Vec2::new(100.0, 10.0)),
+            room: Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            bar_beats: 4.0,
+        };
+        let sent = std::cell::RefCell::new((Vec::<Action>::new(), false));
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let ctx = ui.ctx().clone();
+            let mut sent = sent.borrow_mut();
+            let shown = kept_lfo_panel(&ctx, &panel, &mut sent.0);
+            sent.1 |= shown.closed;
+        });
+        harness.run();
+        harness.get_by_label("Delete the LFO").click();
+        harness.run();
+        drop(harness);
+        let (actions, closed) = sent.into_inner();
+        let removed: Vec<&Action> = actions.iter().filter(|a| a.id == "note.removeLfo").collect();
+        assert_eq!(removed.len(), 1, "one removal: {actions:?}");
+        assert_eq!(removed[0].params["note"]["id"], 7);
+        assert_eq!(removed[0].params["lfo"], 1);
+        assert!(closed, "the panel closes with it");
     }
 }

@@ -1369,12 +1369,13 @@ just above the curve over the stretch it covers (in a lane, at the lane's top), 
 (at the lane's bottom) while its amount is negative, named `LFO`. Each Apply in Keep adds one;
 bars on one side whose stretches overlap stand in rows of their own, the later further out:
 
-- **A click on the bar** picks it and opens its own panel over the bar, its fields in one row: Wave, Rate, Shape, Shift,
+- **A click on the bar** picks it and opens its own panel beside the note (right of it where there is room, else left of it),
+  its fields two to a row: Wave, Rate, Shape, Shift,
   Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,
   Reseed. Each change is sent at once (`note.setLfo`), so the wave is heard and drawn as it is
   edited, and a field's drag is one undo step; a double-click on a field puts it back to what the
   MPE LFO tool starts a new LFO with (Shape, Shift, Attack and Decay 0, Amount 1). **×** closes
-  it; picking another note lets it go.
+  it, **Delete** beside it removes the LFO (`note.removeLfo`); picking another note lets it go.
   The Transform tab's MPE LFO is not changed by a pick: it stays the settings a new LFO starts
   from.
 - **Dragging the bar** moves its stretch, **dragging an end** (`LFO start`, `LFO end`) moves that
@@ -1592,8 +1593,9 @@ same either way: the two are two ways of working on it.
   the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
   it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
   plays. A note keeping a pitch LFO shows the middle its wave swings around, its curve
-  without the LFO, as a dashed green line behind the wave (`piano-pitch-center`). Where a
-  selected note's bend ends off its own key, a short green line at that pitch, left of the key's
+  without the LFO, as a dashed green line over the wave, edged in the window's background so it
+  shows on the note (`piano-pitch-center`). Where a
+  selected note's bend ends off its own key, a short green bar at that pitch, left of the key's
   name on the key column, marks it. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
 - **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the

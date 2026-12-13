@@ -471,7 +471,7 @@ pub const ELEMENTS: &[Element] = &[
     element("piano-key-black-hover", Drawn, "A black key under the pointer."),
     element("piano-key-line", Drawn, "The line between white keys."),
     element("piano-scale-mark", Drawn, "The mark on a key in the clip's scale."),
-    element("piano-pitch-center", Drawn, "Its `color` the middle a note's pitch LFO swings around, dashed behind the wave, and the mark on the key column where a selected note's bend ends."),
+    element("piano-pitch-center", Drawn, "Its `color` the middle a note's pitch LFO swings around, dashed over the wave, and the mark on the key column where a selected note's bend ends; its `background-color` the edge around both that keeps them seen over a note."),
     element("piano-scale-strip", Drawn, "The strip left of the keys naming the octaves; the name of the row under the pointer is `piano-scale-strip[kind=\"pointer\"]`.")
         .attributes(&["kind"]),
     element("piano-range", Drawn, "The range a drag on the keys selects, in its `accent-color` where it gives no colors of its own."),
