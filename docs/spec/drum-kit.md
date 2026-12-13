@@ -1,6 +1,6 @@
 ---
 description: A drum kit in Suhina: 128 pads in eight banks, each a device chain with a note, a velocity range and a choke group, the commands, the scrollable panel and the project file
-read_when: drum kit, drum pad, pad note, choke group, drum sampler, pad grid, bank, device.addDrumKit, pad.setNote, pad.setChoke
+read_when: drum kit, drum pad, pad note, choke group, drum sampler, pad grid, bank, device.addDrumKit, pad.setNote, pad.setChoke, pad.loadSample, pad.clear, pad.move, pad.copy
 type: spec
 status: draft
 last_verified: 2026-12-12
@@ -88,6 +88,10 @@ Every edit is one undo step and is shared by the UI, CLI and MCP:
 | `device.addDrumKit {track, position?, name?}` | Adds a kit with 128 pads, one for each MIDI key from 0 up; each pad holds a Sampler whose root is the pad's note and which plays one-shot. The kit goes after the MIDI effects that lead the chain, as an instrument does; `position` puts it elsewhere (still subject to the chain rules). |
 | `pad.setNote {track, device, pad, key}` | Makes the pad play exactly `key`. A Sampler first on the pad whose root was the old note follows it, so its sample keeps its pitch. |
 | `pad.setChoke {track, device, pad, choke}` | Puts the pad in choke group 1 … 16, or takes it out with 0. |
+| `pad.loadSample {track, device, pad, path}` | Loads a sample into the pad's Sampler in one undo step. An empty pad first gets a Sampler at the pad's note with one-shot playback; a pad whose first device is another instrument is refused. |
+| `pad.clear {track, device, pad}` | Removes the pad's devices in one undo step; its note, ranges, choke group and level stay. |
+| `pad.move {track, device, pad, to}` | Moves the pad's chain, name, level, pan, mute, solo, ranges and choke group to an empty pad in one undo step; the source becomes an empty pad at its own index and default note. |
+| `pad.copy {track, device, pad, to}` | Copies the same pad settings and chain to an empty pad in one undo step, with new device ids; the source stays. |
 | `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute`, `branch.setSolo` | The pad's name, level, pan, mute and solo, as for a branch. |
 
 `branch.add`, `branch.remove` and `branch.duplicate` are refused on a drum kit: it always has its
@@ -110,9 +114,9 @@ the panel. The right-click menu mutes, solos and picks a choke group (Off or 1 �
 
 A sample dragged from the browser, the sample map or the operating system onto a pad:
 
-- loads into a Sampler first on the pad, or
+- loads into a Sampler first on the pad through `pad.loadSample`, in one undo step, or
 - onto an empty pad, adds a Sampler at the pad's first place and loads the sample into it in the
-  same drop.
+  same `pad.loadSample` command, still one undo step.
 - A map drag can carry a selection: the samples fill the pads from the one dropped on, up to the
   end of the kit.
 
@@ -169,20 +173,22 @@ and is named in the command's `missing` list by the path the pad stores, so
   inserted all-notes-off and a filtered note's marker does not reach the next event; a quiet
   positive velocity is still a note; a choke and its note fit together or both are left out.
 - Session: the add creates 128 silent Samplers with the right roots, undo takes it back;
-  `pad.setNote` moves a Sampler's root; a sample loads into a pad's Sampler by path; a bad pad,
-  key or choke group changes nothing; the kit refuses branches, ungrouping and a second
-  instrument; a kit preset saves into the library and adds back to another project, samples and
-  all, its missing samples named by the path the pad stores, its sidechain keys left out, its
-  plug-in state saved as it is heard now, a relative sample resolved to the absolute file the
-  engine plays, and a NAM model resolved through the library; `track.add {device: "drum-kit"}`
-  makes a MIDI track with the default kit, and `library.info` and search know the saved kit and
-  the synthetic Drum Kit item.
+  `pad.setNote` moves a Sampler's root; `pad.loadSample` fills an empty pad in one undo step and
+  refuses another instrument; `pad.clear` removes the devices in one; `pad.move` and `pad.copy`
+  carry the note, choke group and chain to an empty pad, with one undo step; a bad pad, key or
+  choke group changes nothing; the kit refuses branches, ungrouping and a second instrument; a
+  kit preset saves into the library and adds back to another project, samples and all, its
+  missing samples named by the path the pad stores, its sidechain keys left out, its plug-in
+  state saved as it is heard now, a relative sample resolved to the absolute file the engine
+  plays, a non-file sample path named missing, and a NAM model resolved through the library;
+  `track.add {device: "drum-kit"}` makes a MIDI track with the default kit, and `library.info`
+  and search know the saved kit and the synthetic Drum Kit item.
 - UI: the pad grid shows the first bank and scrolls by whole rows with the fractional wheel
   motion kept; a partially clipped pad is not a drop target; the selected pad's chain shows, and
-  a sample dropped on a pad plans `device.loadSample`, with a `device.add` first on an empty
-  pad; a map selection fills consecutive pads; a kit preset's samples are handed to the drop
-  worker only when the drop happens, not on every hover; a drop is cancelled when its kit or pad
-  was replaced while the samples decoded; a pad's Sampler publishes its waveform at its nested
-  path; a pad's audition velocity stays inside its range; the kit's menu offers **Save as
-  preset…**, and the browser lists a saved kit under **Instruments › Drum Kit**, with the kit in
-  search, quick-add and a drop on empty track space.
+  a sample dropped on a pad plans one `pad.loadSample` command, also on an empty pad (one undo
+  step); a map selection fills consecutive pads with `pad.loadSample`; a kit preset's samples are
+  handed to the drop worker only when the drop happens, not on every hover; a drop is cancelled
+  when its kit or pad was replaced while the samples decoded; a pad's Sampler publishes its
+  waveform at its nested path; a pad's audition velocity stays inside its range; the kit's menu
+  offers **Save as preset…**, and the browser lists a saved kit under **Instruments › Drum Kit**,
+  with the kit in search, quick-add and a drop on empty track space.

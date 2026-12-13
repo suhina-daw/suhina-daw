@@ -3088,26 +3088,22 @@ fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
     let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
     let target = DropTarget::Pad { track, device: 0, pad: 1 };
     let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
-    assert_eq!(plan.commands.len(), 1);
-    assert_eq!(plan.commands[0].0, "device.loadSample");
-    assert_eq!(plan.commands[0].1["device"], "0/1/0");
+    assert_eq!(plan.commands.len(), 1, "one command, one undo step");
+    assert_eq!(plan.commands[0].0, "pad.loadSample");
+    assert_eq!(plan.commands[0].1["device"], 0);
+    assert_eq!(plan.commands[0].1["pad"], 1);
     assert_eq!(plan.label, "Load a sample on Pad 2");
 
-    // An empty pad gets a Sampler first, in the same drop.
+    // An empty pad takes the sample in the same command: it gets its Sampler there.
     app.projects
         .session_mut(None)
         .unwrap()
         .execute("device.remove", &json!({"track": track.0, "device": "0/1/0"}))
         .unwrap();
     let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
-    assert_eq!(plan.commands[0].0, "device.add");
-    assert_eq!(plan.commands[0].1["position"], "0/1/0");
-    assert_eq!(plan.commands[0].1["id"], "sampler");
-    assert_eq!(plan.commands[1].0, "device.setParams");
-    assert_eq!(plan.commands[1].1["ids"], json!(["root", "playback"]));
-    assert_eq!(plan.commands[1].1["values"], json!([1, 1.0]), "the pad's note and one shot");
-    assert_eq!(plan.commands[2].0, "device.loadSample");
-    assert_eq!(plan.commands[2].1["device"], "0/1/0");
+    assert_eq!(plan.commands.len(), 1, "an empty pad is one undo step too");
+    assert_eq!(plan.commands[0].0, "pad.loadSample");
+    assert_eq!(plan.commands[0].1["pad"], 1);
 
     // A pad holding another instrument is left alone.
     app.projects
@@ -3131,11 +3127,11 @@ fn several_samples_dragged_from_the_map_fill_the_pads_from_the_one_they_land_on(
         .map(|name| drop::system_file(Path::new(&format!("/samples/{name}.wav"))).unwrap())
         .collect();
     let plan = app.plan_drop(&items, DropTarget::Pad { track, device: 0, pad: 1 }, false).unwrap();
-    let loads: Vec<_> = plan.commands.iter().filter(|(id, _)| *id == "device.loadSample").collect();
+    let loads: Vec<_> = plan.commands.iter().filter(|(id, _)| *id == "pad.loadSample").collect();
     assert_eq!(loads.len(), 3);
-    assert_eq!(loads[0].1["device"], "0/1/0");
-    assert_eq!(loads[1].1["device"], "0/2/0");
-    assert_eq!(loads[2].1["device"], "0/3/0");
+    assert_eq!(loads[0].1["pad"], 1);
+    assert_eq!(loads[1].1["pad"], 2);
+    assert_eq!(loads[2].1["pad"], 3);
     assert_eq!(plan.samples, ["/samples/kick.wav", "/samples/snare.wav", "/samples/hat.wav"].map(PathBuf::from));
     assert_eq!(plan.label, "Load 3 samples on pads 2–4");
 }

@@ -49,6 +49,54 @@ fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) ->
     Ok(Some(bpm))
 }
 
+/// Decodes and validates a sample: at least two frames, 1 to 32 channels and a sample rate
+/// from 1000 to 384000 Hz. Shared by `device.loadSample` and `pad.loadSample`.
+pub(crate) fn decoded_sample(
+    session: &mut Session,
+    path: &std::path::Path,
+) -> Result<std::sync::Arc<suhina_engine::AudioData>, CommandError> {
+    let audio = session.decoded_audio(path)?;
+    if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
+        return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
+    }
+    Ok(audio)
+}
+
+/// Loads `path` into a Sampler as a fresh source: the sample's file and timing parameters,
+/// with the slice map reset. The caller sets a new Sampler's root and one-shot playback.
+/// Returns the source BPM (0 when the file has no tempo).
+pub(crate) fn load_sampler_sample(
+    device: &mut Device,
+    path: &std::path::Path,
+    audio: &suhina_engine::AudioData,
+    fallback: f64,
+) -> f64 {
+    let file = path.display().to_string();
+    let bpm = source_tempo(path, audio, 0.);
+    let beats = (audio.frames() as f64 / f64::from(audio.sample_rate) * if bpm > 0. { bpm } else { fallback } / 60.)
+        .clamp(0.25, 1024.);
+    device.set_sample_file(&file);
+    device.clear_sample_edits();
+    for param in &mut device.params {
+        if param.id == "first_beat"
+            || param.id.strip_prefix("slice_").is_some_and(|suffix| suffix.parse::<u8>().is_ok())
+        {
+            param.value = if param.id == "first_beat" { 0. } else { 1. };
+        }
+    }
+    // With no tempo found, Warp keeps the original speed at the tempo of this moment, whatever
+    // the source's length or trim.
+    let warp_tempo = if bpm > 0. { 0. } else { fallback.clamp(1., 999.) };
+    for (id, value) in [("warp_beats", beats), ("source_bpm", bpm), ("warp_tempo", warp_tempo)] {
+        if let Some(p) = device.params.iter_mut().find(|p| p.id == id) {
+            p.value = value;
+        } else {
+            device.params.push(DeviceParam::new(id, value));
+        }
+    }
+    bpm
+}
+
 pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(std::path::Path::new(path));
@@ -62,10 +110,7 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
         }
         (target, sdk)
     };
-    let audio = session.decoded_audio(&path)?;
-    if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
-        return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
-    }
+    let audio = decoded_sample(session, &path)?;
     {
         let channel = device_channel(session, params)?;
         if let Some(device) = device_at_mut(&mut channel.devices, &target)
@@ -102,33 +147,16 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
             .set_sample_file(&path.display().to_string());
         return Ok(json!({"device":path_value(&target),"path":path.display().to_string(),"frames":audio.frames()}));
     }
-    let file = path.display().to_string();
     let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
-    let bpm = source_tempo(&path, &audio, 0.);
-    let beats = (audio.frames() as f64 / f64::from(audio.sample_rate) * if bpm > 0. { bpm } else { fallback } / 60.)
-        .clamp(0.25, 1024.);
     let channel = device_channel(session, params)?;
     let device = device_at_mut(&mut channel.devices, &target).ok_or("device is missing")?;
-    device.set_sample_file(&file);
-    device.clear_sample_edits();
-    for param in &mut device.params {
-        if param.id == "first_beat"
-            || param.id.strip_prefix("slice_").is_some_and(|suffix| suffix.parse::<u8>().is_ok())
-        {
-            param.value = if param.id == "first_beat" { 0. } else { 1. };
-        }
-    }
-    // With no tempo found, Warp keeps the original speed at the tempo of this moment, whatever
-    // the source's length or trim.
-    let warp_tempo = if bpm > 0. { 0. } else { fallback.clamp(1., 999.) };
-    for (id, value) in [("warp_beats", beats), ("source_bpm", bpm), ("warp_tempo", warp_tempo)] {
-        if let Some(p) = device.params.iter_mut().find(|p| p.id == id) {
-            p.value = value;
-        } else {
-            device.params.push(DeviceParam::new(id, value));
-        }
-    }
-    Ok(json!({"device": path_value(&target), "path": file, "frames": audio.frames(), "source_bpm": bpm}))
+    let bpm = load_sampler_sample(device, &path, &audio, fallback);
+    Ok(json!({
+        "device": path_value(&target),
+        "path": path.display().to_string(),
+        "frames": audio.frames(),
+        "source_bpm": bpm,
+    }))
 }
 
 pub(crate) fn set_sample_slices(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

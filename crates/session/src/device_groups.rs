@@ -10,6 +10,8 @@
 //! track (a group), its branch 1, device 0 there. A *position* path is the same with the last
 //! number the place to insert before: `"2/1/3"` is branch 1 of the group at 2, before its device 3.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 use suhina_device_api::Role;
 use suhina_model::{
@@ -615,6 +617,116 @@ pub(crate) fn pad_set_choke(session: &mut Session, params: &Value) -> Result<Val
         let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
         pad.choke = choke as u8;
         Ok(json!({ "pad": index, "choke": choke }))
+    })
+}
+
+/// `pad.loadSample {track, device, pad, path}`: loads a sample into a pad's Sampler in one
+/// undo step. An empty pad first gets a Sampler with the pad's note as its root and one-shot
+/// playback; a pad whose first device is another instrument is refused.
+pub(crate) fn pad_load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
+    let path = crate::files::absolute(Path::new(path));
+    // Decode before the edit: a failed read changes neither the project nor the pad's undo step.
+    let audio = crate::devices::decoded_sample(session, &path)?;
+    let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
+    let track = track_or_main_id(&session.project, params)?;
+    let channel = device_channel_read(session, params)?;
+    let group_path = group_path(&channel.devices, params)?;
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
+        match pad.devices.first() {
+            None => {
+                let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+                sampler.params =
+                    vec![DeviceParam::new("root", f64::from(pad.key_low)), DeviceParam::new("playback", 1.0)];
+                pad.devices.push(sampler);
+            }
+            Some(first) if matches!(&first.kind, DeviceKind::Builtin(id) if id == "sampler") => {}
+            Some(_) => return Err("the pad's first device is not a Sampler".into()),
+        }
+        let device = pad.devices.first_mut().ok_or("the pad has no device")?;
+        let bpm = crate::devices::load_sampler_sample(device, &path, &audio, fallback);
+        let mut at = group_path.clone();
+        at.push(index);
+        at.push(0);
+        Ok(json!({
+            "track": track.0,
+            "pad": index,
+            "device": path_value(&at),
+            "path": path.display().to_string(),
+            "frames": audio.frames(),
+            "source_bpm": bpm,
+        }))
+    })
+}
+
+/// `pad.clear {track, device, pad}`: removes every device from a pad in one undo step; its
+/// note, ranges, choke group and level stay.
+pub(crate) fn pad_clear(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        group.branches.get_mut(index).ok_or("the pad is missing")?.devices.clear();
+        Ok(json!({ "pad": index }))
+    })
+}
+
+/// The pad `to` names, checked against `group`.
+fn pad_destination(group: &DeviceGroup, params: &Value) -> Result<usize, CommandError> {
+    let to = Args::new(params).index("to", "from 0, as in track.devices")?;
+    if to >= group.branches.len() {
+        return Err(format!("the drum kit has no pad {to}; it has {}", group.branches.len()).into());
+    }
+    Ok(to)
+}
+
+/// The pad a move or copy starts from; an empty pad has no chain to move.
+fn pad_source(group: &DeviceGroup, index: usize) -> Result<&Branch, CommandError> {
+    let pad = group.branches.get(index).ok_or("the pad is missing")?;
+    if pad.devices.is_empty() {
+        return Err("the pad has no devices to move or copy".into());
+    }
+    Ok(pad)
+}
+
+/// `pad.move {track, device, pad, to}`: moves a pad's whole chain, name, level, pan, mute,
+/// solo, key and velocity ranges and choke group to an empty pad in one undo step. The source
+/// becomes an empty pad at its own index and default note.
+pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to == index {
+            return Err("a pad cannot move to itself".into());
+        }
+        let source = pad_source(group, index)?.clone();
+        if !group.branches.get(to).is_some_and(|pad| pad.devices.is_empty()) {
+            return Err("the destination pad is not empty; clear it first".into());
+        }
+        group.branches[to] = source;
+        group.branches[index] = Branch::pad(format!("Pad {}", index + 1), index as u8);
+        Ok(json!({ "pad": index, "to": to }))
+    })
+}
+
+/// `pad.copy {track, device, pad, to}`: copies a pad's whole chain and settings to an empty pad
+/// in one undo step, giving its devices new ids.
+pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to == index {
+            return Err("a pad cannot copy to itself".into());
+        }
+        let mut source = pad_source(group, index)?.clone();
+        if !group.branches.get(to).is_some_and(|pad| pad.devices.is_empty()) {
+            return Err("the destination pad is not empty; clear it first".into());
+        }
+        for device in &mut source.devices {
+            device.forget_ids();
+        }
+        group.branches[to] = source;
+        Ok(json!({ "pad": index, "to": to }))
     })
 }
 
