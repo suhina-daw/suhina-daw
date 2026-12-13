@@ -9,10 +9,10 @@ browser-plug-ins nord d52ccf5d5620d216
 browser-search nord 197fdc07e62e1363
 clip-audio nord f66036093cb02752
 clip-midi nord c8c9662378070c09
-color-menu-saved nord cca3cfbd80fa070d
+color-menu-saved nord 8ad89da6ad0d80c2
 color-picker nord 7cc47229d6284358
 color-picker-field nord 967199b5688f166e
-context-menu nord 0fe215cc9865d32f
+context-menu nord 001d79b8cd4dbc48
 control-bar-toggles nord bac08572f7f43cfe
 count-in-menu nord 4826735581bdf18f
 cpu nord 12f8d8ff97fb1ab3
@@ -38,7 +38,7 @@ launcher-hover nord 1f7362ee41554438
 launcher-scrolled nord 56a6a2df79d37eb2
 launcher-selected nord 6607f09d14b31a23
 launcher-toggles nord 2438a0be9f32022d
-menu nord 20ece0cba1b9f94a
+menu nord b74bfb3c3edd64ec
 missing-files nord f5c736a69c12f456
 new-theme-dialog nord 9e0d84bade53ad3f
 piano-roll nord a09cd259d1cb7f4b
@@ -53,7 +53,7 @@ settings-appearance nord b128458d6096f2b0
 settings-audio nord 27a5cd3e6bc8663a
 settings-browser nord 983da73463f4d695
 settings-devices nord 228a79e463c59a04
-settings-keys nord 77ee87ddd154c914
+settings-keys nord 68d64a35f030d823
 settings-launcher nord 24f23118b799b1ee
 settings-menu nord 830b81447b22841f
 settings-midi nord 988520667417abfa

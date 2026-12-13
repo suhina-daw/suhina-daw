@@ -291,6 +291,7 @@ automation-line[kind="fixed"], automation-point[kind="fixed"] { color: var(--acc
 automation-line[muted] { color: var(--text-hint); }
 automation-point[selected] { color: var(--text-primary); }
 automation-pin { color: var(--automation-pin); }
+piano-pitch-center { color: var(--meter-normal); background-color: var(--window-background); }
 
 /* Detail panels and browser */
 

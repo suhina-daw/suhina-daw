@@ -153,6 +153,7 @@ fn au_project() -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     let device = Device {
         instrument: false,
