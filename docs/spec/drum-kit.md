@@ -11,6 +11,8 @@ covers:
   - crates/session/src/device_groups.rs
   - crates/session/src/commands/pad.rs
   - crates/session/src/group_presets.rs
+  - crates/automation/src/confine.rs
+  - crates/automation/src/server.rs
   - crates/ui/src/detail/detail_view/group_panel.rs
   - crates/ui/src/app/drops.rs
 ---
@@ -122,7 +124,8 @@ because an instrument group has no dry signal.
 
 A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) or with
 `device.savePreset {track, device, name}`. An MCP agent's read root covers the preset's
-samples and Faust sources, as it covers the preset file itself. The file is
+samples, Faust sources and file-backed device files (NAM models and cab IRs), as it covers the
+preset file itself. The file is
 `Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
 ([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 1, the
 name, and the group's device as the project file writes it, with the source's ids forgotten. A
@@ -161,8 +164,10 @@ later. A plug-in the machine does not have comes in with its state kept and is n
   `pad.setNote` moves a Sampler's root; a sample loads into a pad's Sampler by path; a bad pad,
   key or choke group changes nothing; the kit refuses branches, ungrouping and a second
   instrument; a kit preset saves into the library and adds back to another project, samples and
-  all, its missing samples and plug-ins named, and `track.add` makes a MIDI track from it.
+  all, its missing samples and plug-ins named, a NAM model resolved through the library and a
+  non-file sample path named missing, and `track.add` makes a MIDI track from it.
 - UI: the pad grid shows the first bank and scrolls to the next, the selected pad's chain shows,
   and a sample dropped on a pad plans `device.loadSample`, with a `device.add` first on an empty
-  pad; a map selection fills consecutive pads; the kit's menu offers **Save as preset…**, and the
-  browser lists a saved kit under **Instruments › Drum Kit**.
+  pad; a map selection fills consecutive pads; a kit preset's samples are handed to the drop
+  worker; the kit's menu offers **Save as preset…**, and the browser lists a saved kit under
+  **Instruments › Drum Kit**.

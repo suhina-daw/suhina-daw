@@ -979,7 +979,21 @@ impl App {
             return Some(plan);
         }
         let stack = self.settings.sample_stacking || self.settings.midi_stacking;
-        drop::plan(items, target, separate, self.settings.warp_mode.param(), stack, &name)
+        let mut plan = drop::plan(items, target, separate, self.settings.warp_mode.param(), stack, &name)?;
+        // A kit preset decodes its pads' samples inside `group_presets::add`; hand them to the
+        // drop's worker first, so the window does not decode a whole kit on its own thread.
+        for (id, params) in &plan.commands {
+            if !matches!(*id, "device.add" | "track.add") {
+                continue;
+            }
+            let Some(preset) = params.get("preset").and_then(serde_json::Value::as_str) else { continue };
+            if let Ok(samples) = suhina_session::group_preset_sample_files(Path::new(preset)) {
+                plan.samples.extend(samples);
+            }
+        }
+        plan.samples.sort();
+        plan.samples.dedup();
+        Some(plan)
     }
 
     /// A file-backed device dropped from the browser starts on the file its folder lists first

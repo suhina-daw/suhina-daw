@@ -1902,3 +1902,60 @@ fn a_drum_kit_preset_saves_and_loads_into_another_project() {
     let channel = third.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
     assert!(third.project().channel(channel).unwrap().devices[0].as_group().is_some_and(|g| g.drum_kit));
 }
+
+#[test]
+fn a_kit_presets_nam_file_is_resolved_for_the_read_root() {
+    let dir = temp_dir("kit-device-file");
+    let sounds = dir.join("Sounds/NAM");
+    std::fs::create_dir_all(&sounds).unwrap();
+    let model = sounds.join("amp.nam");
+    std::fs::write(&model, b"model").unwrap();
+    let sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    let mut amp = Device::new("Amp", DeviceKind::Builtin("nam-amp-modeler".into()));
+    amp.state = Some(b"Sounds/NAM/amp.nam".to_vec().into());
+    let pads = (0..MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                pad.devices = vec![sampler.clone(), amp.clone()];
+            }
+            pad
+        })
+        .collect();
+    let preset = dir.join("kit.preset.suhina");
+    let bytes = suhina_project_file::group_preset_json(&Device::drum_kit("Kit", pads), "Kit").unwrap();
+    std::fs::write(&preset, bytes).unwrap();
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.clone());
+    let files = session.group_preset_device_files(&preset).unwrap();
+    assert_eq!(files, [model], "the library-relative model resolves where the sync reads it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_kit_preset_reports_a_sample_path_that_is_not_a_file() {
+    let dir = temp_dir("kit-non-file-sample");
+    let not_a_file = dir.join("not-a-file");
+    std::fs::create_dir_all(&not_a_file).unwrap();
+    let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+    sampler.set_sample_file(&not_a_file.display().to_string());
+    let pads = (0..MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                pad.devices.push(sampler.clone());
+            }
+            pad
+        })
+        .collect();
+    let preset = dir.join("kit.preset.suhina");
+    let bytes = suhina_project_file::group_preset_json(&Device::drum_kit("Kit", pads), "Kit").unwrap();
+    std::fs::write(&preset, bytes).unwrap();
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.clone());
+    let track = run(&mut session, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    let loaded =
+        run(&mut session, "device.add", json!({ "track": track, "preset": preset.display().to_string() })).unwrap();
+    assert_eq!(loaded["missing"], json!([not_a_file.display().to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}

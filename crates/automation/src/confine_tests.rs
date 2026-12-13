@@ -94,6 +94,15 @@ fn a_kit_presets_embedded_sample_files_are_confined_too() {
             .is_err(),
         "a sample outside the read root is refused"
     );
+    // A path that exists but is not a regular file is refused too; a FIFO or device would
+    // block or read beyond the audio the preset should name.
+    let non_file = dir.join("inside/pack/non-file.preset.suhina");
+    std::fs::write(&non_file, preset(&dir.join("outside"))).unwrap();
+    assert!(
+        confine(&workspace, "device.add", json!({ "track": 1, "preset": non_file.display().to_string() }), None)
+            .is_err(),
+        "a directory outside the read root is refused"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

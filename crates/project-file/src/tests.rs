@@ -1593,8 +1593,18 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
 }
 
 #[test]
+fn a_group_preset_refuses_a_bad_kit_or_name() {
+    let one_pad = Device::drum_kit("Kit", vec![Branch::pad("Pad 1", 0)]);
+    assert!(group_preset_json(&one_pad, "Kit").is_err(), "a kit has 128 pads");
+    let pads = (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let kit = Device::drum_kit("Kit", pads);
+    assert!(group_preset_json(&kit, "  ").is_err(), "a preset has a name");
+}
+
+#[test]
 fn a_group_preset_over_the_cap_is_refused_when_it_is_written() {
-    let mut kit = Device::drum_kit("Kit", vec![Branch::pad("Pad 1", 0)]);
+    let pads = (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
     // A state this large would be a preset its own reader refuses: base64 grows it past the cap.
     kit.state = Some(vec![0; MAX_GROUP_PRESET_BYTES * 3 / 4 + 1].into());
     assert!(group_preset_json(&kit, "Huge").is_err());

@@ -720,8 +720,15 @@ pub const MAX_GROUP_PRESET_BYTES: usize = 16 * 1024 * 1024;
 /// written as a project writes it and without the source's ids, so loading it gives the kit new
 /// ones. Only a drum kit is written today; an ordinary group keeps its project place.
 pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, ProjectFileError> {
-    if !device.as_group().is_some_and(|group| group.drum_kit) {
+    let Some(group) = device.as_group().filter(|group| group.drum_kit) else {
         return Err("a group preset is saved from a drum kit".into());
+    };
+    if group.branches.len() != suhina_model::MAX_DRUM_PADS {
+        return Err("a drum kit preset has 128 pads".into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a preset has a name".into());
     }
     let device = device.copied();
     let root = json!({

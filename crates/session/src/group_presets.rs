@@ -53,11 +53,11 @@ fn sample_files(device: &Device, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The files a drum kit preset reads from disk, or an empty list for another preset: its pads'
-/// samples and Faust sources, made absolute as the add reads them. The automation server
-/// confines these paths to an agent's read root before `device.add` or `track.add` runs them;
-/// the desktop user's own commands do not pass through that check.
-pub fn group_preset_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
+/// The audio files and Faust sources a drum kit preset reads from disk, or an empty list for
+/// another preset: its pads' samples and Faust sources, made absolute as the add reads them.
+/// The automation server confines these paths to an agent's read root before `device.add` or
+/// `track.add` runs them; the desktop user's own commands do not pass through that check.
+pub fn group_preset_audio_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
     let Some(device) = read(path)? else { return Ok(Vec::new()) };
     let mut files = Vec::new();
     sample_files(&device, &mut files);
@@ -69,6 +69,45 @@ pub fn group_preset_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// The regular sample files a drum kit preset reads, for a frontend that decodes them on a
+/// worker before `device.add`; a missing or non-regular path is left to the add's missing list.
+pub fn group_preset_sample_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
+    let Some(device) = read(path)? else { return Ok(Vec::new()) };
+    let mut files = Vec::new();
+    sample_files(&device, &mut files);
+    files.retain(|file| file.is_file());
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+impl Session {
+    /// The files a drum kit preset's file-backed built-in devices read (a NAM model or a cab
+    /// IR), resolved as [`Session::sync_device_files`] resolves them: a library-relative path
+    /// joins the library, a project-relative one the project, a shipped key names no file. The
+    /// automation server confines these paths, which are not in the preset's sample list, to an
+    /// agent's read root.
+    pub fn group_preset_device_files(&self, path: &Path) -> Result<Vec<PathBuf>, CommandError> {
+        let Some(device) = read(path)? else { return Ok(Vec::new()) };
+        let mut files = Vec::new();
+        for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+            let Some((path, kind)) = crate::device_files::named_file(inner) else { continue };
+            if path.starts_with("builtin:") {
+                continue;
+            }
+            if let Some(file) = self.resolve_device_file(path) {
+                files.push(file);
+            }
+            if let Some(legacy) = self.legacy_device_file(kind, path) {
+                files.push(legacy);
+            }
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
 }
 
 /// `device.savePreset` for a drum kit: writes the kit's device group into
@@ -144,7 +183,8 @@ pub(crate) fn add(
     samples.dedup();
     let mut missing = Vec::new();
     for sample in samples {
-        if session.decoded_audio(&sample).is_err() {
+        // A FIFO or a device would block or read beyond the audio the preset should name.
+        if !sample.is_file() || session.decoded_audio(&sample).is_err() {
             missing.push(sample.display().to_string());
         }
     }

@@ -77,8 +77,8 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
     if matches!(id, "device.add" | "track.add")
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
-        for file in suhina_session::group_preset_files(Path::new(preset)).map_err(|e| e.to_string())? {
-            if file.is_file() {
+        for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
+            if file.exists() {
                 workspace.readable(&file.display().to_string())?;
             }
         }

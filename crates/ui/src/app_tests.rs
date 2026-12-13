@@ -331,6 +331,49 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
 }
 
 #[test]
+fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-drop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = dir.join("kick.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&sample, spec).unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.set_library_base(dir.clone());
+    let track = session.execute("track.add", &json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    session.execute("device.addDrumKit", &json!({ "track": track })).unwrap();
+    session
+        .execute(
+            "device.loadSample",
+            &json!({ "track": track, "device": "0/0/0", "path": sample.display().to_string() }),
+        )
+        .unwrap();
+    session.execute("device.savePreset", &json!({ "track": track, "device": 0, "name": "Kit A" })).unwrap();
+    let preset = dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina");
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let item = drop::BrowserItem {
+        key: preset.display().to_string(),
+        name: "Kit A".into(),
+        kind: drop::ItemKind::Preset,
+        plugin: false,
+    };
+    let plan = app.plan_drop(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false).unwrap();
+    assert!(plan.samples.contains(&sample), "the preset's sample is handed to the worker");
+    assert!(plan.commands.iter().any(|(id, _)| *id == "device.add"), "{:?}", plan.commands);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
     let mut app = App::new();
     app.set_session(Session::new(suhina_session::blank_project()), &[]);
