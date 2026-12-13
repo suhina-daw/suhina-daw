@@ -46,6 +46,20 @@ fn a_restart_leaves_the_old_process_s_hang_behind() {
 }
 
 #[test]
+fn forgetting_a_faust_spec_leaves_other_instances_alone() {
+    let mut rack = Rack::default();
+    let mut old = Instance::new(PluginStatus::Loading, None, 1);
+    old.spec = "faust:/old.dsp".into();
+    let mut other = Instance::new(PluginStatus::Loading, None, 1);
+    other.spec = "faust:/other.dsp".into();
+    rack.instances.insert(1, old);
+    rack.instances.insert(2, other);
+    rack.forget_spec("faust:/old.dsp");
+    assert!(!rack.instances.contains_key(&1), "the collected source's instance is let go");
+    assert!(rack.instances.contains_key(&2), "another source keeps running");
+}
+
+#[test]
 fn an_editor_s_title_is_its_track_and_the_plug_in_unless_the_track_says_it() {
     assert_eq!(editor_title("2 Serum 2", "Serum 2"), "2 Serum 2");
     assert_eq!(editor_title("2 Bass", "Serum 2"), "2 Bass – Serum 2");

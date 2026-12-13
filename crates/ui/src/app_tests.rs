@@ -23,6 +23,41 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
+/// chain, and a chain of only Faust devices has no editor for the key to toggle.
+#[test]
+fn the_plugin_key_passes_over_a_faust_device() {
+    use plugin_host::first_plugin_editor;
+    use suhina_session::PluginStatus::{Loading, Running};
+    assert_eq!(
+        first_plugin_editor(&[true, false], |index| Some((Running, index == 1))),
+        Some((1, true)),
+        "the plug-in after the Faust device, with its editor's state"
+    );
+    assert_eq!(first_plugin_editor(&[true], |_| Some((Running, false))), None, "a Faust device alone");
+    assert_eq!(first_plugin_editor(&[false], |_| Some((Loading, false))), None, "a plug-in that does not run");
+}
+
+/// The `view.plugin` key does not open a Faust device's source: its panel button does that, and
+/// the key goes on to a plug-in (or says there is none).
+#[test]
+fn the_plugin_key_does_not_open_a_faust_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-key", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.do_action("view.plugin", &mut Vec::new());
+    assert!(app.source_editor.is_none(), "the key leaves the source editor closed");
+    assert_eq!(app.status, Status::Hint("The selected track has no running plug-in".into()));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     use egui_kittest::kittest::Queryable;
@@ -2657,4 +2692,51 @@ fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
     harness.run();
     assert!(!is_frozen(harness.state(), "Bass"));
     assert!(harness.query_by_label("Bass is frozen").is_none());
+}
+
+#[test]
+fn picking_a_dsp_adds_a_faust_device_to_the_selected_track() {
+    let dir = std::env::temp_dir().join(format!("suhina-test-{}-faust-pick", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.set_picked(PickField::FaustFile, path.clone());
+    assert!(matches!(
+        app.session().unwrap().project().channels[0].devices[0].kind,
+        suhina_engine::model::DeviceKind::Faust { .. }
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_faust_source_editor_opens_a_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-editor", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.run(&Action::new("ui.editFaustSource", json!({ "track": 1, "device": 0 })));
+    let editor = app.source_editor.as_ref().expect("the editor opened");
+    assert_eq!(editor.text, "process = _ * 0.5;\n");
+    assert_eq!(editor.original, editor.text);
+    assert_eq!(editor.name, "gain");
+    assert_eq!(Some(editor.project), app.projects.active());
+    assert_eq!(
+        editor.id,
+        app.session().unwrap().project().channels[0].devices[0].id.0,
+        "the editor holds the device it read"
+    );
+    assert!(app.dialog_holds_actions(), "the source editor holds the keymap's actions");
+    let project = editor.project;
+    app.projects.close(project).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.source_editor.is_none(), "the editor goes with its project");
+    let _ = std::fs::remove_dir_all(folder);
 }

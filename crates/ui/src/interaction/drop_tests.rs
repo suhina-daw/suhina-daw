@@ -83,6 +83,7 @@ fn system_files_that_become_clips_are_items_and_the_rest_are_not() {
     let wav = system_file(Path::new("/s/Kick.WAV")).unwrap();
     assert_eq!((wav.kind, wav.name.as_str(), wav.path()), (ItemKind::Sample, "Kick.WAV", Some("/s/Kick.WAV".into())));
     assert_eq!(system_file(Path::new("/s/groove.mid")).map(|i| i.kind), Some(ItemKind::Midi));
+    assert_eq!(system_file(Path::new("/s/effect.dsp")).map(|i| i.kind), Some(ItemKind::AudioEffect));
     assert_eq!(system_file(Path::new("/s/song.stem.mp4")).map(|i| i.kind), Some(ItemKind::Sample));
     for other in
         ["/s/effect.sd", "/s/song.suhina", "/s/set.als", "/s/theme.json", "/s/bank.syx", "/s/notes.txt", "/s/noext", ""]
@@ -115,6 +116,14 @@ fn devices_go_on_the_track_or_make_one() {
     let sd = item("C:/effects/gain.sd", ItemKind::AudioEffect);
     let sd_plan = plan(&[sd], DropTarget::Track(TrackId(2)), false, "rhythmic", false, &name).unwrap();
     assert_eq!(sd_plan.commands, vec![("device.addSd", json!({ "path": "C:/effects/gain.sd", "track": 2 }))]);
+    let dsp = item("C:/effects/gain.dsp", ItemKind::AudioEffect);
+    let dsp_plan = plan(&[dsp], DropTarget::Track(TrackId(2)), false, "rhythmic", false, &name).unwrap();
+    assert_eq!(dsp_plan.commands, vec![("device.addFaust", json!({ "path": "C:/effects/gain.dsp", "track": 2 }))]);
+    let dsp = item("C:/effects/gain.dsp", ItemKind::AudioEffect);
+    let new =
+        plan(&[dsp], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name).unwrap();
+    assert_eq!(new.commands, vec![("track.add", json!({ "faust": "C:/effects/gain.dsp" }))]);
+    assert_eq!(new.label, "New track with gain.dsp", "a .dsp's role decides the track kind");
     let new = plan(&[synth], DropTarget::NewTracks { beat: Some(0.0), scene: None }, false, "rhythmic", false, &name)
         .unwrap();
     assert_eq!(new.commands, vec![("track.add", json!({ "device": "fm-synth" }))]);
