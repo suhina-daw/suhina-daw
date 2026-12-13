@@ -25,7 +25,7 @@ covers:
   program.
 - **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
   groups in the engine with latency compensation, the commands, plug-ins inside groups and the
-  panel with Ctrl+G. A drum kit (a group with sixteen pads, [drum kit](drum-kit.md)) builds on
+  panel with Ctrl+G. A drum kit (a group with 128 pads, [drum kit](drum-kit.md)) builds on
   them. Macros (7) and group presets (8) are still planned; the model already keeps the eight
   macros and their mappings. Key and velocity ranges per branch (9) are built with the drum kit,
   for every group. The questions the maintainer decides are in
@@ -123,7 +123,7 @@ ones) is not in the first version: every branch hears every note. It is its own 
 
 ### Drum kits
 
-A group can be a **drum kit** (`drum_kit: true`): sixteen pads, each a branch with a key and
+A group can be a **drum kit** (`drum_kit: true`): 128 pads, each a branch with a key and
 velocity range and a choke group. Its pads hold device chains (a Sampler by default, another
 instrument or effects after it), each note goes only to the pads whose ranges contain it, and a
 choke group cuts its other pads. A drum kit counts as an instrument even while its pads are empty.
@@ -135,8 +135,9 @@ device group that is not a kit.
 
 A branch can hold device groups. Depth is limited to **4** levels of groups, which covers a
 parallel branch inside a grouped preset inside a layered instrument and keeps paths short. The
-limits that already exist count every device at every depth: a track holds at most 64 devices
-(`MAX_DEVICES`), groups included. A group holds at most **16 branches**.
+limits that already exist count every device at every depth: a track holds at most 512 devices
+(`MAX_DEVICES`), groups included. An ordinary group holds at most **16 branches**; a drum kit
+has **128 pads**.
 
 ### Latency
 
@@ -317,7 +318,7 @@ with no new mechanism:
 | `macro.1` … `macro.8` | 0 … 1 | 0 | fraction |
 
 `Project::validate` gains checks, each its own `ValidationError` so a malformed file is an error,
-never a crash: a group has 1 to 16 branches and exactly 8 macros; depth at most 4; at most 64
+never a crash: an ordinary group has 1 to 16 branches, a drum kit exactly 128 pads, and every group exactly 8 macros; depth at most 4; at most 512
 devices on a channel counting every depth; volumes finite and not negative, pans in −1 … 1; every
 mapping's path resolves to a device in the group and its `min`/`max` are in 0 … 1; no parameter
 mapped twice; an instrument group's branches start with an instrument (or are empty) and nothing

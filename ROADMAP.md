@@ -102,7 +102,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
 | subtractive synth | own, Surge XT (GPL-3.0) for reference | planned |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
-| drum kit: sixteen pads, each a device chain with its own note, velocity range and choke group, shown as a pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
+| drum kit: 128 pads in eight banks, each a device chain with its own note, velocity range and choke group, shown as a scrollable pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
 | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Audio to MIDI

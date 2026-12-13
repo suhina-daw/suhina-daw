@@ -2772,7 +2772,7 @@ fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
     assert_eq!(plan.commands[0].1["id"], "sampler");
     assert_eq!(plan.commands[1].0, "device.setParams");
     assert_eq!(plan.commands[1].1["ids"], json!(["root", "playback"]));
-    assert_eq!(plan.commands[1].1["values"], json!([37, 1.0]), "the pad's note and one shot");
+    assert_eq!(plan.commands[1].1["values"], json!([1, 1.0]), "the pad's note and one shot");
     assert_eq!(plan.commands[2].0, "device.loadSample");
     assert_eq!(plan.commands[2].1["device"], "0/1/0");
 

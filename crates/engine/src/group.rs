@@ -257,7 +257,7 @@ impl SlotFactory<'_> {
         let any_solo = group.branches.iter().any(|b| b.solo);
         let mut branches = Vec::with_capacity(group.branches.len());
         let mut ids = Vec::with_capacity(group.branches.len());
-        for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_BRANCHES) {
+        for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS) {
             let mut run = BranchRun {
                 slots: Vec::new(),
                 positions: Vec::new(),
@@ -678,7 +678,7 @@ impl GroupSlot {
         dry_delay.run(dry);
         // Each branch's zone, read before the branches are borrowed mutably: a note goes only to
         // the pads that play it, and a pad's choke group cuts its neighbours.
-        let mut zones = [Zone::FULL; suhina_model::MAX_BRANCHES];
+        let mut zones = [Zone::FULL; suhina_model::MAX_DRUM_PADS];
         for (zone, branch) in zones.iter_mut().zip(branches.iter()) {
             *zone = branch.zone;
         }

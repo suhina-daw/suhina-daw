@@ -658,9 +658,9 @@ fn a_group_keeps_its_message_address_when_an_edit_renumbers_it() {
 
 /// Sixteen pads, each on its own note from 60, with `set` filling the pads it names.
 fn kit_pads(set: impl Fn(usize, &mut Branch)) -> Vec<Branch> {
-    (0..16)
+    (0..128)
         .map(|i| {
-            let mut pad = Branch::pad(format!("Pad {}", i + 1), 60 + i as u8);
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
             set(i, &mut pad);
             pad
         })
@@ -676,7 +676,7 @@ fn play_kit(pool: &crate::AudioPool, notes: Vec<Note>, length: f64, pads: Vec<Br
         512,
         None,
     )
-    .unwrap_or_default()
+    .unwrap_or_else(|e| panic!("kit render: {e:?}"))
 }
 
 fn one_shot() -> Device {
@@ -700,7 +700,7 @@ fn a_drum_kit_routes_a_note_to_the_pad_that_plays_it() {
         .unwrap_or_default()
     };
     let pads = kit_pads(|i, pad| {
-        if i < 2 {
+        if i == 60 || i == 61 {
             pad.devices.push(sampler());
         }
     });
@@ -716,7 +716,7 @@ fn a_drum_kit_routes_a_note_to_the_pad_that_plays_it() {
 fn a_pad_plays_only_the_velocities_it_is_given() {
     let pool = noise_pool();
     let pads = kit_pads(|i, pad| {
-        if i == 0 {
+        if i == 60 {
             pad.devices.push(sampler());
             pad.velocity_low = 100;
         }
@@ -735,7 +735,7 @@ fn two_pads_on_one_note_layer() {
         vec![note(0.0, 1.0, 60)],
         1.0,
         kit_pads(|i, pad| {
-            if i == 0 {
+            if i == 60 {
                 pad.devices.push(sampler());
             }
         }),
@@ -745,7 +745,7 @@ fn two_pads_on_one_note_layer() {
         vec![note(0.0, 1.0, 60)],
         1.0,
         kit_pads(|i, pad| {
-            if i < 2 {
+            if i == 60 || i == 61 {
                 pad.devices.push(sampler());
                 pad.key_low = 60;
                 pad.key_high = 60;
@@ -765,7 +765,7 @@ fn a_choke_group_cuts_the_other_pads_and_keeps_its_own() {
             vec![note(0.0, 2.0, 60), note(0.5, 2.0, 61)],
             2.0,
             kit_pads(|i, pad| {
-                if i < 2 {
+                if i == 60 || i == 61 {
                     pad.devices.push(one_shot());
                     pad.choke = choke;
                 }
@@ -789,4 +789,27 @@ fn a_choke_group_cuts_the_other_pads_and_keeps_its_own() {
 fn an_empty_drum_kit_is_silent_and_not_a_passthrough() {
     let out = render(vec![device("utility", &[]), Device::drum_kit("Kit", kit_pads(|_, _| {}))]);
     assert!(peak(&out) < 1e-6, "an instrument group has no dry signal, even with no sound in it");
+}
+
+#[test]
+fn a_note_in_a_later_bank_reaches_its_pad() {
+    let pool = noise_pool();
+    let plain = {
+        let p = project(vec![note(0.0, 1.0, 100)], 1.0, vec![sampler()]);
+        crate::render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("plain render: {e:?}"))
+    };
+    let pads = kit_pads(|i, pad| {
+        if i == 100 {
+            pad.devices.push(sampler());
+        }
+    });
+    let later = play_kit(&pool, vec![note(0.0, 1.0, 100)], 1.0, pads);
+    assert!(max_diff(&later, &plain) < 1e-6, "{}", max_diff(&later, &plain));
 }

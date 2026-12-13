@@ -1533,9 +1533,9 @@ fn a_device_group_survives_a_round_trip() {
 /// opens: a mapping whose device has no id is written by its path, which every version reads.
 #[test]
 fn a_drum_kit_survives_a_round_trip() {
-    let pads: Vec<Branch> = (0..16)
+    let pads: Vec<Branch> = (0..128)
         .map(|i| {
-            let mut pad = Branch::pad(format!("Pad {}", i + 1), 36 + i as u8);
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
             pad.choke = u8::from(i == 1);
             pad
         })
@@ -1544,7 +1544,7 @@ fn a_drum_kit_survives_a_round_trip() {
     if let Some(group) = kit.as_group_mut() {
         group.branches[1].velocity_low = 20;
         group.branches[1].velocity_high = 100;
-        group.branches[2].key_high = 38;
+        group.branches[2].key_high = 4;
     }
     let mut channel = Channel::new(ChannelId(1), "Drums");
     channel.devices = vec![kit];
@@ -1557,9 +1557,9 @@ fn a_drum_kit_survives_a_round_trip() {
     assert_eq!(kind["drum_kit"], serde_json::json!(true));
     assert_eq!(kind["branches"][1]["velocity_low"], serde_json::json!(20));
     assert_eq!(kind["branches"][1]["velocity_high"], serde_json::json!(100));
-    assert_eq!(kind["branches"][2]["key_high"], serde_json::json!(38));
-    assert_eq!(kind["branches"][0]["key_low"], serde_json::json!(36));
-    assert_eq!(kind["branches"][0]["key_high"], serde_json::json!(36));
+    assert_eq!(kind["branches"][2]["key_high"], serde_json::json!(4));
+    assert_eq!(kind["branches"][0]["key_low"], serde_json::Value::Null, "0 is the default, left out");
+    assert_eq!(kind["branches"][0]["key_high"], serde_json::json!(0));
     assert_eq!(kind["branches"][0]["choke"], serde_json::Value::Null);
     assert_eq!(kind["branches"][1]["choke"], serde_json::json!(1));
     assert_eq!(from_json(&written), Ok(project));
@@ -1666,11 +1666,11 @@ fn every_feature() -> Project {
     lane.insert(AutomationPoint::new(8.0, 2.0));
     eq.automation.push(lane);
     project.channels[0].devices.push(eq);
-    // Version 25: a drum kit with sixteen pads, each on its own note, a velocity range and a
-    // choke group.
-    let pads: Vec<Branch> = (0..16)
+    // Version 25: a drum kit with 128 pads, each on its own key, a velocity range and a choke
+    // group.
+    let pads: Vec<Branch> = (0..128)
         .map(|i| {
-            let key = 36 + i as u8;
+            let key = i as u8;
             let mut pad = Branch::pad(format!("Pad {}", i + 1), key);
             pad.choke = u8::from(i % 2 == 1);
             pad
@@ -1680,7 +1680,7 @@ fn every_feature() -> Project {
     if let Some(group) = kit.as_group_mut() {
         group.branches[1].velocity_low = 20;
         group.branches[1].velocity_high = 100;
-        group.branches[2].key_high = 38;
+        group.branches[2].key_high = 4;
         group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
     }
     project.channels[0].devices.push(kit);

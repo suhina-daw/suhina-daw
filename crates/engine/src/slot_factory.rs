@@ -110,7 +110,7 @@ impl SlotFactory<'_> {
                 .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::Instrument),
             DeviceKind::Group(group) if depth < suhina_model::MAX_DEVICE_GROUP_DEPTH => {
                 group.drum_kit
-                    || group.branches.iter().enumerate().take(suhina_model::MAX_BRANCHES).any(|(b, branch)| {
+                    || group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS).any(|(b, branch)| {
                         branch.devices.iter().enumerate().any(|(i, device)| {
                             let mut inner = path.to_vec();
                             inner.extend([b, i]);

@@ -11,8 +11,10 @@
 
 use crate::{ChannelId, Device, DeviceId, DeviceKind, Extensions, ValidationError};
 
-/// Most branches one device group holds, and the number of pads a drum kit has.
+/// Most branches one ordinary device group holds.
 pub const MAX_BRANCHES: usize = 16;
+/// A drum kit's pads: eight banks of sixteen, one for each MIDI key from 0 to 127.
+pub const MAX_DRUM_PADS: usize = 128;
 /// Most choke groups a drum kit's pads share.
 pub const MAX_CHOKE_GROUP: u8 = 16;
 /// How many macros every device group has.
@@ -21,14 +23,15 @@ pub const MACROS: usize = 8;
 pub const MAX_MACRO_MAPPINGS: usize = 32;
 /// How deep device groups nest: a group inside a group inside a group inside a group.
 pub const MAX_DEVICE_GROUP_DEPTH: usize = 4;
-/// Most devices a channel holds, counting every device at every depth, groups included.
-pub const MAX_DEVICES: usize = 64;
+/// Most devices a channel holds, counting every device at every depth, groups included. A drum
+/// kit's 128 pads and an effect on each need much more than the old sixteen-branch cap.
+pub const MAX_DEVICES: usize = 512;
 
 /// The devices of a device group: its branches and macros. Its own values (`mix`, `gain`,
 /// `macro.1` … `macro.8`) are ordinary parameters of the [`Device`] that holds it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceGroup {
-    /// At least one, at most [`MAX_BRANCHES`].
+    /// At least one, at most [`MAX_BRANCHES`]; exactly [`MAX_DRUM_PADS`] for a drum kit.
     pub branches: Vec<Branch>,
     /// Always [`MACROS`]; a macro without mappings is still there (its name and value are kept).
     pub macros: Vec<Macro>,
@@ -406,7 +409,7 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
             errors.push(at(|c, d| ValidationError::DeviceGroupTooDeep { channel: c, device: d }));
         }
         if group.drum_kit {
-            if group.branches.len() != MAX_BRANCHES {
+            if group.branches.len() != MAX_DRUM_PADS {
                 errors.push(at(|c, d| ValidationError::DrumKitPads { channel: c, device: d }));
             }
         } else if group.branches.is_empty() || group.branches.len() > MAX_BRANCHES {

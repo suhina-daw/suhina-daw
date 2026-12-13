@@ -20,10 +20,14 @@ pub(super) const BRANCH_BUTTON: f32 = 16.0;
 
 pub(super) const BRANCH_VALUE: f32 = 44.0;
 
-/// Height of one pad in a drum kit's grid, the gap between pads, and the columns it lays out.
+/// Height of one pad in a drum kit's grid, the gap between pads, the columns it lays out, and
+/// the rows it shows before the grid scrolls to the next bank.
 pub(super) const DRUM_PAD_ROW: f32 = 32.0;
 pub(super) const DRUM_PAD_GAP: f32 = 2.0;
 pub(super) const DRUM_COLUMNS: usize = 4;
+pub(super) const DRUM_VISIBLE_ROWS: usize = 4;
+pub(super) const DRUM_VIEWPORT: f32 =
+    DRUM_VISIBLE_ROWS as f32 * DRUM_PAD_ROW + (DRUM_VISIBLE_ROWS - 1) as f32 * DRUM_PAD_GAP;
 
 /// The branch of the group at `at` whose devices the chain shows, kept per group while the app
 /// runs (the first one until another is clicked).
@@ -49,9 +53,7 @@ pub(super) fn flattened<'a>(ui: &Ui, track: TrackId, devices: &'a [DeviceBox], o
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
 pub(super) fn group_height(group: &GroupBox, insets: [f32; 4]) -> f32 {
     if group.drum_kit {
-        let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
-        let grid = rows as f32 * DRUM_PAD_ROW + rows.saturating_sub(1) as f32 * DRUM_PAD_GAP;
-        insets[0] + ROW + PAD + grid + insets[2]
+        insets[0] + ROW + PAD + DRUM_VIEWPORT + insets[2]
     } else {
         insets[0] + ROW + PAD + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
     }
@@ -343,7 +345,7 @@ pub(super) fn group_panel(
         drum_pads(
             ui,
             painter,
-            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_PAD_ROW)),
+            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_VIEWPORT)),
             track,
             device,
             group,
@@ -536,16 +538,36 @@ fn drum_pads(
     let at = device.at.value();
     let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
     let columns = group.branches.len().clamp(1, DRUM_COLUMNS);
-    let cell_width = ((area.width() - DRUM_PAD_GAP * (columns.saturating_sub(1)) as f32) / columns as f32).max(1.0);
+    let step = DRUM_PAD_ROW + DRUM_PAD_GAP;
+    // Leave the right edge for the scroll bar, which is drawn over the list as the browser's is.
+    let grid = Rect::from_min_size(area.min, Vec2::new((area.width() - 6.0).max(1.0), area.height()));
+    let cell_width = ((grid.width() - DRUM_PAD_GAP * (columns.saturating_sub(1)) as f32) / columns as f32).max(1.0);
+    let visible_rows = rows.min(DRUM_VISIBLE_ROWS);
+    let most = rows.saturating_sub(visible_rows);
+    let scroll_id = Id::unique(("drum-scroll", track.0, &device.at));
+    let mut first = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(most);
+    // The wheel over the pads moves the grid by whole rows, and does not reach the chain's
+    // scroll area behind it.
+    if let Some(pointer) = ui.ctx().pointer_latest_pos()
+        && area.contains(pointer)
+    {
+        let delta = ui.input(|i| i.smooth_scroll_delta.y);
+        if delta != 0.0 {
+            let change = (f64::from(delta) / f64::from(step)).round() as isize;
+            first = (first as isize - change).clamp(0, most as isize) as usize;
+            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            ui.ctx().request_repaint();
+        }
+    }
     let dim = super::hint_ink();
-    for row in 0..rows {
+    for row in first..(first + visible_rows) {
         for column in 0..columns {
             let index = row * DRUM_COLUMNS + column;
             let Some(branch) = group.branches.get(index) else { continue };
             let cell = Rect::from_min_size(
                 Pos2::new(
-                    area.left() + column as f32 * (cell_width + DRUM_PAD_GAP),
-                    area.top() + row as f32 * (DRUM_PAD_ROW + DRUM_PAD_GAP),
+                    grid.left() + column as f32 * (cell_width + DRUM_PAD_GAP),
+                    grid.top() + (row - first) as f32 * step,
                 ),
                 Vec2::new(cell_width, DRUM_PAD_ROW),
             );
@@ -649,6 +671,12 @@ fn drum_pads(
             widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), dim);
         }
     }
+    // The pads are drawn where they are, so the bar is the one a list of rows gets.
+    let mut offset = first as f32 * step;
+    let content = rows as f32 * step - DRUM_PAD_GAP;
+    crate::kit::scroll::vertical_bar(ui, area, scroll_id.with("bar"), content, &mut offset);
+    let first = (offset / step).round().clamp(0.0, most as f32) as usize;
+    ui.data_mut(|d| d.insert_temp(scroll_id, first));
 }
 
 /// The line over a device inside a group, so the devices after a group's panel read as its

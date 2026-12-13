@@ -35,7 +35,7 @@ pub use clip_audio::{
     envelope_db_at, gain_to_db, max_clip_gain,
 };
 pub use groups::{
-    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES,
+    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_DRUM_PADS,
     MAX_MACRO_MAPPINGS, Macro, MacroMapping, MappedDevice, count_devices, device_at, device_at_mut,
     group_depth as device_group_depth, has_groups, visit_devices_mut, walk_devices,
 };
@@ -1567,7 +1567,7 @@ impl fmt::Display for ValidationError {
             ),
             Self::DrumKitPads { channel, device } => write!(
                 f,
-                "drum kit {} on channel {} does not have exactly {MAX_BRANCHES} pads",
+                "drum kit {} on channel {} does not have exactly {MAX_DRUM_PADS} pads",
                 path(device),
                 channel.0
             ),

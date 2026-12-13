@@ -313,7 +313,7 @@ fn instruments_in_groups_follow_the_chain_rules() {
 }
 
 #[test]
-fn groups_nest_four_deep_and_a_track_holds_sixty_four_devices() {
+fn groups_nest_four_deep_and_a_track_holds_512_devices() {
     let mut session = Session::new(project(false));
     run(&mut session, "device.addGroup", json!({ "track": 1 })).unwrap();
     run(&mut session, "device.addGroup", json!({ "track": 1, "position": "0/0/0" })).unwrap();
@@ -321,10 +321,10 @@ fn groups_nest_four_deep_and_a_track_holds_sixty_four_devices() {
     run(&mut session, "device.addGroup", json!({ "track": 1, "position": "0/0/0/0/0/0/0" })).unwrap();
     let fifth = run(&mut session, "device.addGroup", json!({ "track": 1, "position": "0/0/0/0/0/0/0/0/0" }));
     assert!(fifth.is_err(), "{fifth:?}");
-    for _ in 0..60 {
+    for _ in 0..508 {
         run(&mut session, "device.add", json!({ "track": 1, "id": "utility", "position": "0/0/0" })).unwrap();
     }
-    assert_eq!(count_devices(devices(&session)), 64);
+    assert_eq!(count_devices(devices(&session)), 512);
     assert!(run(&mut session, "device.add", json!({ "track": 1, "id": "utility" })).is_err());
     assert!(run(&mut session, "device.duplicate", json!({ "track": 1, "device": "0/0/0" })).is_err());
 }
@@ -420,17 +420,17 @@ fn a_nam_device_in_a_group_loads_its_file() {
 }
 
 #[test]
-fn a_drum_kit_is_added_with_sixteen_sampler_pads_and_undoes() {
+fn a_drum_kit_is_added_with_128_sampler_pads_and_undoes() {
     let mut session = Session::new(project(true));
     let before = session.project().clone();
     let added = run(&mut session, "device.addDrumKit", json!({ "track": 1, "name": "Kit" })).unwrap();
     assert_eq!(added["device"], 0);
-    assert_eq!(added["pads"], 16);
+    assert_eq!(added["pads"], 128);
     let group = devices(&session)[0].as_group().cloned().unwrap();
     assert!(group.drum_kit);
-    assert_eq!(group.branches.len(), 16);
+    assert_eq!(group.branches.len(), 128);
     for (i, pad) in group.branches.iter().enumerate() {
-        let key = 36 + i as u8;
+        let key = i as u8;
         assert_eq!(pad.key_low, key);
         assert_eq!(pad.key_high, key);
         assert_eq!((pad.velocity_low, pad.velocity_high, pad.choke), (1, 127, 0));
@@ -440,10 +440,11 @@ fn a_drum_kit_is_added_with_sixteen_sampler_pads_and_undoes() {
     }
     let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
     assert_eq!(listed[0]["drum_kit"], true);
-    assert_eq!(listed[0]["branches"][0]["key_low"], 36);
-    assert_eq!(listed[0]["branches"][0]["key_high"], 36);
+    assert_eq!(listed[0]["branches"][0]["key_low"], 0);
+    assert_eq!(listed[0]["branches"][0]["key_high"], 0);
     assert_eq!(listed[0]["branches"][0]["velocity_low"], 1);
-    assert_eq!(listed[0]["branches"][15]["choke"], 0);
+    assert_eq!(listed[0]["branches"][127]["key_low"], 127);
+    assert_eq!(listed[0]["branches"][127]["choke"], 0);
     undo_all(&mut session, 1);
     assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before });
 }
@@ -466,7 +467,7 @@ fn a_pad_moves_its_note_and_joins_a_choke_group() {
     // A bad pad, note or choke group changes nothing.
     let after = session.project().clone();
     for (id, params) in [
-        ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 16, "key": 40 })),
+        ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 128, "key": 40 })),
         ("pad.setNote", json!({ "track": 1, "device": 0, "pad": 0, "key": 128 })),
         ("pad.setChoke", json!({ "track": 1, "device": 0, "pad": 0, "choke": 17 })),
     ] {

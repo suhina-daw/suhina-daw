@@ -540,7 +540,7 @@ state, Simpler, Reverb, racks inside racks).
 | `MacroDisplayNames.0` … `.15@Value` | `Macro 1` … by default, `PUNCH`, `BODY` | the first eight macros' names |
 
 Limits, each with a warning: more than 16 chains keeps the first 16, a rack nested deeper than
-four groups is a placeholder, and a channel keeps its first 64 devices counted at every depth.
+four groups is a placeholder, and a channel keeps its first 512 devices counted at every depth.
 
 Still open: where Live stores which parameters a macro moves. The macro elements hold only their
 value, range and automation target, and no element in the sets names a macro by index except a

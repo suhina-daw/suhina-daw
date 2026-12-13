@@ -66,7 +66,7 @@ fn paths_find_devices_at_every_depth() {
 }
 
 #[test]
-fn a_drum_kit_is_sixteen_pads_that_each_play_their_note() {
+fn a_drum_kit_is_128_pads_that_each_play_their_note() {
     let mut branch = Branch::pad("Pad 1", 36);
     assert!(branch.plays(36, 0.5));
     assert!(!branch.plays(35, 0.5));
@@ -75,19 +75,19 @@ fn a_drum_kit_is_sixteen_pads_that_each_play_their_note() {
     branch.velocity_high = 100;
     assert!(branch.plays(36, 20.0 / 127.0));
     assert!(!branch.plays(36, 19.0 / 127.0));
-    let pads: Vec<Branch> = (0..MAX_BRANCHES).map(|i| Branch::pad(format!("Pad {}", i + 1), 36 + i as u8)).collect();
+    let pads: Vec<Branch> = (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
     let device = Device::drum_kit("Kit", pads);
     assert_eq!(errors(vec![device.clone()]), vec![]);
     assert!(device.as_group().is_some_and(|g| g.drum_kit));
 }
 
 #[test]
-fn a_drum_kit_keeps_exactly_sixteen_pads() {
+fn a_drum_kit_keeps_exactly_128_pads() {
     let refused = ValidationError::DrumKitPads { channel: ChannelId(1), device: vec![0] };
-    let pads = |n: usize| (0..n).map(|i| Branch::pad(format!("Pad {}", i + 1), 36)).collect::<Vec<_>>();
-    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(15))]), vec![refused.clone()]);
-    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(17))]), vec![refused]);
-    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(16))]), vec![]);
+    let pads = |n: usize| (0..n).map(|i| Branch::pad(format!("Pad {}", i + 1), (i % 128) as u8)).collect::<Vec<_>>();
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(127))]), vec![refused.clone()]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(129))]), vec![refused]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(MAX_DRUM_PADS))]), vec![]);
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn groups_nest_four_deep_and_no_deeper() {
 }
 
 #[test]
-fn a_channel_holds_sixty_four_devices_counting_every_depth() {
+fn a_channel_holds_512_devices_counting_every_depth() {
     let full = group(vec![branch((0..MAX_DEVICES - 1).map(|_| builtin("utility")).collect())]);
     assert_eq!(errors(vec![full.clone()]), vec![]);
     assert_eq!(errors(vec![full, builtin("utility")]), vec![ValidationError::TooManyDevices(ChannelId(1))]);

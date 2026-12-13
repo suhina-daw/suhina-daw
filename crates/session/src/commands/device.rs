@@ -201,7 +201,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.addDrumKit",
-        label: "Add a drum kit: sixteen pads from the key 36 up, each with a Sampler at its note; drop a sample on a pad to fill it",
+        label: "Add a drum kit: 128 pads, one for each MIDI key, each with a Sampler at its note; drop a sample on a pad to fill it",
         params: &[DEVICE_TRACK, POSITION, optional("name", ParamType::Text, "the kit's name (default Drum Kit)")],
         kind: CommandKind::EDIT,
         run: device_groups::add_drum_kit,
