@@ -961,6 +961,32 @@ fn the_edit_keys_act_on_the_picked_notes() {
     assert_eq!(tool(&harness), NoteTool::Mute);
     key(&mut harness, none, egui::Key::Num1);
     assert_eq!(tool(&harness), NoteTool::Select);
+
+    // Ctrl and the arrows pick the next and the previous note, in time and then from the lowest
+    // key: the first where none is picked.
+    key(&mut harness, command, egui::Key::ArrowUp);
+    assert_eq!(picked(&harness), [(0, Ok(60))]);
+    key(&mut harness, command, egui::Key::ArrowUp);
+    assert_eq!(picked(&harness), [(0, Ok(64))]);
+    key(&mut harness, command, egui::Key::ArrowDown);
+    assert_eq!(picked(&harness), [(0, Ok(60))]);
+
+    // Z makes the rows as high as shows the picked note, Shift+Z as high as shows them all.
+    let height = |harness: &Harness<'static, App>| harness.state().audio_editor().notes().rows().1;
+    key(&mut harness, none, egui::Key::Z);
+    let one = height(&harness);
+    key(&mut harness, shift, egui::Key::Z);
+    let all = height(&harness);
+    assert!(one > all && all >= 6.0, "one note's rows are higher than all the notes': {one} and {all}");
+
+    // A click on a key of the column picks the notes that sound on that key, and no other.
+    let row = harness.get_by_label("Chord note E3").rect().center().y;
+    let column = harness.get_by_label("Chord note keys").rect();
+    let on_key = egui::pos2(column.center().x, row);
+    drag_from_to(&mut harness, on_key, on_key);
+    let on_it = picked(&harness);
+    assert!(on_it.contains(&(0, Ok(64))), "{on_it:?}");
+    assert!(!on_it.contains(&(0, Ok(60))) && !on_it.contains(&(0, Ok(67))), "{on_it:?}");
 }
 
 /// Notes copied in one chord are pasted where the time selection starts: in the chord struck
