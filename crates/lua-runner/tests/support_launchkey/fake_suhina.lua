@@ -390,6 +390,8 @@ function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
         can_undo = can_undo,
         can_redo = can_redo,
         capture_notes = capture_notes or 0,
+        last_keys = {},
+        last_key_at = 0,
     }
 end
 

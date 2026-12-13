@@ -738,6 +738,8 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let p = session.project();
     let arrangement_clips: usize = p.arrangement.lanes.iter().map(|l| l.clips.len()).sum();
     let launcher_clips = p.launcher.columns.iter().flat_map(|c| &c.slots).filter(|s| s.clip.is_some()).count();
+    let last = session.capture.last();
+    let last_keys = last.as_ref().map(|(keys, _)| keys.clone()).unwrap_or_default();
     Ok(json!({
         "source": session.source().map(|s| s.display().to_string()),
         "unsaved_changes": session.has_unsaved_changes(),
@@ -754,6 +756,8 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
         "capture_notes": session.capture.notes(),
+        "last_keys": last_keys,
+        "last_key_at": last.as_ref().map(|(_, at)| *at).unwrap_or(0),
         "view": if session.arrangement_shown { "arrangement" } else { "session" },
         "zoom_h": session.arrangement_zoom.0,
         "zoom_v": session.arrangement_zoom.1,

@@ -45,11 +45,19 @@ struct State {
     done: VecDeque<CapturedNote>,
     /// The newest event time seen, so notes read and taken together keep one span.
     latest: u64,
+    /// The keys of the last chord played, with the live-clock time of its newest press, for the
+    /// sequencer's step key. Kept across captures: it says what was last played, not what waits.
+    last: Option<(Vec<u8>, u64)>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { held: VecDeque::with_capacity(MAX_HELD), done: VecDeque::with_capacity(MAX_NOTES), latest: 0 }
+        Self {
+            held: VecDeque::with_capacity(MAX_HELD),
+            done: VecDeque::with_capacity(MAX_NOTES),
+            latest: 0,
+            last: None,
+        }
     }
 }
 
@@ -77,6 +85,10 @@ impl Capture {
                     push_note(&mut state, old, time);
                 }
                 state.held.push_back(Held { source, key, velocity, start: time });
+                let mut keys: Vec<u8> = state.held.iter().map(|held| held.key).collect();
+                keys.sort_unstable();
+                keys.dedup();
+                state.last = Some((keys, time));
             }
             LiveEvent::NoteOff { key } => close_key(&mut state, source, key, time),
             LiveEvent::AllNotesOff => {
@@ -108,6 +120,12 @@ impl Capture {
         let now = suhina_engine::live_now().max(state.latest);
         trim(&mut state, now);
         state.held.len() + state.done.len()
+    }
+
+    /// The keys of the last chord the MIDI inputs played, with the live-clock time of its newest
+    /// press, for a step editor's key.
+    pub(crate) fn last(&self) -> Option<(Vec<u8>, u64)> {
+        self.lock().last.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

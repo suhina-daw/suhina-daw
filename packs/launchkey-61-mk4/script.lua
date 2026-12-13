@@ -93,6 +93,10 @@ local seq = {
     requested = nil,
     viewed = nil,
     last_toggle_at = nil,
+    -- The live-clock time of the last step press, so a chord played since then is the next
+    -- step's key, and the step Shift + a pad selected for the note editor.
+    last_step_at = nil,
+    edit_step = nil,
     slot_key = nil,
     creating = nil,
     create_failed = nil,
@@ -1100,7 +1104,7 @@ function seq.sync()
         if seq.pending ~= nil and seq.pending.track == clip.track and seq.pending.scene == clip.scene then
             local pending = seq.pending
             seq.pending = nil
-            seq.toggle(pending.step, pending.velocity)
+            seq.toggle(pending.step, pending.velocity, pending.at)
         end
         return
     end
@@ -1191,6 +1195,7 @@ function seq.set_mode(mode)
     end
     seq.mode = mode
     seq.page = 0
+    seq.edit_step = nil
     seq.requested = nil
     seq.viewed = nil
     -- Opening the sequencer on an empty selected slot gives it a clip to write in. A slot
@@ -1208,9 +1213,49 @@ function seq.set_mode(mode)
     seq.show_mode()
 end
 
--- A step press: take out every note that starts there, or add one at the nearest existing
--- note's key (C3 on an empty clip) for the selected track's instrument.
-function seq.toggle(step, velocity)
+-- The keys a new step takes when the keyboard played since the previous step press: the last
+-- chord the MIDI inputs heard, however long its keys have been let go. nil keeps the nearest
+-- note's key, so pads alone continue the line already in the clip.
+function seq.entry_keys(at)
+    local project = nil
+    local read, error = suhina.read("project.info", {})
+    if error == nil and type(read) == "table" then
+        project = read
+    elseif not is_nil(info) then
+        project = info
+    end
+    if project == nil then
+        return nil
+    end
+    local keys, when = project.last_keys, project.last_key_at
+    if type(keys) ~= "table" or #keys == 0 or type(when) ~= "number" or when <= 0 then
+        return nil
+    end
+    if seq.last_step_at ~= nil and when <= seq.last_step_at then
+        return nil
+    end
+    if type(at) == "number" and at > 0 and when > at then
+        return nil
+    end
+    return keys
+end
+
+-- The next note that starts after a step's own start: a note's length stops there.
+function seq.next_start(notes, step)
+    local start = step * seq.STEP_BEATS
+    local next_at = nil
+    for _, note in ipairs(notes) do
+        if type(note.time) == "number" and note.time > start and (next_at == nil or note.time < next_at) then
+            next_at = note.time
+        end
+    end
+    return next_at
+end
+
+-- A step press: take out every note that starts there, or add the last played chord (or one
+-- note at the nearest existing note's key, C3 on an empty clip) for the selected track's
+-- instrument.
+function seq.toggle(step, velocity, at)
     velocity = math.max(1, math.min(127, math.floor((velocity or 100) + 0.5)))
     local clip = seq.selected()
     if clip == nil or clip.kind ~= "notes" then
@@ -1219,7 +1264,7 @@ function seq.toggle(step, velocity)
         if clip == nil then
             local slot = seq.slot()
             if slot ~= nil and is_nil(slot.clip) then
-                seq.pending = { track = slot.track, scene = slot.scene, step = step, velocity = velocity }
+                seq.pending = { track = slot.track, scene = slot.scene, step = step, velocity = velocity, at = at }
                 seq.create_on_open = tostring(slot.track) .. ":" .. tostring(slot.scene)
                 seq.creating, seq.create_failed = nil, nil
                 seq.sync()
@@ -1243,26 +1288,162 @@ function seq.toggle(step, velocity)
         end
         suhina.command("note.delete", { track = clip.track, clip = clip.id, notes = notes })
     else
-        local key = seq.key(current, step)
-        local note = {
-            time = step * seq.STEP_BEATS,
-            length = seq.STEP_BEATS,
-            key = key,
-            velocity = velocity,
-        }
+        local keys = seq.entry_keys(at)
+        if keys == nil then
+            keys = { seq.key(current, step) }
+        end
+        local notes = {}
+        for _, key in ipairs(keys) do
+            notes[#notes + 1] = {
+                time = step * seq.STEP_BEATS,
+                length = seq.STEP_BEATS,
+                key = key,
+                velocity = velocity,
+            }
+        end
         suhina.command("note.add", {
             track = clip.track,
             clip = clip.id,
-            notes = { note },
+            notes = notes,
             replace = true,
         })
         -- Sound the step through the selected track's instrument, as the piano roll's keys do.
-        suhina.command("preview.noteOn", {
+        for _, note in ipairs(notes) do
+            suhina.command("preview.noteOn", {
+                track = clip.track,
+                key = note.key,
+                velocity = velocity,
+                length = seq.STEP_BEATS,
+            })
+        end
+    end
+    if type(at) == "number" and at > 0 then
+        seq.last_step_at = at
+    end
+end
+
+-- Shift + a step selects it for the note editor instead of toggling it: encoders 1-4 change
+-- its velocity, length, fine length and nudge while Shift stays down, and Shift + Pad Up/Down
+-- moves the selected step. Releasing Shift leaves the editor.
+function seq.edit(step)
+    local last = math.max(0, seq.max_page() * seq.STEPS + seq.STEPS - 1)
+    seq.edit_step = math.max(0, math.min(last, step))
+    seq.page = math.max(0, math.min(seq.max_page(), math.floor(seq.edit_step / seq.STEPS)))
+    transport.say("Step " .. tostring(seq.edit_step + 1), "Note Edit")
+    refresh()
+end
+
+-- Moves the selected step by one, carrying the pads to its page.
+function seq.edit_move(direction)
+    local step = seq.edit_step
+    if step == nil then
+        step = seq.page * seq.STEPS
+    end
+    seq.edit(step + direction)
+end
+
+-- Sets every note that starts in the selected step to `length` beats, stopping at the next
+-- note's start and at the clip's end so a longer note does not run over them.
+function seq.resize_step(clip, current, notes, length)
+    local step = seq.edit_step
+    if step == nil then
+        return
+    end
+    local start = step * seq.STEP_BEATS
+    local next_at = seq.next_start(current, step)
+    if next_at ~= nil and start + length > next_at then
+        length = math.max(seq.STEP_BEATS / 10, next_at - start)
+    end
+    if type(clip.length) == "number" and clip.length > 0 and start + length > clip.length then
+        length = math.max(seq.STEP_BEATS / 10, clip.length - start)
+    end
+    suhina.command("note.resize", {
+        track = clip.track,
+        clip = clip.id,
+        notes = notes,
+        length = length,
+    })
+end
+
+-- Moves every note that starts in the selected step by a fraction of a step, kept inside the
+-- clip's start and end.
+function seq.nudge_step(clip, in_step, fraction)
+    local first, last = nil, nil
+    for _, note in ipairs(in_step) do
+        if type(note.time) == "number" then
+            local note_end = note.time + (type(note.length) == "number" and note.length or seq.STEP_BEATS)
+            if first == nil or note.time < first then
+                first = note.time
+            end
+            if last == nil or note_end > last then
+                last = note_end
+            end
+        end
+    end
+    if first == nil then
+        return
+    end
+    local beats = fraction * seq.STEP_BEATS
+    if first + beats < 0 then
+        beats = -first
+    end
+    if type(clip.length) == "number" and clip.length > 0 and last + beats > clip.length then
+        beats = clip.length - last
+    end
+    local notes = {}
+    for _, note in ipairs(in_step) do
+        notes[#notes + 1] = { id = note.id }
+    end
+    suhina.command("note.move", {
+        track = clip.track,
+        clip = clip.id,
+        notes = notes,
+        beats = beats,
+    })
+end
+
+-- Encoders 1-4 while a step is selected: velocity, length in steps, fine length in tenths of a
+-- step, and nudge from -20% to +70% of a step, as the device's note editor names them.
+function seq.edit_note(index, value)
+    local step = seq.edit_step
+    local clip = seq.selected()
+    if step == nil or clip == nil or clip.kind ~= "notes" then
+        return
+    end
+    local current, error = suhina.read("note.list", { track = clip.track, clip = clip.id })
+    if error ~= nil or type(current) ~= "table" then
+        return
+    end
+    local in_step = seq.step_notes(current, step)
+    if #in_step == 0 then
+        transport.say("Step " .. tostring(step + 1), "No notes")
+        return
+    end
+    local notes = {}
+    for _, note in ipairs(in_step) do
+        notes[#notes + 1] = { id = note.id }
+    end
+    if index == 0 then
+        local velocity = math.max(1, math.min(127, math.floor(value + 0.5)))
+        suhina.command("note.setVelocity", {
             track = clip.track,
-            key = key,
+            clip = clip.id,
+            notes = notes,
             velocity = velocity,
-            length = seq.STEP_BEATS,
         })
+        transport.say("Velocity", tostring(velocity))
+    elseif index == 1 then
+        local steps = math.max(1, math.min(seq.STEPS, math.floor(value * seq.STEPS / 127 + 0.5)))
+        seq.resize_step(clip, current, notes, steps * seq.STEP_BEATS)
+        transport.say("Length", tostring(steps) .. "/16")
+    elseif index == 2 then
+        local tenths = 1 + math.floor(value * 15 / 127 + 0.5)
+        seq.resize_step(clip, current, notes, tenths * seq.STEP_BEATS / 10)
+        transport.say("Fine", string.format("%d.%d steps", math.floor(tenths / 10), tenths % 10))
+    elseif index == 3 then
+        local fraction = -0.2 + (value / 127) * 0.9
+        seq.nudge_step(clip, in_step, fraction)
+        transport.say("Nudge", string.format("%+d%%", math.floor(fraction * 100 + 0.5)))
     end
 end
 
@@ -1600,6 +1781,10 @@ end
 
 local function encoder_absolute(controller, value)
     local index = controller - ENCODER_FIRST
+    if seq.mode == "sequencer" and shift_down and seq.edit_step ~= nil and index < 4 then
+        seq.edit_note(index, value)
+        return
+    end
     if encoder_mode == "plugin" then
         plugin_encoder(index, value)
     elseif encoder_mode == "mixer" then
@@ -1679,6 +1864,10 @@ end
 
 local function pad_bank(direction)
     if seq.mode == "sequencer" then
+        if shift_down and seq.edit_step ~= nil then
+            seq.edit_move(direction)
+            return
+        end
         seq.page = math.max(0, math.min(seq.max_page(), seq.page + direction))
         refresh()
         return
@@ -1865,13 +2054,18 @@ local function pad_press(note, velocity, timestamp)
     if shift_down then
         if note == PAD_BOTTOM then
             seq.toggle_mode(timestamp)
+        elseif seq.mode == "sequencer" then
+            local step = seq.step(note)
+            if step ~= nil then
+                seq.edit(step)
+            end
         end
         return
     end
     if seq.mode == "sequencer" then
         local step = seq.step(note)
         if step ~= nil then
-            seq.toggle(step, velocity)
+            seq.toggle(step, velocity, timestamp)
         end
         return
     end
@@ -1917,6 +2111,9 @@ local function cc_received(channel, controller, value, timestamp)
     if channel == CHANNEL_FEATURE then
         if controller == SHIFT_CC then
             shift_down = value > 0
+            if not shift_down then
+                seq.edit_step = nil
+            end
             refresh()
         elseif controller == PAD_MODE_CC then
             local changed = pad_mode ~= value
@@ -1937,6 +2134,9 @@ local function cc_received(channel, controller, value, timestamp)
         -- The buttons, the fader buttons among them, carry the Shift button's own state too.
         if controller == SHIFT_CC then
             shift_down = value > 0
+            if not shift_down then
+                seq.edit_step = nil
+            end
             refresh()
         elseif controller >= FADER_BUTTON_FIRST and controller <= FADER_BUTTON_MAIN then
             if value > 0 then
@@ -2227,7 +2427,7 @@ suhina.on_ports(function(inputs, outputs)
         end
         seq.mode = "clip"
         seq.current, seq.notes, seq.page = nil, nil, 0
-        seq.requested, seq.viewed = nil, nil
+        seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
     end
@@ -2256,7 +2456,7 @@ suhina.on_ports(function(inputs, outputs)
     end
     seq.mode = "clip"
     seq.current, seq.notes, seq.page = nil, nil, 0
-    seq.requested, seq.viewed = nil, nil
+    seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
     send(DAW_MODE_ON)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))

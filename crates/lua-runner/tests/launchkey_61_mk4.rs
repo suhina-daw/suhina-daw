@@ -723,6 +723,134 @@ fn shift_and_the_daw_pad_open_the_selected_clips_step_editor() {
 }
 
 #[test]
+fn a_chord_played_on_the_keyboard_sets_the_next_steps() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+
+        -- The MIDI input heard C, E and G just before the pad is pressed.
+        local project = fake.info(false, true, false)
+        project.last_keys = { 60, 64, 67 }
+        project.last_key_at = 2000000
+        fake.reads["project.info"] = project
+        fake.clear()
+        fake.message(suhina.midi.note_on(0, 97, 100), 2100000)
+        local added = fake.last("note.add")
+        assert(#added.params.notes == 3, "the chord's three notes go in")
+        assert(added.params.notes[1].key == 60 and added.params.notes[2].key == 64 and added.params.notes[3].key == 67,
+            "each key of the chord is written")
+        assert(added.params.notes[1].time == 0.25 and added.params.notes[1].length == 0.25, "as one sixteenth step")
+        assert(#fake.commands_of("preview.noteOn") == 3, "the chord sounds through the instrument")
+
+        -- The same chord does not count again: the nearest note's key continues the line.
+        fake.clear()
+        fake.message(suhina.midi.note_on(0, 98, 100), 2200000)
+        local next_step = fake.last("note.add")
+        assert(#next_step.params.notes == 1 and next_step.params.notes[1].key == 60,
+            "without a new key the nearest note's key is kept")
+        assert(#fake.commands_of("preview.noteOn") == 1, "one note sounds")
+
+        -- A key played after the previous step press is the next step's key.
+        project.last_keys = { 72 }
+        project.last_key_at = 2300000
+        fake.clear()
+        fake.message(suhina.midi.note_on(0, 99, 100), 2400000)
+        assert(#fake.last("note.add").params.notes == 1 and fake.last("note.add").params.notes[1].key == 72,
+            "the newly played key is taken")
+        "##,
+    );
+}
+
+#[test]
+fn holding_shift_turns_a_step_pad_into_the_note_editor() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.set_notes(101, {
+            { id = 1, time = 0, length = 0.25, key = 60, velocity = 100, muted = false },
+            { id = 2, time = 1, length = 0.25, key = 64, velocity = 100, muted = false },
+        })
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.state("note.list", fake.notes[101])
+        fake.clear()
+
+        local header = "\x00\x20\x29\x02\x14"
+        fake.cc(6, 63, 127) -- Shift down
+        fake.note(0, 96, 127) -- Shift + step 1
+        assert(#fake.commands_of("note.delete") == 0, "Shift selects the step instead of clearing it")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Step 1")), "the screen names the step")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Note Edit")), "the encoders edit its notes")
+
+        fake.clear()
+        fake.cc(15, 21, 64) -- encoder 1: velocity
+        assert(fake.last("note.setVelocity").params.velocity == 64, "encoder 1 sets the velocity")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Velocity")), "the screen names velocity")
+
+        fake.clear()
+        fake.cc(15, 22, 127) -- encoder 2: length in steps, up to the next note
+        local resized = fake.last("note.resize")
+        assert(math.abs(resized.params.length - 1) < 1e-9, "the length stops at the next note's start")
+
+        fake.clear()
+        fake.cc(15, 23, 127) -- encoder 3: fine length
+        assert(math.abs(fake.last("note.resize").params.length - 0.4) < 1e-9, "fine length is in tenths of a step")
+
+        fake.clear()
+        fake.cc(15, 24, 127) -- encoder 4: nudge forward
+        assert(math.abs(fake.last("note.move").params.beats - 0.175) < 1e-9, "nudge runs to +70% of a step")
+
+        fake.clear()
+        fake.cc(0, 107, 127) -- Shift + Pad Down moves to step 2
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Step 2")), "the selected step moves")
+
+        -- Releasing Shift leaves the editor: the encoders take their mode back.
+        fake.cc(6, 63, 0)
+        fake.clear()
+        fake.cc(15, 21, 64)
+        assert(#fake.commands_of("note.setVelocity") == 0, "the editor ends with Shift")
+        "##,
+    );
+}
+
+#[test]
+fn a_step_near_the_clip_end_nudges_within_the_clip() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.set_notes(101, { { id = 1, time = 3.75, length = 0.25, key = 60, velocity = 100, muted = false } })
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.state("note.list", fake.notes[101])
+        fake.clear()
+
+        fake.cc(6, 63, 127)
+        fake.note(0, 119, 127) -- Shift + step 16
+        fake.clear()
+        fake.cc(15, 24, 127) -- nudge forward, past the clip's end
+        assert(fake.last("note.move").params.beats == 0, "the note stays inside the clip")
+        "##,
+    );
+}
+
+#[test]
 fn the_sequencer_takes_the_selected_tracks_first_clip_and_pages_its_steps() {
     let fake = started(4, 2, 8);
     fake.run(

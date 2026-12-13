@@ -66,8 +66,13 @@ reset and leaves DAW mode.
   too, if a firmware sends it). Each pad is a
   sixteenth note of a bar; a step with a note takes the clip's color, an empty step is dark, and
   Pad Up and Pad Down page through a clip longer than a bar. A press takes out the notes that
-  start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
-  selected track with the pad's velocity and sounds it through that track's instrument. The selected clip opens in
+  start at that step, or adds the last chord played on the keyboard (the keys still down at its
+  newest press, even after they are let go) on the selected track with the pad's velocity and
+  sounds it through that track's instrument; with no key played since the previous step it adds
+  one at the nearest note's key (C3 for a clip with no notes). Shift + a step selects it for the
+  note editor instead of toggling it: encoders 1 to 4 change the step's velocity, its length in
+  steps, its fine length in tenths of a step, and its nudge from -20% to +70% of a step, and
+  Shift + Pad Up/Down moves the selected step. Releasing Shift ends the editor. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
   selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
   and writes that step in; deleting the clip does not make another.
@@ -119,9 +124,7 @@ reset and leaves DAW mode.
   through its Channel 7 report; Custom modes are left to the user.
 
 Not yet: the faders' own temporary displays (a fader's raw control name), the Custom encoder and
-pad modes, aftertouch, and the sequencer's note key from the keyboard or its per-step length and
-nudge (a step takes the nearest note's key, or C3 when the clip is empty; its velocity is the
-pad's). The fader
+pad modes, and aftertouch. The fader
 buttons' Select page uses the selected white and a dim gray because the track reading carries no
 track color; Scene Launch is green while its scene plays and white
 when it has clips, rather than the scene's own color. The pad pages do not blink queued clips on

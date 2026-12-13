@@ -105,6 +105,24 @@ fn the_buffer_drops_its_oldest_notes_past_the_cap() {
 }
 
 #[test]
+fn the_last_chord_is_the_keys_of_the_newest_press() {
+    let capture = Capture::default();
+    let port = source(7, 0);
+    capture.record(port, note_on(60, 0.5), 1_000);
+    capture.record(port, note_on(64, 0.5), 1_100);
+    capture.record(port, note_on(67, 0.5), 1_200);
+    assert_eq!(capture.last(), Some((vec![60, 64, 67], 1_200)), "the newest press names the chord");
+    capture.record(port, note_off(64), 1_300);
+    assert_eq!(capture.last(), Some((vec![60, 64, 67], 1_200)), "a release keeps the chord");
+    let _ = capture.take(2_000);
+    assert_eq!(capture.last(), Some((vec![60, 64, 67], 1_200)), "a take keeps the chord");
+    capture.record(port, note_off(60), 2_100);
+    capture.record(port, note_off(67), 2_200);
+    capture.record(port, note_on(72, 0.5), 2_300);
+    assert_eq!(capture.last(), Some((vec![72], 2_300)), "a single key after the chord replaces it");
+}
+
+#[test]
 fn notes_counts_held_and_completed_notes_and_none_after_a_take() {
     let capture = Capture::default();
     let port = source(7, 0);
