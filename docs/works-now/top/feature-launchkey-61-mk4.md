@@ -1,10 +1,13 @@
 - A Launchkey 61 MK4 surface program ships with Suhina: its 2x8 pads launch clips and show their
-  state, Shift and the DAW pad turn them into the selected clip's 16-step sequencer and open it
-  in the piano roll (an empty selected slot gets its clip), where Play launches the clip and Stop
-  stops it, the faders and their buttons mix and arm, the encoders follow the selected
-  device, the mixer or the sends, Drum mode's pads play the armed track's instrument through the
-  regular MIDI port, its Transport encoders scrub, zoom, set the loop and jump markers, and
-  read out position, loop, marker and tempo, the transport and workflow buttons run the session
-  (Capture MIDI fills the selected empty slot with the keyboard's last eight bars, Quantise snaps
-  the selected clip's notes), the screen shows the selected track and each encoder's parameter
-  and value, and the Launcher outlines the 8x2 window the pads see. The script enters the controller's DAW mode and leaves it on quit.
+  state, Shift + the DAW pad opens the selected clip's 16-step sequencer in the piano roll (chord
+  entry from the keyboard, Shift + step note editing, Function copy/paste, doubling and grid, and
+  a Scene Launch clip-select page), and Drum mode takes the DAW Drum layout, lights the pads in
+  the selected track's color, and plays and records through the armed instrument. The faders mix
+  and the ninth is Main; the fader buttons arm and select; the encoders follow the selected
+  device's dials, switches and lists, the mixer, the sends (making a missing send) or the
+  Arrangement transport (scrub, both zooms, loop points, markers and tempo); the transport and
+  workflow buttons run the session, including a view-aware Record, Capture MIDI with sustained
+  notes, Quantise, pause and a double-Stop; the project's scale root and type go to the device;
+  the screen names the track, the encoder, the fader, the bank, the device and the pad mode; and
+  the Launcher outlines the 8x2 window the pads see. The script enters the controller's DAW mode
+  and leaves it on quit.
