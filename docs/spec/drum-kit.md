@@ -52,8 +52,8 @@ says whether a note plays it. `Device::drum_kit(name, pads)` makes the device. A
 most `MAX_DEVICES` (512) devices counting every pad and every effect, so 128 pads and an effect on
 each fit.
 
-The project file writes `"drum_kit": true` on the group (version 25) and writes a branch's range
-fields only when they differ from the defaults. Files before version 25 read with the defaults.
+The project file writes `"drum_kit": true` on the group (version 26) and writes a branch's range
+fields only when they differ from the defaults. Files before version 26 read with the defaults.
 
 ## Routing
 
@@ -132,7 +132,7 @@ kit because an instrument group has no dry signal.
 - Model: a drum kit keeps 128 pads; the key, velocity and choke ranges are validated;
   `Branch::plays` covers the edges.
 - Project file: a drum kit round-trips, the defaults are left out, a bad range refuses the file,
-  and the version 25 file pins the shape.
+  and the version 26 file pins the shape.
 - Engine: a note reaches only the pad whose range holds it; a pad plays only its velocities; two
   pads on one note layer; a choke group cuts the other pad and leaves the choking one playing; an
   ordinary group still layers every note.
