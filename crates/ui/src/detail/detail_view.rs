@@ -1616,7 +1616,7 @@ fn device_panel(
     // A plug-in that edits clips over ARA has an ARA button beside its X (or its Sidechain), lit
     // while it is one of the track's clip hosts; a click switches it (`device.setAra`, ADR 0033 ›
     // Amendment: several ARA plug-ins on a track).
-    if let Some(switch) = device.ara {
+    if let Some(switch) = &device.ara {
         let font = theme::ui_font(theme::TEXT_TINY);
         const DOT: f32 = 8.0;
         let width = widgets::text_width(ui, "ARA", font.clone()) + 6.0 + DOT;
@@ -1662,7 +1662,15 @@ fn device_panel(
             ));
         }
     }
-    let kind_width = widgets::text_width(ui, &device.kind, theme::ui_font(theme::TEXT_TINY));
+    // On the ARA tab the header shows the count, with the full list on hover and for readers.
+    let clips = device.ara.as_ref().filter(|s| s.host).map(|s| &s.clips);
+    let count = clips.map(|list| match list.len() {
+        0 => "No clips".to_string(),
+        1 => "1 clip".to_string(),
+        n => format!("{n} clips"),
+    });
+    let kind = count.as_deref().unwrap_or(&device.kind);
+    let kind_width = widgets::text_width(ui, kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
     // runs, the file it is set) and, for a file-backing device, the folders' lists.
     let state = crate::detail::device_widgets::PanelState {
@@ -1708,14 +1716,23 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    widgets::text_in(
-        painter,
-        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom())),
-        Align2::RIGHT_CENTER,
-        &device.kind,
-        theme::ui_font(theme::TEXT_TINY),
-        dim,
-    );
+    let kind_rect =
+        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
+    widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);
+    if let Some(list) = clips {
+        let response = ui.interact(kind_rect, Id::unique(("ara-clips", track.0, &device.at)), Sense::hover());
+        response.widget_info(|| {
+            let label = if list.is_empty() {
+                format!("{}: {kind}", device.name)
+            } else {
+                format!("{}: {kind} — {}", device.name, list.join(", "))
+            };
+            egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        });
+        if response.hovered() && !list.is_empty() {
+            response.on_hover_text(list.join("\n"));
+        }
+    }
 
     let body = Rect::from_min_max(
         Pos2::new(rect.left() + PAD, header.bottom() + PAD),

@@ -1340,9 +1340,11 @@ impl Session {
         let Some(channel) = self.project.track(track).and_then(|t| t.channel) else {
             return;
         };
+        let owner = clip.and_then(|id| self.clip_ara_device(track, id));
         let region = clip.map(|c| format!("clip-{}", c.0));
         for device in suhina_engine::plugin_devices(&self.project).into_iter().filter(|d| d.channel == channel) {
-            self.plugins.select_ara(device.key, region.clone());
+            let selected = if device.path.len() == 1 && owner == Some(device.position) { region.clone() } else { None };
+            self.plugins.select_ara(device.key, selected);
         }
     }
 

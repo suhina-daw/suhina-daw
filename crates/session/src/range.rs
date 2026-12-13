@@ -741,7 +741,7 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
     Ok(json!({ "clips": clips, "edits_carried": carried }))
 }
 
-/// Puts on `to`'s channel, first, the plug-in that edits clips on `from` (device `device`) as its
+/// Puts on `to`'s channel, after its existing clip hosts, the plug-in that edits clips on `from` (device `device`) as its
 /// clip host, when `to` has no clip host of that plug-in yet: a clip moved there with its edits
 /// kept is edited there by the same plug-in (ADR 0033 step 6). An insert of the same plug-in on
 /// `to` is not one: a plug-in in a chain is an insert and edits no clip (ADR 0033, amendment). It
@@ -765,7 +765,8 @@ fn add_editor_like(
     }
     let mut host = suhina_model::Device::new(source.0, source.1);
     host.clip_host = true;
-    channel.devices.insert(0, host);
+    let at = channel.devices.iter().take_while(|d| d.clip_host).count();
+    channel.devices.insert(at, host);
     Ok(())
 }
 

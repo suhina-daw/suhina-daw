@@ -522,8 +522,10 @@ pub fn bars_beats(beats: f64, bar_beats: f64, from_one: u64) -> String {
 }
 
 /// A plug-in's ARA switch ([`DeviceBox::ara`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AraSwitch {
+    /// Arrangement clip names with start beats to distinguish copies of the same take.
+    pub clips: Vec<String>,
     /// It is one of the track's clip hosts.
     pub host: bool,
     /// It holds a saved state of its own.
@@ -882,7 +884,7 @@ pub(super) fn chain(
                 .collect()
         })
         .unwrap_or_default();
-    let hosts: Vec<DeviceBox> = channel
+    let mut hosts: Vec<DeviceBox> = channel
         .map(|c| {
             c.devices
                 .iter()
@@ -892,6 +894,16 @@ pub(super) fn chain(
                 .collect()
         })
         .unwrap_or_default();
+    if !hosts.is_empty() {
+        for clip in project.arrangement.lanes.iter().filter(|l| l.track == Some(id)).flat_map(|l| &l.clips) {
+            let Some(at) = project.clip_host_of(id, clip) else { continue };
+            if let Some(switch) = hosts.iter_mut().find(|h| h.index == at).and_then(|h| h.ara.as_mut()) {
+                let name =
+                    project.content(clip.content).map(|c| c.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("Clip");
+                switch.clips.push(format!("{name} (beat {})", clip.start));
+            }
+        }
+    }
     let mut devices: Vec<DeviceBox> = devices;
     if let Some(channel) = channel {
         let mut sources = None;
@@ -1074,7 +1086,7 @@ pub(super) fn device_box(
         },
         ara: (path.len() == 1
             && (d.clip_host || report.as_ref().and_then(Option::as_ref).is_some_and(|r| r.can_edit_clips)))
-        .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some() }),
+        .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some(), clips: Vec::new() }),
         plugin: report.map(PluginBox::from_report),
         sidechain: None,
     }

@@ -8,6 +8,19 @@ use super::*;
 /// How soon a second Escape must follow the first to count as Escape twice, in seconds.
 const DOUBLE_ESCAPE: f64 = 0.45;
 
+/// Only the assigned host may open here. A missing report means it is still loading.
+pub(super) fn ara_editor(
+    session: &Session,
+    track: TrackId,
+    clip: ClipId,
+    mut editors: impl Iterator<Item = (usize, bool)>,
+) -> Option<(TrackId, ClipId, usize, bool)> {
+    let first = editors.next()?;
+    let owner = session.clip_ara_device(track, clip)?;
+    let (_, open) = std::iter::once(first).chain(editors).find(|(device, _)| *device == owner)?;
+    Some((track, clip, owner, open))
+}
+
 impl App {
     /// A double-click on a track (an Arrangement header, a Launcher column's name or channel
     /// strip, Main's header or strip) selects it and shows its devices, opening the detail area; a clip selected on
@@ -151,7 +164,7 @@ impl App {
         if let Ok(session) = self.projects.session_mut(None) {
             session.select_ara_clip(track, Some(clip));
         }
-        self.ara_told = Some((track, Some(clip)));
+        self.ara_told = Some((track, clip, device));
         self.ara_opened = None;
         let open = self.session_mut_report(track, device).is_some_and(|r| r.editor_open);
         if !open {
@@ -299,30 +312,28 @@ impl App {
         // the piano roll's place: the plug-in is told the clip is selected, and its editor opens
         // on its own the first time the clip is shown.
         let ara = match clip {
-            Some(ClipRef::Arrangement(t, c)) if piano.is_none() && self.clip_uses_ara(t, c) => {
-                // An ARA plug-in sits first in the track's own chain, never inside a device group.
-                let mut found: Vec<_> = reports
-                    .iter()
-                    .filter(|((_, path), r)| r.ara && path.len() == 1)
-                    .map(|((_, path), r)| (path[0], r.editor_open))
-                    .collect();
-                found.sort_unstable();
-                found.first().map(|&(device, open)| (t, c, device, open))
-            }
+            Some(ClipRef::Arrangement(t, c)) if piano.is_none() => self.session().and_then(|session| {
+                let editors = reports.iter().filter_map(|((track, path), report)| {
+                    let &[device] = path.as_slice() else { return None };
+                    (*track == t && report.ara).then_some((device, report.editor_open))
+                });
+                ara_editor(session, t, c, editors)
+            }),
             _ => None,
         };
         // An audio clip with no plug-in editor shows its waveform, large, in the piano roll's
         // place (`docs/spec/ui-audio-editor.md`).
         let audio = if piano.is_none() && ara.is_none() { self.audio_clip(clip) } else { None };
-        let told = ara.map(|(t, c, _, _)| (t, Some(c)));
+        let told = ara.map(|(t, c, device, _)| (t, c, device));
         if told != self.ara_told {
             if let Ok(session) = self.projects.session_mut(None) {
                 // The track shown before shows nothing selected any more.
-                if let Some((before, _)) = self.ara_told.filter(|(t, _)| told.is_none_or(|(now, _)| now != *t)) {
+                if let Some((before, _, _)) = self.ara_told.filter(|(t, _, _)| told.is_none_or(|(now, _, _)| now != *t))
+                {
                     session.select_ara_clip(before, None);
                 }
-                if let Some((t, c)) = told {
-                    session.select_ara_clip(t, c);
+                if let Some((t, c, _)) = told {
+                    session.select_ara_clip(t, Some(c));
                 }
             }
             self.ara_told = told;
@@ -341,7 +352,7 @@ impl App {
             self.detail_showing == detail_view::Showing::Clip && self.ara_armed == Some((*t, *c))
         }) {
             Some((t, c, device, open)) => {
-                let key = (t, c);
+                let key = (t, c, device);
                 if open {
                     self.ara_was_open = Some(key);
                 } else {

@@ -301,6 +301,7 @@ impl Graph {
             .iter()
             .map(|a| a.event.end)
             .chain(stretch_events.iter().map(|e: &StretchEvent| e.end))
+            .chain(hosted.iter().map(|clip| clip.end))
             .max()
             .unwrap_or(0)
             .max(notes_end)

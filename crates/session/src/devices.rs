@@ -1907,7 +1907,7 @@ pub(crate) fn set_enabled(session: &mut Session, params: &Value) -> Result<Value
 /// off, it is an insert again at the end of the chain, the clips that played through it play as
 /// they are, and its ARA edits stay in its state, unbound ([`Device::ARA_INSERT`]), for when it is
 /// switched on again. On is refused for a device in a group, an instrument and a plug-in that
-/// cannot edit clips (one the scan did not mark as ARA that is no VST3). One undo step.
+/// cannot edit clips (neither the scan nor a running host confirmed ARA). One undo step.
 pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let on = Args::new(params).bool("on")?;
     let track = track_or_main_id(&session.project, params)?;
@@ -1931,14 +1931,12 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         };
         let spec = plugin.spec();
         let known = plugin.ara || session.plugins.found_to_edit_clips(&spec);
-        if !known && plugin.plugin_format() != suhina_plugins::scan::PluginFormat::Vst3 {
-            return Err(format!("{} does not edit clips over ARA", device.name).into());
-        }
         if !known {
-            session.plugins.await_ara(spec);
+            return Err(format!("{} does not edit clips over ARA", device.name).into());
         }
     }
     let channel = device_channel(session, params)?;
+    let was_first_host = !on && channel.devices.iter().position(|d| d.clip_host) == Some(at);
     let mut moved = channel.devices.remove(at);
     moved.clip_host = on;
     moved.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Device::ARA_INSERT));
@@ -1974,7 +1972,7 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
                 p.clip_host_of(track, c).is_none_or(|host| host == to)
                     && crate::clip_ara::plays_audio(p, track, c.content)
             } else {
-                c.ara == Some(id)
+                c.ara == Some(id) || (was_first_host && c.ara == Some(suhina_model::DeviceId::NONE))
             }
         })
         .map(|c| c.id)

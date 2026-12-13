@@ -64,22 +64,28 @@ track's, so the plug-in is no longer one of the track's effects:
   other clips are added after them. Overlaps of ARA clips stay refused (decision 6), so one
   renderer per host is enough; overlaps would need one per concurrently sounding region, round
   robin. A disabled or missing host leaves its clips playing as they are, and so does a removed
-  one, whose clips then name none.
+  one, whose clips then name none. The default render range includes the end of the last
+  hosted clip even when there are no ordinary clips, before adding the device tail and latency.
 - **The device area** of a track with clip hosts has **ARA** and **Devices** tabs on its left
-  edge: ARA shows the clip hosts' panels, Devices the chain as before (shown at first).
+  edge. **Devices** shows the ordinary chain first. **ARA** shows the clip hosts and a clip
+  count in each header. Hover the count for the assigned clips' names and start beats.
 - **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`, the **ARA**
   button in the header of a plug-in that edits clips, lit while it is a clip host; its hover says
   that what an insert holds, such as audio it took in, does not carry over). On, the
   plug-in moves after the track's other clip hosts and the track's audio clips that play through
   no ARA plug-in play through it; refused for a device in a group, an instrument and a plug-in that
-  edits no clips (one the scan did not mark that is no VST3). Off, it goes to the end of the chain
+  neither the scan nor a running host has confirmed supports ARA, including VST3 effects.
+  Off, it goes to the end of the chain
   as an insert, its clips play as they are, and its ARA edits stay in its state unbound (the
   `suhina`/`araInsert` extension) for when it is switched on again. The rack loads a switched device
   again, bound or not.
-- **The editor** opens with a double-click on an ARA clip, the host's view selection set to it.
+- **The editor** opens with a double-click on an ARA clip. It waits for the clip's own host
+  and selects that clip there, even when another host on the track is already running.
 - **Copies and moves** keep the clip's plug-in and its edits; a clip moved to another track names
   the clip host of the same plug-in there (or none), and a copied track's clips name the copy's
-  clip hosts.
+  clip hosts. The move prompt names only the editors of the clips leaving their tracks.
+  A new host follows the existing hosts. A legacy `ara: true` stays with its original host if
+  the order changes and is cleared when that host is removed or switched off.
 - **In a chain it is an insert** ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: an
   ARA plug-in in a chain is an insert). An ARA plug-in dropped on a track, added with
   `device.addPlugin`, or in an imported project is an ordinary effect where it was put, bound to no

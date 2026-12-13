@@ -266,3 +266,47 @@ fn an_insert_becomes_a_clip_host_and_back() {
     assert!(run(&mut s, "device.setAra", json!({ "track": 1, "device": 9, "on": true })).is_err());
     assert!(run(&mut s, "device.setAra", json!({ "track": 1, "device": 0 })).is_err(), "on is needed");
 }
+
+#[test]
+fn a_legacy_clip_does_not_change_hosts_when_the_first_is_removed_or_switched_off() {
+    let mut project = vox().project().clone();
+    for (_, id, name, _) in [TUNE, PITCH] {
+        let mut device = Device::new(name, DeviceKind::Vst3 { id: id.into() });
+        device.clip_host = true;
+        project.channels[0].devices.push(device);
+    }
+    project.assign_ids().unwrap();
+    project.arrangement.lanes[0].clips[0].ara = Some(DeviceId::NONE);
+    project.arrangement.lanes[0].clips[1].ara = Some(project.channels[0].devices[1].id);
+    let saved = suhina_project_file::to_json(&project);
+    for command in ["device.remove", "device.setAra"] {
+        let mut session = Session::new(suhina_project_file::from_json(&saved).unwrap());
+        session.rack_mut().set_env(env_of(&[TUNE, PITCH]));
+        assert_eq!(hosts(&session), named(&[Some("Tune"), Some("Pitch")]));
+        let mut params = json!({"track": 1, "device": 0});
+        if command == "device.setAra" {
+            params["on"] = json!(false);
+        }
+        let result = run(&mut session, command, params).unwrap();
+        if command == "device.setAra" {
+            assert_eq!(result["clips"], json!(1));
+        }
+        let after = suhina_project_file::to_json(session.project());
+        let reopened = Session::new(suhina_project_file::from_json(&after).unwrap());
+        assert_eq!(hosts(&reopened), named(&[None, Some("Pitch")]));
+        run(&mut session, "edit.undo", json!({})).unwrap();
+        assert_eq!(session.project().arrangement.lanes[0].clips[0].ara, Some(DeviceId::NONE));
+        assert_eq!(hosts(&session), named(&[Some("Tune"), Some("Pitch")]));
+    }
+}
+
+#[test]
+fn an_unconfirmed_vst3_insert_stays_an_insert() {
+    let mut s = vox();
+    s.rack_mut().set_env(env_of(&[("Verb.vst3", TUNE.1, "Verb", false)]));
+    run(&mut s, "device.addPlugin", json!({"track": 1, "plugin": "Verb"})).unwrap();
+    let before = s.project().clone();
+    let error = run(&mut s, "device.setAra", json!({"track": 1, "device": 0, "on": true})).unwrap_err();
+    assert!(error.contains("does not edit clips"), "{error}");
+    assert_eq!(s.project(), &before);
+}

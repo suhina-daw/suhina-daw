@@ -336,6 +336,7 @@ fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
     harness.run();
     assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
     assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    assert!(harness.query_by_label("Pitch: No clips").is_some());
     // A clip host's ARA button makes it an insert again.
     harness.get_by_label("Melodyne edits clips (ARA): click to make it an insert").click();
     harness.run();
@@ -2967,4 +2968,30 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     assert_eq!(at.y, 230.0);
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}
+
+#[test]
+fn the_ara_panels_list_their_clips_after_reassignment() {
+    use suhina_engine::model::*;
+    let mut p = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        p.channels[0].devices.push(host);
+    }
+    p.assign_ids().unwrap();
+    let lists = |p: &Project| {
+        let Detail::Devices(chain) = build(p, Some(TrackId(1)), None) else { panic!() };
+        chain.hosts.into_iter().map(|d| d.ara.unwrap().clips).collect::<Vec<_>>()
+    };
+    p.arrangement.lanes[0].clips[0].ara = Some(DeviceId::NONE);
+    p.arrangement.lanes[0].clips[1].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec!["Take (beat 0)"], vec!["Take (beat 4)"]]);
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec![], vec!["Take (beat 0)", "Take (beat 4)"]]);
 }

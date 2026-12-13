@@ -27,6 +27,32 @@ pub(crate) fn keep_hosts_first(p: &mut Project) {
     }
 }
 
+/// A legacy `ara: true` belongs to the first host before the edit. Preserve the flag while
+/// that host stays first. If it moves or disappears, pin its id before dropping lost hosts.
+pub(crate) fn keep_legacy_owners(before: &Project, project: &mut Project) {
+    for lane in &mut project.arrangement.lanes {
+        let Some(track) = lane.track else { continue };
+        if !lane.clips.iter().any(|clip| clip.ara == Some(DeviceId::NONE)) {
+            continue;
+        }
+        let old = before.channel_of_track(track).and_then(|c| c.devices.iter().find(|d| d.clip_host)).map(|d| d.id);
+        let channel = project.tracks.iter().find(|t| t.id == track).and_then(|t| t.channel);
+        let first = project
+            .channels
+            .iter()
+            .find(|c| Some(c.id) == channel)
+            .and_then(|c| c.devices.iter().find(|d| d.clip_host))
+            .map(|d| d.id);
+        if first != old {
+            for clip in &mut lane.clips {
+                if clip.ara == Some(DeviceId::NONE) {
+                    clip.ara = old;
+                }
+            }
+        }
+    }
+}
+
 /// Takes the ARA plug-in off each arrangement clip of `tracks` that names no clip host of its
 /// track: its device was removed, or is no clip host now. It plays as it is.
 pub(crate) fn drop_lost_hosts(p: &mut Project, tracks: &[TrackId]) {
