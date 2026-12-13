@@ -557,6 +557,20 @@ local function strip_of(track)
     return strip_by_id(track_id(track))
 end
 
+-- Whether the take in a Launcher slot is recording, by the slot's own scene number: the
+-- selection gives that, while a pad press is in the window's scenes.
+function transport.slot_take(track, scene)
+    if record_state == nil or type(record_state.takes) ~= "table" then
+        return false
+    end
+    for _, take in ipairs(record_state.takes) do
+        if take.track == track and type(take.into) == "table" and take.into.scene == scene then
+            return true
+        end
+    end
+    return false
+end
+
 -- Whether a slot's take is recording, so the pad pulses red and a second press ends it.
 local function slot_recording(track, scene)
     local id = track_id(track)
@@ -2058,8 +2072,26 @@ local function transport_button(controller, timestamp)
             end
         end
     elseif controller == RECORD then
-        local on = not (record_state ~= nil and record_state.arrangement == true)
-        suhina.command("transport.record", { on = on })
+        -- The Session view records into the selected empty slot; the Arrangement view keeps
+        -- the transport's arrangement record, as the device's own manual describes.
+        if not is_nil(info) and info.view == "session" then
+            local slot = seq.slot()
+            if slot == nil then
+                transport.error("Select a slot")
+                return
+            end
+            if transport.slot_take(slot.track, slot.scene) then
+                suhina.command("clip.launch", { track = slot.track, scene = slot.scene })
+            else
+                local ok, failure = suhina.command("clip.record", { track = slot.track, scene = slot.scene })
+                if not ok then
+                    transport.error(failure)
+                end
+            end
+        else
+            local on = not (record_state ~= nil and record_state.arrangement == true)
+            suhina.command("transport.record", { on = on })
+        end
     elseif controller == LOOP then
         local enabled = not (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true)
         suhina.command("transport.setLoopEnabled", { enabled = enabled })
@@ -2254,7 +2286,12 @@ local function refresh_buttons()
     -- even on the buttons' single-color LEDs.
     button_led(PLAY, (state ~= nil and state.running == true) and WHITE or WHITE_DIM)
     button_led(STOP, (state ~= nil and state.running ~= true) and WHITE or WHITE_DIM)
-    button_led(RECORD, (record_state ~= nil and record_state.arrangement == true) and RED or DIM_RED)
+    local recording = record_state ~= nil and record_state.arrangement == true
+    if not recording and not is_nil(info) and info.view == "session" then
+        local slot = seq.slot()
+        recording = slot ~= nil and transport.slot_take(slot.track, slot.scene)
+    end
+    button_led(RECORD, recording and RED or DIM_RED)
     button_led(LOOP, (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true) and YELLOW or WHITE_DIM)
     button_led(METRONOME, (state ~= nil and state.metronome == true) and WHITE or WHITE_DIM)
     local undo = (not is_nil(info) and not is_nil(info.can_undo) and info.can_undo == true)

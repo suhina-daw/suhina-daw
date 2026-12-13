@@ -114,7 +114,10 @@ reset and leaves DAW mode.
   its eighth encoder.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
   sequencer, where Play launches the selected clip and Stop stops its track; in the Arrangement
-  the sequencer's Play and Stop still act on the transport. Shift + Play pauses where it is and
+  the sequencer's Play and Stop still act on the transport. In the Launcher, Record records the
+  selected empty slot (`clip.record`), and pressing it again once that take is running launches
+  the take, as a pad on the slot would; in the Arrangement it records the arrangement. Shift +
+  Play pauses where it is and
   Play resumes; a quick second Stop returns to the start. Metronome toggles the click; Undo and
   Shift + Undo run undo and redo. Changing an encoder mode names it on the screen. Capture MIDI makes a clip in the selected empty Launcher slot of the selected
   MIDI track from the notes the keyboard played in the last eight bars, keeping their played

@@ -441,8 +441,11 @@ fn the_transport_and_workflow_buttons_run_the_transport_undo_redo_and_metronome(
         assert(fake.last("transport.play"), "Play starts")
         fake.cc(0, 116, 127)
         assert(fake.last("transport.stop"), "Stop stops")
+        local arrangement = fake.info(false, true, false)
+        arrangement.view = "arrangement"
+        fake.state("project.info", arrangement)
         fake.cc(0, 117, 127)
-        assert(fake.last("transport.record").params.on == true, "Record starts a take")
+        assert(fake.last("transport.record").params.on == true, "Record starts an arrangement take")
         fake.cc(0, 118, 127)
         assert(fake.last("transport.setLoopEnabled").params.enabled == true, "Loop turns looping on")
         fake.cc(0, 76, 127)
@@ -598,6 +601,35 @@ fn a_second_stop_returns_to_the_start() {
         assert(fake.last("transport.stop"), "the first Stop stops")
         fake.message(suhina.midi.cc(0, 116, 127), 1100000)
         assert(fake.last("transport.setPosition").params.beats == 0, "a quick second Stop returns to the start")
+        "##,
+    );
+}
+
+#[test]
+fn session_view_record_takes_the_selected_slot() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, fake.empty_slot(1, 1)))
+        fake.clear()
+        fake.cc(0, 117, 127)
+        local take = fake.last("clip.record")
+        assert(take.params.track == 1 and take.params.scene == 1, "Record arms the selected slot")
+
+        -- The take is recording there now: the button lights red and a second press ends it
+        -- by launching the slot.
+        fake.state("record.state", { arrangement = false, takes = { { track = 1, into = { scene = 1 } } } })
+        assert(fake.sent_cc(0, 117) == 5, "the record light is red while the slot's take records")
+        fake.clear()
+        fake.cc(0, 117, 127)
+        assert(fake.last("clip.launch").params.scene == 1, "a second press launches the take")
+        assert(#fake.commands_of("clip.record") == 0, "it does not start another")
+
+        -- Without a selected slot there is nothing to record into.
+        fake.state("project.selection", fake.selection(1, 8, "Utility"))
+        fake.clear()
+        fake.cc(0, 117, 127)
+        assert(#fake.commands_of("clip.record") == 0, "no slot, no take")
         "##,
     );
 }
