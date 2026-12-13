@@ -783,6 +783,42 @@ fn selecting_an_empty_slot_while_the_sequencer_is_open_leaves_it_empty() {
 }
 
 #[test]
+fn a_step_pad_on_a_blank_slot_makes_the_clip_and_writes_the_step() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+
+        -- A blank slot selected while the sequencer is open stays empty until a step pad.
+        fake.state("project.selection", fake.selection(1, 8, "Utility", nil, fake.empty_slot(1, 1)))
+        fake.clear()
+        fake.note(0, 96, 127)
+        local made = fake.last("clip.create")
+        assert(made.params.track == 1 and made.params.scene == 1, "the pad makes the blank slot's clip")
+
+        local slot = fake.clip(grid, 1, 1, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        assert(fake.last("clip.select").params.clip == 102, "the made clip is selected")
+        local clip = fake.clip_selection(102, 1, 4, "#FF9A3C")
+        clip.scene = 1
+        fake.state("project.selection", fake.selection(1, 8, "Utility", clip, slot))
+        local added = fake.last("note.add")
+        assert(added.params.track == 1 and added.params.clip == 102, "the step goes into the clip")
+        assert(added.params.notes[1].time == 0, "the pressed pad is the first step")
+        assert(added.params.notes[1].key == 60, "an empty clip starts at C3")
+        assert(fake.last("preview.noteOn").params.key == 60, "the step sounds")
+        assert(#fake.commands_of("clip.create") == 1, "one clip, not one per state update")
+        "##,
+    );
+}
+
+#[test]
 fn deleting_the_sequencers_clip_leaves_its_slot_empty() {
     let fake = started(4, 2, 8);
     fake.run(

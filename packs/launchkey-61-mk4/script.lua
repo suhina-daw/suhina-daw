@@ -97,6 +97,9 @@ local seq = {
     creating = nil,
     create_failed = nil,
     create_on_open = nil,
+    -- The step a pad asked for while its blank slot was making a clip: once the clip is
+    -- selected, the step is written into it.
+    pending = nil,
     STEPS = 16,
     STEP_BEATS = 0.25,
     DEFAULT_KEY = 60,
@@ -1024,7 +1027,14 @@ function seq.sync()
         seq.requested = nil
         seq.viewed = nil
         seq.slot_key, seq.creating, seq.create_failed = nil, nil, nil
+        seq.pending = nil
         return
+    end
+    -- A pad pressed for a blank slot waits only while that slot is the selection.
+    local pending_at = seq.slot()
+    if seq.pending ~= nil
+        and (pending_at == nil or seq.pending.track ~= pending_at.track or seq.pending.scene ~= pending_at.scene) then
+        seq.pending = nil
     end
     local clip = seq.selected()
     if clip ~= nil and clip.kind == "notes" then
@@ -1048,6 +1058,12 @@ function seq.sync()
         if seq.viewed ~= clip.id then
             seq.viewed = clip.id
             suhina.command("view.clip", {})
+        end
+        -- A pad pressed on the blank slot that just got this clip: write its step in now.
+        if seq.pending ~= nil and seq.pending.track == clip.track and seq.pending.scene == clip.scene then
+            local step = seq.pending.step
+            seq.pending = nil
+            seq.toggle(step)
         end
         return
     end
@@ -1085,6 +1101,7 @@ function seq.sync()
             local strip = strip_by_id(slot.track)
             if strip ~= nil and not is_nil(strip.plays) and strip.plays ~= "notes" then
                 seq.create_failed = key
+                seq.pending = nil
                 return
             end
             seq.creating = key
@@ -1092,6 +1109,7 @@ function seq.sync()
             if not ok then
                 seq.creating = nil
                 seq.create_failed = key
+                seq.pending = nil
             end
         end
         return
@@ -1158,6 +1176,17 @@ end
 function seq.toggle(step)
     local clip = seq.selected()
     if clip == nil or clip.kind ~= "notes" then
+        -- A pad on a blank selected slot is the request to write: make the clip, then put
+        -- this step in as soon as its selection arrives.
+        if clip == nil then
+            local slot = seq.slot()
+            if slot ~= nil and is_nil(slot.clip) then
+                seq.pending = { track = slot.track, scene = slot.scene, step = step }
+                seq.create_on_open = tostring(slot.track) .. ":" .. tostring(slot.scene)
+                seq.creating, seq.create_failed = nil, nil
+                seq.sync()
+            end
+        end
         return
     end
     local params = { track = clip.track, clip = clip.id }

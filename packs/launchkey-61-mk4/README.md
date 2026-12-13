@@ -64,7 +64,8 @@ reset and leaves DAW mode.
   start at that step, or adds one at the nearest note's key (C3 for a clip with no notes) on the
   selected track and sounds it through that track's instrument. The selected clip opens in
   Suhina's piano roll. An empty selected Launcher slot gets a new clip when the sequencer opens;
-  selecting a blank slot later leaves it empty, and deleting that clip does not make another.
+  selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
+  and writes that step in; deleting the clip does not make another.
   With no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
   is left alone. Play launches that clip and Stop stops its track, while the clip launcher's
   Play and Stop keep their transport meaning. The screen says `Pad Mode` and `Clip` or

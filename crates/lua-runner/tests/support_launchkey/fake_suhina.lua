@@ -253,6 +253,7 @@ end
 -- Puts a clip in one of `grid`'s slots, for the pad checks.
 function fake.clip(grid, track, scene, color)
     local slot = grid.tracks[track].slots[scene + 1]
+    slot.track = track
     slot.clip = "Clip " .. track .. "-" .. scene
     slot.id = track * 100 + scene + 1
     slot.color = color or "#00ff00"
