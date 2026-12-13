@@ -2784,3 +2784,25 @@ fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
         .unwrap();
     assert!(app.plan_drop(std::slice::from_ref(&sample), target, false).is_none());
 }
+
+#[test]
+fn several_samples_dragged_from_the_map_fill_the_pads_from_the_one_they_land_on() {
+    use crate::interaction::drop::DropTarget;
+    let mut session = suhina_session::Session::new(suhina_session::blank_project());
+    let track = session.project().tracks.iter().find(|t| t.content.notes && t.channel.is_some()).map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &json!({"track": track.0})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let items: Vec<_> = ["kick", "snare", "hat"]
+        .iter()
+        .map(|name| drop::system_file(Path::new(&format!("/samples/{name}.wav"))).unwrap())
+        .collect();
+    let plan = app.plan_drop(&items, DropTarget::Pad { track, device: 0, pad: 1 }, false).unwrap();
+    let loads: Vec<_> = plan.commands.iter().filter(|(id, _)| *id == "device.loadSample").collect();
+    assert_eq!(loads.len(), 3);
+    assert_eq!(loads[0].1["device"], "0/1/0");
+    assert_eq!(loads[1].1["device"], "0/2/0");
+    assert_eq!(loads[2].1["device"], "0/3/0");
+    assert_eq!(plan.samples, ["/samples/kick.wav", "/samples/snare.wav", "/samples/hat.wav"].map(PathBuf::from));
+    assert_eq!(plan.label, "Load 3 samples on pads 2–4");
+}

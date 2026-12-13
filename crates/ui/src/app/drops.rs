@@ -498,8 +498,8 @@ impl App {
     /// The target the views found under the pointer, or the detail area's track for devices.
     pub(super) fn drop_target(&self, items: &[BrowserItem], pointer: Option<Pos2>) -> Option<DropTarget> {
         if let Some(pointer) = pointer
-            && items.len() == 1
-            && items[0].kind == crate::interaction::drop::ItemKind::Sample
+            && !items.is_empty()
+            && items.iter().all(|i| i.kind == crate::interaction::drop::ItemKind::Sample)
             && let Some(pad) = self.pad_drops.iter().find(|pad| pad.rect.contains(pointer))
         {
             return Some(DropTarget::Pad { track: pad.track, device: pad.device, pad: pad.pad });
@@ -891,47 +891,62 @@ impl App {
     ) -> Option<drop::DropPlan> {
         let project = self.session()?.project();
         if let DropTarget::Pad { track, device, pad } = target {
-            let [sample] = items else { return None };
-            if sample.kind != drop::ItemKind::Sample {
+            if items.is_empty() || items.iter().any(|i| i.kind != drop::ItemKind::Sample) {
                 return None;
             }
-            let sample_path = sample.path()?;
             let channel = project
                 .track(track)
                 .and_then(|t| t.channel)
                 .and_then(|id| project.channels.iter().find(|c| c.id == id))?;
-            let branch = suhina_engine::model::device_at(&channel.devices, &[device])?.as_group()?.branches.get(pad)?;
-            let device = [device, pad, 0].iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
+            let group = suhina_engine::model::device_at(&channel.devices, &[device])?.as_group()?;
+            // A map drag can carry a selection: the samples fill the pads from this one on.
             let mut commands = Vec::new();
-            let has_sampler = match branch.devices.first() {
-                Some(first) => {
-                    if !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler") {
-                        return None;
+            let mut samples = Vec::new();
+            let mut last_pad = pad;
+            for (offset, sample) in items.iter().enumerate() {
+                let at = pad + offset;
+                let Some(branch) = group.branches.get(at) else { break };
+                let Some(sample_path) = sample.path() else { break };
+                let device_path = [device, at, 0].iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
+                match branch.devices.first() {
+                    Some(first) => {
+                        // A pad holding another instrument keeps it; the samples after it stay.
+                        if !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler") {
+                            break;
+                        }
                     }
-                    true
+                    None => {
+                        commands.push((
+                            "device.add",
+                            json!({ "track": track.0, "position": device_path.clone(), "id": "sampler" }),
+                        ));
+                        // A new Sampler starts at C3's root and gate; a pad plays its own note,
+                        // one shot.
+                        commands.push((
+                            "device.setParams",
+                            json!({
+                                "track": track.0, "device": device_path.clone(),
+                                "ids": ["root", "playback"], "values": [branch.key_low, 1.0],
+                            }),
+                        ));
+                    }
                 }
-                None => false,
-            };
-            if !has_sampler {
-                commands.push(("device.add", json!({ "track": track.0, "position": device.clone(), "id": "sampler" })));
-                // A new Sampler starts at C3's root and gate; a pad plays its own note, one shot.
                 commands.push((
-                    "device.setParams",
-                    json!({
-                        "track": track.0, "device": device.clone(),
-                        "ids": ["root", "playback"], "values": [branch.key_low, 1.0],
-                    }),
+                    "device.loadSample",
+                    json!({ "track": track.0, "device": device_path, "path": sample_path.display().to_string() }),
                 ));
+                samples.push(sample_path);
+                last_pad = at;
             }
-            commands.push((
-                "device.loadSample",
-                json!({ "track": track.0, "device": device, "path": sample_path.display().to_string() }),
-            ));
-            return Some(drop::DropPlan {
-                commands,
-                samples: vec![sample_path],
-                label: format!("Load a sample on Pad {}", pad + 1),
-            });
+            if samples.is_empty() {
+                return None;
+            }
+            let label = if samples.len() == 1 {
+                format!("Load a sample on Pad {}", pad + 1)
+            } else {
+                format!("Load {} samples on pads {}–{}", samples.len(), pad + 1, last_pad + 1)
+            };
+            return Some(drop::DropPlan { commands, samples, label });
         }
         let name = |t: TrackId| {
             if t == TrackId::MAIN {

@@ -228,7 +228,17 @@ impl App {
         match self.map_window.drag {
             Some(remote) => {
                 let main = ctx.input(|i| i.viewport().inner_rect).map_or(Pos2::ZERO, |r| r.min);
-                remote.screen.map(|p| p - main.to_vec2())
+                // The map's window knows where the pointer is while it holds the drag; when it
+                // cannot say (a windowing layer that stopped reporting it), the desktop pointer
+                // does, as for files dragged in from outside.
+                remote
+                    .screen
+                    .or_else(|| {
+                        let (x, y) = suhina_plugins::pointer_on_screen()?;
+                        let scale = ctx.pixels_per_point();
+                        Some(Pos2::new(x as f32 / scale, y as f32 / scale))
+                    })
+                    .map(|p| p - main.to_vec2())
             }
             // Files dragged in from the system: Windows sends the window no pointer moves
             // while they hover, so the pointer is read from the screen, or the drop went where
