@@ -171,7 +171,7 @@ impl ParamType {
             Self::Items => "a list of indices, from 0, or {\"id\": n}",
             Self::MappingTarget => "a target, {\"command\", \"track\", \"scene\"}",
             Self::ModalProfile => "a profile, {referenceKey, referenceHz, modes}",
-            Self::ChordNotes => "a list of chord notes, each {chord, key or added, …}",
+            Self::ChordNotes => "a list of chord notes, each {chord, key or added or from, …}",
             Self::Path(_) => "a path",
         }
     }
@@ -283,8 +283,8 @@ pub enum ParamType {
     MappingTarget,
     /// A bounded modal profile, `{referenceKey, referenceHz, modes}`.
     ModalProfile,
-    /// A list of changes to the notes of an audio clip's chords, each `{chord?, key | added,
-    /// semitones?, gain?, length?, at?, remove?}` (`clip.setNotes`).
+    /// A list of changes to the notes of an audio clip's chords, each `{chord?, key | added |
+    /// from, semitones?, gain?, length?, at?, remove?}` (`clip.setNotes`).
     ChordNotes,
     /// A place on disk the command reads or writes, as text (a list of them for
     /// [`PathKind::Files`]). An agent's is checked against its roots before the command runs
@@ -603,6 +603,7 @@ impl<T> CommandSpec<T> {
                             "chord": { "type": "integer", "description": "which chord, from 0; the first when left out" },
                             "key": { "type": "integer", "description": "a found note, by its key in the file" },
                             "added": { "type": "integer", "description": "an added note, by its index in the chord, from 0" },
+                            "from": { "type": "integer", "description": "a new note instead: the key of the found note it is made from" },
                             "semitones": { "type": "number", "description": "how far it is moved, -24 to 24" },
                             "gain": { "type": "number", "description": "its level, 0 to 4" },
                             "length": { "type": "number", "description": "the seconds it sounds, 0.02 to 20" },

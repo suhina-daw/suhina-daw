@@ -57,7 +57,8 @@ when tall enough, samples close up, the dB scale setting).
 A bar along the top (20 points), over the ruler:
 
 - At its left, the file's name, its sample rate and its channels (`clip.wav  44.1 kHz · 2 Ch`),
-  cut at the tabs when long.
+  cut at the tabs when long. On the Notes tab the note tools and the clipboard buttons stand
+  before it ([The Notes tab](#the-notes-tab)), and the name starts after them.
 - In its middle, three tabs drawn as the Clip / Devices switch is (`editor-tab`, `[checked]` for
   the one on show): **Sample**, the warp markers, the time selection and the play start (the rest
   of this spec), **Envelopes**, the clip's gain envelope, and **Notes**, the notes of the struck
@@ -89,10 +90,47 @@ edits them one by one or several together, and adds notes to a chord ([chord not
 limits). Under the editor's own ruler, with its zoom, scroll and grid, it draws the file's
 waveform in a strip (a quarter of the height, at most 44 points), so a chord is seen where it is
 struck, and under the strip key rows as the piano roll's are (white and black keys, a line under
-every C with its name at the left edge). The rows fit the height left: the keys of the found notes
-with two rows of room above and below, at least 13 rows, and C2 to C3 while there are no notes.
+every C).
 
-- **Find notes**, at the header's right end in place of the Sample tab's tools, searches the
+- **The rows are every key, as in the piano roll**, each as high as the next, with a key column
+  46 points wide down the left edge, drawn as the piano roll's is (the *Piano key style* and *Piano key
+  names* settings; the key under the pointer is lit). The wheel over the rows or the keys
+  scrolls them up and down; with Alt held, or Ctrl and Shift, it makes the rows higher or lower
+  around the pointer (6 to 160 points); with Shift held, and a sideways wheel, it scrolls along
+  the file, and Ctrl and the wheel zooms the time as on the other tabs. A drag with the middle
+  button takes the rows with it both ways. When a clip comes on show, and when a search first
+  gives it notes, its notes are put in the middle, in rows 12 points high, or lower where that
+  shows more of them (no lower than 9); with no notes the middle is C2 to C3. After that the
+  rows stay where they are put, so a note dragged up or down goes over rows that keep still.
+  While a note or the selecting rectangle is dragged to the rows' top or bottom edge, they
+  scroll that way.
+- **A click on a key of the column** picks the notes that sound on that key; with Shift held, as
+  well as those picked before.
+- **The tools** stand at the header's left end, as the piano roll draws its own, each with its
+  key: **Select** (1), **Draw** (2), **Erase** (4) and **Mute** (6); B switches between Select
+  and Draw. With **Draw**, one click on an empty row adds a note there, as the double-click does
+  with Select, and a note is picked and dragged as with Select. With **Erase**, a click on a note
+  silences a found note and takes an added one away. With **Mute**, a click on a note silences
+  it, or brings a silent one back. Erase and Mute drag no note, and a double-click does its own
+  thing with Select only.
+- **Cut, Copy, Paste and Duplicate** stand after the tools, with their keys. Copy keeps the
+  picked notes for the tab (their keys, levels and lengths, and how far each starts after the
+  first). Cut copies them, then silences the found ones and takes the added ones away. Paste
+  adds the copied notes so that the first starts at the time selection's start, else at the
+  play start, else where it was copied from; Duplicate adds copies of the picked notes from the
+  grid line after the last of them ends. A pasted note is an added note: it is made from the
+  found note nearest in pitch of the chord struck last before it, so a paste goes into any chord
+  of the clip, and one further than 24 semitones from every found note of its chord, or in a
+  chord that has 16 added notes, is left out (the rows say so). The new notes are picked. Each
+  of these is one undo step (`clip.setNotes`). The copied notes are kept by the tab, not on the
+  system clipboard (which gets a line that says chord notes were copied), so they are pasted
+  into another clip that has chords as well, and are gone when Suhina is closed.
+- **The grid's value** stands at the header's right end, as on the Sample tab, and a click on it
+  opens the grid's entries.
+- In a header too narrow for them all, the buttons that would reach the tabs are left out, from
+  the right; their keys and the menus still do what they do.
+
+- **Find notes**, at the header's right end beside the grid, searches the
   painted time selection, else what the clip plays of its file (`clip.findNotes`, at most 120
   seconds). Every strike in the searched range becomes a chord of its own, so a loop of four
   chords gives four. While it searches, the rows say *Finding notes… N %* and the tool is
@@ -160,21 +198,47 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
   edited; it gives back the pitch, the level and the length) and, on one found note, **No note
   sounds here**, which searches that chord again without that key, so its sound is shared among
   the notes left; on a chord's last note it forgets the chord. On an added note the last entry is
-  **Remove**. A note that is not picked is picked alone by the click. With several notes picked
+  **Remove**. Above them the menu has **Cut**, **Copy** and **Duplicate**, with their keys. A
+  note that is not picked is picked alone by the click. With several notes picked
   the menu says how many (*3 notes*), its entries change them all as one undo step, and with an
   added note among them the last entry is **Remove the added notes**.
-- **A right-click on an empty row** offers **Add a note here**, as the double-click does, and
+- **A right-click on an empty row** offers **Add a note here**, as the double-click does,
+  **Paste here**, which adds the copied notes from the grid line before the pointer (grayed
+  while nothing is copied), and
   **Find a note on** that row's key **in this chord**, which says a note of the file sounds on
   that key too: the chord struck last before the pointer is searched again with it.
-- **Delete**, while the editor has the keyboard, silences the found notes picked and takes the
-  added ones away, as one undo step; **Ctrl+A** picks every note.
+- **The piano roll's keys act on the picked notes** while the editor has the keyboard, which a
+  press anywhere in it gives it. They never reach the clip behind the editor: Ctrl+X on the tab
+  cuts notes, not the clip in the Arrangement.
+
+  | Key | Effect |
+  |---|---|
+  | **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+D** | Copy, cut, paste and duplicate, as the buttons do. Ctrl+V comes to the tab while the notes copied there are what was copied last; after something else is copied it pastes that, where it goes |
+  | **Up**, **Down** | The picked notes a semitone up or down, as far as all of them can go, and the first of them is heard where it now sounds; **Shift** with them, an octave |
+  | **Left**, **Right** | The picked added notes to the grid line before or after; **Alt** with them, 0.01 seconds. A found note sounds from its chord's strike and stays, and the rows say so when only found notes are picked |
+  | **Shift+Left**, **Shift+Right** | The picked notes shorter or longer, the first one's end to the grid line before or after; **Alt** with them, 0.01 seconds |
+  | **0** | Silences the picked notes, or brings them back when every one of them is silent |
+  | **Delete** | Silences the found notes picked and takes the added ones away |
+  | **Ctrl+A** | Picks every note |
+  | **Ctrl+Up**, **Ctrl+Down** | Picks the next or the previous note, in time and then from the lowest key |
+  | **Esc** | Picks nothing |
+  | **Z**, **Shift+Z** | The rows as high as shows the picked notes, or with Shift (or none picked) all of them, those notes in the middle |
+  | **1**, **2**, **4**, **6**, **B** | The tools |
+
+  Each change is one undo step (`clip.setNotes`). A key moves the rows so that a note it moved
+  out of sight is seen. Where a key can do nothing the rows say why (*No note is picked: click
+  one, or drag across several*, *No notes are copied: pick notes and copy them first*, *The
+  picked notes go no further that way*). The keys are the keymap's, so a key changed in Settings
+  is changed here too.
 - **Clear**, beside Find notes while the clip has notes, forgets them and plays the file as it was
   (`clip.clearNotes`).
 
 To a screen reader the rows are *Chord notes*, a note of the first chord *Chord note C3* and its
 right end *End of chord note C3*, a note of a later chord *Chord note C3, chord 2* and *End of
 chord note C3, chord 2*, an added note by the key it sounds on, *Added note G3* and *End of
-added note G3*, the lines *Play start at beat 1.000* and *Playhead at beat 1.000*, the
+added note G3*, the key column *Chord note keys*, the lines *Play start at beat 1.000* and
+*Playhead at beat 1.000*, the note tools and clipboard buttons by their names and keys (*Draw
+(2)*, *Copy (Ctrl+C)*), the grid *Editor grid: 1/16*, the
 tools *Find notes*, *Cancel the note search* and *Clear the found notes*, the button under the
 hint *Find the notes of this clip*, and what the rows say is read as its words.
 
@@ -428,7 +492,7 @@ audio into MIDI need commands of their own and are not in the menu yet.
 |---|---|
 | Opening a clip | The file is fitted to the area, with 8 points left at each end |
 | Ctrl and the wheel (or a pinch) | Zoom, the beat under the pointer staying under it |
-| The wheel | Scroll along the file |
+| The wheel | Scroll along the file. Over the Notes tab's rows and keys it scrolls the rows up and down, and a sideways wheel (or Shift and the wheel) scrolls along the file ([The Notes tab](#the-notes-tab)) |
 | A drag with the middle button held | Drags the view along the file, as in the piano roll and the other views |
 | **Fit** in the header, or a double-click on the ruler | Fit the file again |
 | A click on the ruler | Playback jumps there, as a click on the Arrangement's ruler does: to where that point first plays in the arrangement (in a looping clip, a beat of the loop before the start marker where the loop comes round to it; one the clip never plays, its start or end), on the grid (Alt: free), while playing at the next launch boundary (`transport.jump`); an arrangement clip only. At once, with no wait for a second click: a double-click's first click jumps too |
@@ -442,5 +506,4 @@ clip starts fitted. The zoom and scroll are the view's and are not saved with th
 - A marker dragged near a transient snapping to it, and Alt-drag to move a marker's sound without
   its neighbours stretching.
 - Vertical zoom of the waveform.
-- The Notes tab's rows scrolling and zooming on their own, a found note's start edited, and
-  copying and pasting notes there.
+- On the Notes tab, a found note's start edited.

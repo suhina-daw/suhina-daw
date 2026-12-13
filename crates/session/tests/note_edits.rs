@@ -982,6 +982,74 @@ fn a_note_is_added_changed_and_removed() {
 }
 
 #[test]
+fn notes_are_added_with_others_changed_as_one_step() {
+    let dir = TempDir::new("note-edits-added-many");
+    let mut session = session_with(&dir, &chord_file(&dir, "chord.wav", &[57, 60, 64]), true);
+    find(&mut session, &[57, 60, 64]);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    run(&mut session, "clip.addNote", with(json!({ "from": 60, "semitones": 7 }))).unwrap();
+    let before = session.project().clone();
+    let found = notes(&session).unwrap().chords[0].notes[1];
+
+    // A found note silenced, the added one taken away and two new ones made, one of them from
+    // the note the other is made from: what a cut and a paste send. The new notes are named in
+    // the answer as they are after the command.
+    let changes = json!([
+        { "key": 57, "gain": 0 },
+        { "added": 0, "remove": true },
+        { "from": 60, "semitones": 12, "at": 0.25, "length": 0.3, "gain": 0.5 },
+        { "chord": 0, "from": 60 },
+    ]);
+    let made = run(&mut session, "clip.setNotes", with(json!({ "notes": changes }))).unwrap();
+    assert_eq!(made["added"], json!([{ "chord": 0, "added": 0 }, { "chord": 0, "added": 1 }]));
+    let chord = notes(&session).unwrap().chords[0].clone();
+    assert_eq!(chord.notes[0].gain, 0.0);
+    let added: Vec<_> = chord.added.iter().map(|n| (n.from, n.semitones, n.at, n.gain, n.length)).collect();
+    assert_eq!(added, [(60, 12.0, 0.25, 0.5, Some(0.3)), (60, 0.0, 0.0, 1.0, None)]);
+    assert_eq!(chord.sounds(&chord.added[1]), found.seconds);
+
+    // One undo takes all of it back, one redo makes it again.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &before);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(notes(&session).unwrap().chords[0], chord);
+
+    // A list that changes nothing but adds answers with no added notes of an older one.
+    let quiet = run(&mut session, "clip.setNotes", with(json!({ "notes": [{ "key": 64, "gain": 0.5 }] }))).unwrap();
+    assert_eq!(quiet["added"], json!([]));
+
+    // New notes that cannot be made change nothing: no note found on the key, a setting out of
+    // range, a removal of what is not there yet, one named two ways, a chord that is full.
+    let kept = session.project().clone();
+    let fourteen = vec![json!({ "from": 64, "gain": 0 }); 14];
+    let fifteen = vec![json!({ "from": 64, "gain": 0 }); 15];
+    for changes in [
+        json!([{ "from": 61 }]),
+        json!([{ "from": 128 }]),
+        json!([{ "from": 60, "semitones": 25 }]),
+        json!([{ "from": 60, "at": -1 }]),
+        json!([{ "from": 60, "remove": true }]),
+        json!([{ "from": 60, "key": 60, "gain": 1 }]),
+        json!([{ "from": 60, "added": 0 }]),
+        json!([{ "from": 60, "chord": 1 }]),
+        json!([{ "key": 57, "gain": 1 }, { "from": 61 }]),
+        json!(fifteen),
+    ] {
+        assert!(session.execute("clip.setNotes", &with(json!({ "notes": changes }))).is_err(), "{changes}");
+        assert_eq!(session.project(), &kept, "{changes}");
+    }
+    // One note is added with clip.addNote: clip.setNote has no from.
+    assert!(session.execute("clip.setNote", &with(json!({ "from": 60 }))).is_err());
+    assert_eq!(session.project(), &kept);
+    // Taking one away in the same step makes room for one more.
+    let mut room = fourteen.clone();
+    room.push(json!({ "added": 0, "remove": true }));
+    room.push(json!({ "from": 64, "gain": 0 }));
+    run(&mut session, "clip.setNotes", with(json!({ "notes": room }))).unwrap();
+    assert_eq!(notes(&session).unwrap().chords[0].added.len(), 16);
+}
+
+#[test]
 fn a_note_is_heard_through_the_preview_and_changes_nothing() {
     let dir = TempDir::new("note-edits-heard");
     let path = chord_file(&dir, "chord.wav", &[57, 60, 64]);

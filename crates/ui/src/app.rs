@@ -5340,6 +5340,8 @@ enum CopiedLast {
     Notes,
     /// Devices: pasted into the selected track's chain.
     Devices,
+    /// Notes of an audio clip's chords, copied on the audio editor's Notes tab: pasted there.
+    ChordNotes,
     /// Anything else: Ctrl+V goes where the last click put the keys.
     Other,
 }

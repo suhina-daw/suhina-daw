@@ -112,6 +112,31 @@ fn take_notes(harness: &mut Harness<'static, App>, keys: &[u8]) {
     harness.run();
 }
 
+/// The wheel turned by `delta` points with the pointer at `at`, `modifiers` held.
+fn wheel(harness: &mut Harness<'static, App>, at: egui::Pos2, delta: egui::Vec2, modifiers: egui::Modifiers) {
+    harness.hover_at(at);
+    harness.step();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        modifiers,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+/// The rows scrolled two rows down, so that the two rows above the chord's highest note are on
+/// show: the rows are as high as the piano roll's and do not fit themselves to the notes.
+fn rows_above(harness: &mut Harness<'static, App>) {
+    let rows = harness.get_by_label("Chord note keys").rect();
+    let (_, height) = harness.state().audio_editor().notes().rows();
+    wheel(harness, rows.center(), egui::vec2(0.0, 2.0 * height), egui::Modifiers::NONE);
+}
+
 fn drag_from_to(harness: &mut Harness<'static, App>, from: egui::Pos2, to: egui::Pos2) {
     harness.hover_at(from);
     harness.step();
@@ -358,6 +383,7 @@ fn a_double_click_on_an_empty_row_adds_a_note() {
     let dir = crate::temp_dir::TempDir::new("ui-notes-add");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
+    rows_above(&mut harness);
     let added = |harness: &Harness<'static, App>| {
         let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
         found.chords[0].added.clone()
@@ -376,7 +402,7 @@ fn a_double_click_on_an_empty_row_adds_a_note() {
     assert!(now[0].at > 0.2 && now[0].at < 1.0, "it starts where it was drawn: {:?}", now[0]);
     let bar = harness.get_by_label("Added note A3").rect();
     assert!(bar.left() <= at.x + 1.0 && bar.left() > at.x - rows.width() / 4.0, "on the grid line before: {bar:?}");
-    // The rows make room for it: it lies two rows above the fifth, which is three above the third.
+    // It lies two rows above the fifth, which is three above the third: the rows stay as they were.
     let (third, fifth) = (harness.get_by_label("Chord note E3").rect(), harness.get_by_label("Chord note G3").rect());
     let row = (third.center().y - fifth.center().y) / 3.0;
     assert!((fifth.center().y - bar.center().y - 2.0 * row).abs() < 1.0, "on the row of A3: {bar:?}");
@@ -412,6 +438,7 @@ fn several_notes_are_picked_and_changed_together() {
     let dir = crate::temp_dir::TempDir::new("ui-notes-pick");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
+    rows_above(&mut harness);
     let values = |harness: &Harness<'static, App>| -> Vec<(f64, f64)> {
         let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
         found.notes().map(|note| (note.semitones, note.gain)).collect()
@@ -498,6 +525,7 @@ fn the_rows_menu_adds_a_note_and_finds_one() {
     let dir = crate::temp_dir::TempDir::new("ui-notes-rows-menu");
     let mut harness = opened_notes(&dir, &[60, 64, 67]);
     take_notes(&mut harness, &[60, 64, 67]);
+    rows_above(&mut harness);
     let third = harness.get_by_label("Chord note E3").rect();
     let fifth = harness.get_by_label("Chord note G3").rect();
     let row = (third.center().y - fifth.center().y) / 3.0;
@@ -719,4 +747,401 @@ fn render_the_notes_tab() {
     std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
     let image = harness.render().unwrap_or_else(|e| panic!("render failed: {e}"));
     image.save(folder.join("audio-notes.png")).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The rows are the piano roll's: about as high as its rows, scrolled up and down with the wheel
+/// and made higher with Alt and the wheel. They keep still under a drag, which scrolls them where
+/// it holds a note past their edge, and a key of the key column picks the notes on it.
+#[test]
+fn the_rows_scroll_and_keep_still_under_a_drag() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-rows");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let rows = |harness: &Harness<'static, App>| harness.state().audio_editor().notes().rows();
+    let semitones = |harness: &Harness<'static, App>, key: u8| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.notes().find(|note| note.key == key).map_or(f64::NAN, |note| note.semitones)
+    };
+    let (scroll, height) = rows(&harness);
+    assert!((9.0..=12.0).contains(&height), "a row is about as high as the piano roll's: {height}");
+    let keys = harness.get_by_label("Chord note keys").rect();
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    assert!((third.center().y - fifth.center().y - 3.0 * height).abs() < 0.5, "three rows apart");
+    assert!(keys.right() <= third.left() + 0.5, "the key column is left of the notes: {keys:?} {third:?}");
+
+    // The wheel takes the rows, and the notes on them, two rows down and back; no note changes
+    // and the rows are as high as they were.
+    wheel(&mut harness, keys.center(), egui::vec2(0.0, 2.0 * height), egui::Modifiers::NONE);
+    assert!((rows(&harness).0 - (scroll - 2.0 * height)).abs() < 1.0, "{:?} from {scroll}", rows(&harness));
+    let lower = harness.get_by_label("Chord note E3").rect();
+    assert!((lower.center().y - third.center().y - 2.0 * height).abs() < 1.0, "{lower:?} from {third:?}");
+    assert_eq!(rows(&harness).1, height);
+    wheel(&mut harness, third.center(), egui::vec2(0.0, -2.0 * height), egui::Modifiers::NONE);
+    assert!((rows(&harness).0 - scroll).abs() < 1.0, "{:?} from {scroll}", rows(&harness));
+    assert_eq!((semitones(&harness, 60), semitones(&harness, 64), semitones(&harness, 67)), (0.0, 0.0, 0.0));
+
+    // A note dragged two rows up sounds two semitones higher, and the rows under the other
+    // notes have not moved.
+    let on = |rect: egui::Rect| egui::pos2(rect.left() + 20.0, rect.center().y);
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    drag_from_to(&mut harness, on(third), on(third) - egui::vec2(0.0, 2.0 * height));
+    assert_eq!(semitones(&harness, 64), 2.0);
+    assert_eq!(harness.get_by_label("Chord note G3").rect(), fifth, "the rows kept still");
+    assert!((rows(&harness).0 - scroll).abs() < 1.0);
+
+    // A key of the key column picks the notes that sound on it.
+    let key = egui::pos2(keys.center().x, fifth.center().y);
+    drag_from_to(&mut harness, key, key);
+    assert_eq!(picked(&harness), [(0, Ok(67))]);
+
+    // Held past the rows' top edge, a note takes the rows along: they scroll up, and the note
+    // goes further than the rows that were on show.
+    let root = harness.get_by_label("Chord note C3").rect();
+    let far = egui::pos2(root.left() + 20.0, keys.top() - 10.0);
+    drag_from_to(&mut harness, on(root), far);
+    assert!(rows(&harness).0 < scroll - 1.0, "the rows scrolled up: {:?} from {scroll}", rows(&harness));
+    let shown = f64::from((root.center().y - far.y) / height);
+    assert!(semitones(&harness, 60) > shown, "{} semitones, {shown} rows to the pointer", semitones(&harness, 60));
+
+    // Alt and the wheel make the rows higher.
+    wheel(&mut harness, keys.center(), egui::vec2(0.0, 100.0), egui::Modifiers::ALT);
+    assert!(rows(&harness).1 > height + 2.0, "{:?}", rows(&harness));
+}
+
+/// Sends what the real window sends for Ctrl+X, Ctrl+C or Ctrl+V: a cut, copy or paste event,
+/// not a key.
+fn clipboard(harness: &mut Harness<'static, App>, event: egui::Event) {
+    harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+    harness.input_mut().events.push(event);
+    harness.step();
+    harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+}
+
+fn paste(harness: &mut Harness<'static, App>) {
+    clipboard(harness, egui::Event::Paste("Suhina: chord notes copied".into()));
+}
+
+/// While the tab has the keyboard, the piano roll's edit keys act on the picked notes: the
+/// arrows move them and size them, 0 silences them, and copy, cut, paste and duplicate take and
+/// add notes. None of them acts on the clip behind the editor.
+#[test]
+fn the_edit_keys_act_on_the_picked_notes() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-keys");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    let chord = |harness: &Harness<'static, App>| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.chords[0].clone()
+    };
+    let third = |harness: &Harness<'static, App>| chord(harness).notes[1];
+    let added = |harness: &Harness<'static, App>| chord(harness).added.clone();
+    let clips = |harness: &Harness<'static, App>| {
+        let session = harness.state().session().unwrap_or_else(|| panic!("no project"));
+        session.project().arrangement.lanes.iter().map(|lane| lane.clips.len()).sum::<usize>()
+    };
+    let says = |harness: &Harness<'static, App>, words: &str| harness.query_by_label(words).is_some();
+    let key = |harness: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key| {
+        harness.key_press_modifiers(modifiers, key);
+        harness.run();
+    };
+    let (none, shift, command) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT, egui::Modifiers::COMMAND);
+    assert_eq!(clips(&harness), 1);
+
+    // A key with no note picked says so and changes nothing.
+    let rows = harness.get_by_label("Chord notes").rect();
+    let strip = egui::pos2(rows.center().x, rows.top() + 6.0);
+    drag_from_to(&mut harness, strip, strip);
+    key(&mut harness, none, egui::Key::ArrowUp);
+    assert!(says(&harness, "No note is picked: click one, or drag across several"));
+    assert_eq!(third(&harness).semitones, 0.0);
+
+    // The third picked: the arrows take it a semitone and an octave up and down.
+    let bar = harness.get_by_label("Chord note E3").rect();
+    let on = egui::pos2(bar.left() + 20.0, bar.center().y);
+    drag_from_to(&mut harness, on, on);
+    assert_eq!(picked(&harness), [(0, Ok(64))]);
+    key(&mut harness, none, egui::Key::ArrowUp);
+    assert_eq!(third(&harness).semitones, 1.0);
+    key(&mut harness, shift, egui::Key::ArrowUp);
+    assert_eq!(third(&harness).semitones, 13.0);
+    key(&mut harness, shift, egui::Key::ArrowDown);
+    key(&mut harness, none, egui::Key::ArrowDown);
+    assert_eq!(third(&harness).semitones, 0.0);
+    assert_eq!(picked(&harness), [(0, Ok(64))], "it stays picked");
+
+    // 0 silences it and brings it back; Shift and the arrows make it shorter and longer.
+    key(&mut harness, none, egui::Key::Num0);
+    assert_eq!(third(&harness).gain, 0.0);
+    key(&mut harness, none, egui::Key::Num0);
+    assert_eq!(third(&harness).gain, 1.0);
+    let found = third(&harness).seconds;
+    key(&mut harness, shift, egui::Key::ArrowLeft);
+    let shorter = third(&harness).length.unwrap_or_else(|| panic!("the note is as long as it was"));
+    assert!(shorter < found, "{shorter} of {found}");
+    key(&mut harness, shift, egui::Key::ArrowLeft);
+    let shortest = third(&harness).length.unwrap_or_else(|| panic!("the note is as long as it was"));
+    assert!(shortest < shorter, "{shortest} of {shorter}");
+    key(&mut harness, shift, egui::Key::ArrowRight);
+    assert!(third(&harness).sounds() > shortest);
+    // A found note sounds from its chord's strike: the keys that move a note in time say so.
+    key(&mut harness, none, egui::Key::ArrowRight);
+    assert!(says(&harness, "A found note sounds from its chord's strike: only an added note moves in time"));
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(third(&harness).length, None);
+
+    // Copy takes it and changes nothing; paste adds a note like it where it is, picked, as one
+    // step. The clip in the Arrangement is still the only one: neither key reached it.
+    let before = chord(&harness);
+    clipboard(&mut harness, egui::Event::Copy);
+    assert_eq!(harness.state().audio_editor().notes().copied(), 1);
+    assert_eq!((chord(&harness), clips(&harness)), (before.clone(), 1));
+    paste(&mut harness);
+    let now = added(&harness);
+    assert_eq!(now.iter().map(|n| (n.from, n.semitones, n.at, n.gain)).collect::<Vec<_>>(), [(64, 0.0, 0.0, 1.0)]);
+    assert_eq!(picked(&harness), [(0, Err(0))], "the pasted note is picked");
+    assert_eq!(clips(&harness), 1);
+    undo(&mut harness);
+    assert_eq!(chord(&harness), before);
+    harness.state_mut().run(&Action::new("edit.redo", json!({})));
+    harness.run();
+    assert_eq!(added(&harness), now);
+
+    // The added note goes along the time with the arrows, and back.
+    let bar = harness.get_by_label("Added note E3").rect();
+    let on = egui::pos2(bar.left() + 20.0, bar.center().y);
+    drag_from_to(&mut harness, on, on);
+    assert_eq!(picked(&harness), [(0, Err(0))]);
+    key(&mut harness, none, egui::Key::ArrowRight);
+    let later = added(&harness)[0].at;
+    assert!(later > 0.0, "{later}");
+    key(&mut harness, none, egui::Key::ArrowLeft);
+    assert_eq!(added(&harness)[0].at, 0.0);
+
+    // Made short, it is duplicated right after itself: the copy is picked.
+    let mut short = clip_address(&harness);
+    (short["added"], short["length"]) = (json!(0), json!(0.2));
+    harness.state_mut().run(&Action::new("clip.setNote", short));
+    harness.run();
+    key(&mut harness, command, egui::Key::D);
+    let two = added(&harness);
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert!(two[1].at >= 0.2 && two[1].at < 1.0, "it starts where the first ends: {two:?}");
+    assert_eq!((two[1].from, two[1].semitones, two[1].length), (64, 0.0, Some(0.2)));
+    assert_eq!(picked(&harness), [(0, Err(1))]);
+
+    // Every note picked and cut: the added ones are gone and the found ones silent, as one
+    // step, and the clip is still in the Arrangement.
+    key(&mut harness, command, egui::Key::A);
+    assert_eq!(picked(&harness).len(), 5);
+    let whole = chord(&harness);
+    clipboard(&mut harness, egui::Event::Cut);
+    let cut = chord(&harness);
+    assert!(cut.added.is_empty() && cut.notes.iter().all(|note| note.gain == 0.0), "{cut:?}");
+    assert_eq!(harness.state().audio_editor().notes().copied(), 5);
+    assert_eq!(clips(&harness), 1, "Ctrl+X cut the notes, not the clip");
+    undo(&mut harness);
+    assert_eq!(chord(&harness), whole);
+
+    // Escape lets go of the notes; the tool keys choose the tab's tools.
+    key(&mut harness, command, egui::Key::A);
+    key(&mut harness, none, egui::Key::Escape);
+    assert!(picked(&harness).is_empty());
+    let tool = |harness: &Harness<'static, App>| harness.state().audio_editor().notes().tool();
+    use suhina_ui::detail::audio_editor::NoteTool;
+    key(&mut harness, none, egui::Key::Num2);
+    assert_eq!(tool(&harness), NoteTool::Draw);
+    key(&mut harness, none, egui::Key::Num4);
+    assert_eq!(tool(&harness), NoteTool::Erase);
+    key(&mut harness, none, egui::Key::Num6);
+    assert_eq!(tool(&harness), NoteTool::Mute);
+    key(&mut harness, none, egui::Key::Num1);
+    assert_eq!(tool(&harness), NoteTool::Select);
+}
+
+/// Notes copied in one chord are pasted where the time selection starts: in the chord struck
+/// there, made from its notes nearest in pitch.
+#[test]
+fn copied_notes_are_pasted_at_the_time_selection() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-paste");
+    let mut harness = opened(saved(&dir, &two_chords()));
+    harness.get_by_label("Find notes").click();
+    harness.run_steps(2);
+    finish_search(&mut harness);
+    let found = notes(&harness).unwrap_or_else(|| panic!("no notes were taken"));
+    assert_eq!(found.chords.len(), 2, "{found:?}");
+
+    // The first chord's A2 copied.
+    let bar = harness.get_by_label("Chord note A2").rect();
+    let on = egui::pos2(bar.left() + 20.0, bar.center().y);
+    drag_from_to(&mut harness, on, on);
+    clipboard(&mut harness, egui::Event::Copy);
+    assert_eq!(harness.state().audio_editor().notes().copied(), 1);
+
+    // A time selection painted on the waveform strip from the second chord's strike on.
+    let second = harness.get_by_label("Chord note G2, chord 2").rect();
+    let strip = harness.get_by_label("Chord notes").rect().top() + 6.0;
+    drag_from_to(&mut harness, egui::pos2(second.left(), strip), egui::pos2(second.left() + 60.0, strip));
+    let span = harness.state().audio_editor().span().unwrap_or_else(|| panic!("no time selection"));
+    paste(&mut harness);
+
+    // An A2 in the second chord, made from its note nearest in pitch (G2, two semitones up),
+    // from where the selection starts.
+    let now = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    assert!(now.chords[0].added.is_empty(), "{now:?}");
+    let added = &now.chords[1].added;
+    assert_eq!(added.iter().map(|n| (n.from, n.semitones)).collect::<Vec<_>>(), [(55, 2.0)]);
+    let starts = now.chords[1].start + added[0].at;
+    assert!((0.99..1.3).contains(&starts), "it starts at the selection ({span:?}): {starts}");
+    assert_eq!(picked(&harness), [(1, Err(0))]);
+}
+
+/// A note's menu has the clipboard too, for the note it was opened on when that one is not
+/// picked, and the rows' menu pastes where it was opened.
+#[test]
+fn the_menus_copy_a_note_and_paste_it_where_they_were_opened() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-menu-clipboard");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    rows_above(&mut harness);
+    let added = |harness: &Harness<'static, App>| -> Vec<(u8, f64)> {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.chords[0].added.iter().map(|note| (note.from, note.semitones)).collect()
+    };
+    let secondary = |harness: &mut Harness<'static, App>, at: egui::Pos2| {
+        harness.hover_at(at);
+        harness.step();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run();
+    };
+
+    // Nothing is copied yet, so the rows' menu has nothing to paste.
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    let empty = egui::pos2(third.left() + 60.0, fifth.center().y - 2.0 * row);
+    secondary(&mut harness, empty);
+    harness.get_by_label("Paste here").click();
+    harness.run();
+    assert_eq!(added(&harness), Vec::new());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    // Copy on the fifth, which is not picked: it alone is copied, and picked.
+    harness.get_by_label("Chord note G3").click_secondary();
+    harness.run();
+    harness.get_by_label("Copy").click();
+    harness.run();
+    assert_eq!(harness.state().audio_editor().notes().copied(), 1);
+    assert_eq!(picked(&harness), [(0, Ok(67))]);
+
+    // Pasted from the rows' menu: a note on the fifth's key, made from the fifth.
+    secondary(&mut harness, empty);
+    harness.get_by_label("Paste here").click();
+    harness.run();
+    assert_eq!(added(&harness), [(67, 0.0)]);
+
+    // Cut on the pasted note takes it away in one step, and it is the one copied now.
+    harness.get_by_label("Added note G3").click_secondary();
+    harness.run();
+    harness.get_by_label("Cut").click();
+    harness.run();
+    assert_eq!((added(&harness), harness.state().audio_editor().notes().copied()), (Vec::new(), 1));
+    undo(&mut harness);
+    assert_eq!(added(&harness), [(67, 0.0)]);
+}
+
+/// The header has the piano roll's tools that mean something to a chord's notes, its clipboard
+/// buttons and the grid: Draw adds a note with a click, Erase and Mute take a click on a note,
+/// and the clipboard buttons do what their keys do.
+#[test]
+fn the_header_has_the_piano_rolls_tools_and_clipboard_buttons() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-tools");
+    let mut harness = opened_notes(&dir, &[60, 64, 67]);
+    take_notes(&mut harness, &[60, 64, 67]);
+    rows_above(&mut harness);
+    let chord = |harness: &Harness<'static, App>| {
+        let found = notes(harness).unwrap_or_else(|| panic!("the notes are gone"));
+        found.chords[0].clone()
+    };
+    let added = |harness: &Harness<'static, App>| -> Vec<(u8, f64)> {
+        chord(harness).added.iter().map(|note| (note.from, note.semitones)).collect()
+    };
+    let gains = |harness: &Harness<'static, App>| -> Vec<f64> { chord(harness).notes.iter().map(|n| n.gain).collect() };
+    let click = |harness: &mut Harness<'static, App>, label: &str| {
+        harness.get_by_label(label).click();
+        harness.run();
+    };
+    let on = |harness: &Harness<'static, App>, label: &str| {
+        let rect = harness.get_by_label(label).rect();
+        egui::pos2(rect.left() + 20.0, rect.center().y)
+    };
+    assert!(harness.query_by_label_contains("Editor grid:").is_some(), "the grid is in the header");
+
+    // With no note picked there is nothing to copy; nothing is copied, so nothing to paste.
+    click(&mut harness, "Copy (Ctrl+C)");
+    click(&mut harness, "Paste (Ctrl+V)");
+    assert_eq!((harness.state().audio_editor().notes().copied(), added(&harness)), (0, Vec::new()));
+
+    // Draw: one click on an empty row adds a note there, two rows above the fifth.
+    click(&mut harness, "Draw (2)");
+    let (third, fifth) = (on(&harness, "Chord note E3"), on(&harness, "Chord note G3"));
+    let row = (third.y - fifth.y) / 3.0;
+    let empty = egui::pos2(third.x + 60.0, fifth.y - 2.0 * row);
+    drag_from_to(&mut harness, empty, empty);
+    assert_eq!(added(&harness), [(67, 2.0)]);
+    // A click on a note with Draw picks it and adds nothing.
+    drag_from_to(&mut harness, third, third);
+    assert_eq!((added(&harness).len(), picked(&harness)), (1, vec![(0, Ok(64))]));
+
+    // Erase: a click removes the added note and silences a found one.
+    click(&mut harness, "Erase (4)");
+    let at = on(&harness, "Added note A3");
+    drag_from_to(&mut harness, at, at);
+    assert!(added(&harness).is_empty());
+    drag_from_to(&mut harness, third, third);
+    assert_eq!(gains(&harness), [1.0, 0.0, 1.0]);
+
+    // Mute: a click brings a silent note back, and silences one that sounds.
+    click(&mut harness, "Mute (6)");
+    drag_from_to(&mut harness, third, third);
+    drag_from_to(&mut harness, fifth, fifth);
+    assert_eq!(gains(&harness), [1.0, 1.0, 0.0]);
+    drag_from_to(&mut harness, fifth, fifth);
+    assert_eq!(gains(&harness), [1.0, 1.0, 1.0]);
+    // Neither tool moves a note it is dragged on.
+    drag_from_to(&mut harness, third, third - egui::vec2(0.0, row));
+    assert!(chord(&harness).notes.iter().all(|note| note.semitones == 0.0));
+
+    // Select again: the fifth picked, copied and pasted with the buttons, then cut.
+    click(&mut harness, "Select (1)");
+    drag_from_to(&mut harness, fifth, fifth);
+    assert_eq!(picked(&harness), [(0, Ok(67))]);
+    click(&mut harness, "Copy (Ctrl+C)");
+    assert_eq!(harness.state().audio_editor().notes().copied(), 1);
+    click(&mut harness, "Paste (Ctrl+V)");
+    assert_eq!((added(&harness), picked(&harness)), (vec![(67, 0.0)], vec![(0, Err(0))]));
+    click(&mut harness, "Cut (Ctrl+X)");
+    assert!(added(&harness).is_empty());
+    // What the button copied, Ctrl+V pastes.
+    paste(&mut harness);
+    assert_eq!(added(&harness), [(67, 0.0)]);
+    // Duplicate puts a copy after the picked note.
+    let mut short = clip_address(&harness);
+    (short["added"], short["length"]) = (json!(0), json!(0.2));
+    harness.state_mut().run(&Action::new("clip.setNote", short));
+    harness.run();
+    click(&mut harness, "Duplicate (Ctrl+D)");
+    assert_eq!(added(&harness), [(67, 0.0), (67, 0.0)]);
 }

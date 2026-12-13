@@ -1116,11 +1116,13 @@ fn chord_index(args: &Args, edits: &NoteEdits) -> Result<usize, CommandError> {
     }
 }
 
-/// Which note of a chord a change names: a found one by its key, an added one by its index.
+/// Which note of a chord a change names: a found one by its key, an added one by its index, or
+/// a new one by the key of the found note it is made from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Which {
     Found(u8),
     Added(usize),
+    New(u8),
 }
 
 /// One change to a note: of `clip.setNote`, or one of `clip.setNotes`' list.
@@ -1154,28 +1156,38 @@ fn settings(args: &Args) -> Result<[Option<f64>; 4], CommandError> {
 /// The change `args` asks for on a note of `edits`.
 fn change(args: &Args, edits: &NoteEdits) -> Result<Change, CommandError> {
     let chord = chord_index(args, edits)?;
-    let which = match (args.has("key"), args.opt_index("added", "from 0")?) {
-        (true, None) => Which::Found(keys(&[args.f64("key")?])?.first().copied().ok_or("key is missing")?),
-        (false, Some(index)) => Which::Added(index),
-        _ => return Err("name the note by key, or an added note by added, not both".into()),
+    let key =
+        |name: &str| Ok::<u8, CommandError>(keys(&[args.f64(name)?])?.first().copied().ok_or("the key is missing")?);
+    let which = match (args.has("key"), args.opt_index("added", "from 0")?, args.has("from")) {
+        (true, None, false) => Which::Found(key("key")?),
+        (false, Some(index), false) => Which::Added(index),
+        (false, None, true) => Which::New(key("from")?),
+        _ => return Err("name the note by key, an added note by added, or a new note by from: one of them".into()),
     };
     let [semitones, gain, length, at] = settings(args)?;
     let remove = args.flag("remove")?;
     if matches!(which, Which::Found(_)) && (at.is_some() || remove) {
         return Err("only an added note is moved in time or removed".into());
     }
-    if semitones.is_none() && gain.is_none() && length.is_none() && at.is_none() && !remove {
+    if matches!(which, Which::New(_)) {
+        if remove {
+            return Err("a new note is not removed: leave it out".into());
+        }
+    } else if semitones.is_none() && gain.is_none() && length.is_none() && at.is_none() && !remove {
         return Err("give semitones, gain, length, at, remove or several of them".into());
     }
     Ok(Change { chord, which, semitones, gain, length, at, remove })
 }
 
-/// Makes `changes` on `edits`: the settings first, then the removals, so that every change names
-/// the notes as they were before the command.
-fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<(), CommandError> {
+/// Makes `changes` on `edits`: the settings first, then the removals, then the new notes, so
+/// that every change names the notes as they were before the command. The new notes, each its
+/// chord and its index among the chord's added notes.
+fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<Vec<(usize, usize)>, CommandError> {
     for (index, change) in changes.iter().enumerate() {
+        // Several new notes may be made from one found note.
+        let new = matches!(change.which, Which::New(_));
         let twice = |other: &Change| other.chord == change.chord && other.which == change.which;
-        if changes.iter().take(index).any(twice) {
+        if !new && changes.iter().take(index).any(twice) {
             return Err("a note is named twice".into());
         }
         let chord = edits.chords.get_mut(change.chord).ok_or("the chord is missing")?;
@@ -1208,6 +1220,7 @@ fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<(), CommandError> {
                     note.length = Some(length).filter(|length| found.is_none_or(|f| (length - f).abs() > SAME_LENGTH));
                 }
             }
+            Which::New(_) => {}
         }
     }
     let mut removed: Vec<(usize, usize)> = changes
@@ -1215,7 +1228,7 @@ fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<(), CommandError> {
         .filter(|change| change.remove)
         .filter_map(|change| match change.which {
             Which::Added(index) => Some((change.chord, index)),
-            Which::Found(_) => None,
+            Which::Found(_) | Which::New(_) => None,
         })
         .collect();
     // From the last, so that an index still names the note it named.
@@ -1225,7 +1238,32 @@ fn make(edits: &mut NoteEdits, changes: &[Change]) -> Result<(), CommandError> {
             chord.added.remove(index);
         }
     }
-    Ok(())
+    let mut made = Vec::new();
+    for change in changes {
+        let Which::New(from) = change.which else { continue };
+        let chord = edits.chords.get_mut(change.chord).ok_or("the chord is missing")?;
+        made.push((change.chord, add_to(chord, from, [change.semitones, change.gain, change.length, change.at])?));
+    }
+    Ok(made)
+}
+
+/// Adds a note to `chord`, made from its found note on `from`, with the settings given (each
+/// as the found note's when left out). Its index among the chord's added notes.
+fn add_to(chord: &mut Chord, from: u8, [semitones, gain, length, at]: [Option<f64>; 4]) -> Result<usize, CommandError> {
+    let found = chord.notes.iter().find(|n| n.key == from).ok_or_else(|| format!("no found note is on key {from}"))?;
+    if chord.added.len() >= MAX_ADDED {
+        return Err(format!("a chord takes at most {MAX_ADDED} added notes").into());
+    }
+    // An added note as long as the one it is made from has no length of its own.
+    let length = length.filter(|length| (length - found.seconds).abs() > SAME_LENGTH);
+    chord.added.push(AddedNote {
+        from,
+        semitones: semitones.unwrap_or(0.0),
+        gain: gain.unwrap_or(1.0),
+        at: at.unwrap_or(0.0),
+        length,
+    });
+    Ok(chord.added.len() - 1)
 }
 
 fn found_notes(session: &Session, content: ContentId) -> Result<NoteEdits, CommandError> {
@@ -1242,7 +1280,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value, Comman
     apply(session, content, &edits)
 }
 
-/// `clip.setNotes`: several notes changed as one step, and one new file.
+/// `clip.setNotes`: several notes changed, taken away or added as one step, and one new file.
 pub(crate) fn set_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let content = content_of(session, params)?;
     let mut edits = found_notes(session, content)?;
@@ -1251,17 +1289,20 @@ pub(crate) fn set_many(session: &mut Session, params: &Value) -> Result<Value, C
     let list = list.ok_or_else(|| format!("notes must be a list of 1 to {most} changes"))?;
     let mut changes = Vec::with_capacity(list.len());
     for item in list {
-        const FIELDS: [&str; 8] = ["chord", "key", "added", "semitones", "gain", "length", "at", "remove"];
+        const FIELDS: [&str; 9] = ["chord", "key", "added", "from", "semitones", "gain", "length", "at", "remove"];
         let Some(fields) = item.as_object() else {
-            return Err("notes must be a list of changes, each {chord, key or added, …}".into());
+            return Err("notes must be a list of changes, each {chord, key or added or from, …}".into());
         };
         if let Some(unknown) = fields.keys().find(|name| !FIELDS.contains(&name.as_str())) {
             return Err(format!("a change of notes has no {unknown}; it has {}", FIELDS.join(", ")).into());
         }
         changes.push(change(&Args::new(item), &edits)?);
     }
-    make(&mut edits, &changes)?;
-    apply(session, content, &edits)
+    let made = make(&mut edits, &changes)?;
+    let mut result = apply(session, content, &edits)?;
+    let made: Vec<Value> = made.iter().map(|(chord, added)| json!({ "chord": chord, "added": added })).collect();
+    result["added"] = json!(made);
+    Ok(result)
 }
 
 /// `clip.addNote`: plays a found note of a chord once more, at another pitch or time.
@@ -1271,21 +1312,9 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     let args = Args::new(params);
     let index = chord_index(&args, &edits)?;
     let from = keys(&[args.f64("from")?])?.first().copied().ok_or("from is missing")?;
-    let [semitones, gain, length, at] = settings(&args)?;
+    let settings = settings(&args)?;
     let chord = edits.chords.get_mut(index).ok_or("the chord is missing")?;
-    let found = chord.notes.iter().find(|n| n.key == from).ok_or_else(|| format!("no found note is on key {from}"))?;
-    if chord.added.len() >= MAX_ADDED {
-        return Err(format!("a chord takes at most {MAX_ADDED} added notes").into());
-    }
-    let length = length.filter(|length| (length - found.seconds).abs() > SAME_LENGTH);
-    let added = chord.added.len();
-    chord.added.push(AddedNote {
-        from,
-        semitones: semitones.unwrap_or(0.0),
-        gain: gain.unwrap_or(1.0),
-        at: at.unwrap_or(0.0),
-        length,
-    });
+    let added = add_to(chord, from, settings)?;
     let mut result = apply(session, content, &edits)?;
     (result["chord"], result["added"]) = (json!(index), json!(added));
     Ok(result)

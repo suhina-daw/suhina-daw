@@ -206,6 +206,10 @@ impl App {
                     actions.push(quantize);
                 }
             }
+            // While the audio editor's Notes tab has the keyboard, the piano roll's edit keys act
+            // on its picked notes (copy, cut, paste, duplicate, mute, the arrows, the tools), or
+            // on nothing: never on the clip behind it (`docs/spec/ui-audio-editor.md` › Notes).
+            _ if self.audio_notes_take(action) => actions.extend(self.audio_note_key(action)),
             // While the audio editor has the keyboard, Delete removes its picked (or hovered) warp
             // marker and the other edit keys do nothing: never act on the clip behind it
             // (`docs/spec/ui-audio-editor.md` › Warp markers).

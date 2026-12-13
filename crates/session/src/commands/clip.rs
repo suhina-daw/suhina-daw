@@ -494,7 +494,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.setNotes",
-        label: "Experimental: change several notes of an audio clip's chords as one step, each as clip.setNote does, or with remove take an added note away",
+        label: "Experimental: change several notes of an audio clip's chords as one step, each as clip.setNote does, with remove take an added note away, or with from add a note as clip.addNote does; returns the added notes",
         params: &[
             CLIP_TRACK,
             CLIP,
@@ -503,7 +503,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             param(
                 "notes",
                 ParamType::ChordNotes,
-                "the changes, each {chord, key or added, semitones, gain, length, at, remove}; each note is named once, as it is before the command",
+                "the changes, each {chord, key or added or from, semitones, gain, length, at, remove}; each note is named once, as it is before the command, and one with from is a new note made from the found note on that key",
             ),
             GESTURE,
         ],
