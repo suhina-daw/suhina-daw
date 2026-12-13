@@ -123,6 +123,11 @@ with two rows of room above and below, at least 13 rows, and C2 to C3 while ther
   that picks every note it reaches (with Shift held, as well as those picked before). A click on
   an empty row picks nothing. A picked note is lit as a selected note of the piano roll is. A
   search, an undo and anything else that gives a chord other notes picks nothing.
+- **A note touched is heard.** A click on a note, and the press that starts a drag of it, plays
+  that note alone through the preview (`clip.hearNote`), and a drag up or down plays it again on
+  each key it comes to (with Alt held, every half a key), at the pitch it would have there: the
+  move is heard before the button is let go. An added note is heard as the note it is made from,
+  at its own pitch. Nothing is heard without an audio output; the status bar then says so.
 - **A drag of a note up or down** moves it in whole semitones (`clip.setNotes` with `semitones`,
   one undo step when the button is let go), at most 24 from where it was found; with Alt held, in
   cents. A note that is not picked is picked alone by the press; the drag moves every note

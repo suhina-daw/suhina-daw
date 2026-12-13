@@ -1,6 +1,6 @@
 ---
 description: Experimental. The notes of the struck chords in an audio clip found, each strike a chord of its own, shown on key rows in the audio editor and moved, made shorter or longer or silenced in place, one by one or several together, and notes added to a chord; the method, its commands, what the project keeps and its limits
-read_when: chord notes, notes in audio, edit a note of a chord, move one note of a recorded chord, mute a note in audio, shorten a note in audio, lengthen a note in audio, add a note to a chord in audio, draw a note in audio, the chords of a loop, strikes, clip.findNotes, clip.takeNotes, clip.setNote, clip.setNotes, clip.addNote, clip.removeNote, clip.clearNotes, note search, Notes tab, note_edits, Note edits folder, quasi-harmonic model
+read_when: chord notes, notes in audio, edit a note of a chord, move one note of a recorded chord, mute a note in audio, shorten a note in audio, lengthen a note in audio, add a note to a chord in audio, draw a note in audio, the chords of a loop, strikes, clip.findNotes, clip.takeNotes, clip.setNote, clip.setNotes, clip.addNote, clip.removeNote, clip.hearNote, clip.clearNotes, hear a note, audition, note search, Notes tab, note_edits, Note edits folder, quasi-harmonic model
 type: spec
 status: planned
 last_verified: 2026-12-12
@@ -108,6 +108,7 @@ All take the clip's address as the other `clip.*` commands do.
 | `clip.setNotes { notes }` | Changes several notes as one undo step and one new file. `notes` is a list of changes, each `{ chord?, key \| added, semitones?, gain?, length?, at?, remove? }` as `clip.setNote` takes them; `remove: true` takes an added note away. Each change names its note as it is before the command, and no note is named twice. |
 | `clip.addNote { chord?, from, semitones?, at?, gain?, length? }` | Adds a note to the chord: the note found on the key `from` played once more, `semitones` from it (0 when left out), from `at` seconds after the strike (0), at `gain` (1), for `length` seconds (as long as that note was found). Returns its index as `added`. A chord takes at most 16 added notes. One undo step. |
 | `clip.removeNote { chord?, added }` | Takes the added note with that index away; those after it move down by one. One undo step. |
+| `clip.hearNote { chord?, key, semitones?, gain? }` | Plays the note found on `key` alone through the preview, for at most 1.5 seconds: where it is now, or `semitones` (−24 to 24) from where it was found, at `gain` (0 to 4; 1 when left out). What a move there would be heard as. It changes nothing and is no undo step; like any preview it needs an audio output. |
 | `clip.clearNotes { chord? }` | Forgets the clip's notes and plays its file as it was; with `chord`, forgets that chord alone. One undo step. |
 
 A search ends as cancelled when the clip's content or its audio is gone. A clip that plays one
@@ -131,6 +132,11 @@ stream of a file with several is refused, as is a clip without audio.
   With no note edited the region names the file the notes were found in. Every edit writes a new
   file, so undo finds the one before it. A project that is not saved yet has no folder to write
   to: the notes are found and taken, and the first edit asks for the project to be saved.
+- **While the project is open**, the session keeps what each single change to a note adds to
+  the sound (step 7: the changes of two notes add up). A step that changes one note works out
+  that note alone and adds the kept changes of the others, so a step takes as long with twenty
+  notes edited as with one. About 64 MB of them are kept, the latest used the longest; they are
+  not saved, and are worked out again when they are needed.
 
 ## In the audio editor
 

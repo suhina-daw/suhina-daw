@@ -334,7 +334,27 @@ pub(crate) struct Search {
     found: Option<Found>,
     /// The audio the measured chords were measured in, and the chords: what an edit is made with.
     measured: Option<(Arc<AudioData>, Vec<Measured>)>,
+    /// What single changes to notes of those chords do to the sound, latest last: a change made
+    /// again (every note's but the one a step changes) is not worked out again.
+    changed: Vec<Changed>,
 }
+
+/// What one change to a note of a measured chord adds to the sound from the chord's strike on.
+struct Changed {
+    analysis: Arc<Analysis>,
+    what: What,
+    sound: Arc<Vec<f32>>,
+}
+
+/// One change to a chord: to a note found in it, or a note added to it.
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Edit(Edit),
+    Added(Added),
+}
+
+/// The samples of worked-out changes kept at most: about 64 MB.
+const MAX_CHANGED_SAMPLES: usize = 16 << 20;
 
 impl Search {
     fn measured(&self, pcm: &Arc<AudioData>, frames: &Range<usize>) -> Option<&Measured> {
@@ -346,13 +366,41 @@ impl Search {
     fn keep(&mut self, pcm: &Arc<AudioData>, chord: Measured) {
         let (_, chords) = match &mut self.measured {
             Some(kept) if Arc::ptr_eq(&kept.0, pcm) => kept,
-            kept => kept.insert((pcm.clone(), Vec::new())),
+            kept => {
+                // The changes worked out were of another file's chords.
+                self.changed.clear();
+                kept.insert((pcm.clone(), Vec::new()))
+            }
         };
         chords.retain(|other| other.frames != chord.frames);
         if chords.len() >= MAX_CHORDS * 2 {
             chords.remove(0);
         }
         chords.push(chord);
+    }
+
+    /// What `what` adds to the sound of the chord `analysis` measured, from its strike on, in a
+    /// file with `frames` frames left from there: kept from the last time when there is one.
+    fn change(&mut self, analysis: &Arc<Analysis>, what: What, frames: usize) -> Result<Arc<Vec<f32>>, String> {
+        let same = |kept: &Changed| Arc::ptr_eq(&kept.analysis, analysis) && kept.what == what;
+        if let Some(at) = self.changed.iter().position(same) {
+            // The latest used is the last given up.
+            let kept = self.changed.remove(at);
+            let sound = kept.sound.clone();
+            self.changed.push(kept);
+            return Ok(sound);
+        }
+        let change = match what {
+            What::Edit(edit) => analysis.change(frames, &[edit], &[]),
+            What::Added(added) => analysis.change(frames, &[], &[added]),
+        };
+        let sound = Arc::new(change.map_err(|e| e.to_string())?.iter().map(|x| *x as f32).collect::<Vec<f32>>());
+        self.changed.push(Changed { analysis: analysis.clone(), what, sound: sound.clone() });
+        let mut held: usize = self.changed.iter().map(|kept| kept.sound.len()).sum();
+        while held > MAX_CHANGED_SAMPLES && self.changed.len() > 1 {
+            held -= self.changed.remove(0).sound.len();
+        }
+        Ok(sound)
     }
 }
 
@@ -1008,6 +1056,34 @@ pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, Com
     apply(session, content, &edits)
 }
 
+/// How much of a note `clip.hearNote` plays at most, in seconds.
+const HEARD_SECONDS: f64 = 1.5;
+
+/// `clip.hearNote`: one found note of a chord played alone through the preview, where it is or
+/// `semitones` from where it was found: what a move there would be heard as. Nothing of the
+/// project changes.
+pub(crate) fn hear(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    session.player_mut()?;
+    let content = content_of(session, params)?;
+    let edits = found_notes(session, content)?;
+    let args = Args::new(params);
+    let index = chord_index(&args, &edits)?;
+    let key = keys(&[args.f64("key")?])?.first().copied().ok_or("key is missing")?;
+    let chord = edits.chords.get(index).ok_or("the chord is missing")?;
+    let note = chord.notes.iter().find(|n| n.key == key).ok_or_else(|| format!("no found note is on key {key}"))?;
+    let semitones = within("semitones", args.opt_f64("semitones")?, -MAX_SEMITONES, MAX_SEMITONES)?;
+    let semitones = semitones.unwrap_or(note.semitones);
+    let gain = within("gain", args.opt_f64("gain")?, 0.0, MAX_GAIN)?.unwrap_or(1.0);
+    let pcm = source_audio(session, &edits.source, edits.source_absolute.as_deref())?;
+    let analysis = analysis(session, chord, &pcm)?;
+    let most = (HEARD_SECONDS * f64::from(pcm.sample_rate)) as usize;
+    let samples = analysis.heard(key, semitones, gain, most).map_err(|e| e.to_string())?;
+    let seconds = (samples.len() / usize::from(pcm.channels.max(1))) as f64 / f64::from(pcm.sample_rate.max(1));
+    let data = Arc::new(AudioData { sample_rate: pcm.sample_rate, channels: pcm.channels, samples });
+    session.player_mut()?.controller_mut().preview_sample(data, 0.0, 1.0).map_err(CommandError::from)?;
+    Ok(json!({ "chord": index, "key": key, "semitones": semitones, "seconds": seconds }))
+}
+
 /// `clip.clearNotes`: forgets the clip's found notes and plays its file as it was; with `chord`,
 /// that chord's notes alone.
 pub(crate) fn clear_notes(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -1080,9 +1156,18 @@ fn render(session: &mut Session, content: ContentId, edits: &NoteEdits) -> Resul
     // Each chord's edits change its own stretch of the file, one after the other; a note made
     // longer, and an added one, may sound on into the next.
     let mut sound = pcm.samples.clone();
+    let channels = usize::from(pcm.channels.max(1));
     for (chord, list, added) in edited {
         let analysis = analysis(session, chord, &pcm)?;
-        sound = analysis.apply_with(&sound, &list, &added).map_err(|e| e.to_string())?;
+        let start = chord.frames(pcm.sample_rate).start;
+        let left = pcm.frames().saturating_sub(start);
+        let changes = list.into_iter().map(What::Edit).chain(added.into_iter().map(What::Added));
+        for what in changes {
+            let change = session.note_search.change(&analysis, what, left)?;
+            for (slot, value) in sound.iter_mut().skip(start * channels).zip(change.iter()) {
+                *slot += value;
+            }
+        }
     }
     // The writer takes stereo.
     let samples: Vec<f32> = match pcm.channels {

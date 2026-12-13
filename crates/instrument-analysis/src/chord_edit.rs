@@ -963,6 +963,18 @@ impl Analysis {
     /// owners and played `ratio` times higher when `moved` says so: `weight` gives (amount of the
     /// carrier as measured, amount of it moved).
     fn sum(&self, channel: usize, ratio: f64, weight: impl Fn(&[(usize, f64)]) -> (f64, f64)) -> Vec<f64> {
+        self.sum_until(self.length, channel, ratio, weight)
+    }
+
+    /// [`Self::sum`] for the first `until` frames alone: the frames that start later are left
+    /// out, so what comes after `until` is not whole.
+    fn sum_until(
+        &self,
+        until: usize,
+        channel: usize,
+        ratio: f64,
+        weight: impl Fn(&[(usize, f64)]) -> (f64, f64),
+    ) -> Vec<f64> {
         let rate = f64::from(self.sample_rate);
         let mut output = vec![0.0; self.length];
         for band in &self.bands {
@@ -973,6 +985,7 @@ impl Analysis {
             let mut part = vec![0.0; self.length];
             let mut cover = vec![0.0; self.length];
             let frames = band.carriers.first().and_then(|c| c.frames.get(channel)).map_or(0, Vec::len);
+            let frames = frames.min(until.div_ceil(hop));
             for f in 0..frames {
                 for (n, w) in window_of(f).iter().enumerate() {
                     if let Some(slot) = cover.get_mut(f * hop + n) {
@@ -989,7 +1002,7 @@ impl Analysis {
                         continue;
                     }
                     let (step_sin, step_cos) = omega.sin_cos();
-                    for (f, [p, q, ps, qs]) in frames.iter().enumerate() {
+                    for (f, [p, q, ps, qs]) in frames.iter().enumerate().take(until.div_ceil(hop)) {
                         // The moved carrier keeps the phase it had at the strike.
                         let centre = (f * hop) as f64 + half;
                         let turn = (played - 1.0) * TAU * carrier.hz / rate * centre;
@@ -1124,6 +1137,30 @@ impl Analysis {
             .collect())
     }
 
+    /// The note on `key` on its own, played `semitones` from where it was found at a linear
+    /// `gain`: what moving it there would be heard as. Interleaved like the input, from the
+    /// strike, for `frames` frames at most, the last hundredth of a second fading out.
+    pub fn heard(&self, key: u8, semitones: f64, gain: f64, frames: usize) -> Result<Vec<f32>, Error> {
+        if !(semitones.is_finite() && gain.is_finite() && gain >= 0.0) {
+            return Err(Error::InvalidSettings);
+        }
+        let index = self.index(key)?;
+        let ratio = 2.0_f64.powf(semitones / 12.0);
+        let length = frames.min(self.length);
+        let share =
+            |owners: &[(usize, f64)]| -> f64 { owners.iter().filter(|(n, _)| *n == index).map(|(_, s)| *s).sum() };
+        let parts: Vec<Vec<f64>> = (0..self.channels)
+            .map(|channel| self.sum_until(length, channel, ratio, |owners| (0.0, share(owners) * gain)))
+            .collect();
+        let fade = ((FADE_SECONDS * f64::from(self.sample_rate)) as usize).clamp(1, (length / 2).max(1));
+        Ok((0..length)
+            .flat_map(|n| {
+                let left = ((length - n) as f64 / fade as f64).min(1.0);
+                parts.iter().map(move |part| (part.get(n).copied().unwrap_or(0.0) * left) as f32)
+            })
+            .collect())
+    }
+
     /// `samples` (the analyzed recording) with `edits` applied. An edit naming a key that is not
     /// among the notes is refused.
     pub fn apply(&self, samples: &[f32], edits: &[Edit]) -> Result<Vec<f32>, Error> {
@@ -1137,17 +1174,39 @@ impl Analysis {
         if samples.len() / self.channels < self.start + self.length || !samples.len().is_multiple_of(self.channels) {
             return Err(Error::InvalidRange);
         }
+        let change = self.change(samples.len() / self.channels - self.start, edits, added)?;
         let mut output = samples.to_vec();
+        for (slot, value) in output.iter_mut().skip(self.start * self.channels).zip(&change) {
+            *slot = (f64::from(*slot) + value) as f32;
+        }
+        Ok(output)
+    }
+
+    /// What `edits` and `added` change in the sound, from the strike on: interleaved like the
+    /// input, to be added to it. It is as long as the change reaches, `frames` frames at most
+    /// (the frames the file has left from the strike, which must hold what was measured); with
+    /// nothing to change it is empty. The changes of two notes add up: the change of both is the
+    /// sum of the change of each.
+    pub fn change(&self, frames: usize, edits: &[Edit], added: &[Added]) -> Result<Vec<f64>, Error> {
+        if frames < self.length {
+            return Err(Error::InvalidRange);
+        }
+        let mut output: Vec<f64> = Vec::new();
         let rate = f64::from(self.sample_rate);
         let fits = |semitones: f64, gain: f64, length: Option<f64>| {
             let length_fits = length.is_none_or(|seconds| seconds.is_finite() && seconds > 0.0);
             semitones.is_finite() && gain.is_finite() && gain >= 0.0 && length_fits
         };
-        // `values` added to one channel from `delay` frames after the strike.
-        let add = |output: &mut [f32], channel: usize, delay: usize, values: &[f64]| {
-            let slots = output.iter_mut().skip((self.start + delay) * self.channels + channel).step_by(self.channels);
+        // `values` added to one channel from `delay` frames after the strike, as far as the file
+        // goes.
+        let add = |output: &mut Vec<f64>, channel: usize, delay: usize, values: &[f64]| {
+            let reach = (delay.saturating_add(values.len())).min(frames) * self.channels;
+            if output.len() < reach {
+                output.resize(reach, 0.0);
+            }
+            let slots = output.iter_mut().skip(delay * self.channels + channel).step_by(self.channels);
             for (slot, value) in slots.zip(values) {
-                *slot = (f64::from(*slot) + value) as f32;
+                *slot += value;
             }
         };
         let fade = ((FADE_SECONDS * rate) as usize).clamp(1, (self.length / 2).max(1));

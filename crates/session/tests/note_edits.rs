@@ -10,9 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use suhina_engine::{AudioData, RenderInputs, render_offline_from};
+use suhina_engine::{AudioData, RenderInputs, Renderer, render_offline_from};
 use suhina_model::{AudioPool, LaneData};
-use suhina_session::{SearchPhase, Session, blank_project};
+use suhina_session::{Player, SearchPhase, Session, blank_project};
 use suhina_test_support::{WavFormat, struck_strings, write_wav};
 
 use crate::support::run;
@@ -829,6 +829,77 @@ fn a_note_is_added_changed_and_removed() {
     run(&mut session, "clip.setNotes", with(json!({ "notes": back }))).unwrap();
     assert!(notes(&session).unwrap().chords[0].added.is_empty());
     assert_eq!((file(&session), render(&session)), (source, before));
+}
+
+#[test]
+fn a_note_is_heard_through_the_preview_and_changes_nothing() {
+    let dir = TempDir::new("note-edits-heard");
+    let path = chord_file(&dir, "chord.wav", &[57, 60, 64]);
+    let mut session = session_with(&dir, &path, true);
+    find(&mut session, &[57, 60, 64]);
+    run(&mut session, "clip.takeNotes", clip()).unwrap();
+    // Like any preview, it needs an output to play through.
+    let error = run(&mut session, "clip.hearNote", with(json!({ "key": 60 }))).unwrap_err();
+    assert!(error.contains("no audio engine"), "{error}");
+
+    let project = session.project().clone();
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    session.attach_player(Player::new(renderer.controller(), None));
+    let mut heard = |session: &mut Session, params: Value| -> (Value, f64) {
+        let out = run(session, "clip.hearNote", with(params)).unwrap();
+        let mut block = vec![0.0f32; 2 * 8192];
+        renderer.process(&mut block);
+        (out, power(&block))
+    };
+    let (out, loud) = heard(&mut session, json!({ "key": 60, "semitones": 5.0 }));
+    assert_eq!((&out["chord"], &out["key"], &out["semitones"]), (&json!(0), &json!(60), &json!(5.0)), "{out}");
+    assert_eq!(out["seconds"], 1.5, "at most a second and a half of the two the chord rings");
+    assert!(loud > 1e-5, "the note is heard: {loud}");
+    // Without semitones it is heard where it is; with no level, not at all.
+    run(&mut session, "clip.setNote", with(json!({ "key": 60, "semitones": -2.0 }))).unwrap();
+    let before = (session.project().clone(), file(&session));
+    let (out, _) = heard(&mut session, json!({ "key": 60 }));
+    assert_eq!(out["semitones"], -2.0);
+    let (_, silent) = heard(&mut session, json!({ "key": 60, "gain": 0.0 }));
+    assert!(silent < loud * 1e-3, "{silent} against {loud}");
+    assert_eq!((session.project(), &file(&session)), (&before.0, &before.1), "hearing changes nothing");
+
+    for (params, why) in [
+        (json!({}), "key"),
+        (json!({ "key": 61 }), "no found note is on key 61"),
+        (json!({ "key": 60, "chord": 1 }), "there is no chord 1"),
+        (json!({ "key": 60, "semitones": 25.0 }), "semitones must be from -24 to 24"),
+        (json!({ "key": 60, "gain": 5.0 }), "gain must be from 0 to 4"),
+    ] {
+        let error = run(&mut session, "clip.hearNote", with(params.clone())).unwrap_err();
+        assert!(error.contains(why), "{params}: {error}");
+    }
+}
+
+#[test]
+fn notes_changed_one_after_the_other_sound_as_changed_together() {
+    let keys = [57, 60, 64];
+    let made = |together: bool| {
+        let dir = TempDir::new(if together { "note-edits-together" } else { "note-edits-in-turn" });
+        let path = chord_file(&dir, "chord.wav", &keys);
+        let mut session = session_with(&dir, &path, true);
+        find(&mut session, &keys);
+        run(&mut session, "clip.takeNotes", clip()).unwrap();
+        let (third, fifth) = (json!({ "key": 60, "semitones": -1.0 }), json!({ "key": 64, "length": 0.5 }));
+        if together {
+            run(&mut session, "clip.setNotes", with(json!({ "notes": [third, fifth] }))).unwrap();
+        } else {
+            // The third goes elsewhere first and comes back: each step works out one note alone.
+            run(&mut session, "clip.setNote", with(json!({ "key": 60, "semitones": 3.0 }))).unwrap();
+            run(&mut session, "clip.setNote", with(fifth)).unwrap();
+            run(&mut session, "clip.setNote", with(third)).unwrap();
+        }
+        render(&session)
+    };
+    let (together, in_turn) = (made(true), made(false));
+    assert_eq!(together.len(), in_turn.len());
+    let apart = power(&difference(&together, &in_turn));
+    assert!(apart < power(&together) * 1e-10, "{apart} of {}", power(&together));
 }
 
 #[test]

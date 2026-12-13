@@ -232,6 +232,17 @@ fn set_notes(address: &Value, changes: Vec<Value>) -> Action {
     Action::new("clip.setNotes", with_address(address, json!({ "notes": changes })))
 }
 
+/// `clip.hearNote` for `bar` where it is now: the note it is, or is made from, played alone at
+/// the pitch it has there.
+fn hear(address: &Value, bar: &Bar) -> Action {
+    let mut own = json!({ "chord": bar.pick.0, "key": bar.key, "semitones": bar.semitones });
+    // A silenced note is heard as it would sound again.
+    if bar.gain > 0.0 {
+        own["gain"] = json!(bar.gain);
+    }
+    Action::new("clip.hearNote", with_address(address, own))
+}
+
 /// `value` held to what every one of `limits` (lowest and highest) lets it be; 0 where they
 /// leave it no room.
 fn held_to(value: f64, limits: impl Iterator<Item = (f64, f64)>) -> f64 {
@@ -241,6 +252,9 @@ fn held_to(value: f64, limits: impl Iterator<Item = (f64, f64)>) -> f64 {
     }
     if low <= high && value.is_finite() { value.max(low).min(high) } else { 0.0 }
 }
+
+/// How far a drag takes a note, in semitones, before it is played to be heard again.
+const HEARD_STEP: f64 = 0.5;
 
 /// What the tab says where a step of its own did nothing.
 const TOO_SHORT: &str = "Nothing to search: select at least a tenth of a second";
@@ -260,6 +274,8 @@ struct Drag {
     press: Pos2,
     semitones: f64,
     seconds: f64,
+    /// How far the drag had taken the held note when it was last played to be heard.
+    heard: f64,
 }
 
 impl Drag {
@@ -680,11 +696,17 @@ pub(super) fn show(
                     }
                     selected.insert(pick);
                 }
-                state.notes.drag = Some(Drag { held: pick, end: at_end, press, semitones: 0.0, seconds: 0.0 });
+                state.notes.drag =
+                    Some(Drag { held: pick, end: at_end, press, semitones: 0.0, seconds: 0.0, heard: 0.0 });
+                // The note taken is heard as it is, and again on every key the drag takes it to.
+                if !at_end {
+                    actions.push(hear(address, bar));
+                }
             }
         }
         if body.clicked() {
             if !shift {
+                actions.push(hear(address, bar));
                 selected.clear();
                 selected.insert(pick);
             } else if !selected.remove(&pick) {
@@ -720,6 +742,11 @@ pub(super) fn show(
                         ((-FURTHEST - b.semitones).max(-b.pitch()), (FURTHEST - b.semitones).min(127.0 - b.pitch()))
                     });
                     drag.semitones = held_to(to - bar.semitones, limits);
+                    // Heard on each key it comes to; moved freely, every half a key.
+                    if (drag.semitones - drag.heard).abs() >= HEARD_STEP {
+                        drag.heard = drag.semitones;
+                        actions.push(hear(address, &drag.moved(bar, &selected)));
+                    }
                     // An added note goes along the time as well, on the grid (Alt: free).
                     drag.seconds = 0.0;
                     if bar.added() && sideways.abs() >= SIDEWAYS {

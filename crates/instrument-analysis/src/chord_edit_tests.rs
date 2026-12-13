@@ -328,6 +328,67 @@ fn an_added_note_plays_a_found_one_once_more_and_leaves_it() {
 }
 
 #[test]
+fn the_changes_of_two_notes_add_up_to_the_change_of_both() {
+    let keys = [57, 60, 64];
+    let mix = chord(&keys);
+    let analysis = analysis(&mix, &keys);
+    let frames = mix.len();
+    let moved = Edit { key: 60, semitones: -1.0, gain: 1.0, length: None };
+    let muted = Edit { key: 64, semitones: 0.0, gain: 0.0, length: Some(0.4) };
+    let fifth = Added { from: 57, semitones: 7.0, gain: 0.5, at: 0.25, length: None };
+    let both = analysis.change(frames, &[moved, muted], &[fifth]).unwrap();
+    let mut summed = vec![0.0; both.len()];
+    for one in [
+        analysis.change(frames, &[moved], &[]).unwrap(),
+        analysis.change(frames, &[muted], &[]).unwrap(),
+        analysis.change(frames, &[], &[fifth]).unwrap(),
+    ] {
+        assert!(one.len() <= both.len());
+        for (slot, value) in summed.iter_mut().zip(&one) {
+            *slot += value;
+        }
+    }
+    let worst = both.iter().zip(&summed).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-9, "{worst}");
+
+    // Applying is adding the change; nothing to change is no change at all.
+    let input = to_f32(&mix);
+    let applied = analysis.apply_with(&input, &[moved, muted], &[fifth]).unwrap();
+    let added: Vec<f32> = input.iter().zip(&both).map(|(x, change)| (f64::from(*x) + change) as f32).collect();
+    assert_eq!(applied, added);
+    assert!(analysis.change(frames, &[], &[]).unwrap().is_empty());
+    // The file must hold what was measured.
+    assert_eq!(analysis.change(frames - 1, &[moved], &[]), Err(Error::InvalidRange));
+}
+
+#[test]
+fn a_note_is_heard_alone_where_a_move_takes_it() {
+    let keys = [57, 60, 64];
+    let mix = chord(&keys);
+    let analysis = analysis(&mix, &keys);
+    let second = RATE as usize;
+    // Where it is: the C string alone, for the second asked for.
+    let heard = analysis.heard(60, 0.0, 1.0, second).unwrap();
+    assert_eq!(heard.len(), second);
+    let whole = second - RATE as usize / 50;
+    let alone = string(60, 1.0);
+    assert!(sdr(&alone[..whole], &heard[..whole]) > 15.0, "{:.1} dB", sdr(&alone[..whole], &heard[..whole]));
+    // A fourth up and half as loud: that string, not the one it was found as.
+    let ratio = 2.0_f64.powf(5.0 / 12.0);
+    let heard = analysis.heard(60, 5.0, 0.5, second).unwrap();
+    let there: Vec<f64> = string(60, ratio).iter().map(|x| 0.5 * x).collect();
+    let (made, left) = (sdr(&there[..whole], &heard[..whole]), sdr(&alone[..whole], &heard[..whole]));
+    assert!(made > 12.0 && made > left + 6.0, "moved {made:.1} dB, as found {left:.1} dB");
+    // It ends without a step, and is no longer than what was measured.
+    assert!(heard.last().is_some_and(|x| x.abs() < 1e-3), "{:?}", heard.last());
+    assert_eq!(analysis.heard(60, 0.0, 1.0, usize::MAX).unwrap().len(), mix.len());
+    assert!(analysis.heard(60, 0.0, 1.0, 0).unwrap().is_empty());
+    for (key, semitones, gain) in [(61, 0.0, 1.0), (60, f64::NAN, 1.0), (60, 0.0, -1.0), (60, 0.0, f64::INFINITY)] {
+        assert_eq!(analysis.heard(key, semitones, gain, second), Err(Error::InvalidSettings));
+    }
+}
+
+#[test]
 fn a_notes_summary_says_how_loud_it_starts_and_how_long_it_sounds() {
     // The same string at two levels and a third that is cut off after half a second.
     let keys = [57, 60, 64];

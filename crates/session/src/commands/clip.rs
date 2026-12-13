@@ -535,6 +535,27 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.hearNote",
+        label: "Experimental: play one found note of an audio clip's chord alone through the preview, where it is or moved, without changing the project",
+        params: &[
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            CHORD,
+            param("key", ParamType::Integer, "the key the note was found on, 0 to 127"),
+            optional(
+                "semitones",
+                ParamType::Number,
+                "how far from where it was found it is played, -24 to 24 (default: where it is now)",
+            ),
+            optional("gain", ParamType::Number, "its linear level, 0 to 4 (default 1)"),
+        ],
+        kind: CommandKind::TRANSPORT,
+        run: crate::note_edits::hear,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.removeNote",
         label: "Experimental: take an added note of an audio clip's chord away",
         params: &[

@@ -184,6 +184,57 @@ fn a_dragged_note_is_moved_and_a_double_clicked_one_silenced() {
     assert!(harness.query_by_label("Chord note E3").is_none());
 }
 
+/// A note clicked is played alone through the preview, and one dragged again on each key the
+/// drag takes it to, before the drag ends and the clip's file changes.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_note_clicked_or_dragged_is_heard() {
+    let dir = crate::temp_dir::TempDir::new("ui-notes-heard");
+    let mut session = saved(&dir, &chord(&[60, 64, 67]));
+    let project = session.project().clone();
+    let pool = suhina_engine::AudioPool::new();
+    let mut renderer = suhina_engine::Renderer::stopped(&project, &pool, 48_000, suhina_session::devices()).unwrap();
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut harness = opened(session);
+    take_notes(&mut harness, &[60, 64, 67]);
+    // What the output plays in the next sixth of a second: nothing while nothing is asked for.
+    let mut played = || {
+        let mut block = vec![0.0f32; 2 * 8192];
+        renderer.process(&mut block);
+        block.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>()
+    };
+    assert!(played() < 1e-9, "nothing plays before a note is touched");
+
+    let third = harness.get_by_label("Chord note E3").rect();
+    let fifth = harness.get_by_label("Chord note G3").rect();
+    let row = (third.center().y - fifth.center().y) / 3.0;
+    let at = egui::pos2(third.left() + 20.0, third.center().y);
+    drag_from_to(&mut harness, at, at);
+    assert!(played() > 1e-5, "a click plays the note");
+    assert_eq!(notes(&harness).map(|n| n.notes().map(|note| note.semitones).collect::<Vec<_>>()), Some(vec![0.0; 3]));
+
+    // Dragged two rows up and held there: heard, and the clip plays its file as it was.
+    let file = |harness: &Harness<'static, App>| notes(harness).map(|n| n.source.clone());
+    let before = file(&harness);
+    harness.state_mut().run(&Action::new("preview.stop", json!({})));
+    harness.run();
+    let _ = played();
+    assert!(played() < 1e-9, "the click's note is stopped");
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.step();
+    harness.hover_at(at - egui::vec2(0.0, 2.0 * row));
+    harness.run_steps(3);
+    assert!(played() > 1e-5, "the note is heard where the drag has it");
+    assert_eq!(notes(&harness).map(|n| n.notes().map(|note| note.semitones).collect::<Vec<_>>()), Some(vec![0.0; 3]));
+    assert_eq!(file(&harness), before);
+    harness.drop_at(at - egui::vec2(0.0, 2.0 * row));
+    harness.run();
+    let moved = notes(&harness).unwrap_or_else(|| panic!("the notes are gone"));
+    assert_eq!(moved.notes().map(|note| note.semitones).collect::<Vec<_>>(), [0.0, 2.0, 0.0]);
+}
+
 /// A loop's strikes are chords of their own: each is found where it is struck, and its notes
 /// lie from its strike on.
 #[test]
