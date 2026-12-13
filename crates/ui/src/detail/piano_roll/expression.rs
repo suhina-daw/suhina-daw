@@ -1593,6 +1593,8 @@ fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
     let Some(note) = cx.clip.notes.position(id).and_then(|i| cx.clip.notes.get(i)) else { return false };
     let Some(kept) = note.expression().and_then(|e| e.lfos.get(lfo)).copied() else { return false };
     let drawn = with_lfo_drag(state, Some(id), note.clone());
+    // While a note or a bar is dragged the panel lets the drag pass over it.
+    let passive = state.gesture.is_some() || state.mpe.lfo_drag.is_some();
     // What a drag of its bar leaves it, so the fields follow the drag.
     let shown_lfo = drawn.expression().and_then(|e| e.lfos.get(lfo)).copied().unwrap_or(kept);
     let panel = crate::detail::detail_view::KeptPanel {
@@ -1602,13 +1604,14 @@ fn kept_panel(cx: &Cx<'_>, state: &mut PianoRollState, actions: &mut Vec<Action>
         lfo: shown_lfo,
         note_rect: cx.layout.note_rect(note),
         room: cx.layout.grid,
+        passive,
         bar_beats: cx.clip.bar_beats,
     };
     let shown = crate::detail::detail_view::kept_lfo_panel(cx.ui.ctx(), &panel, actions);
     if shown.closed {
         state.mpe.kept = None;
     }
-    cx.ui.ctx().pointer_hover_pos().is_some_and(|p| shown.rect.contains(p))
+    !passive && cx.ui.ctx().pointer_hover_pos().is_some_and(|p| shown.rect.contains(p))
 }
 
 /// Lets go of a picked kept LFO whose note is gone or no longer keeps it, or is not selected.

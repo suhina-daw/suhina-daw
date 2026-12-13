@@ -19,8 +19,8 @@ use crate::kit::widgets::{self, Action};
 
 /// The panel's width: its fields stand two to a row, a box beside the note.
 const WIDTH: f32 = 210.0;
-/// How far from the note the panel stands.
-const BESIDE: f32 = 10.0;
+/// How far from the note the panel stands: clear of the handle that stretches the note.
+const BESIDE: f32 = 24.0;
 /// Its title row's height.
 const TITLE: f32 = 16.0;
 
@@ -37,6 +37,9 @@ pub(crate) struct KeptPanel<'a> {
     pub note_rect: Rect,
     /// The room the panel stays in: the piano roll's grid.
     pub room: Rect,
+    /// A drag in the piano roll is going on: the panel is shown but takes no pointer, so the drag
+    /// goes on over it.
+    pub passive: bool,
     /// Beats in the clip's bar, for the rate.
     pub bar_beats: f64,
 }
@@ -77,6 +80,7 @@ pub(crate) fn kept_lfo_panel(ctx: &egui::Context, panel: &KeptPanel<'_>, actions
         .order(egui::Order::Foreground)
         .pivot(pivot)
         .fixed_pos(at)
+        .interactable(!panel.passive)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDTH, height), Sense::hover());
@@ -319,9 +323,9 @@ mod tests {
         let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
         let size = Vec2::new(220.0, 200.0);
         let short = Rect::from_min_size(Pos2::new(100.0, 300.0), Vec2::new(100.0, 10.0));
-        assert_eq!(beside(short, room, size), (Align2::LEFT_CENTER, Pos2::new(210.0, 305.0)));
+        assert_eq!(beside(short, room, size), (Align2::LEFT_CENTER, Pos2::new(224.0, 305.0)));
         let late = Rect::from_min_size(Pos2::new(700.0, 300.0), Vec2::new(250.0, 10.0));
-        assert_eq!(beside(late, room, size), (Align2::RIGHT_CENTER, Pos2::new(690.0, 305.0)));
+        assert_eq!(beside(late, room, size), (Align2::RIGHT_CENTER, Pos2::new(676.0, 305.0)));
         let wide = Rect::from_min_size(Pos2::new(50.0, 590.0), Vec2::new(900.0, 10.0));
         assert_eq!(beside(wide, room, size), (Align2::RIGHT_CENTER, Pos2::new(996.0, 500.0)), "kept in the room");
     }
@@ -348,6 +352,7 @@ mod tests {
             lfo: NoteLfo::new(ExpressionKind::Pitch, (0.0, 2.0), lfo),
             note_rect: Rect::from_min_size(Pos2::new(20.0, 200.0), Vec2::new(100.0, 10.0)),
             room: Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            passive: false,
             bar_beats: 4.0,
         };
         let sent = std::cell::RefCell::new((Vec::<Action>::new(), false));
