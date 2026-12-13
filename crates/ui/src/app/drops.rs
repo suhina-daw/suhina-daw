@@ -907,33 +907,21 @@ impl App {
                 let at = pad + offset;
                 let Some(branch) = group.branches.get(at) else { break };
                 let Some(sample_path) = sample.path() else { break };
-                let device_path = [device, at, 0].iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
-                match branch.devices.first() {
-                    Some(first) => {
-                        // A pad holding another instrument keeps it; the samples after it stay.
-                        if !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler") {
-                            break;
-                        }
-                    }
-                    None => {
-                        commands.push((
-                            "device.add",
-                            json!({ "track": track.0, "position": device_path.clone(), "id": "sampler" }),
-                        ));
-                        // A new Sampler starts at C3's root and gate; a pad plays its own note,
-                        // one shot.
-                        commands.push((
-                            "device.setParams",
-                            json!({
-                                "track": track.0, "device": device_path.clone(),
-                                "ids": ["root", "playback"], "values": [branch.key_low, 1.0],
-                            }),
-                        ));
-                    }
+                // A pad holding another instrument keeps it; a Sampler or an empty pad takes
+                // the sample in one command, so an empty-pad drop is one undo step.
+                if branch.devices.first().is_some_and(
+                    |first| !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler"),
+                ) {
+                    break;
                 }
                 commands.push((
-                    "device.loadSample",
-                    json!({ "track": track.0, "device": device_path, "path": sample_path.display().to_string() }),
+                    "pad.loadSample",
+                    json!({
+                        "track": track.0,
+                        "device": device,
+                        "pad": at,
+                        "path": sample_path.display().to_string(),
+                    }),
                 ));
                 samples.push(sample_path);
                 last_pad = at;

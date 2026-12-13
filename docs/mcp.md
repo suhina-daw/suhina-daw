@@ -458,8 +458,12 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo` work
   as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
   `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with
-  `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), and the panel
-  also lets a sample be dropped on a pad. `device.savePreset {track, device, name}` saves a kit
+  `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), or with
+  `pad.loadSample {track, device, pad, path}`, which adds the Sampler on an empty pad and loads
+  it in one undo step. `pad.clear {track, device, pad}` removes a pad's devices;
+  `pad.move {track, device, pad, to}` and `pad.copy {track, device, pad, to}` move or copy its
+  chain and settings to an empty pad. The panel also lets a sample be dropped on a pad, through
+  `pad.loadSample`. `device.savePreset {track, device, name}` saves a kit
   under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
   result names any sample files it could not read. The preset's embedded sample, Faust and
   file-backed device paths are confined to the agent's read root, like the preset file itself.

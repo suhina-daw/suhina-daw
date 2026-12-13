@@ -527,3 +527,109 @@ fn a_sample_loads_into_a_sampler_inside_a_drum_kit() {
     // A path that is not a Sampler still refuses the load.
     assert!(run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/1", "path": file })).is_err());
 }
+
+/// A short mono WAV in `folder` for the pad sample commands.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn sample_wav(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    let file = folder.join(name);
+    let mut writer = hound::WavWriter::create(
+        &file,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    file
+}
+
+#[test]
+fn a_pad_load_sample_adds_a_sampler_to_an_empty_pad_in_one_undo() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-load-{}", std::process::id()));
+    let file = sample_wav(&folder, "kick.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "device.remove", json!({ "track": 1, "device": "0/1/0" })).unwrap();
+    let before = session.project().clone();
+    let loaded =
+        run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 1, "path": file })).unwrap();
+    assert_eq!(loaded["pad"], 1);
+    assert_eq!(loaded["device"], "0/1/0");
+    let sampler = device_at(devices(&session), &[0, 1, 0]).expect("the pad's new Sampler");
+    assert_eq!(loaded["device_id"], sampler.id.0, "the result names the device it added");
+    assert_eq!(sampler.sample_file(), Some(file.display().to_string().as_str()));
+    assert_eq!(&sampler.params[..2], [DeviceParam::new("root", 1.0), DeviceParam::new("playback", 1.0)]);
+    undo_all(&mut session, 1);
+    assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before }, "one undo step");
+    // A pad holding another instrument is refused, changing nothing.
+    run(&mut session, "device.remove", json!({ "track": 1, "device": "0/2/0" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": 1, "position": "0/2/0", "id": "fm-synth" })).unwrap();
+    let after = session.project().clone();
+    assert!(run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 2, "path": file })).is_err());
+    assert_eq!(session.project(), &after);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_pad_clear_removes_the_pads_devices_in_one_undo() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-clear-{}", std::process::id()));
+    let file = sample_wav(&folder, "snare.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/1/0", "path": file })).unwrap();
+    let before = session.project().clone();
+    assert_eq!(run(&mut session, "pad.clear", json!({ "track": 1, "device": 0, "pad": 1 })).unwrap()["pad"], 1);
+    assert!(devices(&session)[0].as_group().unwrap().branches[1].devices.is_empty());
+    undo_all(&mut session, 1);
+    assert_eq!(session.project(), &before);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_pad_move_and_copy_carry_the_chain_note_and_choke() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-move-{}", std::process::id()));
+    let file = sample_wav(&folder, "hat.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": file })).unwrap();
+    run(&mut session, "pad.setNote", json!({ "track": 1, "device": 0, "pad": 0, "key": 40 })).unwrap();
+    run(&mut session, "pad.setChoke", json!({ "track": 1, "device": 0, "pad": 0, "choke": 2 })).unwrap();
+    run(&mut session, "pad.clear", json!({ "track": 1, "device": 0, "pad": 1 })).unwrap();
+    let before = session.project().clone();
+
+    // Move to the empty pad; the note and choke group travel, and the source is empty.
+    run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 0, "to": 1 })).unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty());
+    assert_eq!(group.branches[0].key_low, 0, "the source falls back to its own pad note");
+    assert_eq!(group.branches[1].key_low, 40);
+    assert_eq!(group.branches[1].choke, 2);
+    assert_eq!(group.branches[1].devices[0].sample_file(), Some(file.display().to_string().as_str()));
+    undo_all(&mut session, 1);
+    assert_eq!(session.project(), &before);
+
+    // A copy leaves the source and gives the destination's devices new ids.
+    let before_copy = session.project().clone();
+    run(&mut session, "pad.copy", json!({ "track": 1, "device": 0, "pad": 0, "to": 1 })).unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[0].devices[0].sample_file(), Some(file.display().to_string().as_str()));
+    assert_eq!(group.branches[1].devices[0].sample_file(), Some(file.display().to_string().as_str()));
+    assert_ne!(group.branches[0].devices[0].id, group.branches[1].devices[0].id);
+    let after_copy = session.project().clone();
+    assert!(
+        run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 0, "to": 1 })).is_err(),
+        "destination not empty"
+    );
+    assert_eq!(session.project(), &after_copy);
+    undo_all(&mut session, 1);
+    // The copy gave devices new ids, so undo leaves next_id where the copy put it.
+    assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before_copy }, "one undo step");
+    let _ = std::fs::remove_dir_all(&folder);
+}
