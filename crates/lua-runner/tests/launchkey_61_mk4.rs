@@ -267,12 +267,16 @@ fn the_faders_set_the_track_bank_and_the_main_output() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(15, 5, 127)
         local volume = fake.last("track.setVolume")
         assert(volume.params.tracks[1] == 1 and volume.params.db == 6, "the first fader is track 1's +6 dB")
         assert(volume.gesture == "launchkey-61-mk4 volume 1", "a fader move is one gesture")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Track 1")), "the screen names the track")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Vol 6.0 dB")), "and its level")
         fake.cc(15, 13, 0)
         assert(fake.last("mixer.setMainVolume").params.db == "-inf", "the ninth fader is the main output")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Main")), "the screen names the main output")
         "##,
     );
 }
@@ -289,7 +293,9 @@ fn the_fader_buttons_arm_then_select_and_light_their_track() {
         strips[1].armed = true
         fake.state("project.tracks", strips)
         assert(fake.sent_cc(0, 37) == 5, "an armed button is red")
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(0, 45, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Select")), "the screen names the mode")
         fake.cc(0, 37, 127)
         assert(fake.last("track.select").params.track == 1, "in Select mode the button selects")
         fake.state("project.selection", fake.selection(1, 8, "Utility"))
@@ -308,13 +314,18 @@ fn the_plugin_encoders_turn_the_selected_devices_dials_in_banks_of_eight() {
         fake.cc(15, 21, 127)
         local first = fake.last("device.setParam")
         assert(first.params.param == "p1" and first.params.track == 1 and first.params.normalized == 1)
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(0, 52, 127)
         fake.cc(15, 21, 65)
         assert(fake.last("device.setParam").params.param == "p9", "the next bank starts at the ninth dial")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "9-16")), "the screen shows the bank")
         fake.cc(6, 63, 127)
         fake.cc(0, 52, 127)
         fake.cc(6, 63, 0)
         assert(fake.last("device.selectNext"), "Shift + Bank steps to the next device")
+        fake.state("project.selection", fake.selection(1, 8, "Piano"))
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x00" .. "Track 1")), "the screen names the track")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Piano")), "and the new device")
         "##,
     );
 }
@@ -378,10 +389,12 @@ fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
         strips[#strips + 1] = fake.return_track(51, "B-Delay")
         fake.state("project.tracks", strips)
 
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(6, 30, 1)
         fake.cc(15, 21, 127)
         assert(fake.last("track.setVolume").params.db == 6, "Mixer's first page sets volume")
         fake.cc(0, 52, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Pan")), "the screen names the mixer page")
         fake.cc(15, 21, 0)
         assert(fake.last("track.setPan").params.pan == -1, "Mixer's second page pans")
         fake.cc(6, 30, 4)
@@ -389,6 +402,7 @@ fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
         local send = fake.last("track.setSend")
         assert(send.params.track == 1 and send.params["return"] == 50 and send.params.level == 0, "Sends starts at the first return")
         fake.cc(0, 52, 127)
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "B-Delay")), "the screen names the next return")
         fake.cc(15, 21, 65)
         assert(fake.last("track.setSend").params["return"] == 51, "Bank moves to the second return")
         "##
@@ -661,11 +675,14 @@ fn the_track_buttons_step_the_selection_and_shift_banks_by_eight() {
         fake.cc(0, 103, 127)
         assert(fake.last("track.selectPrevious"), "Track < selects the previous track")
         fake.clear()
+        local header = "\x00\x20\x29\x02\x14"
         fake.cc(0, 108, 127)
         assert(fake.last("surface.setWindow").params.track == 8, "the shifted Track > banks eight on")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "9-16")), "the screen shows the bank")
         fake.clear()
         fake.cc(0, 109, 127)
         assert(fake.last("surface.setWindow").params.track == 0, "the shifted Track < banks eight back")
+        assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "1-8")), "the screen shows the first bank")
         fake.clear()
         fake.cc(6, 63, 127)
         fake.cc(0, 102, 127)

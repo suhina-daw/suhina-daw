@@ -118,7 +118,7 @@ seq.GRIDS = { { beats = 0.25, name = "1/16" }, { beats = 0.5, name = "1/8" }, { 
 
 -- The Transport encoder mode's last readouts: the zoom's direction and the marker it jumped
 -- to. They stay on the encoder screens until the next turn.
-local transport = { zoom_h = "", zoom_v = "", marker = "", last_stop_at = nil }
+local transport = { zoom_h = "", zoom_v = "", marker = "", last_stop_at = nil, device_popup = false }
 
 -- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
 -- after a control's temporary display) and on the global temporary screen (shown on a
@@ -287,7 +287,7 @@ end
 
 -- A short notice on the global screen: a page change, or why a press did nothing.
 function transport.say(title, text)
-    screen_set(SCREEN_GLOBAL, 0, title)
+    screen_set(SCREEN_GLOBAL, 0, screen_text(title, 16))
     screen_set(SCREEN_GLOBAL, 1, screen_text(text, 16))
     screen_trigger(SCREEN_GLOBAL)
 end
@@ -1620,8 +1620,11 @@ local function fader(controller, value)
     if fader_mode ~= "volume" then
         return
     end
+    local db = fader_db(value)
+    local text = (db == "-inf") and "Vol -inf" or string.format("Vol %.1f dB", db)
     if controller == FADER_MAIN then
-        suhina.command("mixer.setMainVolume", { db = fader_db(value) }, "launchkey-61-mk4 main volume")
+        suhina.command("mixer.setMainVolume", { db = db }, "launchkey-61-mk4 main volume")
+        transport.say("Main", text)
         return
     end
     local track = controller - FADER_FIRST
@@ -1631,9 +1634,11 @@ local function fader(controller, value)
     end
     suhina.command(
         "track.setVolume",
-        { tracks = { id }, db = fader_db(value) },
+        { tracks = { id }, db = db },
         "launchkey-61-mk4 volume " .. id
     )
+    local strip = strip_of(track)
+    transport.say(strip ~= nil and strip.name or "Track", text)
 end
 
 -- An encoder's absolute position in Plugin, Mixer and Sends modes.
@@ -1886,6 +1891,7 @@ local function fader_button(controller)
     if controller == FADER_BUTTON_MAIN then
         fader_mode_buttons = (fader_mode_buttons == "arm") and "select" or "arm"
         refresh()
+        transport.say("Fader buttons", fader_mode_buttons == "arm" and "Arm" or "Select")
         return
     end
     local track = controller - FADER_BUTTON_FIRST
@@ -1906,6 +1912,12 @@ local function bank_tracks(direction)
     track_offset = track_offset + direction * TRACKS
     clamp_window()
     refresh()
+    local first = track_offset + 1
+    local last = track_offset + TRACKS
+    if not is_nil(grid) and type(grid.tracks) == "table" and #grid.tracks > 0 then
+        last = math.min(last, #grid.tracks)
+    end
+    transport.say("Tracks", tostring(first) .. "-" .. tostring(last))
 end
 
 local function scroll_tracks(direction)
@@ -1921,24 +1933,38 @@ end
 local function encoder_bank(direction)
     if encoder_mode == "plugin" then
         if shift_down then
+            local ok = true
             if direction < 0 then
-                suhina.command("device.selectPrevious")
+                ok = suhina.command("device.selectPrevious")
             else
-                suhina.command("device.selectNext")
+                ok = suhina.command("device.selectNext")
             end
+            -- The new device's reading arrives with the selection; the notice waits for it.
+            transport.device_popup = ok == true
         else
-            local last = last_bank(device_dials())
+            local dials = device_dials()
+            local last = last_bank(dials)
             bank = math.max(0, math.min(last, bank + direction))
             refresh()
+            local count = dials and #dials or 0
+            if count > 0 then
+                local first = bank * TRACKS + 1
+                transport.say("Bank", tostring(first) .. "-" .. tostring(math.min(count, first + TRACKS - 1)))
+            else
+                transport.say("Bank", "No dials")
+            end
         end
     elseif encoder_mode == "mixer" then
         mixer_page = (direction < 0) and 0 or 1
         refresh()
+        transport.say("Mixer", mixer_page == 0 and "Volume" or "Pan")
     elseif encoder_mode == "sends" then
         local count = send_count()
         if count > 0 then
             send_index = math.max(0, math.min(count - 1, send_index + direction))
             refresh()
+            local ret = transport.return_at(send_index)
+            transport.say("Sends", ret ~= nil and ret.name or "No returns")
         end
     end
 end
@@ -2637,6 +2663,13 @@ suhina.on_state(function(token, value)
         if key ~= screen_selected_track then
             screen_selected_track = key
             screen_track(true)
+        end
+        -- A device stepped to with Shift + Encoder Bank: its reading just arrived.
+        if transport.device_popup then
+            transport.device_popup = false
+            local device = selected_device()
+            local title = (not is_nil(selection) and not is_nil(selection.track_name)) and selection.track_name or "Suhina"
+            transport.say(title, device ~= nil and device.name or "No device")
         end
     end
 end)

@@ -89,14 +89,19 @@ reset and leaves DAW mode.
   `Mute` or `Solo`. In the sequencer it says `Lower row` / `Step editor`, as the lower row is
   the step editor then, and holding it gives Pad Up the clip doubling and Pad Down the step
   grid.
-- **Faders**: the first eight set the eight tracks' volume, the ninth the main output. The fader
+- **Faders**: the first eight set the eight tracks' volume, the ninth the main output, and a
+  move shows the track's name and its level in dB on the screen (Main for the ninth). The fader
   buttons are in Arm mode at first: they toggle record arm and light red. The ninth fader button
   switches them to Select mode, where they select tracks and light each in its track's color,
-  the selected one white. Each move is one undo step.
+  the selected one white, and the screen says `Fader buttons` with `Arm` or `Select`. Each move
+  is one undo step.
 - **Track buttons**: previous and next select tracks; Shift + Track moves the eight-track bank
-  by eight. The pad window and the mixer bank follow the selected track.
+  by eight and shows the new range (`Tracks`, `9-16`). The pad window and the mixer bank follow
+  the selected track.
 - **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
-  Bank buttons page the bank, and Shift + Encoder Bank steps to the previous or next device.
+  Bank buttons page the bank (the screen says `Bank` and the range), and Shift + Encoder Bank
+  steps to the previous or next device (the screen names the track and the new device). Mixer
+  paging says `Mixer` with `Volume` or `Pan`, and Sends paging `Sends` with the return's name.
   A device's switches and lists follow its dials in the same banks, so a toggle is turned past
   the middle and a list or stepped value rounds to its steps.
   Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return; the
@@ -130,7 +135,6 @@ reset and leaves DAW mode.
 - **Encoder bank order**: the device's own Plugin, Mixer, Sends and Transport modes are followed
   through its Channel 7 report; Custom modes are left to the user.
 
-Not yet: the faders' own temporary displays (a fader's raw control name), the Custom encoder and
-pad modes, and aftertouch. Scene Launch is green while its scene plays and white when it has
-clips, rather than the scene's own color. The pad pages do not blink queued clips on the beat; a
-queued clip flashes at the device's own rate.
+Not yet: the Custom encoder and pad modes, and aftertouch. Scene Launch is green while its scene
+plays and white when it has clips, rather than the scene's own color. The pad pages do not blink
+queued clips on the beat; a queued clip flashes at the device's own rate.
