@@ -80,7 +80,9 @@ reset and leaves DAW mode.
   by eight. The pad window and the mixer bank follow the selected track.
 - **Encoders**: Plugin turns the selected device's panel dials in banks of eight, the Encoder
   Bank buttons page the bank, and Shift + Encoder Bank steps to the previous or next device.
-  Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return.
+  Mixer pages track volume and pan, and Sends pages the eight tracks' sends to each return; the
+  Encoder Bank buttons page the returns, and a track with no send to the shown return gets one
+  when its encoder turns.
   Transport gives the eight encoders the Arrangement: playhead scrub (the screen shows bar and
   beat), horizontal zoom, vertical zoom of the selected track, loop start, loop end, marker
   selection, and tempo; Pad Up adds a marker at the playhead. Each encoder's screen shows its

@@ -771,26 +771,46 @@ local function stepped_value(param, value)
     return math.max(param.min, math.min(param.max, value))
 end
 
--- The sends the eight visible tracks have, and one track's send at the open page.
+-- The returns the Sends page can choose, and one visible track's send to the open return.
 local function send_count()
-    local most = 0
-    for track = 0, TRACKS - 1 do
-        local strip = strip_of(track)
-        local sends = (strip ~= nil) and strip.sends or nil
-        if type(sends) == "table" and #sends > most then
-            most = #sends
+    local count = 0
+    for _, strip in ipairs(type(strips) == "table" and strips or {}) do
+        if strip.role == "return" then
+            count = count + 1
         end
     end
-    return most
+    return count
+end
+
+function transport.return_at(index)
+    local seen = 0
+    for _, strip in ipairs(type(strips) == "table" and strips or {}) do
+        if strip.role == "return" then
+            if seen == index then
+                return strip
+            end
+            seen = seen + 1
+        end
+    end
+    return nil
 end
 
 local function send_of(track)
+    local ret = transport.return_at(send_index)
+    if ret == nil then
+        return nil
+    end
     local strip = strip_of(track)
     local sends = (strip ~= nil) and strip.sends or nil
     if type(sends) ~= "table" then
         return nil
     end
-    return sends[send_index + 1]
+    for _, send in ipairs(sends) do
+        if send["return"] == ret.id then
+            return send
+        end
+    end
+    return nil
 end
 
 -- The selection's index in the Launcher's columns, and the window following it.
@@ -1346,13 +1366,15 @@ end
 
 local function sends_encoder(index, value)
     local id = track_id(index)
-    local send = send_of(index)
-    if id == nil or send == nil or is_nil(send["return"]) then
+    local ret = transport.return_at(send_index)
+    if id == nil or ret == nil then
         return
     end
+    -- A track with no send to this return yet gets one: the command makes it, at the level the
+    -- encoder was turned to.
     suhina.command(
         "track.setSend",
-        { track = id, ["return"] = send["return"], level = send_db(value) },
+        { track = id, ["return"] = ret.id, level = send_db(value) },
         "launchkey-61-mk4 send " .. id
     )
 end
@@ -1980,14 +2002,16 @@ local function screen_encoders()
             end
         end
     elseif encoder_mode == "sends" then
+        local ret = transport.return_at(send_index)
+        local ret_name = ret ~= nil and ret.name or ""
         for index = 0, TRACKS - 1 do
             local strip = strip_by_id(track_id(index))
             local send = send_of(index)
-            if strip == nil or send == nil then
+            if strip == nil then
                 screen_encoder(index, "", "", "")
             else
-                local name = (not is_nil(send.name)) and send.name or ""
-                screen_encoder(index, strip.name, name, db_text(send.level_db))
+                local level = (send ~= nil and not is_nil(send.level_db)) and db_text(send.level_db) or "-inf"
+                screen_encoder(index, strip.name, ret_name, level)
             end
         end
     elseif encoder_mode == "transport" then

@@ -36,7 +36,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.tracks",
-        label: "List tracks with id, name, volume (dB), pan, mute, whether armed, the MIDI and audio inputs it hears, and devices",
+        label: "List tracks with id, name, role (regular, group, return or master), volume (dB), pan, mute, whether armed, the MIDI and audio inputs it hears, and devices",
         params: &[],
         kind: CommandKind::READ,
         run: tracks,

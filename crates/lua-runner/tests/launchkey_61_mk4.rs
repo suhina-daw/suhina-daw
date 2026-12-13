@@ -179,6 +179,10 @@ fn encoder_screens_show_the_track_parameter_and_value() {
         r##"
         local header = "\x00\x20\x29\x02\x14"
         local function sysex(data) return suhina.midi.sysex(data) end
+        local strips = fake.tracks(4)
+        strips[#strips + 1] = fake.return_track(50, "A-Reverb")
+        strips[#strips + 1] = fake.return_track(51, "B-Delay")
+        fake.state("project.tracks", strips)
         local selection = fake.selection(2, 8, "EQ")
         selection.device.params[1].name = "Frequency"
         selection.device.params[1].unit = "Hz"
@@ -338,6 +342,11 @@ fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
     let fake = started(4, 2, 8);
     fake.run(
         r##"
+        local strips = fake.tracks(4)
+        strips[#strips + 1] = fake.return_track(50, "A-Reverb")
+        strips[#strips + 1] = fake.return_track(51, "B-Delay")
+        fake.state("project.tracks", strips)
+
         fake.cc(6, 30, 1)
         fake.cc(15, 21, 127)
         assert(fake.last("track.setVolume").params.db == 6, "Mixer's first page sets volume")
@@ -351,6 +360,25 @@ fn the_mixer_and_sends_encoder_modes_page_volume_pan_and_the_returns() {
         fake.cc(0, 52, 127)
         fake.cc(15, 21, 65)
         assert(fake.last("track.setSend").params["return"] == 51, "Bank moves to the second return")
+        "##
+    );
+}
+
+#[test]
+fn sends_mode_makes_a_send_a_track_does_not_have_yet() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local strips = fake.tracks(4)
+        strips[1].sends = {}
+        strips[#strips + 1] = fake.return_track(50, "A-Reverb")
+        fake.state("project.tracks", strips)
+        fake.cc(6, 30, 4)
+        fake.clear()
+        fake.cc(15, 21, 127)
+        local send = fake.last("track.setSend")
+        assert(send.params.track == 1 and send.params["return"] == 50, "the first track gets a send to the first return")
+        assert(send.params.level == 0, "the encoder's top is unity")
         "##
     );
 }

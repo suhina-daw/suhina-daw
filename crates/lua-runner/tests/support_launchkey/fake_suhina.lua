@@ -270,6 +270,7 @@ function fake.tracks(n)
         strips[#strips + 1] = {
             id = track,
             name = "Track " .. track,
+            role = "regular",
             volume_db = 0,
             pan = 0,
             mute = false,
@@ -283,6 +284,22 @@ function fake.tracks(n)
         }
     end
     return strips
+end
+
+-- A return track for the Sends page: the return list is the tracks whose role says so.
+function fake.return_track(id, name)
+    return {
+        id = id,
+        name = name,
+        role = "return",
+        volume_db = 0,
+        pan = 0,
+        mute = false,
+        solo = false,
+        armed = false,
+        plays = "none",
+        sends = {},
+    }
 end
 
 -- A selection of `track` with a device of `count` continuous dials, ids p1..pN, at 0.5, and

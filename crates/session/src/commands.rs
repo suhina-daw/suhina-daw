@@ -782,6 +782,12 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "name": p.shown_track_name(t.id),
                     "written_name": t.name,
                     "plays": if t.content.notes { "notes" } else if t.content.audio { "audio" } else { "none" },
+                    "role": channel.map(|c| match c.role {
+                        ChannelRole::Regular => "regular",
+                        ChannelRole::Master => "master",
+                        ChannelRole::Effect => "return",
+                        ChannelRole::Submix => "group",
+                    }),
                     "volume_db": channel.map(|c| to_db(c.volume)),
                     "pan": channel.map(|c| c.pan),
                     "mute": channel.map(|c| c.mute),
