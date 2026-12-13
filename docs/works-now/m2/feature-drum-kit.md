@@ -3,4 +3,4 @@
   pads in it, and a sample dropped on a pad fills its Sampler with the pad's note and one-shot
   playback. `pad.setNote` and `pad.setChoke` change a pad's note and choke group, and
   `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo`
-  work on a pad as on any branch ([spec](docs/spec/drum-kit.md)).
+  work on a pad as on any branch ([spec](../../spec/drum-kit.md)).
