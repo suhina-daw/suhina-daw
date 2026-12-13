@@ -117,7 +117,8 @@ NAM pack (ADR 0036 › 3). The first two are the Akai APC40 MkII's and the Launc
   Suhina drives the DAW mode handshake and mode messages, the 2x8 clips and their colors, the
   lower row's pages, Scene Launch, the pad and track banks, the faders and their buttons, the
   encoder modes, the transport and workflow buttons, the Launcher window, the selected-track and
-  per-encoder screens, Drum mode's standalone-port routing, the sequencer's step pads and the
+  per-encoder screens, Drum mode's DAW-controlled pads (their track colour and forwarded notes
+  through `midi.play`), the sequencer's step pads and the
   pad's velocity, empty-slot clip creation (opening the mode or pressing a step on a blank slot),
   a refused capture's screen, the Arrangement keeping Play/Stop on the transport, the double-tap
   Stop and the encoder-mode screen, the zoom readouts, clip choice, pages,

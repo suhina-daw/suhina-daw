@@ -104,6 +104,13 @@ local seq = {
     function_down = false,
     -- The project scale last sent to the device, so an unchanged one is not sent again.
     scale_key = nil,
+    -- The Drum layout: the mode values the device reports, the MIDI channel the DAW-controlled
+    -- pads report on, and the LED indices of their two rows (Programmer's Reference, page 12).
+    PAD_DRUM = 1,
+    PAD_DRUM_DAW = 15,
+    DRUM_CHANNEL = 9,
+    DRUM_TOP = { 0x28, 0x29, 0x2A, 0x2B, 0x30, 0x31, 0x32, 0x33 },
+    DRUM_BOTTOM = { 0x24, 0x25, 0x26, 0x27, 0x2C, 0x2D, 0x2E, 0x2F },
     -- The device's scale roots and the seven types whose values the user guide's first column
     -- gives; the device's scale switch itself is left to the player.
     SCALE_ROOTS = {
@@ -712,6 +719,12 @@ local function reset_pads()
 end
 
 local function draw_pads()
+    if seq.drum_mode() then
+        -- The DAW layout's own lights are cleared before the Drum ones take over.
+        clear_pads()
+        seq.draw_drum()
+        return
+    end
     if pad_mode ~= PAD_DAW then
         -- The device has another layout: the pads are the device's, not the launcher's.
         clear_pads()
@@ -1640,6 +1653,63 @@ function seq.sync_scale()
     send(suhina.midi.cc(CHANNEL_FEATURE, 62, mode))
 end
 
+-- Whether the pads are in the Drum layout, standalone or DAW-controlled.
+function seq.drum_mode()
+    return pad_mode == seq.PAD_DRUM or pad_mode == seq.PAD_DRUM_DAW
+end
+
+-- The selected track's colour as the three numbers a pad takes, or nil.
+function seq.track_color_rgb()
+    if is_nil(selection) or is_nil(selection.track) then
+        return nil
+    end
+    local strip = strip_by_id(selection.track)
+    if strip == nil then
+        return nil
+    end
+    return color_rgb(strip.color)
+end
+
+-- One Drum pad in the selected track's colour.
+function seq.drum_color(note)
+    local r, g, b = seq.track_color_rgb()
+    if r ~= nil then
+        pad_rgb(note, r, g, b)
+    else
+        pad_led(note, PAD_STATIC, DIM)
+    end
+end
+
+-- The Drum layout's sixteen pads, all in the selected track's colour.
+function seq.draw_drum()
+    for index = 1, 8 do
+        seq.drum_color(seq.DRUM_TOP[index])
+        seq.drum_color(seq.DRUM_BOTTOM[index])
+    end
+end
+
+-- A DAW Drum pad press: forward the note into the playing project, so the armed track's
+-- instrument sounds and records it, and light the pad while it sounds. The device reports the
+-- pads on channel 10 with the same note numbers as their LED indices.
+function seq.drum_press(note, velocity)
+    if velocity > 0 then
+        suhina.command("midi.play", {
+            kind = "noteOn",
+            key = note,
+            velocity = velocity,
+            channel = seq.DRUM_CHANNEL,
+        })
+        pad_rgb(note, 255, 255, 255)
+    else
+        suhina.command("midi.play", {
+            kind = "noteOff",
+            key = note,
+            channel = seq.DRUM_CHANNEL,
+        })
+        seq.drum_color(note)
+    end
+end
+
 -- Function + Pad Up: the selected clip plays twice as long and its notes play again in the
 -- second half, as one undo step.
 function seq.double_content()
@@ -2441,9 +2511,18 @@ local function cc_received(channel, controller, value, timestamp)
             end
             refresh()
         elseif controller == PAD_MODE_CC then
+            local was_drum = seq.drum_mode()
             local changed = pad_mode ~= value
             pad_mode = value
+            if value == seq.PAD_DRUM then
+                -- Standalone Drum would keep the pads on the regular port; take the DAW
+                -- layout so their colours and notes are the script's.
+                send(suhina.midi.cc(CHANNEL_FEATURE, 84, 1))
+            end
             if changed then
+                if was_drum and not seq.drum_mode() then
+                    suhina.command("midi.play", { kind = "allNotesOff" })
+                end
                 -- A mode chosen on the device names itself. Coming back to the DAW layout
                 -- shows the page the pads are on.
                 if value == PAD_DAW then
@@ -2772,6 +2851,8 @@ suhina.on_ports(function(inputs, outputs)
         seq.mode = "clip"
         seq.current, seq.notes, seq.page = nil, nil, 0
         seq.requested, seq.viewed, seq.edit_step = nil, nil, nil
+        -- A Drum pad still held when the cable goes must not stay down in the instrument.
+        suhina.command("midi.play", { kind = "allNotesOff" })
         suhina.command("surface.clearWindow", { id = "launchkey-61-mk4" })
         return
     end
@@ -2812,9 +2893,10 @@ suhina.on_ports(function(inputs, outputs)
     send(suhina.midi.cc(CHANNEL_FEATURE, PAD_MODE_CC, PAD_DAW))
     send(suhina.midi.cc(CHANNEL_FEATURE, ENCODER_MODE_CC, ENCODER_PLUGIN))
     send(suhina.midi.cc(CHANNEL_FEATURE, FADER_MODE_CC, FADER_VOLUME))
-    -- Drum mode's pads stay on the regular MIDI port (Programmer's Reference, CC 84 = 0),
-    -- which this script does not claim: their notes reach Suhina's armed tracks like the keys.
-    send(suhina.midi.cc(CHANNEL_FEATURE, 84, 0))
+    -- The Drum pads take the DAW's layout (Programmer's Reference, CC 84 = 1), so the script
+    -- owns their colours and forwards their notes through `midi.play`; the keyboard stays on
+    -- the regular MIDI port with Suhina.
+    send(suhina.midi.cc(CHANNEL_FEATURE, 84, 1))
     screen_configure(SCREEN_STATIONARY, SCREEN_NAME_VALUE)
     screen_configure(SCREEN_GLOBAL, SCREEN_NAME_VALUE)
     for target = ENCODER_SCREEN_FIRST, ENCODER_SCREEN_LAST do
@@ -2835,8 +2917,11 @@ suhina.on_port_message(function(bytes, port, timestamp)
     if message == nil then
         return
     end
-    if message.kind == "note_on" then
-        if message.channel == 0 and message.velocity > 0 then
+    if message.kind == "note_on" or message.kind == "note_off" then
+        if message.channel == seq.DRUM_CHANNEL and seq.drum_mode() then
+            local velocity = message.kind == "note_on" and message.velocity or 0
+            seq.drum_press(message.note, velocity)
+        elseif message.channel == 0 and message.kind == "note_on" and message.velocity > 0 then
             pad_press(message.note, message.velocity, timestamp)
         end
     elseif message.kind == "cc" then

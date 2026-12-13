@@ -20,8 +20,8 @@ Suhina's own, written from public documentation alone — the repository's clean
   handshake (Enable DAW Mode `9Fh 0Ch 7Fh`, Disable DAW Mode `9Fh 0Ch 00h`), the Control Change
   map of the buttons, encoders and faders, the pad notes and their color channels, the color
   palette and the custom-color SysEx, the screen's configure and text messages, the mode reports
-  on Channel 7, the DAW/standalone Drum mode routing (CC 84), and the buttons' and fader buttons'
-  Control Changes on Channel 1.
+  on Channel 7, the DAW/standalone Drum mode routing (CC 84) with the Drum pads' report channel
+  and LED indices, and the buttons' and fader buttons' Control Changes on Channel 1.
 - **Novation's public *Launchkey 61 User Guide***: the physical layout, the default DAW control
   modes (pads DAW, encoders Plugin, faders Volume, fader buttons Arm), the Track buttons and
   their Shift banking, the Faders and their ninth main fader, the fader buttons' Select and Arm
@@ -34,9 +34,10 @@ channel 1; the encoders are CC 21–28 and the faders CC 5–13 on MIDI channel 
 the fader buttons among them, are CC on MIDI channel 1. The script claims only the controller's
 DAW interface:
 the `*Launchkey MK4*DAW*` names on macOS and Linux, and the second `MIDIIN2`/`MIDIOUT2`
-interface (including the `LKMK4` name) on Windows, so the keyboard, pads in performance modes
-and the regular MIDI port stay with Suhina's armed tracks. Drum mode is kept on that regular
-port (`B6 54 00`), so its pads play and record through the armed track's instrument.
+interface (including the `LKMK4` name) on Windows, so the keyboard and the regular MIDI port
+stay with Suhina's armed tracks. The Drum pads take the DAW Drum layout (`B6 54 01`), so the
+script owns their colours and forwards their notes to the armed track (and the capture buffer)
+through `midi.play`.
 
 No part of it comes from another product's code, content or script. Suhina's own content:
 **CC0-1.0** (the SPDX line in `script.lua`; `license` in `extension.json`; the full text in
@@ -57,11 +58,12 @@ reset and leaves DAW mode.
   the window one scene at a time, and Scene Launch launches (or stops) the upper scene; Shift +
   Scene Launch stops every clip.
 - **Drum mode**: Shift + the Drum pad puts the pads in the controller's Drum layout, and the
-  screen says `Pad Mode` / `Drum`. The script keeps them on the regular MIDI port
-  (`B6 54 00`), so they play and record through the armed track's instrument like the keyboard;
-  the DAW does not take the pads' colors over. The other pad choices name themselves the same
-  way: `User Chord`, `Custom 1` to `Custom 4`, `Arp Pattern` and `Chord Map`. The device's own
-  pad-mode display takes the DAW page's name too, `Clip` or `Sequencer`.
+  screen says `Pad Mode` / `Drum`. The script takes the DAW Drum layout (`B6 54 01`): the pads
+  light in the selected track's colour and brighten under a press, and their notes go to the
+  armed track's instrument and the capture buffer through `midi.play`, so they play and record
+  like the keyboard. Polyphonic aftertouch is not forwarded yet. The other pad choices name
+  themselves the same way: `User Chord`, `Custom 1` to `Custom 4`, `Arp Pattern` and `Chord
+  Map`. The device's own pad-mode display takes the DAW page's name too, `Clip` or `Sequencer`.
 - **Sequencer**: Shift + the DAW pad (the bottom-left pad, pad 9) turns the 16 pads into the selected
   clip's 16-step editor, and each further Shift + DAW press returns to the launcher or the editor
   again. The device reports the DAW pad on Channel 7 as its pad-mode report (CC 29, value 2) on

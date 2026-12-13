@@ -43,7 +43,7 @@ fn opening_the_ports_enters_daw_mode_sets_the_modes_and_builds_a_bounded_reset()
         assert(fake.sent("\xB6\x1D\x02"), "the pads take the DAW layout")
         assert(fake.sent("\xB6\x1E\x02"), "the encoders take Plugin")
         assert(fake.sent("\xB6\x1F\x01"), "the faders take Volume")
-        assert(fake.sent("\xB6\x54\x00"), "Drum mode's pads stay on the regular MIDI port")
+        assert(fake.sent("\xB6\x54\x01"), "the Drum pads take the DAW layout")
         local header = "\x00\x20\x29\x02\x14"
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x20\x61")), "the stationary screen is a name and value")
         assert(fake.sent(suhina.midi.sysex(header .. "\x04\x21\x61")), "the pop-up screen is a name and value")
@@ -728,6 +728,34 @@ fn the_device_pad_modes_name_themselves_on_the_screen() {
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Chord Map")), "the chord map is named")
         fake.cc(6, 29, 2)
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x21\x01" .. "Clip")), "the DAW layout names its page")
+        "##,
+    );
+}
+
+#[test]
+fn drum_mode_lights_the_selected_tracks_color_and_forwards_pads() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.state("project.selection", fake.selection(2, 8, "Utility")) -- track 2's colour
+        fake.cc(6, 29, 15) -- the DAW Drum layout
+        local rgb = suhina.midi.sysex(string.char(0x00, 0x20, 0x29, 0x02, 0x14, 0x01, 0x43, 0x28, 121, 106, 32))
+        assert(fake.sent(rgb), "the pads take the selected track's colour")
+
+        fake.clear()
+        fake.message(suhina.midi.note_on(9, 36, 100), 1000)
+        local on = fake.last("midi.play")
+        assert(on.params.kind == "noteOn" and on.params.key == 36, "the pad forwards its note")
+        assert(on.params.velocity == 100 and on.params.channel == 9, "with its velocity and the drum channel")
+
+        fake.clear()
+        fake.note(9, 36, 0) -- a note on of velocity 0 lets the pad go
+        local off = fake.last("midi.play")
+        assert(off.params.kind == "noteOff" and off.params.key == 36, "letting go forwards the note off")
+
+        fake.clear()
+        fake.cc(6, 29, 2) -- back to the DAW layout
+        assert(fake.last("midi.play").params.kind == "allNotesOff", "leaving Drum lets every held pad go")
         "##,
     );
 }

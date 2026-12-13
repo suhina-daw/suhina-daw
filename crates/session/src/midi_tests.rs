@@ -18,6 +18,25 @@ fn drained(queue: &OutputQueue) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn midi_play_checks_its_event_and_says_when_no_engine_takes_it() {
+    let mut projects = Projects::default();
+    let played = play(
+        &mut projects,
+        &serde_json::json!({
+            "kind": "noteOn", "key": 36, "velocity": 100, "channel": 9,
+        }),
+    )
+    .unwrap();
+    assert_eq!(played["played"], false, "no engine is playing in this test");
+    assert_eq!(played["kind"], "noteOn");
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOn", "key": 128 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOn" })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOff", "key": -1 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "allNotesOff", "channel": 16 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "nope" })).is_err());
+}
+
+#[test]
 fn a_burst_that_fits_is_kept_whole_in_order() {
     let queue = OutputQueue::default();
     for n in 0..OUTPUT_QUEUE {

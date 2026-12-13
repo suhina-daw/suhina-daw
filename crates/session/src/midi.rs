@@ -735,6 +735,19 @@ static MIDI_COMMANDS: &[CommandSpec<Projects>] = &[
         run: set_input,
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
     },
+    CommandSpec {
+        id: "midi.play",
+        label: "Play a live note event from a surface program into the playing project: a note on or off, or all notes off; the armed tracks hear it and the capture buffer keeps it, and played is false when no engine took it",
+        params: &[
+            param("kind", ParamType::Text, "noteOn, noteOff or allNotesOff"),
+            optional("key", ParamType::Integer, "the MIDI key, 0 to 127, for noteOn and noteOff"),
+            optional("velocity", ParamType::Integer, "the velocity, 1 to 127, for noteOn (default 100)"),
+            optional("channel", ParamType::Integer, "the MIDI channel, 0 to 15 (default 0)"),
+        ],
+        kind: CommandKind::on(crate::commands::Target::Audio, crate::commands::Effect::Change),
+        run: play,
+        policy: Policy::DEFAULT,
+    },
 ];
 
 /// The commands for the MIDI inputs.
@@ -751,6 +764,41 @@ fn inputs(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
         result["notices"] = json!(notices);
     }
     Ok(result)
+}
+
+/// `midi.play`: a note a surface program takes from its own port and gives to the engine, so a
+/// controller layout the program claims (the Launchkey's DAW Drum pads, say) still plays and
+/// records through the armed tracks. The source port is above every system port, so the notes
+/// are the program's own and do not read as a physical input.
+fn play(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let kind = Args::new(params).text("kind")?;
+    let channel = match Args::new(params).opt_index("channel", "0 to 15")? {
+        None => 0,
+        Some(channel) if channel <= 15 => channel,
+        Some(_) => return Err("channel must be 0 to 15".into()),
+    };
+    let key = |what: &str| -> Result<u8, CommandError> {
+        match Args::new(params).opt_index("key", "0 to 127")? {
+            Some(key) if key <= 127 => Ok(key as u8),
+            Some(_) => Err(format!("key must be 0 to 127 for {what}").into()),
+            None => Err(format!("key is needed for {what}").into()),
+        }
+    };
+    let event = match kind {
+        "noteOn" => {
+            let velocity = Args::new(params).opt_index("velocity", "1 to 127")?.unwrap_or(100);
+            if !(1..=127).contains(&velocity) {
+                return Err("velocity must be 1 to 127".into());
+            }
+            LiveEvent::NoteOn { key: key("noteOn")?, velocity: velocity as f32 / 127.0 }
+        }
+        "noteOff" => LiveEvent::NoteOff { key: key("noteOff")? },
+        "allNotesOff" => LiveEvent::AllNotesOff,
+        _ => return Err("kind must be noteOn, noteOff or allNotesOff".into()),
+    };
+    let source = LiveSource { port: u64::MAX, channel: channel as u8 };
+    let played = projects.midi_mut().input.send_at(source, event, 0);
+    Ok(json!({ "played": played, "kind": kind }))
 }
 
 fn set_input(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
