@@ -31,10 +31,13 @@ pub const LEAST_HEIGHT: f32 = HEADER_HEIGHT + RULER_HEIGHT + LOOP_ROW + MARKER_L
 pub const LOOP_ROW: f32 = 10.0;
 /// How near the clip start marker, in points, a press in the loop row's lower half takes it.
 const LOOP_EDGE: f32 = 5.0;
-/// Height of the bar over the ruler: the file's name and format, and the Sample / Envelopes tabs.
+/// Height of the bar over the ruler: the file's name and format, and the editor's tabs.
 pub const HEADER_HEIGHT: f32 = 20.0;
-/// How wide the header's Sample / Envelopes tabs are, centered in it.
-const TABS_WIDTH: f32 = 150.0;
+/// How wide the header's Sample / Envelopes / Notes tabs are together.
+const TABS_WIDTH: f32 = 216.0;
+/// How far right of the header's middle the tabs end: the tools right of them keep their room
+/// whatever the tabs' number, and the tabs grow to the left.
+const TABS_END: f32 = 75.0;
 /// Room left on either side of the file when it is fitted to the area.
 const MARGIN: f32 = 8.0;
 /// How far the editor's frame stays in from the detail area's right edge, in points.
@@ -92,6 +95,8 @@ pub struct AudioClip {
     /// every warp marker edit made on it at the same beats, one undo step for all
     /// (`docs/spec/ui-audio-editor.md` › Several clips); the header lists them all.
     pub others: Vec<AudioClip>,
+    /// The notes found in a chord of its file, which the Notes tab shows (experimental).
+    pub notes: ClipNotes,
 }
 
 /// The editor for an arrangement clip, if it is an audio clip.
@@ -135,6 +140,7 @@ fn audio_clip_from(project: &Project, track: TrackId, clip: &Clip) -> Option<Aud
         bar_beats,
         name: content.name.clone(),
         others: Vec::new(),
+        notes: ClipNotes { content: Some(content.id), edits: suhina_session::NoteEdits::of(content) },
     })
 }
 
@@ -424,6 +430,11 @@ pub struct AudioEditorState {
     /// Pressed last: the grid keys are the editor's, as the piano roll's are while it has the
     /// keyboard.
     focused: bool,
+    /// The Notes tab's own state.
+    notes: NotesState,
+    /// How wide the Notes tab's key column was when the editor was last drawn (0 on the other
+    /// tabs): the time axis is that much narrower.
+    keys_width: f32,
 }
 
 impl Default for AudioEditorState {
@@ -450,6 +461,8 @@ impl Default for AudioEditorState {
             quantize_amount: 100.0,
             file_span: None,
             focused: false,
+            notes: NotesState::default(),
+            keys_width: 0.0,
         }
     }
 }
@@ -731,6 +744,8 @@ pub enum Tab {
     Sample,
     /// The clip's gain envelope, edited on the waveform as on the clip in the Arrangement.
     Envelopes,
+    /// Experimental: the notes found in the struck chords of the file, on the piano roll's rows.
+    Notes,
 }
 
 /// The audio editor's grid until one is picked: adaptive, at the narrow width, snapping.
@@ -889,16 +904,43 @@ impl AudioEditorState {
     }
 
     /// What Select all (Ctrl+A, the piano roll's key) does while the editor has the keyboard: the
-    /// time selection becomes the whole file, its warp markers all picked with it. Nothing when
-    /// the editor shows another clip or has not drawn it yet.
+    /// time selection becomes the whole file, its warp markers all picked with it; on the Notes
+    /// tab every note is picked instead. Nothing when the editor shows another clip or has not
+    /// drawn it yet.
     pub fn select_all(&mut self, clip: &AudioClip) {
         if self.shown.as_ref() != Some(&clip.address) {
+            return;
+        }
+        // On the Notes tab the key picks every note.
+        if self.tab == Tab::Notes {
+            self.notes.select_all(clip);
             return;
         }
         if let Some(span) = self.file_span {
             self.span = Some(span);
             self.picked = markers_in(&clip.view.markers, self.span);
         }
+    }
+
+    /// What a key the Notes tab takes ([`is_note_key`]) does while the tab is on show and the
+    /// editor has the keyboard: it acts on the picked notes of `clip`, or chooses a tool.
+    /// Nothing when the editor shows another clip or another tab.
+    pub fn note_key(&mut self, action: &str, clip: &AudioClip) -> Vec<Action> {
+        if self.tab != Tab::Notes || self.shown.as_ref() != Some(&clip.address) {
+            return Vec::new();
+        }
+        self.notes.key(action, clip)
+    }
+
+    /// Whether notes were copied on the Notes tab since this was last asked: the window then
+    /// marks the clipboard, so that the paste key comes back to the tab.
+    pub fn take_note_copy(&mut self) -> bool {
+        self.notes.take_copy()
+    }
+
+    /// The Notes tab's state, for tests.
+    pub fn notes(&self) -> &NotesState {
+        &self.notes
     }
 
     /// The quantize grid and amount, for tests and the menu.
@@ -919,9 +961,14 @@ impl AudioEditorState {
     /// What Delete does while the editor has the keyboard: removes the warp markers picked (one
     /// command for them all), or the one under the pointer, as a double-click on it does. `None`
     /// when there is none, or when removing them would leave `clip` fewer than the two a warped
-    /// clip needs: the key then does nothing, and never acts on the clip behind the editor.
+    /// clip needs: the key then does nothing, and never acts on the clip behind the editor. On the
+    /// Notes tab it silences the found notes picked and removes the added ones instead.
     pub fn delete_key(&self, clip: &AudioClip) -> Option<Action> {
         let markers = &clip.view.markers;
+        // On the Notes tab the key silences the found notes picked and removes the added ones.
+        if self.tab == Tab::Notes {
+            return self.notes.delete_key(clip).filter(|_| self.shown.as_ref() == Some(&clip.address));
+        }
         if self.shown.as_ref() != Some(&clip.address) || markers.len() <= 2 {
             return None;
         }
@@ -938,6 +985,12 @@ impl AudioEditorState {
         }
         let beat = picked.first().copied().or(self.hovered).filter(exists)?;
         Some(Action::new("clip.removeWarpMarker", with_address(&clip.address, json!({ "beat": beat }))))
+    }
+
+    /// The notes picked on the Notes tab, for tests: each its chord, and a found note's key or an
+    /// added note's index.
+    pub fn picked_notes(&self) -> Vec<(usize, Result<u8, usize>)> {
+        self.notes.selected()
     }
 
     /// The warp markers picked, for tests.
@@ -1016,6 +1069,10 @@ pub struct Env<'a> {
     pub start_marker: Option<f64>,
     /// The keys, whose labels the right-click menu shows.
     pub keymap: &'a crate::settings::keymap::Keymap,
+    /// The session's note search as it stands, which the Notes tab follows.
+    pub note_search: Option<&'a suhina_session::NoteSearchView>,
+    /// The piano roll's key style and key names, which the Notes tab's key column takes.
+    pub piano_keys: (crate::settings::PianoKeyStyle, crate::settings::PianoKeyNames),
 }
 
 /// File seconds at content beat `beat`: the clip's warp markers joined by straight lines, the
@@ -1402,17 +1459,38 @@ fn show_one(
     // clip in the Arrangement: switching one switches the other, and a clip's envelope is edited
     // in both places at once, its points shared.
     let editing = crate::arrangement::envelope::is_editing(ui.ctx(), clip.id);
-    state.tab = if editing { Tab::Envelopes } else { Tab::Sample };
-    let (tab, focus) = header_bar(ui, &painter, header, clip, peaks, state.tab);
+    state.tab = match (editing, state.notes.open) {
+        (true, _) => Tab::Envelopes,
+        (false, true) => Tab::Notes,
+        (false, false) => Tab::Sample,
+    };
+    // The Notes tab's tools take the header's left end, and the file's name the room after them.
+    let icons = if state.tab == Tab::Notes { notes::ICONS_WIDTH } else { 0.0 };
+    let (tab, focus) = header_bar(ui, &painter, header, clip, peaks, (state.tab, icons));
     actions.extend(focus);
     if let Some(tab) = tab {
         let open = (tab == Tab::Envelopes).then_some(clip.id);
         crate::arrangement::envelope::set_editing(ui.ctx(), open);
+        state.notes.open = tab == Tab::Notes;
         state.tab = tab;
     }
-    let tabs_right = header.center().x + TABS_WIDTH / 2.0;
+    let tabs_right = header.center().x + TABS_END;
     let envelopes = state.tab == Tab::Envelopes;
-    let area = Rect::from_min_max(Pos2::new(area.left(), header.bottom()), area.max);
+    // The Notes tab has a key column down its left edge, under the header: its time axis, the
+    // ruler's too, begins right of the column.
+    let body = Rect::from_min_max(Pos2::new(area.left(), header.bottom()), area.max);
+    let keys_width = if state.tab == Tab::Notes { notes::KEYS_WIDTH.min(body.width() / 4.0) } else { 0.0 };
+    let area = Rect::from_min_max(Pos2::new(body.left() + keys_width, body.top()), body.max);
+    // The column takes its width from the time axis: what was on show stays on show, drawn that
+    // much narrower (and wider again on another tab).
+    if state.keys_width != keys_width {
+        let (was, now) = (body.width() - state.keys_width, area.width());
+        if state.beat_width > 0.0 && was > 1.0 && now > 1.0 {
+            state.beat_width *= now / was;
+            state.scroll *= now / was;
+        }
+        state.keys_width = keys_width;
+    }
     let ruler_rect = Rect::from_min_size(area.min, Vec2::new(area.width(), RULER_HEIGHT));
     let loop_row = Rect::from_min_size(Pos2::new(area.left(), ruler_rect.bottom()), Vec2::new(area.width(), LOOP_ROW));
     let lane = Rect::from_min_size(Pos2::new(area.left(), loop_row.bottom()), Vec2::new(area.width(), MARKER_LANE));
@@ -1445,9 +1523,21 @@ fn show_one(
     if ruler_response.double_clicked() {
         state.fit(last - first, area.width());
     }
+    // The Notes tab's waveform strip and key rows, and its key column beside the rows.
+    let note_rows = (state.tab == Tab::Notes).then(|| {
+        let below = Rect::from_min_max(Pos2::new(area.left(), ruler_rect.bottom()), area.max);
+        let (wave, rows) = notes::split(below);
+        let keys = Rect::from_min_max(Pos2::new(body.left(), rows.top()), Pos2::new(area.left(), rows.bottom()));
+        (wave, rows, keys)
+    });
     // Zoom with Ctrl and the wheel (or a pinch), scroll with the wheel, drag the empty waveform to pan.
-    if ui.rect_contains_pointer(area) {
-        let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+    // Over the Notes tab's rows the wheel scrolls the keys up and down, as in the piano roll,
+    // and Shift and the wheel (a sideways scroll) goes along the time.
+    if ui.rect_contains_pointer(body) {
+        let (mut zoom, mut scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+        if let Some((_, rows, keys)) = note_rows {
+            (zoom, scroll) = state.notes.wheel(ui, rows.union(keys), zoom, scroll);
+        }
         if zoom != 1.0
             && let Some(pointer) = ui.input(|i| i.pointer.hover_pos())
         {
@@ -1478,6 +1568,9 @@ fn show_one(
     }
     if state.panning {
         state.scroll -= pointer_delta.x;
+        if note_rows.is_some() {
+            state.notes.pan(pointer_delta.y);
+        }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     // The view spans the file and no more: zoomed out it stops where the file fills the area, and
@@ -1500,6 +1593,40 @@ fn show_one(
     let step = TimelineGrid::new(chosen, beat_width, clip.bar_beats, GRID_LEAST).step;
     let free = ui.input(|i| i.modifiers.alt) || !state.grid.snap;
     parts.mark("setup");
+    // The Notes tab has the rows under the ruler to itself: the editor's time axis, zoom and
+    // scroll, and its own rows and tools.
+    if let Some((wave, rows, keys)) = note_rows {
+        let visible = (beat_at_x(area.left()), beat_at_x(area.right()));
+        // The file's waveform in a strip along the top, so a chord is seen where it is struck,
+        // and the key rows under it.
+        let frame = notes::Frame {
+            wave,
+            wave_ink: waveform_ink(env.theme_waveform, clip.color, panel),
+            peaks,
+            rows,
+            keys,
+            key_look: env.piano_keys,
+            keymap: env.keymap,
+            header,
+            tabs_left: tabs_right - TABS_WIDTH,
+            tabs_right,
+            clip,
+            inverse: &inverse,
+            duration,
+            start_marker: env.start_marker.and_then(|at| clip.content_beat(at)),
+            playhead: env.playhead.and_then(|at| clip.content_beat(at)),
+            visible,
+            step,
+            free,
+            panel,
+            search: env.note_search,
+            x_of: &x_of,
+            beat_at_x: &beat_at_x,
+        };
+        notes::show(ui, &painter, frame, state, actions);
+        ruler(&painter, ruler_rect, clip.bar_beats, &x_of, visible, step);
+        return;
+    }
     let found = transients(ui.ctx(), &clip.view.file, peaks);
     // Zoomed out so far that the transients on show would be closer than
     // [`TRANSIENT_LEAST`] points on average, each is a thin line on the lane instead of a mark, and
@@ -2430,16 +2557,17 @@ fn ruler(
     }
 }
 
-/// The bar over the ruler: the file's name, its sample rate and channels at the left, the Sample /
-/// Envelopes tabs in the middle (`editor-tab`, `[checked]` for the one shown, as the Clip / Devices
-/// switch is drawn). Returns the tab clicked, when it was not on show.
+/// The bar over the ruler: the file's name, its sample rate and channels at the left (after
+/// `inset` points, which the Notes tab's own buttons take there), the Sample / Envelopes / Notes
+/// tabs in the middle (`editor-tab`, `[checked]` for the one shown, as the Clip / Devices switch
+/// is drawn). Returns the tab clicked, when it was not on show.
 fn header_bar(
     ui: &Ui,
     painter: &egui::Painter,
     header: Rect,
     clip: &AudioClip,
     peaks: &waveform::Peaks,
-    tab: Tab,
+    (tab, inset): (Tab, f32),
 ) -> (Option<Tab>, Option<Action>) {
     use crate::kit::widgets;
     let mut focus = None;
@@ -2449,8 +2577,14 @@ fn header_bar(
     let name = clip.view.file.rsplit(['/', '\\']).next().unwrap_or_default();
     let channels = peaks.data().map_or(peaks.lanes, |d| usize::from(d.channels));
     let format = format!("{name}  {:.1} kHz · {channels} Ch", f64::from(peaks.sample_rate) / 1000.0);
-    let tabs = Rect::from_center_size(header.center(), Vec2::new(TABS_WIDTH, HEADER_HEIGHT - 4.0));
-    let text_room = Rect::from_min_max(header.min + Vec2::new(6.0, 0.0), Pos2::new(tabs.left() - 8.0, header.bottom()));
+    let tabs = Rect::from_min_size(
+        Pos2::new(header.center().x + TABS_END - TABS_WIDTH, header.center().y - (HEADER_HEIGHT - 4.0) / 2.0),
+        Vec2::new(TABS_WIDTH, HEADER_HEIGHT - 4.0),
+    );
+    // `inset`: the room the tab's own buttons take at the left end, before the name.
+    let text_left = (header.left() + 6.0 + inset).min(tabs.left() - 8.0);
+    let text_room =
+        Rect::from_min_max(Pos2::new(text_left, header.top()), Pos2::new(tabs.left() - 8.0, header.bottom()));
     // Several clips picked: the name is a list of them that picks the one shown (its markers'
     // edits still go to every one as long as it, › Several clips).
     if !clip.others.is_empty() {
@@ -2493,9 +2627,10 @@ fn header_bar(
             caption_ink(),
         );
     }
-    let part = (tabs.width() - 1.0) / 2.0;
+    let shown = [("Sample", Tab::Sample), ("Envelopes", Tab::Envelopes), ("Notes", Tab::Notes)];
+    let part = (tabs.width() - (shown.len() - 1) as f32) / shown.len() as f32;
     let mut picked = None;
-    for (index, (text, value)) in [("Sample", Tab::Sample), ("Envelopes", Tab::Envelopes)].into_iter().enumerate() {
+    for (index, (text, value)) in shown.into_iter().enumerate() {
         let cell = Rect::from_min_size(
             Pos2::new(tabs.left() + index as f32 * (part + 1.0), tabs.top()),
             Vec2::new(part, tabs.height()),
@@ -2594,27 +2729,45 @@ fn header_tools(
             }
             None => {
                 widgets::chevron(painter, Pos2::new(cell.right() - 9.0, cell.center().y), true, color);
-                let actions_of_keys =
-                    ["pianoRoll.gridSnap", "pianoRoll.gridNarrow", "pianoRoll.gridWiden", "pianoRoll.gridTriplet"];
-                let keys = crate::interaction::grid_menu::grid_key_labels(keymap, &actions_of_keys);
-                egui::Popup::menu(&response)
-                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                    .style(egui::containers::menu::menu_style)
-                    .show(|ui| {
-                        if let Some(grid) = crate::interaction::grid_menu::grid_entries(ui, grid, &keys, &|_| true) {
-                            picked = Some(Tool::Grid(grid));
-                            ui.close();
-                        }
-                    });
+                if let Some(grid) = grid_popup(&response, grid, keymap) {
+                    picked = Some(Tool::Grid(grid));
+                }
             }
         }
     }
     picked
 }
 
+/// The grid's entries in a menu under the header cell `response` is of, as the right-click menu
+/// holds them, each with its key. The grid picked there, if one was.
+fn grid_popup(
+    response: &egui::Response,
+    grid: PianoGrid,
+    keymap: &crate::settings::keymap::Keymap,
+) -> Option<PianoGrid> {
+    let actions_of_keys =
+        ["pianoRoll.gridSnap", "pianoRoll.gridNarrow", "pianoRoll.gridWiden", "pianoRoll.gridTriplet"];
+    let keys = crate::interaction::grid_menu::grid_key_labels(keymap, &actions_of_keys);
+    let mut picked = None;
+    egui::Popup::menu(response)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .show(|ui| {
+            if let Some(grid) = crate::interaction::grid_menu::grid_entries(ui, grid, &keys, &|_| true) {
+                picked = Some(grid);
+                ui.close();
+            }
+        });
+    picked
+}
+
 fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT_TINY + 2.0), hint_ink());
 }
+
+#[path = "audio_editor_notes.rs"]
+mod notes;
+pub use notes::{ClipNotes, NoteTool, NotesState, is_note_key};
 
 #[cfg(test)]
 #[path = "audio_editor_tests.rs"]

@@ -72,6 +72,7 @@ mod metronome_sounds;
 mod midi;
 mod mpe_config;
 mod named;
+mod note_edits;
 mod note_expression;
 mod note_tools;
 mod notes;
@@ -133,6 +134,11 @@ pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
 pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
 pub use mpe_config::{MpeConfig, MpeMode};
+pub use note_edits::{
+    AddedNote, AudioNote, Chord as AudioChord, MAX_ADDED as MAX_ADDED_NOTES, MAX_LENGTH as MAX_NOTE_LENGTH,
+    MAX_NOTES as MAX_CHORD_NOTES, MAX_RANGE_SECONDS as MAX_NOTE_SEARCH_SECONDS, MAX_SEMITONES as MAX_NOTE_SEMITONES,
+    MIN_LENGTH as MIN_NOTE_LENGTH, NoteEdits, NoteSearchView, SearchPhase,
+};
 pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
@@ -393,6 +399,7 @@ impl PreparedDawproject {
 
 pub struct Session {
     analysis: instrument_analysis::Jobs,
+    note_search: note_edits::Search,
     project: Project,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
@@ -484,6 +491,7 @@ impl Session {
         project.fill_track_colors();
         Self {
             analysis: instrument_analysis::Jobs::default(),
+            note_search: note_edits::Search::default(),
             project,
             source: None,
             imported_media: Vec::new(),

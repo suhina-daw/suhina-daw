@@ -112,6 +112,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 24 | The Faust device kind: a device's `kind` may be `{ "type": "faust", "path": "/home/me/faust/gain.dsp" }` (ADR 0043, #1850); an earlier file has none | — |
 | 25 | A note's `expression`: its pitch, pressure and timbre curves ([MPE](mpe.md#note-curves-and-editing)) and the LFOs it keeps ([MPE](mpe.md#lfos)), written only on a note that has one; an earlier file's notes have none | #928 |
 | 26 | The project's `panel_pages`: the page each device's panel was left on, for the devices not on their first page | #1656 |
+| 27 | An audio content's found chord notes: the `suhina/note_edits` content extension ([chord notes](audio-chord-notes.md) › What is kept); an earlier file has none | #1862 |
 
 ## Parts
 

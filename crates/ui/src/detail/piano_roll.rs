@@ -55,9 +55,9 @@ pub(crate) use self::drawing::part_style;
 use self::drawing::*;
 use self::edits::*;
 pub use self::keys::ViewPick;
-/// The magnifier drawn for a pointer where a drag zooms, which the audio editor's ruler shows too.
-pub(crate) use self::keys::draw_magnifier;
 use self::keys::*;
+/// The magnifier drawn for a pointer where a drag zooms, which the audio editor's ruler shows too.
+pub(crate) use self::keys::{draw_key_column, draw_magnifier};
 pub use self::layout::*;
 use self::select_steps::Step;
 use self::span::*;
@@ -89,10 +89,10 @@ const TOOL_ICON: f32 = 14.0;
 /// The size of a tool's icon drawn in place of the pointer over the grid, about a system cursor's.
 const TOOL_POINTER: f32 = 18.0;
 /// Key row heights and points per beat: the default and the zoom ranges.
-const DEFAULT_KEY_HEIGHT: f32 = 12.0;
-const KEY_HEIGHT_RANGE: (f32, f32) = (6.0, 160.0);
+pub(crate) const DEFAULT_KEY_HEIGHT: f32 = 12.0;
+pub(crate) const KEY_HEIGHT_RANGE: (f32, f32) = (6.0, 160.0);
 /// How much one point of Alt and the wheel scales key rows.
-const KEY_ZOOM_PER_POINT: f32 = 0.004;
+pub(crate) const KEY_ZOOM_PER_POINT: f32 = 0.004;
 /// Grid lines closer than this, in points, are thinned out.
 const MIN_LINE_SPACING: f32 = 6.0;
 /// The most grid lines drawn in a frame, so a bad zoom can never draw without end.

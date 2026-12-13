@@ -306,6 +306,101 @@ pub(super) fn named(key: u8, names: PianoKeyNames, folded: bool, height: f32) ->
         }
 }
 
+/// One key of an unfolded keyboard in its `row`: a white key over the whole row, a black key as a
+/// cap that ends at `black_right` with the white keys either side running on past its tip.
+/// `edge` is where a white key's shading turns, as a share of the row's width.
+fn key_shape(
+    painter: &egui::Painter,
+    row: Rect,
+    key: u8,
+    (black_right, edge): (f32, f32),
+    states: &KeyStates<'_>,
+    (white_gradient, black_gradient): (bool, bool),
+) {
+    if is_black(key) {
+        // The white keys either side run on past the black key's tip, each to the row's middle.
+        let middle = row.center().y.round();
+        let above = Rect::from_min_max(Pos2::new(black_right, row.top()), Pos2::new(row.right(), middle));
+        let below = Rect::from_min_max(Pos2::new(black_right, middle), row.max);
+        painter.rect_filled(above, 0.0, states.white(key.saturating_add(1).min(127)));
+        painter.rect_filled(below, 0.0, states.white(key.saturating_sub(1)));
+        let tip = Rect::from_min_max(Pos2::new(black_right, row.top()), row.max);
+        if white_gradient {
+            sheet_gradient(painter, crate::kit::element::PIANO_KEY, tip);
+        } else {
+            shade(painter, tip, Color32::TRANSPARENT, states.colors.sheen_right);
+        }
+        let cap = Rect::from_min_max(row.min, Pos2::new(black_right, row.bottom()));
+        painter.rect_filled(cap, 0.0, states.black(key));
+        if black_gradient {
+            sheet_gradient(painter, crate::kit::element::PIANO_KEY_BLACK, cap);
+        } else {
+            shade(painter, cap, Color32::TRANSPARENT, states.colors.black_sheen);
+        }
+    } else {
+        painter.rect_filled(row, 0.0, states.white(key));
+        if white_gradient {
+            sheet_gradient(painter, crate::kit::element::PIANO_KEY, row);
+        } else {
+            let split = row.left() + row.width() * edge;
+            shade(
+                painter,
+                Rect::from_min_max(row.min, Pos2::new(split, row.bottom())),
+                states.colors.sheen_left,
+                Color32::TRANSPARENT,
+            );
+            shade(
+                painter,
+                Rect::from_min_max(Pos2::new(split, row.top()), row.max),
+                Color32::TRANSPARENT,
+                states.colors.sheen_right,
+            );
+        }
+        // White keys meet only between E and F and between B and C.
+        if matches!(key % 12, 0 | 5) {
+            painter.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, states.colors.line));
+        }
+    }
+}
+
+/// A plain key column for a view that has no piano roll clip (the audio editor's Notes tab): the
+/// keyboard in `keys`, each key's row `key_height` high with its top at `y_of(key)`, the keys from
+/// `shown.0` up to `shown.1`, in the key style and with the names the piano roll has. `hover` is
+/// the key under the pointer.
+pub(crate) fn draw_key_column(
+    painter: &egui::Painter,
+    keys: Rect,
+    (style, names): (PianoKeyStyle, PianoKeyNames),
+    key_height: f32,
+    y_of: &dyn Fn(u8) -> f32,
+    shown: (u8, u8),
+    hover: Option<u8>,
+) {
+    let key_painter = painter.with_clip_rect(keys);
+    let colors = key_colors(style);
+    let states = KeyStates { colors: &colors, playing: None, hover, ranges: Vec::new() };
+    let gradients = (has_gradient("piano-key"), has_gradient("piano-key-black"));
+    let black_right = keys.left() + (keys.width() * BLACK_KEY_SHARE).round();
+    let edge = (keys.width() * BLACK_KEY_SHARE).round() / keys.width().max(1.0);
+    key_painter.rect_filled(keys, 0.0, colors.black);
+    for key in shown.0..=shown.1.min(127) {
+        let y = y_of(key);
+        let row =
+            Rect::from_min_max(Pos2::new(keys.left(), y.round()), Pos2::new(keys.right(), (y + key_height).round()));
+        key_shape(&key_painter, row, key, (black_right, edge), &states, gradients);
+        if named(key, names, false, key_height) {
+            let right = if is_black(key) { black_right - BLACK_NAME_INSET } else { row.right() - NAME_INSET };
+            key_painter.text(
+                Pos2::new(right, row.center().y),
+                Align2::RIGHT_CENTER,
+                key_name(key),
+                theme::mono_font(theme::TEXT_TINY),
+                states.text(key),
+            );
+        }
+    }
+}
+
 /// The key column: a keyboard, with the row height's rows. Folded, the rows beside each other are
 /// not neighbouring keys, so they are drawn as plain rows.
 pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoClip, state: &PianoRollState) {
@@ -335,49 +430,8 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
         if folded {
             key_painter.rect_filled(row, 0.0, if black { states.black(key) } else { states.white(key) });
             key_painter.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, colors.line));
-        } else if black {
-            // The white keys either side run on past the black key's tip, each to the row's middle.
-            let middle = row.center().y.round();
-            let above = Rect::from_min_max(Pos2::new(black_right, row.top()), Pos2::new(row.right(), middle));
-            let below = Rect::from_min_max(Pos2::new(black_right, middle), row.max);
-            key_painter.rect_filled(above, 0.0, states.white(key.saturating_add(1).min(127)));
-            key_painter.rect_filled(below, 0.0, states.white(key.saturating_sub(1)));
-            let tip = Rect::from_min_max(Pos2::new(black_right, row.top()), row.max);
-            if white_gradient {
-                sheet_gradient(&key_painter, crate::kit::element::PIANO_KEY, tip);
-            } else {
-                shade(&key_painter, tip, Color32::TRANSPARENT, colors.sheen_right);
-            }
-            let cap = Rect::from_min_max(row.min, Pos2::new(black_right, row.bottom()));
-            key_painter.rect_filled(cap, 0.0, states.black(key));
-            if black_gradient {
-                sheet_gradient(&key_painter, crate::kit::element::PIANO_KEY_BLACK, cap);
-            } else {
-                shade(&key_painter, cap, Color32::TRANSPARENT, colors.black_sheen);
-            }
         } else {
-            key_painter.rect_filled(row, 0.0, states.white(key));
-            if white_gradient {
-                sheet_gradient(&key_painter, crate::kit::element::PIANO_KEY, row);
-            } else {
-                let split = row.left() + row.width() * edge;
-                shade(
-                    &key_painter,
-                    Rect::from_min_max(row.min, Pos2::new(split, row.bottom())),
-                    colors.sheen_left,
-                    Color32::TRANSPARENT,
-                );
-                shade(
-                    &key_painter,
-                    Rect::from_min_max(Pos2::new(split, row.top()), row.max),
-                    Color32::TRANSPARENT,
-                    colors.sheen_right,
-                );
-            }
-            // White keys meet only between E and F and between B and C.
-            if matches!(key % 12, 0 | 5) {
-                key_painter.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, colors.line));
-            }
+            key_shape(&key_painter, row, key, (black_right, edge), &states, (white_gradient, black_gradient));
         }
         scale_view::key_mark(&key_painter, clip.scale.filter(|_| state.highlight_scale), key, row, colors.scale);
         if named(key, state.key_names, folded, layout.key_height) {

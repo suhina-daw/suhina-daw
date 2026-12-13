@@ -886,6 +886,7 @@ impl App {
         // visible on the button.
         let keymap = self.keymap.clone();
         let copied = self.session().and_then(Session::copied_notes);
+        let note_search = self.projects.session_mut(None).ok().and_then(Session::note_search_view);
         // While the transport runs, the piano roll shows where playback is: for a slot's clip,
         // the beats since its launch (its placement starts at the launch and never ends); for
         // an arrangement clip, the transport's beat through the clip's placement.
@@ -962,6 +963,8 @@ impl App {
                     playhead,
                     start_marker,
                     keymap: &keymap,
+                    note_search: note_search.as_ref(),
+                    piano_keys: (self.settings.piano_key_style, self.settings.piano_key_names),
                 };
                 crate::detail::audio_editor::show(ui, rest, audio, audio_editor, env, actions);
                 reset_shown = audio_editor.reset_open();
@@ -991,6 +994,8 @@ impl App {
         // the panel's box is closed first and its `overflow` does not cut the column (#1336).
         panel_style.close_box();
         self.audio_reset_shown = reset_shown;
+        // Notes copied with the Notes tab's Copy or Cut button are what Ctrl+V pastes next.
+        self.note_copy_made();
         let (side_clicked, side_pressed) = match (side, &shown) {
             (Some(side), detail_view::Detail::Clip(_, chain)) => {
                 let devices = detail_view::Detail::Devices(chain.clone());
@@ -1314,10 +1319,42 @@ impl App {
     /// has no time selection of its own: a click in the editor to set the play start, then
     /// Ctrl+V, pastes the time selection copied from the tracks there, and Ctrl+C or Ctrl+X acts
     /// on the Arrangement's time selection. The other edit keys never act behind the editor.
+    /// On the Notes tab copy and cut are the tab's own, and so is a paste of notes copied there
+    /// (`audio_notes_take`).
     pub(super) fn audio_editor_keeps(&self, action: &str) -> bool {
         let passes = matches!(action, "selection.copy" | "selection.cut" | "selection.paste")
             && self.audio_editor.span().is_none();
         self.audio_editor_has_keyboard() && !passes
+    }
+
+    /// Whether the audio editor's Notes tab takes the key `action`: the tab is on show, the editor
+    /// has the keyboard and the key is one of the piano roll's that the tab has a meaning for
+    /// (`audio_editor::is_note_key`). A paste is the tab's only while notes copied on it came
+    /// last; after another copy it goes where the editor's paste does.
+    pub(super) fn audio_notes_take(&self, action: &str) -> bool {
+        use crate::detail::audio_editor::{Tab, is_note_key};
+        is_note_key(action)
+            && self.audio_editor_has_keyboard()
+            && self.audio_editor.tab() == Tab::Notes
+            && (action != "selection.paste" || self.copied_last == CopiedLast::ChordNotes)
+    }
+
+    /// What a key the Notes tab takes does: it acts on the tab's picked notes, or chooses a tool.
+    pub(super) fn audio_note_key(&mut self, action: &str) -> Vec<Action> {
+        let Some(clip) = self.audio_clip(self.shown_clip()) else { return Vec::new() };
+        let actions = self.audio_editor.note_key(action, &clip);
+        self.note_copy_made();
+        actions
+    }
+
+    /// Notes copied on the audio editor's Notes tab, by a key or by its Copy or Cut button, are
+    /// what Ctrl+V pastes next, and the clipboard gets a line so that the window is sent the key
+    /// (`clipboard_line`).
+    pub(super) fn note_copy_made(&mut self) {
+        if self.audio_editor.take_note_copy() {
+            self.copied_last = CopiedLast::ChordNotes;
+            self.clipboard_write = Some("Suhina: chord notes copied".into());
+        }
     }
 
     /// What Delete does while the audio editor has the keyboard: removes its picked or hovered

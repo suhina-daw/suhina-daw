@@ -372,7 +372,10 @@ revision-4 set ([modal profiles](instrument-modal-profile.md#fitted-model-sets-r
   the held layer's noise is; the decay is one per band for both channels.
 
 The report lists per mode the fast part, the beat and the phase, and the attack's duration.
-Acceptance and addition to a set are described with the revision-4 commands.
+Acceptance and addition to a set are described with the revision-4 commands. It also carries
+every accepted mode in the source's own units (`source_modes`) and the notes found among them
+(`source_notes`), which the experimental editing of a chord's notes starts from
+([chord notes](audio-chord-notes.md)).
 
 Report errors are RMS dB differences of a mode's amplitude envelope, not waveform errors,
 probabilities, realism percentages or independent listening results. Odd windows belong to

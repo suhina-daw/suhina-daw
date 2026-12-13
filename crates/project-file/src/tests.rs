@@ -1639,6 +1639,14 @@ fn every_feature() -> Project {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
+    // Version 27: the notes found in two chords of an audio content's file, one of them moved,
+    // one made longer and one let go early, and two notes added to the first chord.
+    project.contents[1].extensions.0.push(Extension {
+        format: "suhina".into(),
+        key: "note_edits".into(),
+        data: br#"{"version":1,"source":"Samples/loop.wav","absolute":null,"chords":[{"start":0.0,"end":1.5,"notes":[[60,261.6,0.0003,0.2,1.5,0.0,1.0,2.5],[64,329.7,0.0003,0.15,1.2,-1.0,1.0,null]],"added":[[60,7.0,0.5,0.25,null],[64,-12.0,1.0,0.0,0.4]]},{"start":1.5,"end":3.0,"notes":[[57,220.0,0.0002,0.2,1.5,0.0,1.0,0.5]]}]}"#
+            .to_vec(),
+    });
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1734,6 +1742,10 @@ fn a_file_of_every_version_reads() {
         if version < 26 {
             // Panel pages came with version 26.
             expected.panel_pages.clear();
+        }
+        if version < 27 {
+            // An audio content's found notes came with version 27.
+            expected.contents[1].extensions.0.retain(|e| e.key != "note_edits");
         }
         if version < 13 {
             // A note's velocity range came with version 13 (#1282).
@@ -2324,6 +2336,8 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
     // Panel pages came after version 24 (version 26), so this project has none.
     project.panel_pages.clear();
+    // So did an audio content's found notes (version 27).
+    project.contents[1].extensions.0.retain(|e| e.key != "note_edits");
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }

@@ -643,17 +643,17 @@ pub(super) fn workflow_entries(ui: &mut Ui, keymap: &crate::settings::keymap::Ke
 
 /// The toolbar's icon buttons as they are painted this frame: the surface they are drawn on, the
 /// keys their tooltips show and the Toolbar size their shapes are drawn at.
-pub(super) struct ButtonPaint<'a> {
-    pub(super) ui: &'a Ui,
-    pub(super) painter: &'a egui::Painter,
-    pub(super) keymap: &'a crate::settings::keymap::Keymap,
-    pub(super) scale: f32,
+pub(crate) struct ButtonPaint<'a> {
+    pub(crate) ui: &'a Ui,
+    pub(crate) painter: &'a egui::Painter,
+    pub(crate) keymap: &'a crate::settings::keymap::Keymap,
+    pub(crate) scale: f32,
 }
 
 impl ButtonPaint<'_> {
     /// One icon button: the shape in the tool's colors, a tooltip with its name and the key it
     /// has, and the same name as its accessible label. Returns whether it was clicked.
-    pub(super) fn place(&self, area: Rect, button: IconButton, chosen: bool, active: bool) -> bool {
+    pub(crate) fn place(&self, area: Rect, button: IconButton, chosen: bool, active: bool) -> bool {
         let ui = self.ui;
         let painter = self.painter;
         let response = widgets::button_area(ui, area, Id::unique(("piano-roll-icon", button.name())), button.name());
