@@ -141,6 +141,9 @@ fn reads_project_tracks_and_clips() {
     assert_eq!(info["tracks"], 2);
     assert_eq!(info["arrangement_clips"], 2);
     assert_eq!(info["can_undo"], false);
+    assert_eq!(info["view"], "session");
+    session.set_arrangement_shown(true);
+    assert_eq!(run(&mut session, "project.info", json!({})).unwrap()["view"], "arrangement");
 
     let tracks = run(&mut session, "project.tracks", json!({})).unwrap();
     assert_eq!(tracks[0]["name"], "Bass");

@@ -197,6 +197,7 @@ fn encoder_screens_show_the_track_parameter_and_value() {
         assert(fake.sent(sysex(header .. "\x06\x15\x01Volume")), "Mixer's parameter")
         assert(fake.sent(sysex(header .. "\x06\x15\x02" .. "0.0 dB")), "Mixer's value")
         fake.cc(6, 30, 4)
+        assert(fake.sent(sysex(header .. "\x06\x21\x01Sends")), "the screen names the Sends mode")
         assert(fake.sent(sysex(header .. "\x06\x15\x01A-Reverb")), "Sends' return name")
         assert(fake.sent(sysex(header .. "\x06\x15\x02" .. "-12.0 dB")), "Sends' level")
         fake.cc(6, 30, 5)
@@ -553,6 +554,47 @@ fn transport_mode_scrolls_zooms_loops_and_jumps_markers_with_its_screens() {
         fake.cc(15, 92, 65) -- encoder 8: tempo on
         fake.state("launcher.state", fake.reads["launcher.state"])
         assert(fake.sent(suhina.midi.sysex(header .. "\x06\x1C\x02" .. "121.0 BPM")), "the tempo screen follows the tempo")
+        "##,
+    );
+}
+
+#[test]
+fn arrangement_view_keeps_play_and_stop_on_the_transport() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        local grid = fake.launcher(4, 2)
+        fake.clip(grid, 1, 0, "#FF9A3C")
+        fake.state("project.launcher", grid)
+        fake.state("project.selection", fake.selection(1, 8, "Utility", fake.clip_selection(101, 1, 4, "#FF9A3C")))
+        fake.cc(6, 63, 127)
+        fake.note(0, 112, 127)
+        fake.cc(6, 63, 0)
+        fake.clear()
+        fake.cc(0, 115, 127)
+        assert(fake.last("clip.launch"), "Launcher Play launches the selected clip")
+
+        local info = fake.info(false, true, false)
+        info.view = "arrangement"
+        fake.state("project.info", info)
+        fake.clear()
+        fake.cc(0, 115, 127)
+        assert(fake.last("transport.play"), "Arrangement Play starts the transport")
+        fake.cc(0, 116, 127)
+        assert(fake.last("transport.stop"), "Arrangement Stop stops the transport")
+        "##,
+    );
+}
+
+#[test]
+fn a_second_stop_returns_to_the_start() {
+    let fake = started(4, 2, 8);
+    fake.run(
+        r##"
+        fake.message(suhina.midi.cc(0, 116, 127), 1000000)
+        assert(fake.last("transport.stop"), "the first Stop stops")
+        fake.message(suhina.midi.cc(0, 116, 127), 1100000)
+        assert(fake.last("transport.setPosition").params.beats == 0, "a quick second Stop returns to the start")
         "##,
     );
 }

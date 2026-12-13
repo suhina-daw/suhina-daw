@@ -3772,6 +3772,11 @@ impl App {
             self.arrangement.headers_left = headers_left(None);
         }
         self.ui_content(ui);
+        // The surface programs read this from `project.info`: the Arrangement keeps the
+        // transport's Play/Stop even while the pads show the sequencer.
+        if let Ok(session) = self.projects.session_mut(None) {
+            session.set_arrangement_shown(self.shown == View::Arrangement);
+        }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
     }
 

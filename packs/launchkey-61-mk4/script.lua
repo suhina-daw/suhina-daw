@@ -108,7 +108,7 @@ seq.STEP_PAGE_BEATS = seq.STEPS * seq.STEP_BEATS
 
 -- The Transport encoder mode's last readouts: the zoom's direction and the marker it jumped
 -- to. They stay on the encoder screens until the next turn.
-local transport = { zoom_h = "", zoom_v = "", marker = "" }
+local transport = { zoom_h = "", zoom_v = "", marker = "", last_stop_at = nil }
 
 -- The screen's SysEx: a two-line name/value display on the stationary screen (which returns
 -- after a control's temporary display) and on the global temporary screen (shown on a
@@ -1336,6 +1336,12 @@ local function set_encoder_mode(value)
     bank = 0
     mixer_page = 0
     send_index = 0
+    local display = (name == "plugin" and "Plugin")
+        or (name == "mixer" and "Mixer")
+        or (name == "sends" and "Sends")
+        or (name == "transport" and "Transport")
+        or "Custom"
+    transport.say("Encoder mode", display)
     refresh()
 end
 
@@ -1736,6 +1742,11 @@ function seq.transport_clip()
     if seq.mode ~= "sequencer" then
         return nil
     end
+    -- The Arrangement view keeps the transport's Play and Stop even while the pads show the
+    -- sequencer; only the Launcher's own Play/Stop launch the selected clip.
+    if not is_nil(info) and info.view == "arrangement" then
+        return nil
+    end
     local clip = seq.selected()
     if clip == nil or is_nil(clip.scene) or is_nil(clip.track) then
         return nil
@@ -1747,7 +1758,7 @@ function seq.stop_clip(clip)
     suhina.command("track.stop", { track = clip.track })
 end
 
-local function transport_button(controller)
+local function transport_button(controller, timestamp)
     local clip = seq.transport_clip()
     if controller == PLAY then
         if clip ~= nil then
@@ -1771,7 +1782,16 @@ local function transport_button(controller)
         if clip ~= nil then
             seq.stop_clip(clip)
         else
-            suhina.command("transport.stop")
+            local now = timestamp or 0
+            if now > 0 and transport.last_stop_at ~= nil and now >= transport.last_stop_at
+                and now - transport.last_stop_at < 400000 then
+                -- A second Stop within four tenths of a second returns to the start.
+                suhina.command("transport.setPosition", { beats = 0 })
+                transport.last_stop_at = nil
+            else
+                suhina.command("transport.stop")
+                transport.last_stop_at = now > 0 and now or nil
+            end
         end
     elseif controller == RECORD then
         local on = not (record_state ~= nil and record_state.arrangement == true)
@@ -1791,10 +1811,10 @@ local function transport_button(controller)
     end
 end
 
-local function button(controller)
+local function button(controller, timestamp)
     if controller == PLAY or controller == STOP or controller == RECORD or controller == LOOP
         or controller == METRONOME or controller == UNDO then
-        transport_button(controller)
+        transport_button(controller, timestamp)
     elseif controller == TRACK_PREVIOUS then
         scroll_tracks(-1)
     elseif controller == TRACK_NEXT then
@@ -1923,7 +1943,7 @@ local function cc_received(channel, controller, value, timestamp)
                 fader_button(controller)
             end
         elseif value > 0 then
-            button(controller)
+            button(controller, timestamp)
         end
         return
     end

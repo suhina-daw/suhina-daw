@@ -754,6 +754,7 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
         "capture_notes": session.capture.notes(),
+        "view": if session.arrangement_shown { "arrangement" } else { "session" },
     }))
 }
 

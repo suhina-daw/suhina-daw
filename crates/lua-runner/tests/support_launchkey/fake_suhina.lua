@@ -385,6 +385,7 @@ end
 function fake.info(loop_enabled, can_undo, can_redo, capture_notes)
     return {
         time_signature = "4/4",
+        view = "session",
         loop = { enabled = loop_enabled, start = 0, ["end"] = 4 },
         can_undo = can_undo,
         can_redo = can_redo,

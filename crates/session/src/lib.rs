@@ -419,6 +419,9 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
+    /// Whether the window shows the Arrangement: a surface's sequencer Play/Stop then follows
+    /// the transport, not the selected Launcher clip. Not saved, not an undo step.
+    pub(crate) arrangement_shown: bool,
     /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
     /// layer's live input (not saved, not an undo step).
     pub(crate) capture: Arc<capture::Capture>,
@@ -492,6 +495,7 @@ impl Session {
             live: live_input::LiveInput::default(),
             take_solo: None,
             selection: selection::Selection::default(),
+            arrangement_shown: false,
             capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
             control_surfaces: Vec::new(),
@@ -1126,6 +1130,12 @@ impl Session {
     /// The notes the MIDI inputs played since the last `clip.capture`, for the MIDI layer to fill.
     pub(crate) fn capture_sink(&self) -> Arc<capture::Capture> {
         Arc::clone(&self.capture)
+    }
+
+    /// Tells the session whether the window shows the Arrangement, so a surface program's
+    /// sequencer Play/Stop can follow the transport there instead of the selected clip.
+    pub fn set_arrangement_shown(&mut self, shown: bool) {
+        self.arrangement_shown = shown;
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked

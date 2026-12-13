@@ -72,9 +72,9 @@ reset and leaves DAW mode.
   selecting a blank slot later leaves it empty until a step pad is pressed, which makes the clip
   and writes that step in; deleting the clip does not make another.
   With no slot or clip selected, the selected track's first clip is taken. An audio clip or slot
-  is left alone. Play launches that clip and Stop stops its track, while the clip launcher's
-  Play and Stop keep their transport meaning. The screen says `Pad Mode` and `Clip` or
-  `Sequencer`.
+  is left alone. In the Launcher, Play launches that clip and Stop stops its track; in the
+  Arrangement, Play and Stop keep the transport's meaning even while the pads show the
+  sequencer. The screen says `Pad Mode` and `Clip` or `Sequencer`.
 - **Lower-row pages**: Function cycles Clip, Stop, Mute and Solo. Stop stops the track's clip,
   Mute and Solo toggle the track, and the pads show the state in red, yellow and blue; the
   Function button takes the page's color, and the screen says `Lower row` with `Clip`, `Stop`,
@@ -103,9 +103,10 @@ reset and leaves DAW mode.
   the value as the knob turns; Mixer and Sends page the tracks, and Transport shows the tempo on
   its eighth encoder.
 - **Transport and workflow**: Play, Stop, Record and Loop act on the transport — except in the
-  sequencer, where Play launches the selected clip and Stop stops its track; Shift + Play pauses
-  where it is and Play resumes from there; Metronome toggles the click; Undo and Shift + Undo run
-  undo and redo. Capture MIDI makes a clip in the selected empty Launcher slot of the selected
+  sequencer, where Play launches the selected clip and Stop stops its track; in the Arrangement
+  the sequencer's Play and Stop still act on the transport. Shift + Play pauses where it is and
+  Play resumes; a quick second Stop returns to the start. Metronome toggles the click; Undo and
+  Shift + Undo run undo and redo. Changing an encoder mode names it on the screen. Capture MIDI makes a clip in the selected empty Launcher slot of the selected
   MIDI track from the notes the keyboard played in the last eight bars, keeping their played
   timing; its light is on while there are notes to take, and a refused capture says why on the
   screen.
