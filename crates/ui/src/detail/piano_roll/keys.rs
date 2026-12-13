@@ -16,6 +16,9 @@ const BLACK_KEY_SHARE: f32 = 2.0 / 3.0;
 /// How far a white key's name, and a black key's, is from the key's right end.
 const NAME_INSET: f32 = 5.0;
 const BLACK_NAME_INSET: f32 = 4.0;
+/// The line marking where a selected note's bend ends: its length, and its gap to the key's name.
+const BEND_MARK_LENGTH: f32 = 12.0;
+const BEND_MARK_GAP: f32 = 3.0;
 /// Rows lower than this show no key names.
 const LEAST_NAMED_ROW: f32 = 8.0;
 /// The name of the row under the pointer, in the scale strip.
@@ -388,13 +391,22 @@ pub(super) fn draw_keys(painter: &egui::Painter, layout: &Layout, clip: &PianoCl
             );
         }
     }
-    // Where the selected notes' bends end, a dot at that pitch at the keys' right edge (› MPE).
+    // Where the selected notes' bends end, a line at that pitch left of its key's name (› MPE).
     if state.expression.is_some() || layout.bent {
         let ink = super::expression::center_ink();
+        let font = theme::mono_font(theme::TEXT_TINY);
         for y in super::expression::bend_ends(layout, clip, state) {
-            let at = Pos2::new(layout.keys.right() - 6.0, y);
-            key_painter.circle_filled(at, 3.5, ink);
-            key_painter.circle_stroke(at, 3.5, Stroke::new(1.0, colors.line));
+            let Some(key) = layout.key_at(y) else { continue };
+            let black = is_black(key) && !folded;
+            let right = if black { black_right - BLACK_NAME_INSET } else { layout.keys.right() - NAME_INSET };
+            let name = if named(key, state.key_names, folded, layout.key_height) {
+                key_painter.layout_no_wrap(key_name(key), font.clone(), ink).size().x
+            } else {
+                0.0
+            };
+            let end = right - name - BEND_MARK_GAP;
+            let start = (end - BEND_MARK_LENGTH).max(layout.keys.left() + 1.0);
+            key_painter.hline(start..=end, y, Stroke::new(2.0, ink));
         }
     }
 }

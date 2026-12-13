@@ -1592,8 +1592,9 @@ same either way: the two are two ways of working on it.
   the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
   it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
   plays. A note keeping a pitch LFO shows the middle its wave swings around, its curve
-  without the LFO, as a dashed line in the selection's accent behind the wave. Where a selected
-  note's bend ends off its own key, a dot at that pitch at the key column's right edge marks it. This holds
+  without the LFO, as a dashed green line behind the wave (`piano-pitch-center`). Where a
+  selected note's bend ends off its own key, a short green line at that pitch, left of the key's
+  name on the key column, marks it. This holds
   with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
 - **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the
   note: it selects it, a drag moves the note with its bend, a drag of its first or last 5 points

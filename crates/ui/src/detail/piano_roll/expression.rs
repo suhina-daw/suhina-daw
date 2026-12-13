@@ -517,9 +517,9 @@ pub(super) fn center_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint
     (line.len() > 1).then_some(line)
 }
 
-/// The color of [`center_line`]: the selection's accent, unlike the note's own fill.
+/// The color of [`center_line`] and of the key column's bend-end marks (`piano-pitch-center`).
 pub(super) fn center_ink() -> Color32 {
-    crate::kit::element::PIANO_NOTE.attr(crate::kit::element::Attr::Selected, true).look().accent()
+    crate::kit::element::PIANO_PITCH_CENTER.look().color()
 }
 
 /// Where the selected notes' bends end, as heights of the pitch they end at: the key column marks
