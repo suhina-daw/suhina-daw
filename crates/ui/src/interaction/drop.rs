@@ -138,6 +138,16 @@ impl BrowserItem {
 /// A file dragged from the system as the browser item it would be, when it becomes clips: a
 /// sample, a Stems file or a MIDI file. Projects, themes and folders have drops of their own.
 pub fn system_file(path: &Path) -> Option<BrowserItem> {
+    // A Faust source is a device, not an audio file: the media kinds do not know it.
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        return Some(BrowserItem {
+            key: Item::File(path.to_path_buf()).key(),
+            name,
+            kind: ItemKind::AudioEffect,
+            plugin: false,
+        });
+    }
     let kind = match suhina_media::info::kind_of(path)? {
         FileKind::Sample | FileKind::Stems => ItemKind::Sample,
         FileKind::Midi => ItemKind::Midi,
@@ -446,6 +456,9 @@ pub fn plan(
                 if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sd")) {
                     params["path"] = json!(path.display().to_string());
                     "device.addSd"
+                } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dsp")) {
+                    params["path"] = json!(path.display().to_string());
+                    "device.addFaust"
                 } else {
                     params["preset"] = json!(path.display().to_string());
                     "device.add"
@@ -478,7 +491,11 @@ pub fn plan(
                 // A new track with the device: `track.add` takes the same names.
                 let mut add = json!({});
                 if let Some(path) = params.get("path") {
-                    add["sd"] = path.clone();
+                    if id == "device.addFaust" {
+                        add["faust"] = path.clone();
+                    } else {
+                        add["sd"] = path.clone();
+                    }
                 } else if let Some(preset) = params.get("preset") {
                     add["preset"] = preset.clone();
                     if let Some(voice) = params.get("voice") {
@@ -490,9 +507,15 @@ pub fn plan(
                     add["device"] = id.clone();
                 }
                 commands.push(("track.add", add));
-                let kind =
-                    if matches!(device.kind, ItemKind::Effect | ItemKind::AudioEffect) { "audio" } else { "MIDI" };
-                label.push(format!("New {kind} track with {}", device.name));
+                // A `.dsp`'s role decides whether `track.add` makes an audio or a MIDI track,
+                // so its preview names no kind.
+                if id == "device.addFaust" {
+                    label.push(format!("New track with {}", device.name));
+                } else {
+                    let kind =
+                        if matches!(device.kind, ItemKind::Effect | ItemKind::AudioEffect) { "audio" } else { "MIDI" };
+                    label.push(format!("New {kind} track with {}", device.name));
+                }
             }
         }
     }

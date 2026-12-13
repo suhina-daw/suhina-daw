@@ -8,7 +8,7 @@
 //! choice is a `device.setPluginParamShown` or `device.setPluginParamControl` command, saved with
 //! the project; a hidden parameter keeps its value and automation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use egui::{Align2, Color32, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::json;
@@ -253,8 +253,8 @@ fn id_of(parameter: &GraphParameter) -> Option<u32> {
     parameter.id.parse().ok()
 }
 
-fn is_hidden(plugin: &PluginBox, parameter: &GraphParameter) -> bool {
-    id_of(parameter).is_some_and(|id| plugin.hidden.contains(&id))
+fn is_hidden(hidden: &HashSet<u32>, parameter: &GraphParameter) -> bool {
+    id_of(parameter).is_some_and(|id| hidden.contains(&id))
 }
 
 fn is_knob(parameter: &GraphParameter) -> bool {
@@ -367,13 +367,14 @@ fn draw(
     let mut shelf = ui.data(|d| d.get_temp::<String>(shelf_id)).unwrap_or_else(|| "all".into());
     let mut selected = ui.data(|d| d.get_temp::<String>(selected_id)).unwrap_or_default();
     let total = plugin.parameters.len();
-    let hidden = plugin.parameters.iter().filter(|p| is_hidden(plugin, p)).count();
+    let hidden_ids: HashSet<u32> = plugin.hidden.iter().copied().collect();
+    let hidden = plugin.parameters.iter().filter(|p| is_hidden(&hidden_ids, p)).count();
     let shown = total.saturating_sub(hidden);
 
     draw_top(&painter, parts.top, device, total, shown, hidden);
 
     let mut groups: BTreeMap<String, usize> = BTreeMap::new();
-    for parameter in &plugin.parameters {
+    for parameter in plugin.parameters.iter() {
         let group = if parameter.ui.group.is_empty() { "Ungrouped".to_string() } else { parameter.ui.group.clone() };
         *groups.entry(group).or_default() += 1;
     }
@@ -425,8 +426,8 @@ fn draw(
             let group = if p.ui.group.is_empty() { "Ungrouped" } else { p.ui.group.as_str() };
             let shelf_fits = match shelf.as_str() {
                 "" | "all" => true,
-                "shown" => !is_hidden(plugin, p),
-                "hidden" => is_hidden(plugin, p),
+                "shown" => !is_hidden(&hidden_ids, p),
+                "hidden" => is_hidden(&hidden_ids, p),
                 other => other.strip_prefix("group:").is_some_and(|name| name == group),
             };
             shelf_fits
@@ -456,7 +457,7 @@ fn draw(
     }
     let table = Rect::from_min_max(Pos2::new(middle.left(), search.bottom() + PAD), middle.max);
     let header = Rect::from_min_size(table.min, Vec2::new(table.width(), ROW + 4.0));
-    let all_shown = !matching.is_empty() && matching.iter().all(|p| !is_hidden(plugin, p));
+    let all_shown = !matching.is_empty() && matching.iter().all(|p| !is_hidden(&hidden_ids, p));
     let mut bulk = draw_header(ui, &painter, header, all_shown, !matching.is_empty());
     let below = Rect::from_min_max(Pos2::new(table.left(), header.bottom() + 1.0), table.max);
     let mut toggled: Option<(String, bool)> = None;
@@ -499,7 +500,7 @@ fn draw(
                             rect.bottom() - 0.5,
                             theme::hairline(ink().line.gamma_multiply(0.5)),
                         );
-                        let shown = !is_hidden(plugin, parameter);
+                        let shown = !is_hidden(&hidden_ids, parameter);
                         // The checkbox in the first column.
                         let check = Rect::from_center_size(
                             Pos2::new((spans[0].0 + spans[0].1) / 2.0, rect.center().y),
@@ -622,7 +623,16 @@ fn draw(
     }
 
     if let Some(rect) = parts.detail {
-        draw_detail(ui, &painter, rect.shrink2(Vec2::new(PAD * 2.0, PAD)), device, plugin, &selected, &mut toggled);
+        draw_detail(
+            ui,
+            &painter,
+            rect.shrink2(Vec2::new(PAD * 2.0, PAD)),
+            device,
+            plugin,
+            &hidden_ids,
+            &selected,
+            &mut toggled,
+        );
     }
     if let Some((param, shown)) = toggled {
         actions.push(Action::new(
@@ -711,6 +721,7 @@ fn draw_detail(
     rect: Rect,
     device: &DeviceBox,
     plugin: &PluginBox,
+    hidden_ids: &HashSet<u32>,
     selected: &str,
     toggled: &mut Option<(String, bool)>,
 ) {
@@ -755,14 +766,14 @@ fn draw_detail(
     );
     y += 26.0;
     let mut x = rect.left();
-    let state = if is_hidden(plugin, parameter) { "Hidden" } else { "Shown" };
+    let state = if is_hidden(hidden_ids, parameter) { "Hidden" } else { "Shown" };
     for text in [device.kind.as_str(), state] {
         x = tag(ui, painter, Pos2::new(x, y), text) + 6.0;
     }
     y += 32.0;
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 12.0;
-    let shown = !is_hidden(plugin, parameter);
+    let shown = !is_hidden(hidden_ids, parameter);
     let toggle = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(36.0, 20.0));
     let label = format!("Shown in panel: {}", parameter.name);
     let response = switch(ui, painter, toggle, Id::unique(("parameter-shown", &parameter.id)), shown, &label);

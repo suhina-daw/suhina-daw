@@ -53,6 +53,7 @@ fn project(tracks: u32) -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     }];
     let mut p = Project {
         contents: vec![ClipContent {
@@ -156,7 +157,7 @@ fn renderer_with_gate(specs: &[&str], sample_rate: u32, gate: bool) -> (Renderer
         counts.push(hosted.counts());
         plugins.insert(
             found.key,
-            PluginSlotInfo { instrument: true, latency: 0 },
+            PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
             Box::new(hosted.with_instrument_transport(gate, sample_rate)),
         );
         controls.push(control);

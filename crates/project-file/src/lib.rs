@@ -35,6 +35,9 @@ use suhina_model::{
     valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{
+    ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
+};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
 
 /// The file extension, without the dot.
@@ -45,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 24;
+pub const VERSION: u64 = 26;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -182,6 +185,60 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
                 region.file = slashes(&relative);
             }
             region.absolute_file = Some(absolute.unwrap_or_else(|| file.display().to_string()));
+        }
+    }
+}
+
+/// The paths of the Faust devices in `channel`, depth-first, for [`rebase_faust`] and
+/// [`resolve_faust`].
+fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
+    suhina_model::walk_devices(&channel.devices)
+        .into_iter()
+        .filter(|(_, device)| matches!(device.kind, DeviceKind::Faust { .. }))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Writes a Faust device's source path as the project is saved into `to`: an absolute path under
+/// that folder becomes relative to it, so a moved or shared folder still finds it; a source
+/// outside the folder stays absolute. The reverse is [`resolve_faust`].
+pub fn rebase_faust(project: &mut Project, to: &Path) {
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = normalize(Path::new(source));
+            if !file.is_absolute() {
+                continue;
+            }
+            if file.starts_with(&to)
+                && let Some(relative) = relative_to(&file, &to)
+            {
+                *source = slashes(&relative);
+            }
+        }
+    }
+}
+
+/// Resolves a Faust device's relative source path against `folder` as a project opens; an
+/// absolute path stays as the file has it. A relative path that climbs out of `folder` stays as
+/// the file wrote it: the project opens, the device reports its source missing, and Collect
+/// refuses to follow it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
+    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if file.is_absolute() {
+                continue;
+            }
+            let joined = normalize(&folder.join(file));
+            if joined.starts_with(&folder) {
+                *source = joined.display().to_string();
+            }
         }
     }
 }
@@ -524,6 +581,7 @@ fn device_value(d: &Device) -> Value {
     let kind = match &d.kind {
         DeviceKind::Builtin(id) => json!({ "type": "builtin", "id": id }),
         DeviceKind::Sd => json!({ "type": "sd" }),
+        DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
@@ -555,7 +613,7 @@ fn device_value(d: &Device) -> Value {
         if d.instrument {
             map.insert("instrument".into(), json!(true));
         }
-        // From version 21: the plug-in parameters its panel leaves out, and those it draws as
+        // From version 26: the plug-in parameters its panel leaves out, and those it draws as
         // knobs, in order, each once; left out when it has none, so every other device keeps its
         // shape.
         for (key, ids) in [("hidden_params", &d.hidden_params), ("knob_params", &d.knob_params)] {
@@ -771,8 +829,9 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
     })
 }
 
-/// One note as the file writes it. `muted` is written only on a muted note and `velocity_range`
-/// only on a note with one, so a project without them is written as before they existed.
+/// One note as the file writes it. `muted` is written only on a muted note, `velocity_range`
+/// only on a note with one and `expression` only on a note with a curve, so a project without
+/// them is written as before they existed.
 fn note_value(n: &Note) -> Value {
     let mut out = json!({
         "time": number(n.time),
@@ -792,7 +851,172 @@ fn note_value(n: &Note) -> Value {
     {
         map.insert("velocity_range".into(), json!(n.velocity_range));
     }
+    if let Some(expression) = n.expression()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("expression".into(), expression_value(expression));
+    }
     out
+}
+
+/// A note's curves: `{ "pitch": [[offset, value], …], … }`, each curve only when it has points
+/// (ADR 0039 › 6).
+fn expression_value(expression: &NoteExpression) -> Value {
+    let mut map = Map::new();
+    for kind in ExpressionKind::ALL {
+        let curve = expression.curve(kind);
+        if !curve.is_empty() {
+            // A straight segment writes two numbers, a curved one its curvature as a third.
+            let points = curve
+                .iter()
+                .map(|p| match p.curve {
+                    0.0 => json!([number(p.offset), number(p.value)]),
+                    curve => json!([number(p.offset), number(p.value), number(curve)]),
+                })
+                .collect();
+            map.insert(kind.name().into(), Value::Array(points));
+        }
+    }
+    if !expression.lfos.is_empty() {
+        map.insert("lfos".into(), Value::Array(expression.lfos.iter().map(lfo_value).collect()));
+    }
+    Value::Object(map)
+}
+
+/// One LFO a note keeps: its curve's kind, its stretch, what cuts took off it (only when
+/// something did) and its settings.
+fn lfo_value(lfo: &suhina_model::NoteLfo) -> Value {
+    let mut out = json!({
+        "kind": lfo.kind.name(),
+        "from": number(lfo.from),
+        "to": number(lfo.to),
+        "wave": lfo.lfo.wave.name(),
+        "shape": number(lfo.lfo.shape),
+        "period": number(lfo.lfo.period),
+        "shift": number(lfo.lfo.shift),
+        "amount": number(lfo.lfo.amount),
+        "attack": number(lfo.lfo.attack),
+        "decay": number(lfo.lfo.decay),
+        "seed": lfo.lfo.seed,
+    });
+    if let Some(map) = out.as_object_mut() {
+        if lfo.lead != 0.0 {
+            map.insert("lead".into(), json!(number(lfo.lead)));
+        }
+        if lfo.tail != 0.0 {
+            map.insert("tail".into(), json!(number(lfo.tail)));
+        }
+    }
+    out
+}
+
+/// A note's kept LFOs (`expression.lfos`, from version 25): at most
+/// [`suhina_model::MAX_NOTE_LFOS`], each checked against the note `duration` beats long.
+fn read_lfos(e: &Obj, duration: f64, at: &str) -> Result<Vec<suhina_model::NoteLfo>, ProjectFileError> {
+    let items = list(e, "lfos", at)?;
+    if items.len() > suhina_model::MAX_NOTE_LFOS {
+        return Err(format!("{at}.lfos: {} LFOs, more than {}", items.len(), suhina_model::MAX_NOTE_LFOS).into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{at}.lfos[{i}]");
+        let o = object(item, &at)?;
+        let kind_name = required_text(o, "kind", &at)?;
+        let kind = ExpressionKind::from_name(&kind_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.kind: unknown curve {kind_name:?}")))?;
+        let wave_name = required_text(o, "wave", &at)?;
+        let wave = suhina_model::LfoWave::from_name(&wave_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.wave: unknown wave {wave_name:?}")))?;
+        let lfo = suhina_model::NoteLfo {
+            kind,
+            from: float(o, "from", &at)?,
+            to: float(o, "to", &at)?,
+            lead: float_or(o, "lead", 0.0, &at)?,
+            tail: float_or(o, "tail", 0.0, &at)?,
+            lfo: suhina_model::Lfo {
+                wave,
+                shape: float_or(o, "shape", 0.0, &at)?,
+                period: float(o, "period", &at)?,
+                shift: float_or(o, "shift", 0.0, &at)?,
+                amount: float(o, "amount", &at)?,
+                base: kind.neutral(),
+                attack: float_or(o, "attack", 0.0, &at)?,
+                decay: float_or(o, "decay", 0.0, &at)?,
+                seed: optional_whole(o, "seed", &at)?.unwrap_or(1),
+            },
+        };
+        lfo.check(duration).map_err(|why| ProjectFileError(format!("{at}: {why}")))?;
+        out.push(lfo);
+    }
+    Ok(out)
+}
+
+/// A note's `expression` (from version 25; missing in an earlier file, so no curves). Each
+/// curve's length in the parsed document and the content's running total `points` are checked
+/// against the limits before that curve's points are converted or stored. The JSON is parsed
+/// whole before this runs: `read_file` caps the file's size first, while `from_json` parses
+/// whatever text it is given. Every point must be two finite numbers,
+/// its offset inside the note (0 to `duration`) and after the one before it, and its value inside
+/// the kind's range.
+fn read_expression(
+    n: &Obj,
+    duration: f64,
+    points: &mut usize,
+    at: &str,
+) -> Result<Option<Shared<NoteExpression>>, ProjectFileError> {
+    let at = format!("{at}.expression");
+    let e = match n.get("expression") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => object(value, &at)?,
+    };
+    let mut expression = NoteExpression::default();
+    for kind in ExpressionKind::ALL {
+        let name = kind.name();
+        let items = list(e, name, &at)?;
+        if items.len() > MAX_CURVE_POINTS {
+            return Err(format!("{at}.{name}: {} points, more than {MAX_CURVE_POINTS}", items.len()).into());
+        }
+        *points = points.saturating_add(items.len());
+        if *points > MAX_CONTENT_EXPRESSION_POINTS {
+            return Err(format!(
+                "{at}.{name}: the content's notes have more than {MAX_CONTENT_EXPRESSION_POINTS} expression points"
+            )
+            .into());
+        }
+        let (low, high) = kind.range();
+        let mut curve = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let at = format!("{at}.{name}[{i}]");
+            let point = match item.as_array().map(Vec::as_slice) {
+                Some([offset, value]) => offset.as_f64().zip(value.as_f64()).map(|(o, v)| (o, v, 0.0)),
+                Some([offset, value, curve]) => {
+                    offset.as_f64().zip(value.as_f64()).zip(curve.as_f64()).map(|((o, v), c)| (o, v, c))
+                }
+                _ => None,
+            };
+            let Some((offset, value, curve_of)) =
+                point.filter(|(o, v, c)| o.is_finite() && v.is_finite() && c.is_finite())
+            else {
+                return Err(format!("{at}: expected [offset, value] or [offset, value, curvature], numbers").into());
+            };
+            if !(-1.0..=1.0).contains(&curve_of) {
+                return Err(format!("{at}: curvature {curve_of} is outside -1 to 1").into());
+            }
+            if !(0.0..=duration).contains(&offset) {
+                return Err(format!("{at}: offset {offset} is outside the note (0 to {duration})").into());
+            }
+            if !(low..=high).contains(&value) {
+                return Err(format!("{at}: {name} {value} is outside {low} to {high}").into());
+            }
+            if curve.last().is_some_and(|last: &ExpressionPoint| offset <= last.offset) {
+                return Err(format!("{at}: offset {offset} is not after the point before it").into());
+            }
+            curve.push(ExpressionPoint::curved(offset, value, curve_of));
+        }
+        *expression.curve_mut(kind) = curve;
+    }
+    expression.lfos = read_lfos(e, duration, &at)?;
+    Ok((!expression.is_empty()).then(|| Shared::new(expression)))
 }
 
 /// A note's `velocity_range`: a whole number from -127 to 127, 0 when left out (a file from before
@@ -1368,7 +1592,7 @@ fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
         .collect()
 }
 
-/// A device's `hidden_params` or `knob_params` (version 24 on): plug-in parameter ids, whole
+/// A device's `hidden_params` or `knob_params` (version 26 on): plug-in parameter ids, whole
 /// numbers within `max`.
 fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec<u32>, ProjectFileError> {
     let listed = list(d, key, at)?;
@@ -1704,6 +1928,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let kind = match k.get("type").and_then(Value::as_str) {
         Some("builtin") => DeviceKind::Builtin(required_text(k, "id", &kind_at)?),
         Some("sd") => DeviceKind::Sd,
+        Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
@@ -1857,6 +2082,8 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
     let c = object(value, at)?;
     let mut lanes = Vec::new();
     let mut legacy = None;
+    // Expression points in all the content's notes, against MAX_CONTENT_EXPRESSION_POINTS.
+    let mut expression_points = 0;
     for (i, v) in list(c, "lanes", at)?.iter().enumerate() {
         let at = format!("{at}.lanes[{i}]");
         let lane = object(v, &at)?;
@@ -1872,9 +2099,11 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                     if key > 127 || channel > 15 {
                         return Err(format!("{at}: key must be 0 to 127 and channel 0 to 15").into());
                     }
+                    let time = float(n, "time", &at)?;
+                    let duration = float(n, "duration", &at)?;
                     notes.push(Note {
-                        time: float(n, "time", &at)?,
-                        duration: float(n, "duration", &at)?,
+                        time,
+                        duration,
                         key,
                         velocity: float_or(n, "velocity", 1.0, &at)?.clamp(0.0, 1.0) as f32,
                         release_velocity: float_or(n, "release_velocity", 0.0, &at)?.clamp(0.0, 1.0) as f32,
@@ -1882,6 +2111,7 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                         // A file from before muted notes reads every note as unmuted.
                         muted: flag(n, "muted", false, &at)?,
                         velocity_range: velocity_range(n, &at)?,
+                        expression: read_expression(n, duration, &mut expression_points, &at)?,
                     });
                 }
                 LaneData::Notes(notes.into())

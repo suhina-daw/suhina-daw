@@ -695,12 +695,13 @@ fn a_plugin_parameter_drawn_as_a_knob_uses_the_native_knob() {
 fn a_projects_hidden_plug_in_parameter_leaves_the_generated_list() {
     let mut project = with_plugin();
     project.channels[0].devices[0].hidden_params = vec![1];
-    let Detail::Devices(chain) = build_with(
+    let Detail::Devices(chain) = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(listing(PluginStatus::Running)),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     ) else {
         panic!()
     };
@@ -714,6 +715,28 @@ fn a_projects_hidden_plug_in_parameter_leaves_the_generated_list() {
     assert!(plugin.can_configure());
 }
 
+/// A plug-in's full catalog is built only for the device whose Configure dialog is open; another
+/// plug-in's panel still has the parameters it draws, and its Configure button.
+#[test]
+fn a_full_catalog_is_built_only_for_the_open_configure_dialog() {
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let plugin = device.plugin.as_ref().unwrap();
+    assert!(plugin.parameters.is_empty(), "no Configure dialog, no catalog");
+    assert!(plugin.can_configure(), "its button still shows");
+    let graph: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(graph, ["1", "2"], "the panel is still built");
+}
+
 /// While automation plays, a plug-in's list shows the automated value, kept in range, and
 /// drops the text the plug-in gave for the value it listed.
 #[test]
@@ -725,12 +748,13 @@ fn automation_replaces_a_plug_ins_listed_text_with_the_value_it_plays() {
         AutomationLane { param: "1".into(), points: vec![point(0.0, 0.75), point(8.0, 0.75)].into(), enabled: true },
         AutomationLane { param: "2".into(), points: vec![point(0.0, 3.0), point(8.0, 3.0)].into(), enabled: true },
     ];
-    let mut detail = build_with(
+    let mut detail = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(listing(PluginStatus::Running)),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     );
     detail.follow_automation(&project, 4.0);
     let Detail::Devices(chain) = detail else { panic!() };
@@ -754,12 +778,13 @@ fn automation_updates_a_hidden_parameters_configure_copy() {
         points: vec![AutomationPoint { beat: 0.0, value: 0.8, curve: Default::default() }].into(),
         enabled: true,
     }];
-    let mut detail = build_with(
+    let mut detail = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(listing(PluginStatus::Running)),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     );
     detail.follow_automation(&project, 4.0);
     let Detail::Devices(chain) = detail else { panic!() };
@@ -777,12 +802,13 @@ fn the_parameter_catalog_covers_the_protocol_limit_before_the_panel_cap() {
     let list: Vec<suhina_plugins::ParamInfo> =
         (1..=4097).map(|id| param(id, &format!("Parameter {id}"), 0, 0.0)).collect();
     let report = PluginReport { params: Some(list.into()), ..report(PluginStatus::Running, false) };
-    let Detail::Devices(chain) = build_with(
+    let Detail::Devices(chain) = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(report.clone()),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     ) else {
         panic!()
     };
@@ -1253,6 +1279,38 @@ fn a_plug_in_shows_where_it_stands_and_what_its_button_does() {
     // A built-in effect or instrument has no plug-in part.
     let Detail::Devices(chain) = build(&demo_project(), Some(TrackId(1)), None) else { panic!() };
     assert!(chain.devices.iter().all(|d| d.plugin.is_none()));
+}
+
+#[test]
+fn a_faust_device_opens_its_source_from_the_panel() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0]
+        .devices
+        .push(Device { instrument: true, ..Device::new("Synth", DeviceKind::Faust { path: "/tmp/synth.dsp".into() }) });
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report(PluginStatus::Running, false)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    assert!(chain.devices.last().is_some_and(|device| device.faust));
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 200.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_stack(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Edit source Synth").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "ui.editFaustSource");
+    assert_eq!(harness.state()[0].params, json!({ "track": 1, "device": 0 }));
 }
 
 #[test]
@@ -2211,6 +2269,7 @@ fn midi_harness(
                     notes: &notes,
                     selected: &selected,
                     length: 16.0,
+                    bar_beats: 4.0,
                     nothing: false,
                 };
                 let midi = MidiTools { tools: &tools, state, show_tools: true };
@@ -2665,7 +2724,7 @@ fn a_devices_menu_renames_it() {
     let at = crate::detail::detail_view::DeviceAt(vec![2]);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 300.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
-            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, "Utility", None, actions);
+            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, false, "Utility", None, actions);
         },
         Vec::new(),
     );

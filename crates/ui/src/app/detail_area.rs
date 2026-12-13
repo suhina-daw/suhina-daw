@@ -614,8 +614,18 @@ impl App {
             self.detail_drop = Some((side.unwrap_or(detail), shown_track));
         }
         let nam_lists = self.nam_lists();
+        // The device whose Configure dialog is open builds its full parameter catalog; no other
+        // plug-in pays for one.
+        let configured = detail_view::configured(ui.ctx()).map(|(track, at, _)| (track, at));
         let mut shown = self.session().map_or(detail_view::Detail::Nothing, |s| {
-            detail_view::build_with(s.project(), track, clip, &mut |t, p| reports.remove(&(t, p.to_vec())), nam_lists)
+            detail_view::build_with_configured(
+                s.project(),
+                track,
+                clip,
+                &mut |t, p| reports.remove(&(t, p.to_vec())),
+                nam_lists,
+                configured,
+            )
         });
         if clip.is_none() && !self.track_devices && self.detail_showing == detail_view::Showing::Clip {
             shown = detail_view::Detail::NoClip;
@@ -876,8 +886,12 @@ impl App {
             self.piano_roll.hide();
         }
         let mut places = Vec::new();
-        let options =
-            piano_roll::Options { toolbar_size: self.settings.toolbar_size, workflow: self.keymap.workflow() };
+        let options = piano_roll::Options {
+            toolbar_size: self.settings.toolbar_size,
+            workflow: self.keymap.workflow(),
+            bent_notes: self.settings.bent_notes,
+            bent_width: self.settings.bent_width,
+        };
         // The toolbar's tooltips show the keys the keymap has now, so a rebind (or a preset) is
         // visible on the button.
         let keymap = self.keymap.clone();
@@ -922,6 +936,7 @@ impl App {
                     notes: &piano.notes,
                     selected: &selected,
                     length: piano.length,
+                    bar_beats: piano.bar_beats,
                     nothing,
                 };
                 let show_tools = piano_roll.tools_open;
@@ -1036,6 +1051,7 @@ impl App {
                 piano_roll::ViewPick::AllowStacked(on) => self.settings.view.notes_replace = !on,
                 piano_roll::ViewPick::CoveredWhole(on) => self.settings.view.covered_whole = on,
                 piano_roll::ViewPick::HighlightScale(on) => self.settings.highlight_scale = on,
+                piano_roll::ViewPick::BentNotes(on) => self.settings.bent_notes = on,
             }
             self.settings_changed = true;
         }

@@ -41,6 +41,8 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
+    pub faust: bool,
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
@@ -237,9 +239,13 @@ pub struct PluginBox {
     /// The ids of the parameters whose lanes hold each value until the next point (a switch, a
     /// list of choices: `ParamInfo::holds`, #1482), from the list it gave last.
     pub held: Vec<u32>,
-    /// Every parameter its plug-in lists that the panel can show, hidden ones included, in its
-    /// order: what Configure lists and the generated panel filters.
-    pub parameters: Vec<GraphParameter>,
+    /// The full catalog for the Configure dialog, hidden parameters included, in the plug-in's
+    /// order: built only for the device whose dialog is open, so a panel does not pay for it.
+    pub parameters: std::sync::Arc<[GraphParameter]>,
+    /// Every parameter the plug-in listed while it runs, as its report gave them: the generated
+    /// panel's first [`suhina_device_sdk::MAX_PARAMETERS`] are built from it each frame, and
+    /// Configure's full catalog when it opens.
+    pub listed: Option<std::sync::Arc<[suhina_plugins::ParamInfo]>>,
     /// The ids the project leaves out of the generated panel (`Device::hidden_params`).
     pub hidden: Vec<u32>,
 }
@@ -264,7 +270,8 @@ impl PluginBox {
                 embedded: None,
                 ara: false,
                 held: Vec::new(),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
+                listed: None,
                 hidden: Vec::new(),
             };
         };
@@ -294,6 +301,8 @@ impl PluginBox {
             PluginStatus::Failed(why) => (PluginState::Crashed, format!("Could not start: {why}")),
         };
         let held = report.params.as_deref().unwrap_or_default().iter().filter(|p| p.holds()).map(|p| p.id).collect();
+        // Only a running plug-in's report is a catalog its panel and dialog can use.
+        let listed = if report.status == PluginStatus::Running { report.params.clone() } else { None };
         Self {
             state,
             line,
@@ -301,7 +310,8 @@ impl PluginBox {
             embedded: report.editor_embedded,
             ara: report.ara,
             held,
-            parameters: Vec::new(),
+            parameters: Vec::new().into(),
+            listed,
             hidden: Vec::new(),
         }
     }
@@ -315,7 +325,7 @@ impl PluginBox {
 
     /// Whether it has parameters to choose from: its Configure button shows then.
     pub(super) fn can_configure(&self) -> bool {
-        !self.parameters.is_empty()
+        self.listed.as_deref().is_some_and(|list| list.iter().any(can_show_plugin_parameter))
     }
 
     /// What its button does: its label and the command it runs.
@@ -644,23 +654,23 @@ impl Detail {
                     // Evenly along the parameter's control, as the engine plays it and the lane
                     // draws it.
                     use crate::arrangement::automation_lanes::Scale;
+                    let scale_of = |p: &GraphParameter| {
+                        let mut sd = suhina_device_sdk::Parameter::new(&p.id, &p.name, (p.min, p.max), p.default);
+                        sd.control = p.control;
+                        Scale::Sd(Box::new(sd))
+                    };
                     let scale = match spec {
                         Some(spec) => Some(Scale::Device(spec.clone())),
                         None => device_box
                             .graph
                             .as_ref()
                             .and_then(|g| g.parameters.iter().find(|p| p.id == lane.param))
+                            .map(scale_of)
                             .or_else(|| {
-                                device_box
-                                    .plugin
-                                    .as_ref()
-                                    .and_then(|plugin| plugin.parameters.iter().find(|p| p.id == lane.param))
-                            })
-                            .map(|p| {
-                                let mut sd =
-                                    suhina_device_sdk::Parameter::new(&p.id, &p.name, (p.min, p.max), p.default);
-                                sd.control = p.control;
-                                Scale::Sd(Box::new(sd))
+                                let id = suhina_engine::param_id(&lane.param)?;
+                                let plugin = device_box.plugin.as_ref()?;
+                                let info = plugin.listed.as_deref()?.iter().find(|p| p.id == id)?;
+                                Some(scale_of(&graph_parameter(device, info)))
                             }),
                     };
                     let Some(scale) = scale else { continue };
@@ -728,7 +738,7 @@ fn show_value(
     // Configure lists the full catalog, hidden parameters included, while the generated panel
     // holds the filtered copy: both follow the value automation plays.
     if let Some(plugin) = device_box.plugin.as_mut() {
-        for parameter in plugin.parameters.iter_mut().filter(|p| p.id == param) {
+        for parameter in std::sync::Arc::make_mut(&mut plugin.parameters).iter_mut().filter(|p| p.id == param) {
             if let Some(wanted) = update_parameter(parameter, value, texts) {
                 ask = ask.or(Some(wanted));
             }
@@ -805,6 +815,19 @@ pub fn build_with(
     clip: Option<ClipRef>,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
     nam: crate::detail::device_widgets::Lists,
+) -> Detail {
+    build_with_configured(project, track, clip, plugins, nam, None)
+}
+
+/// [`build_with`], with the device whose Configure dialog is open (`track`, its place): only that
+/// device builds the dialog's full parameter catalog.
+pub fn build_with_configured(
+    project: &Project,
+    track: Option<TrackId>,
+    clip: Option<ClipRef>,
+    plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    nam: crate::detail::device_widgets::Lists,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> Detail {
     let bar = bar_beats(project);
     let meter = project.transport.meter();
@@ -887,10 +910,10 @@ pub fn build_with(
                     global_swing: project.transport.swing,
                 }),
             }),
-            chain(project, id, plugins, nam.clone()),
+            chain(project, id, plugins, nam.clone(), configured.clone()),
         );
     }
-    track.map_or(Detail::Nothing, |id| Detail::Devices(chain(project, id, plugins, nam.clone())))
+    track.map_or(Detail::Nothing, |id| Detail::Devices(chain(project, id, plugins, nam.clone(), configured)))
 }
 
 /// A track's devices as the detail area shows them.
@@ -899,6 +922,7 @@ pub(super) fn chain(
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
     nam: crate::detail::device_widgets::Lists,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> Chain {
     // Main has no track: its name and devices are the main channel's (#687).
     let track_name = if id == TrackId::MAIN { "Main".to_string() } else { project.shown_track_name(id) };
@@ -910,12 +934,16 @@ pub(super) fn chain(
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| !d.clip_host)
-                .map(|(index, d)| device_box(d, &[index], id, plugins))
+                .map(|(index, d)| device_box(d, &[index], id, plugins, configured.clone()))
                 .collect()
         })
         .unwrap_or_default();
     let host = channel.and_then(|c| {
-        c.devices.iter().enumerate().find(|(_, d)| d.clip_host).map(|(index, d)| device_box(d, &[index], id, plugins))
+        c.devices
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.clip_host)
+            .map(|(index, d)| device_box(d, &[index], id, plugins, configured))
     });
     let mut devices: Vec<DeviceBox> = devices;
     if let Some(channel) = channel {
@@ -968,6 +996,7 @@ pub(super) fn device_box(
     path: &[usize],
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> DeviceBox {
     let report = matches!(
         d.kind,
@@ -976,25 +1005,30 @@ pub(super) fn device_box(
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Au { .. }
             | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
     )
     .then(|| plugins(id, path));
-    // Its panel and Configure list read the parameters its plug-in listed while it runs (#679).
-    let plugin_parameters = report
+    // Its panel reads the parameters its plug-in listed while it runs (#679), building only the
+    // ones it draws; Configure's full catalog is built for its open dialog alone.
+    let listed = report
         .as_ref()
         .and_then(Option::as_ref)
         .filter(|r| r.status == PluginStatus::Running)
-        .and_then(|r| r.params.as_deref())
-        .map(|list| plugin_parameters(d, list));
+        .and_then(|r| r.params.as_deref());
+    let graph = listed.map(|list| plugin_graph(d, list, &d.hidden_params));
+    let configure = configured.as_ref().is_some_and(|(track, at)| *track == id && *at == DeviceAt(path.to_vec()));
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
-        group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
+        faust: matches!(d.kind, DeviceKind::Faust { .. }),
+        group: d.as_group().map(|g| group_box(g, d, path, id, plugins, configured)),
         name: device_display_name(d),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
+            DeviceKind::Faust { .. } => "faust".into(),
             DeviceKind::Clap { .. }
             | DeviceKind::Vst3 { .. }
             | DeviceKind::Vst2 { .. }
@@ -1004,6 +1038,13 @@ pub(super) fn device_box(
         },
         kind: match &d.kind {
             DeviceKind::Builtin(_) => "Suhina".into(),
+            DeviceKind::Faust { .. } => {
+                if d.instrument {
+                    "Faust instrument".into()
+                } else {
+                    "Faust effect".into()
+                }
+            }
             DeviceKind::Sd => d
                 .state
                 .as_deref()
@@ -1088,71 +1129,85 @@ pub(super) fn device_box(
             }),
             // A plug-in's generated list, from the parameters it listed (#679), less the ones
             // its project set leaves out (`device.setPluginParamShown`).
-            _ => plugin_parameters.as_ref().map(|parameters| plugin_graph(parameters, &d.hidden_params)),
+            _ => graph,
         },
-        plugin: report.map(|report| PluginBox {
-            parameters: plugin_parameters.unwrap_or_default(),
-            hidden: d.hidden_params.clone(),
-            ..PluginBox::from_report(report)
+        plugin: report.map(|report| {
+            let mut plugin = PluginBox::from_report(report);
+            plugin.hidden = d.hidden_params.clone();
+            if configure {
+                plugin.parameters = plugin_parameters(d, plugin.listed.as_deref().unwrap_or_default()).into();
+            }
+            plugin
         }),
         sidechain: None,
     }
 }
 
-/// Every parameter a plug-in lists that its panel can show (not hidden by the plug-in, not
-/// read-only, with a range), in its order, with the value the project keeps for it or the one it
-/// listed, and its own text for that value. A switch is a toggle; a stepped parameter moves in
-/// its steps.
+/// Whether a plug-in's parameter can be shown on its panel: the plug-in does not hide it, it is
+/// not read-only, and it has a range.
+fn can_show_plugin_parameter(p: &suhina_plugins::ParamInfo) -> bool {
+    !p.hidden && !p.read_only && p.min < p.max
+}
+
+/// Every parameter a plug-in lists that its panel can show, hidden ones included, in its order:
+/// what Configure lists. Built only for the device whose dialog is open.
 fn plugin_parameters(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> Vec<GraphParameter> {
     list.iter()
-        .filter(|p| !p.hidden && !p.read_only && p.min < p.max)
+        .filter(|p| can_show_plugin_parameter(p))
         .take(suhina_plugins::protocol::MAX_PARAMS)
-        .map(|p| {
-            let id = p.id.to_string();
-            // The last value wins, as the engine reads a duplicate parameter id.
-            let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
-            let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
-            let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
-            if p.steps > 1 {
-                ui.step = (p.max - p.min) / f64::from(p.steps);
-            }
-            let control = if toggle {
-                ParameterControl::Toggle
-            } else if d.draws_plugin_parameter_as_knob(p.id) {
-                ParameterControl::Knob
-            } else {
-                ParameterControl::Slider
-            };
-            GraphParameter {
-                text: if stored.is_none_or(|v| v == p.value) { p.text.clone() } else { String::new() },
-                default: p.default.clamp(p.min, p.max),
-                ui,
-                control,
-                unit: String::new(),
-                name: if p.name.is_empty() { id.clone() } else { p.name.clone() },
-                id,
-                min: p.min,
-                max: p.max,
-                value: stored.unwrap_or(p.value).clamp(p.min, p.max),
-            }
-        })
+        .map(|p| graph_parameter(d, p))
         .collect()
 }
 
-/// A plug-in's generated panel as a graph: the parameters `parameters` less the ids `hidden`.
-pub(super) fn plugin_graph(parameters: &[GraphParameter], hidden: &[u32]) -> GraphBox {
+/// A plug-in's generated panel as a graph: the first [`suhina_device_sdk::MAX_PARAMETERS`]
+/// parameters it lists that the panel can show, less the ids `hidden`. Only these are built, so
+/// a plug-in that lists thousands costs its panel only what it draws.
+fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo], hidden: &[u32]) -> GraphBox {
     GraphBox {
         canvas: None,
         expanded: None,
         header: None,
         linear: false,
         nodes: vec![],
-        parameters: parameters
+        parameters: list
             .iter()
-            .filter(|p| p.id.parse::<u32>().map_or(true, |id| !hidden.contains(&id)))
+            .filter(|p| can_show_plugin_parameter(p) && !hidden.contains(&p.id))
             .take(suhina_device_sdk::MAX_PARAMETERS)
-            .cloned()
+            .map(|p| graph_parameter(d, p))
             .collect(),
+    }
+}
+
+/// One plug-in parameter as the device panel shows it, with the value the project keeps for it
+/// or the one the plug-in listed, and its own text for that value. A switch is a toggle; a
+/// stepped parameter moves in its steps.
+fn graph_parameter(d: &suhina_engine::model::Device, p: &suhina_plugins::ParamInfo) -> GraphParameter {
+    let id = p.id.to_string();
+    // The last value wins, as the engine reads a duplicate parameter id.
+    let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
+    let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
+    let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
+    if p.steps > 1 {
+        ui.step = (p.max - p.min) / f64::from(p.steps);
+    }
+    let control = if toggle {
+        ParameterControl::Toggle
+    } else if d.draws_plugin_parameter_as_knob(p.id) {
+        ParameterControl::Knob
+    } else {
+        ParameterControl::Slider
+    };
+    GraphParameter {
+        text: if stored.is_none_or(|v| v == p.value) { p.text.clone() } else { String::new() },
+        default: p.default.clamp(p.min, p.max),
+        ui,
+        control,
+        unit: String::new(),
+        name: if p.name.is_empty() { id.clone() } else { p.name.clone() },
+        id,
+        min: p.min,
+        max: p.max,
+        value: stored.unwrap_or(p.value).clamp(p.min, p.max),
     }
 }
 
@@ -1163,6 +1218,7 @@ pub(super) fn group_box(
     path: &[usize],
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> GroupBox {
     let values = suhina_engine::group_param_values(&device.params);
     GroupBox {
@@ -1185,7 +1241,7 @@ pub(super) fn group_box(
                     .map(|(i, inner)| {
                         let mut at = path.to_vec();
                         at.extend([b, i]);
-                        device_box(inner, &at, id, plugins)
+                        device_box(inner, &at, id, plugins, configured.clone())
                     })
                     .collect(),
             })

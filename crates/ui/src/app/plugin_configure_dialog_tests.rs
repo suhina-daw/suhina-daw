@@ -7,7 +7,8 @@ use egui_kittest::kittest::Queryable;
 use suhina_engine::model::{Device, DeviceKind};
 use suhina_session::{PluginReport, PluginStatus};
 
-use crate::detail::detail_view::{Detail, build_with};
+use crate::detail::detail_view::{Detail, build_with_configured};
+use crate::interaction::device_at::DeviceAt;
 
 fn param(id: u32, name: &str) -> suhina_plugins::ParamInfo {
     suhina_plugins::ParamInfo {
@@ -34,7 +35,9 @@ fn device(hidden: Vec<u32>) -> (TrackId, DeviceBox) {
     verb.hidden_params = hidden;
     let track = project.tracks[0].id;
     let channel = project.tracks[0].channel.expect("the demo track has a channel");
-    project.channels.iter_mut().find(|c| c.id == channel).expect("the track's channel").devices.push(verb);
+    let devices = &mut project.channels.iter_mut().find(|c| c.id == channel).expect("the track's channel").devices;
+    devices.push(verb);
+    let at = DeviceAt(vec![devices.len() - 1]);
     let report = PluginReport {
         status: PluginStatus::Running,
         plugin: Some(("Verb".into(), "Vendor".into(), "same")),
@@ -52,12 +55,13 @@ fn device(hidden: Vec<u32>) -> (TrackId, DeviceBox) {
         ara: false,
         params: Some(vec![param(1, "Mix"), param(2, "Drive")].into()),
     };
-    let Detail::Devices(chain) = build_with(
+    let Detail::Devices(chain) = build_with_configured(
         &project,
         Some(track),
         None,
         &mut |_, _| Some(report.clone()),
         crate::detail::device_widgets::Lists::default(),
+        Some((track, at)),
     ) else {
         panic!()
     };

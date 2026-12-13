@@ -64,9 +64,38 @@ exceptions = [
     { crate = "zerovec", allow = ["Unicode-3.0"] },
     { crate = "zerovec-derive", allow = ["Unicode-3.0"] },
     # Apache-2.0 WITH LLVM-exception: Apache-2.0 with an exception that only grants more,
-    # GPLv3-compatible. target-lexicon is in the lock file only through the drag crate's GTK
-    # backend for Linux (gtk > system-deps > cfg-expr), which Suhina does not build: drag is a
-    # Windows and macOS dependency of the desktop app (#865).
+    # GPLv3-compatible. The Cranelift crates faust-rs compiles the Faust JIT with, and the wasm
+    # and system crates that come with that compiler's tooling.
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-assembler-x64", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-assembler-x64-meta", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-bforest", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-bitset", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen-meta", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen-shared", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-control", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-entity", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-frontend", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-isle", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-jit", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-module", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-native", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-srcgen", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "linux-raw-sys", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "regalloc2", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "rustix", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasi", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasip2", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasm-encoder", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmparser", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmprinter", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmtime-internal-core", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmtime-internal-jit-icache-coherence", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wit-bindgen", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # target-lexicon is in the lock file only through the drag crate's GTK backend for Linux
+    # (gtk > system-deps > cfg-expr), which Suhina does not build: drag is a Windows and macOS
+    # dependency of the desktop app (#865).
     { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
     # Boost Software License 1.0: permissive, GPL-compatible (FSF). The Windows clipboard, used by
     # egui through arboard, and the hash notify 9 uses for its file watcher.
@@ -97,6 +126,9 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# faust-rs is not published on crates.io. Faust devices (ADR 0043) pin revision
+# 10e58b71237de279d195ed77ab36e51dece8c669; the dependency lives in crates/plugin-host only.
+allow-git = ["https://github.com/grame-cncm/faust-rs"]
 
 [advisories]
 # RustSec advisory database: vulnerabilities, unsound and yanked crates, unmaintained crates.
@@ -120,4 +152,8 @@ ignore = [
     # the drag crate's GTK backend for Linux (gtk 0.18), which Suhina never builds: the desktop app
     # depends on drag on Windows and macOS only (#865). Remove it when drag drops gtk 0.18.
     { id = "RUSTSEC-2024-0370", reason = "unmaintained; only drag's Linux GTK backend, which Suhina does not build" },
+    # bincode 1.3.3 is unmaintained, not vulnerable: its team calls the version complete. It
+    # comes from lrpar, which builds faust-rs's parser tables; nothing of it reaches the audio
+    # path or a project file. Remove this when faust-rs's parser moves to a maintained generator.
+    { id = "RUSTSEC-2025-0141", reason = "unmaintained, not vulnerable; lrpar's parser tables in faust-rs's compiler, not on the audio path" },
 ]

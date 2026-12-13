@@ -104,7 +104,7 @@ fn capture_instrument_and_mix_around_pause() {
     let mut plugins = Plugins::new();
     plugins.insert(
         found[0].key,
-        PluginSlotInfo { instrument: true, latency: control.latency() },
+        PluginSlotInfo { instrument: true, note_instances: false, latency: control.latency() },
         Box::new(Tap {
             hosted: Hosted::new(audio)
                 .with_instrument_transport(std::env::var("SUHINA_CAPTURE_MODE").unwrap_or_default() == "fixed", rate),
