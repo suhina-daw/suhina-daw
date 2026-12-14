@@ -42,6 +42,7 @@ mod meters;
 mod metronome_sounds;
 mod midi;
 mod midi_output;
+mod note_expression;
 mod note_gestures;
 mod note_ids;
 mod note_quantize;

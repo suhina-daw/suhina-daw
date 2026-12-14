@@ -46,6 +46,20 @@ fn a_restart_leaves_the_old_process_s_hang_behind() {
 }
 
 #[test]
+fn forgetting_a_faust_spec_leaves_other_instances_alone() {
+    let mut rack = Rack::default();
+    let mut old = Instance::new(PluginStatus::Loading, None, 1);
+    old.spec = "faust:/old.dsp".into();
+    let mut other = Instance::new(PluginStatus::Loading, None, 1);
+    other.spec = "faust:/other.dsp".into();
+    rack.instances.insert(1, old);
+    rack.instances.insert(2, other);
+    rack.forget_spec("faust:/old.dsp");
+    assert!(!rack.instances.contains_key(&1), "the collected source's instance is let go");
+    assert!(rack.instances.contains_key(&2), "another source keeps running");
+}
+
+#[test]
 fn an_editor_s_title_is_its_track_and_the_plug_in_unless_the_track_says_it() {
     assert_eq!(editor_title("2 Serum 2", "Serum 2"), "2 Serum 2");
     assert_eq!(editor_title("2 Bass", "Serum 2"), "2 Bass – Serum 2");
@@ -584,4 +598,33 @@ fn block_counts_keep_the_longest_and_the_average_processing_time() {
     assert_eq!(counts.average_process_us(), 8_250);
     // The round trip is kept apart.
     assert_eq!(counts.longest_us(), 0);
+}
+
+/// The trace's memory breakdown counts every state copy the rack holds, controller states too.
+#[test]
+fn state_bytes_counts_the_states_kept() {
+    let mut rack = Rack::default();
+    assert_eq!(rack.state_bytes(), (0, 0));
+    rack.kept.insert(1, SavedState { data: vec![0; 300], controller: None });
+    rack.kept.insert(2, SavedState { data: vec![0; 50], controller: Some(vec![0; 20]) });
+    assert_eq!(rack.state_bytes(), (2, 370));
+}
+
+/// The trace's list of loaded plug-ins names a device's plug-in, how it was found and its
+/// status; a device the rack has no instance for is not in it.
+#[test]
+fn a_device_s_plug_in_is_described_for_the_trace() {
+    let mut rack = Rack::default();
+    assert_eq!(rack.loaded(7), None);
+    let found = Some(("Sampler 8".to_string(), "A vendor".to_string(), "newer-version"));
+    let mut instance = Instance::new(PluginStatus::Loading, found, 1);
+    instance.spec = "vst3:/plug-ins/Sampler 8.vst3#id".into();
+    rack.instances.insert(7, instance);
+    rack.instances.insert(8, Instance::new(PluginStatus::Missing, None, 2));
+    let loaded = rack.loaded(7).unwrap();
+    assert_eq!((loaded.name.as_str(), loaded.found, loaded.status), ("Sampler 8", "newer-version", "loading"));
+    assert_eq!(loaded.spec, "vst3:/plug-ins/Sampler 8.vst3#id");
+    assert_eq!(loaded.process, None, "it has no control half, so no process, while it starts");
+    let missing = rack.loaded(8).unwrap();
+    assert_eq!((missing.name.as_str(), missing.found, missing.status), ("", "", "missing"));
 }

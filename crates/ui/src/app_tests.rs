@@ -23,6 +23,41 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
+/// chain, and a chain of only Faust devices has no editor for the key to toggle.
+#[test]
+fn the_plugin_key_passes_over_a_faust_device() {
+    use plugin_host::first_plugin_editor;
+    use suhina_session::PluginStatus::{Loading, Running};
+    assert_eq!(
+        first_plugin_editor(&[true, false], |index| Some((Running, index == 1))),
+        Some((1, true)),
+        "the plug-in after the Faust device, with its editor's state"
+    );
+    assert_eq!(first_plugin_editor(&[true], |_| Some((Running, false))), None, "a Faust device alone");
+    assert_eq!(first_plugin_editor(&[false], |_| Some((Loading, false))), None, "a plug-in that does not run");
+}
+
+/// The `view.plugin` key does not open a Faust device's source: its panel button does that, and
+/// the key goes on to a plug-in (or says there is none).
+#[test]
+fn the_plugin_key_does_not_open_a_faust_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-key", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.do_action("view.plugin", &mut Vec::new());
+    assert!(app.source_editor.is_none(), "the key leaves the source editor closed");
+    assert_eq!(app.status, Status::Hint("The selected track has no running plug-in".into()));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     use egui_kittest::kittest::Queryable;
@@ -1007,6 +1042,113 @@ fn ram_is_shown_in_megabytes_or_gigabytes() {
     assert_eq!(ram_text(2 * 1024 * 1024 * 1024 + 555_745_280), "2.5 GB");
     // The measurement itself answers on this machine.
     assert!(memory_stats::memory_stats().is_some_and(|s| s.physical_mem > 0));
+}
+
+/// The window's memory goes into the trace at first, once a minute, and when it moved by more
+/// than a tenth, not at every reading.
+#[test]
+fn memory_is_traced_when_it_moves_or_a_minute_has_passed() {
+    use super::memory_trace::worth_tracing;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert!(worth_tracing(None, GIB, 0.0));
+    assert!(!worth_tracing(Some((GIB, 0.0)), GIB + GIB / 20, 1.0), "a twentieth more, a second later");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB + GIB / 5, 1.0), "a fifth more");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB / 2, 1.0), "half gone");
+    assert!(worth_tracing(Some((GIB, 0.0)), GIB, 60.0), "a minute later");
+}
+
+/// The trace lists the loaded plug-ins by host process, each process with its memory, and the
+/// ones no process is known for apart; the list's shape leaves the memory out, so it is written
+/// again only when a plug-in starts, stops or moves.
+#[test]
+fn the_trace_lists_loaded_plug_ins_by_host_process() {
+    use super::memory_trace::loaded_lines;
+    use suhina_session::LoadedPlugin;
+    const MIB: u64 = 1024 * 1024;
+    let plugin =
+        |name: &str, found: &'static str, status: &'static str, process: Option<u32>, place: &str| LoadedPlugin {
+            name: name.into(),
+            spec: if name.is_empty() { String::new() } else { format!("vst3:/plug-ins/{name}.vst3#id") },
+            found,
+            status,
+            process,
+            place: place.into(),
+        };
+    let plugins = [
+        plugin("Sampler 8", "same", "running", Some(4812), "guitar"),
+        plugin("Piano", "newer-version", "running", Some(5120), "piano"),
+        plugin("Sampler 8", "same", "running", Some(4812), "melody"),
+        plugin("Echo", "same", "loading", None, "A-Delay"),
+        plugin("", "", "missing", None, "bass"),
+    ];
+    let (lines, shape) = loaded_lines(&plugins, &[(5120, 800 * MIB), (4812, 1865 * MIB)]);
+    assert_eq!(
+        lines,
+        [
+            "5 plug-ins in 2 host processes",
+            "host 4812, 1.8 GB: Sampler 8 [vst3, same] on \"guitar\"; Sampler 8 [vst3, same] on \"melody\"",
+            "host 5120, 800 MB: Piano [vst3, newer-version] on \"piano\"",
+            "no host process known: Echo [vst3, same] on \"A-Delay\" (loading); an unknown plug-in on \"bass\" (missing)",
+        ]
+    );
+    // The same plug-ins with other memory readings are the same list.
+    let (_, later) = loaded_lines(&plugins, &[(5120, 900 * MIB), (4812, 2000 * MIB)]);
+    assert_eq!(shape, later);
+    // A process named by a plug-in before its first memory report is listed too.
+    // A process's first report is a change: the list is written again with its size.
+    let (early, unreported) = loaded_lines(&plugins[..1], &[]);
+    let (_, reported) = loaded_lines(&plugins[..1], &[(4812, 300 * MIB)]);
+    assert_ne!(unreported, reported);
+    assert_eq!(early[1], "host 4812, no memory report yet: Sampler 8 [vst3, same] on \"guitar\"");
+    assert_eq!(early[0], "1 plug-in in 1 host process");
+    let (none, _) = loaded_lines(&[], &[]);
+    assert_eq!(none, ["0 plug-ins in 0 host processes"]);
+}
+
+/// The trace's breakdown counts the open project's decoded audio by its samples' bytes and the
+/// window's textures, and says them in one line.
+#[test]
+fn the_memory_breakdown_counts_audio_and_textures() {
+    use super::memory_trace::Parts;
+    const MIB: u64 = 1024 * 1024;
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let ctx = egui::Context::default();
+    let before = Parts::gather(&app.projects, &ctx);
+    assert_eq!(before.projects, 1);
+
+    // A second of stereo at 48 kHz is 96 000 samples of four bytes.
+    let mut pool = app.session().unwrap().audio().clone();
+    let audio = suhina_engine::AudioData { sample_rate: 48_000, channels: 2, samples: vec![0.0; 96_000] };
+    pool.files.insert("counted.wav".into(), std::sync::Arc::new(audio));
+    let id = app.projects.active().unwrap();
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    let _texture =
+        ctx.load_texture("counted", egui::ColorImage::filled([64, 32], egui::Color32::WHITE), Default::default());
+    let after = Parts::gather(&app.projects, &ctx);
+    assert_eq!(after.audio, (before.audio.0 + 1, before.audio.1 + 384_000));
+    // The same decoded samples under a second name (the copy Collect and save makes) count once.
+    let mut pool = app.session().unwrap().audio().clone();
+    let shared = std::sync::Arc::clone(&pool.files["counted.wav"]);
+    pool.files.insert("Samples/counted.wav".into(), shared);
+    app.projects.get_mut(id).unwrap().set_audio(pool);
+    assert_eq!(Parts::gather(&app.projects, &ctx).audio, after.audio);
+    assert_eq!(after.textures.0, before.textures.0 + 1);
+    assert_eq!(after.textures.1, before.textures.1 + 64 * 32 * 4);
+
+    let parts = Parts {
+        projects: 2,
+        audio: (3, 87 * MIB),
+        states: (9, 12 * MIB),
+        undo: 34,
+        textures: (214, 96 * MIB),
+        committed: Some(612 * MIB),
+    };
+    assert_eq!(
+        parts.text(),
+        "2 projects, audio 3 files 87 MB, plug-in states 9 copies 12 MB, textures 214 in 96 MB, undo 34 steps, \
+         committed 612 MB"
+    );
 }
 
 /// One export runs on its worker at a time: a second is refused with where it is said, and
@@ -2550,4 +2692,51 @@ fn a_frozen_tracks_devices_are_covered_until_it_is_unfrozen() {
     harness.run();
     assert!(!is_frozen(harness.state(), "Bass"));
     assert!(harness.query_by_label("Bass is frozen").is_none());
+}
+
+#[test]
+fn picking_a_dsp_adds_a_faust_device_to_the_selected_track() {
+    let dir = std::env::temp_dir().join(format!("suhina-test-{}-faust-pick", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.set_picked(PickField::FaustFile, path.clone());
+    assert!(matches!(
+        app.session().unwrap().project().channels[0].devices[0].kind,
+        suhina_engine::model::DeviceKind::Faust { .. }
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_faust_source_editor_opens_a_devices_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-editor", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut session = Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "A").build_without_ids());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": path })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.run(&Action::new("ui.editFaustSource", json!({ "track": 1, "device": 0 })));
+    let editor = app.source_editor.as_ref().expect("the editor opened");
+    assert_eq!(editor.text, "process = _ * 0.5;\n");
+    assert_eq!(editor.original, editor.text);
+    assert_eq!(editor.name, "gain");
+    assert_eq!(Some(editor.project), app.projects.active());
+    assert_eq!(
+        editor.id,
+        app.session().unwrap().project().channels[0].devices[0].id.0,
+        "the editor holds the device it read"
+    );
+    assert!(app.dialog_holds_actions(), "the source editor holds the keymap's actions");
+    let project = editor.project;
+    app.projects.close(project).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.source_editor.is_none(), "the editor goes with its project");
+    let _ = std::fs::remove_dir_all(folder);
 }

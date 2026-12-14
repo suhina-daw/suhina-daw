@@ -298,3 +298,101 @@ fn a_grouped_devices_parameter_is_a_message_not_a_new_graph() {
         session.sync.param_edits.iter().map(|e| (e.device, e.param, e.value)).collect();
     assert_eq!(sent, [(1, gain, -3.0)]);
 }
+
+#[test]
+fn a_commented_role_is_not_a_role() {
+    assert!(!faust_instrument_text("/*\ndeclare role \"instrument\";\n*/\nprocess = _;"));
+    assert!(!faust_instrument_text("/* declare role \"instrument\"; */\nprocess = _;"));
+    assert!(faust_instrument_text("declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("/* note */ declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("process = \"/* not a comment */\";"));
+    assert!(!faust_instrument_text("process = \"declare role \\\"instrument\\\";\";"));
+}
+
+#[test]
+fn a_role_declaration_takes_any_whitespace_and_any_place() {
+    assert!(faust_instrument_text("declare  role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("declare\trole \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("\u{feff}declare role \"instrument\";\nprocess = _;"));
+    assert!(faust_instrument_text("import(\"stdfaust.lib\"); declare role \"instrument\";\nprocess = _;"));
+    assert!(!faust_instrument_text("declare\trole \"effect\";\nprocess = _;"));
+}
+
+#[test]
+fn faust_metadata_reads_the_standard_declarations() {
+    let source = "\
+        // A comment says declare name \"Not this\";\n\
+        declare  name \"Ember Poly\";\n\
+        declare\tauthor \"A person\";\n\
+        declare version \"1.0.0\";\n\
+        declare license \"MIT\";\n\
+        declare copyright \"(c) A person\";\n\
+        declare description \"A two-oscillator synth.\";\n\
+        declare role \"instrument\";\n\
+        process = _;\n";
+    let metadata = faust_metadata(source);
+    assert_eq!(metadata.name, "Ember Poly");
+    assert_eq!(metadata.author, "A person");
+    assert_eq!(metadata.version, "1.0.0");
+    assert_eq!(metadata.license, "MIT");
+    assert_eq!(metadata.copyright, "(c) A person");
+    assert_eq!(metadata.description, "A two-oscillator synth.");
+    assert_eq!(metadata.role, Some(true));
+    assert_eq!(metadata.json()["role"], serde_json::json!("instrument"), "the editor can show the role");
+    assert_eq!(metadata.json()["name"], serde_json::json!("Ember Poly"));
+    let effect = faust_metadata("declare  role \"effect\";\nprocess = _;");
+    assert_eq!(effect.role, Some(false));
+    assert_eq!(effect.json()["role"], serde_json::json!("effect"));
+}
+
+#[test]
+fn a_faust_source_over_one_mib_is_refused() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-big", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("big.dsp");
+    std::fs::write(&path, vec![b' '; MAX_FAUST_SOURCE_BYTES + 1]).unwrap();
+    let error = faust_text(&path).unwrap_err();
+    assert!(error.message().contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_faust_source_that_is_not_a_plain_file_is_refused_at_once() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-pipe", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let pipe = folder.join("source.dsp");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // The read is bounded: a named pipe with no writer is refused at once, not waited on.
+    let error = faust_text(&pipe).unwrap_err();
+    assert!(error.message().contains("not a file"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_source_save_leaves_the_old_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-save-fail", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("gain.dsp");
+    let old = "process = _ * 0.5;\n";
+    let new = "process = _ * 0.25;\n";
+    std::fs::write(&source, old).unwrap();
+    let mut session = Session::new(project());
+    session.execute("device.addFaust", &json!({ "track": 1, "path": source })).unwrap();
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o500);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    let result = session.execute("device.setFaustSource", &json!({ "track": 1, "device": 0, "source": new }));
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    assert!(result.is_err(), "the save should fail in a read-only folder");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
+    let _ = std::fs::remove_dir_all(&folder);
+}

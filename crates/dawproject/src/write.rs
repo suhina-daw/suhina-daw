@@ -370,7 +370,7 @@ impl<'a> Writer<'a> {
                 self.warn(format!("device {}: a placeholder has no DAWproject element; left out", device.name));
                 return;
             }
-            DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Group(_) => {
+            DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Faust { .. } | DeviceKind::Group(_) => {
                 self.warn(format!(
                     "device {}: Suhina's own devices and groups have no DAWproject element; left out",
                     device.name
@@ -1192,7 +1192,7 @@ fn unrolled_notes(notes: &[Note], clip: &Clip) -> Vec<Note> {
             if !duration.is_finite() || duration <= 0.0 {
                 continue;
             }
-            let mut played = **note;
+            let mut played = (**note).clone();
             played.time = start;
             played.duration = duration;
             out.push(played);

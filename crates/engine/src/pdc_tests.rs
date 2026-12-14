@@ -323,7 +323,11 @@ fn processors(project: &Project, latency: usize) -> Plugins {
         };
         plugins.insert(
             found.key,
-            PluginSlotInfo { instrument: false, latency: if is_delay { latency as u32 } else { 0 } },
+            PluginSlotInfo {
+                instrument: false,
+                note_instances: false,
+                latency: if is_delay { latency as u32 } else { 0 },
+            },
             processor,
         );
     }
@@ -904,7 +908,7 @@ fn latency_inputs(project: &Project, audio: &AudioPool, latencies: &[u32]) -> Re
     assert_eq!(devices.len(), latencies.len());
     let mut plugins = Plugins::new();
     for (found, &latency) in devices.iter().zip(latencies) {
-        plugins.set_info(found.key, PluginSlotInfo { instrument: false, latency });
+        plugins.set_info(found.key, PluginSlotInfo { instrument: false, note_instances: false, latency });
     }
     RenderInputs::from_audio(audio, Arc::new(Devices)).with_plugins(plugins)
 }
