@@ -3045,7 +3045,7 @@ fn ara_stage_buttons_address_the_selected_editor() {
                     area,
                     (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
                     &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
-                    &StageInfo { live: Some(1), printed: vec![3], preview: None },
+                    &StageInfo { live: Some(1), printed: vec![3], ..StageInfo::default() },
                     false,
                     actions,
                 );
@@ -3099,4 +3099,35 @@ fn ara_tab_without_regions_can_navigate_but_cannot_render() {
     harness.run();
     assert_eq!(harness.state()[0].id, "view.araStage");
     assert_eq!(harness.state()[0].params["device"], 1);
+}
+
+#[test]
+fn ara_editor_fits_once_after_drag_and_waits_for_the_constrained_size() {
+    let size = egui::vec2(960.0, 600.0);
+    let shown = Placement { x: 2, y: 3, clip_x: 2, clip_y: 3, clip_width: 960, clip_height: 600 };
+    let mut resize = AraResize::default();
+    let mut frame = |dragging, size, time, height| {
+        let mut place = EditorPlace { track: TrackId(1), device: 0, placement: shown, fit: Some((1349, height)) };
+        resize.update(dragging, size, time, &mut place);
+        (place.placement, place.fit)
+    };
+    for height in [300, 400, 700, 400] {
+        assert_eq!(frame(true, size, 0.0, height), (Placement::HIDDEN, None));
+    }
+    assert_eq!(frame(false, size, 0.1, 400), (Placement::HIDDEN, Some((1349, 400))));
+    assert_eq!(frame(false, size, 0.11, 400), (Placement::HIDDEN, None));
+    assert_eq!(frame(false, egui::vec2(640.0, 400.0), 0.12, 400).0, shown);
+    frame(true, size, 0.2, 600);
+    frame(false, size, 0.21, 600);
+    assert_eq!(frame(false, size, 0.4, 600).0, shown);
+}
+
+#[test]
+fn ara_editor_stays_visible_under_a_tab_menu() {
+    let mut p = Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600 };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(100.0, 12.0), egui::pos2(250.0, 180.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.0, 100.0), egui::pos2(270.0, 240.0)));
+    assert_eq!((p.x, p.y, p.clip_y, p.clip_height), (80, 200, 240, 560));
 }

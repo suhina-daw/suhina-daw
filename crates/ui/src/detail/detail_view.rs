@@ -1157,6 +1157,77 @@ fn plugin_button(
     }
 }
 
+/// Native editor windows sit above egui. For a menu crossing the panel's top
+/// edge, expose only the strip it actually needs, keeping the editor anchored.
+pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace]) {
+    if places.is_empty() || !egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    let scale = ctx.pixels_per_point();
+    ctx.memory(|memory| {
+        for layer in memory.areas().visible_layer_ids() {
+            if layer.order != egui::Order::Foreground {
+                continue;
+            }
+            let Some(rect) = memory.area_rect(layer.id) else { continue };
+            for place in &mut *places {
+                clip_for_menu(&mut place.placement, {
+                    let r = rect.expand(3.0);
+                    Rect::from_min_max(r.min * scale, r.max * scale)
+                });
+            }
+        }
+    });
+}
+
+fn clip_for_menu(p: &mut Placement, menu: Rect) {
+    let visible = Rect::from_min_size(
+        Pos2::new(p.clip_x as f32, p.clip_y as f32),
+        Vec2::new(p.clip_width as f32, p.clip_height as f32),
+    );
+    if !menu.intersects(visible) {
+        return;
+    }
+    let top = (menu.bottom().ceil() as i32).max(p.clip_y);
+    let delta = top.saturating_sub(p.clip_y) as u32;
+    p.clip_height = p.clip_height.saturating_sub(delta);
+    p.clip_y = top;
+}
+
+/// A native window moves independently of the compositor. Keep it out of the
+/// splitter drag and show it again at the constrained size the plug-in accepts.
+#[derive(Clone, Copy, Default)]
+enum AraResize {
+    #[default]
+    Ready,
+    Dragging,
+    Waiting {
+        before: Vec2,
+        until: f64,
+    },
+}
+
+impl AraResize {
+    fn update(&mut self, dragging: bool, size: Vec2, time: f64, place: &mut EditorPlace) {
+        if dragging {
+            *self = Self::Dragging;
+            place.fit = None;
+        } else {
+            match *self {
+                Self::Ready => return,
+                Self::Dragging => *self = Self::Waiting { before: size, until: time + 0.15 },
+                Self::Waiting { before, until } if size != before || time >= until => {
+                    // A fixed-size view, or one already at the requested size, sends no reply.
+                    *self = Self::Ready;
+                    return;
+                }
+                Self::Waiting { .. } => place.fit = None,
+            }
+        }
+        place.placement = Placement::HIDDEN;
+    }
+}
+
 /// The Clip part of an audio clip on a track whose plug-in edits clips (ARA, ADR 0033): the
 /// plug-in's editor in `area`, where a MIDI clip has its piano roll. Embedded, it lands there
 /// (`places`); in a window of its own, or closed, the area says so with a button to open or
@@ -1249,7 +1320,32 @@ pub fn show_ara_editor(
         // The editor is asked to take the room under Float, as a piano roll fills it.
         let scale = ui.ctx().pixels_per_point();
         let pixels = |points: f32| (points * scale).max(0.0).round() as u32;
-        place.fit = Some((pixels(room.width()), pixels(room.height())));
+        let fit = (pixels(room.width()), pixels(room.height()));
+        place.fit = Some(fit);
+        let dragging = ui.ctx().dragged_id() == Some(Id::unique("detail-splitter"));
+        let key = Id::unique(("ara-resize", track.0, device.index));
+        let now = ui.input(|i| i.time);
+        let mut resize = ui.data(|d| d.get_temp::<AraResize>(key)).unwrap_or_default();
+        if dragging || !matches!(resize, AraResize::Ready) {
+            resize.update(dragging, size, now, &mut place);
+            ui.data_mut(|d| d.insert_temp(key, resize));
+            if !matches!(resize, AraResize::Ready) {
+                if !dragging {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                }
+                if room.is_positive() {
+                    let preview = painter.with_clip_rect(room);
+                    preview.rect_stroke(room, 1.0, theme::hairline(hint_ink()), egui::StrokeKind::Inside);
+                    preview.text(
+                        room.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{}  ·  {} × {}", device.name, fit.0, fit.1),
+                        theme::ui_font(theme::TEXT),
+                        hint_ink(),
+                    );
+                }
+            }
+        }
         places.push(place);
         return;
     }
@@ -1911,6 +2007,8 @@ pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions:
 
 #[derive(Default)]
 pub(crate) struct StageInfo {
+    pub progress: Option<u8>,
+    pub activity: Option<(String, Option<f32>)>,
     pub live: Option<usize>,
     pub printed: Vec<usize>,
     pub preview: Option<usize>,
@@ -1933,7 +2031,15 @@ pub(crate) fn show_ara_steps(
     let painter = ui.painter_at(area);
     let params = |device: usize| json!({"track":track.0,"clip":clip.0,"device":device});
     let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
-    let label = if !bound {
+    let progress;
+    let label = if let Some(n) = info.progress {
+        progress = match n {
+            u8::MAX => "Preparing…".to_owned(),
+            100 => "Saving WAV…".to_owned(),
+            n => format!("Rendering {n}%"),
+        };
+        &progress
+    } else if !bound {
         "No clips"
     } else if rendering {
         "Rendering…"
@@ -1978,6 +2084,15 @@ pub(crate) fn show_ara_steps(
         } else {
             "Track"
         };
+        let activity;
+        let state = if let Some((plugin, p)) = &info.activity
+            && plugin == name
+        {
+            activity = p.map_or_else(|| "Loading…".to_owned(), |v| format!("Analyzing {:.0}%", 100.0 * v));
+            &activity
+        } else {
+            state
+        };
         let label = format!("{}  {}{} · {state}", i + 1, if *stale { "* " } else { "" }, name);
         let hint = if *stale {
             "Input changed. Render this stage to update its output."
@@ -2010,7 +2125,7 @@ pub(crate) fn show_ara_steps(
                 moved = Some((slot, dest));
             }
         }
-        response.context_menu(|ui| {
+        egui::Popup::context_menu(&response).align(egui::RectAlign::TOP_START).align_alternatives(&[]).show(|ui| {
             use crate::kit::menu;
             if menu::entry(ui, "Open editor", None, true).clicked() {
                 actions.push(Action::new("view.araStage", params(*device)));

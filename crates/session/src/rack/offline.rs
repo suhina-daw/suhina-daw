@@ -239,7 +239,8 @@ fn start_one(
         group,
         ara,
     };
-    let (control, audio, refused) = start(launch, state)?;
+    let rendering_ara = launch.ara.is_some();
+    let (control, audio, refused) = start(launch, state, rendering_ara)?;
     Ok(Some(OfflineDevice {
         control,
         audio,

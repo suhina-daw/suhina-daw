@@ -219,7 +219,7 @@ fn events(project: &Project, rate: u32, start: u64, total: u32) -> Vec<Event> {
     let map = project.transport.tempo_map(f64::from(rate));
     let meter = project.transport.meter();
     let mut events = Vec::new();
-    for frame in (0..total).step_by(offline::BLOCK_FRAMES as usize) {
+    for frame in (0..total).step_by(suhina_engine::MAX_BLOCK_FRAMES) {
         let position = start + u64::from(frame);
         let beat = map.beat_at(position as f64);
         let bar = meter.position(beat);
@@ -239,6 +239,11 @@ fn events(project: &Project, rate: u32, start: u64, total: u32) -> Vec<Event> {
 impl AraRenderJob {
     /// Run off the window thread. A refused archive or a silent render must not replace the clip.
     pub fn render(self) -> Result<AraRender, String> {
+        self.render_with_progress(|_| {})
+    }
+
+    /// The range 0..100 covers audio processing. At 100 the WAV is being saved.
+    pub fn render_with_progress(self, progress: impl FnMut(u8)) -> Result<AraRender, String> {
         let map = self.project.transport.tempo_map(f64::from(self.rate));
         let start = map.time_at(self.clip.start).round();
         let frames = map.time_at(self.clip.start + self.clip.length).round() - start;
@@ -271,9 +276,16 @@ impl AraRenderJob {
         }
         let total = (frames as u32).checked_add(device.control.latency()).ok_or("ARA render is too long")?;
         let transport = events(&self.project, self.rate, start as u64, total);
-        let rendered =
-            offline::render_started(&mut device.control, &mut device.audio, &[], &transport, frames as usize)
-                .map_err(|e| e.to_string())?;
+        let rendered = offline::render_with_progress(
+            &mut device.control,
+            &mut device.audio,
+            &[],
+            &transport,
+            frames as usize,
+            suhina_engine::MAX_BLOCK_FRAMES as u32,
+            progress,
+        )
+        .map_err(|e| e.to_string())?;
         let samples = rendered.samples;
         if !samples.iter().all(|s| s.is_finite()) || !samples.iter().any(|s| *s != 0.0) {
             return Err("The ARA editor returned no usable audio. The clip was left unchanged".into());
@@ -507,8 +519,8 @@ mod tests {
 
     #[test]
     fn offline_editor_gets_continuous_absolute_transport() {
-        let events = events(&Project::default(), 48000, 96000, 513);
+        let events = events(&Project::default(), 48000, 96000, 1025);
         assert_eq!(events[0], Event::transport(true, 96000));
-        assert_eq!(events[4], Event { frame: 512, ..Event::transport(true, 96512) });
+        assert_eq!(events[4], Event { frame: 1024, ..Event::transport(true, 97024) });
     }
 }

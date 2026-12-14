@@ -138,6 +138,9 @@ pub enum NewProject {
 }
 
 struct RenderingAra {
+    progress: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    source: String,
+    destination: Option<String>,
     project: ProjectId,
     track: TrackId,
     clip: ClipId,

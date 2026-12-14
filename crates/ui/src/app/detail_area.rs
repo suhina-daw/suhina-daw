@@ -166,12 +166,25 @@ impl App {
                 return;
             }
         };
+        let source = self
+            .session()
+            .and_then(|s| {
+                let at = selected.or_else(|| s.clip_ara_device(track, clip))?;
+                Some(s.project().channel_of_track(track)?.devices.get(at)?.name.clone())
+            })
+            .unwrap_or_else(|| "ARA".to_owned());
+        let destination =
+            self.session().and_then(|s| s.ara_plugins().into_iter().find(|(_, id)| id == spec).map(|(name, _)| name));
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(u8::MAX));
+        let published = progress.clone();
         let (send, receive) = std::sync::mpsc::channel();
         match std::thread::Builder::new().name("suhina-ara-render".into()).spawn(move || {
-            let _unheard = send.send(job.render());
+            let _unheard =
+                send.send(job.render_with_progress(|n| published.store(n, std::sync::atomic::Ordering::Relaxed)));
         }) {
             Ok(_) => {
-                self.rendering_ara = Some(RenderingAra { project, track, clip, receive });
+                self.rendering_ara =
+                    Some(RenderingAra { project, track, clip, receive, progress, source, destination });
                 self.status = Status::Hint("Rendering this ARA stage…".into());
             }
             Err(e) => self.status = Status::Error(e.to_string()),
@@ -183,6 +196,15 @@ impl App {
         let result = match job.receive.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if self.projects.active() == Some(job.project) {
+                    let target = job.destination.as_ref().map(|n| format!(" → {n}")).unwrap_or_default();
+                    let stage = match job.progress.load(std::sync::atomic::Ordering::Relaxed) {
+                        u8::MAX => "Preparing".to_owned(),
+                        100 => "Saving WAV".to_owned(),
+                        n => format!("Rendering {n}%"),
+                    };
+                    self.status = Status::Hint(format!("{stage} · {}{target}", job.source));
+                }
                 self.rendering_ara = Some(job);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
@@ -1054,6 +1076,12 @@ impl App {
                         .filter_map(|s| devices.iter().position(|d| d.clip_host && d.id == s.host))
                         .collect(),
                     preview: session.ara_preview().map(|(_, _, d)| d),
+                    progress: self
+                        .rendering_ara
+                        .as_ref()
+                        .filter(|j| self.projects.active() == Some(j.project) && j.track == t && j.clip == c)
+                        .map(|j| j.progress.load(std::sync::atomic::Ordering::Relaxed)),
+                    activity: session.rack().ara_activity(t),
                 })
             })
             .unwrap_or_default();
@@ -1240,7 +1268,8 @@ impl App {
             self.pending_device_remove = None;
         }
         // Native child windows otherwise cover egui menus, including nested ARA menus.
-        self.place_editors(if egui::Popup::is_any_open(ui.ctx()) { &[] } else { &places });
+        detail_view::make_room_for_menus(ui.ctx(), &mut places);
+        self.place_editors(&places);
         // The toolbar's × hides the editor.
         if std::mem::take(&mut self.piano_roll.hide_requested) {
             self.hide_editor();

@@ -2690,7 +2690,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -2713,11 +2713,15 @@ fn listed_after_start(
 
 /// Starts the plug-in `launch` names and gives it `state`. A plug-in that refuses the state
 /// still runs, with its own defaults; the reason comes back.
-fn start(launch: Launch, state: Option<SavedState>) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
+fn start(
+    launch: Launch,
+    state: Option<SavedState>,
+    render: bool,
+) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
     let (mut plugin, audio) = Plugin::start(launch)?;
     let mut refused = None;
     if let Some(state) = state {
-        match plugin.load_state(state) {
+        match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {
             Ok(()) => {}
             Err(PluginError::Host(why)) => refused = Some(why),
             Err(other) => return Err(other),

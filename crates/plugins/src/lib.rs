@@ -1314,11 +1314,20 @@ impl Plugin {
     /// Hands `state` to the plug-in (and keeps it for a restart). A plug-in that does not take
     /// it answers with an error and keeps the state it had.
     pub fn load_state(&mut self, state: impl Into<SavedState>) -> Result<(), PluginError> {
-        let state = state.into();
+        self.apply_state(state.into(), true)
+    }
+
+    /// One-shot renders never save or restart the instance. Skip the costly archive
+    /// of its empty document used only to detect delayed restore on a later save.
+    pub fn load_render_state(&mut self, state: SavedState) -> Result<(), PluginError> {
+        self.apply_state(state, false)
+    }
+
+    fn apply_state(&mut self, state: SavedState, remember: bool) -> Result<(), PluginError> {
         let instance = self.instance;
         // What it reports before it is given the state: one that answers the load with exactly
         // that has not applied the state yet ([`KeptState`]). A read that fails leaves it unknown.
-        let before = self.read_state().ok();
+        let before = if remember { self.read_state().ok() } else { None };
         let message = Message::SetState { instance, data: state.data.clone(), controller: state.controller.clone() };
         let reply =
             self.request(&message, "set_state", |m| matches!(m, Message::State { instance: i, .. } if *i == instance))?;
@@ -1327,7 +1336,9 @@ impl Plugin {
             Message::State { data, controller, .. } => SavedState { data, controller },
             _ => state.clone(),
         };
-        self.kept.given(state, reply, before);
+        if remember {
+            self.kept.given(state, reply, before);
+        }
         lock(&self.params_since).clear();
         Ok(())
     }
