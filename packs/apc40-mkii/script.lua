@@ -66,7 +66,7 @@ local KNOB_SETTLE = 12
 local DEVICE_LEFT, DEVICE_RIGHT, BANK_LEFT, BANK_RIGHT, DEVICE_ON_OFF = 58, 59, 60, 61, 62
 local DEVICE_LOCK, CLIP_DEVICE_VIEW, DETAIL_VIEW = 63, 64, 65
 local SHIFT, BANK_LOCK = 98, 103
-local TRACK_SELECT, MASTER_SELECT = 51, 80
+local TRACK_SELECT, MASTER_SELECT, STOP_ALL_CLIPS = 51, 80, 81
 
 -- What the subscriptions last reported: the grid (which slots hold clips, which have stop
 -- buttons), the launcher's state (what plays and what is queued, the transport), the tracks
@@ -262,17 +262,20 @@ end
 
 -- Reconciles the bank with the device the section now controls: a new device starts at its
 -- first bank unless Bank Lock holds it, and a held bank past the device's end moves to its last.
+-- The dial list can also shrink under one identity — a page or operator change in the window, or
+-- a live plug-in's panel — so the clamp runs on every look, not only when the device changes.
 local function sync_bank()
     local key = device_key()
+    local dials = device_dials()
     if key ~= bank_device then
         bank_device = key
         if not bank_locked then
             bank = 0
         end
-        local last = last_bank(device_dials())
-        if bank > last then
-            bank = last
-        end
+    end
+    local last = last_bank(dials)
+    if bank > last then
+        bank = last
     end
 end
 
@@ -1094,6 +1097,8 @@ local function press(channel, note, timestamp)
         else
             suhina.command("scene.launch", { scene = { id = row.scene_id } })
         end
+    elseif channel == 0 and note == STOP_ALL_CLIPS then
+        suhina.command("launcher.stopAll")
     elseif channel == 0 and note == 91 then
         if state ~= nil and state.running == true then
             suhina.command("transport.stop")
@@ -1306,7 +1311,7 @@ local function cc_received(channel, controller, value)
             suhina.command(
                 "track.setSend",
                 { track = id, ["return"] = target, level = db },
-                "apc40-mkii send " .. id
+                "apc40-mkii send " .. id .. ":" .. tostring(target)
             )
             knob_reported(controller, value)
             knob_turn[controller] = KNOB_SETTLE

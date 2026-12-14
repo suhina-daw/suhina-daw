@@ -1024,7 +1024,7 @@ fn the_encoder_modes_take_pan_sends_and_user() {
     assert_eq!(command.track, Some(7), "{command:?}");
     assert_eq!(command.return_track, Some(100), "{command:?}");
     assert!((command.level.unwrap_or_default()).abs() < 1e-6, "{command:?}");
-    assert_eq!(command.gesture.as_deref(), Some("apc40-mkii send 7"), "{command:?}");
+    assert_eq!(command.gesture.as_deref(), Some("apc40-mkii send 7:100"), "{command:?}");
     // Sends again pages to the second return; its bottom is silence.
     fake.press(88);
     fake.encoder(0, 0);
@@ -1626,6 +1626,56 @@ fn the_knobs_ring_shows_the_parameters_position() {
     assert!(cc(24, 1), "the first knob's ring style: {:?}", *sends);
     assert!(cc(16, 0), "the first dial's position: {:?}", *sends);
     assert!(cc(17, 103), "the second dial, Gain, at 0 dB: {:?}", *sends);
+}
+
+/// Stop All Clips runs the launcher's own stop command.
+#[test]
+fn stop_all_clips_stops_every_launched_clip() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.press(81);
+    assert_eq!(fake.last_command().id, "launcher.stopAll", "{:?}", fake.commands());
+}
+
+/// A page or operator change can shrink the dial list under one device identity; the open bank
+/// then clamps to the last bank instead of leaving all eight knobs dark.
+#[test]
+fn a_shrinking_dial_list_clamps_the_bank() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.selection(4, 1, 0);
+    // Two banks of the stand-in's ten dials: Bank Right opens the second.
+    fake.press(61);
+    // The same device now shows one bank, as a page or operator change would.
+    fake.selection_with_dials(4, 1, 0, 1_100, 0.0, &["gain"]);
+    fake.knob(0, 127);
+    let command = fake.last_command();
+    assert_eq!(command.id, "device.setParam", "{command:?}");
+    assert_eq!(command.param.as_deref(), Some("gain"), "the bank clamped to its first: {command:?}");
+}
+
+/// Two sends are two gestures: paging from one return to another must not fold both turns into
+/// one undo step.
+#[test]
+fn each_return_has_its_own_send_gesture() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips_mixer(&[(7, false, &[-6.0, -12.0])]);
+    fake.press(88);
+    fake.encoder(0, 127);
+    fake.press(88);
+    fake.encoder(0, 127);
+    let sends: Vec<Command> = fake
+        .commands
+        .borrow()
+        .iter()
+        .filter(|command| command.id == "track.setSend")
+        .cloned()
+        .collect();
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    assert_eq!(sends[0].return_track, Some(100), "{sends:?}");
+    assert_eq!(sends[1].return_track, Some(101), "{sends:?}");
+    assert_ne!(sends[0].gesture, sends[1].gesture, "each return is its own undo step: {sends:?}");
 }
 
 fn text(value: &Value) -> Option<String> {
