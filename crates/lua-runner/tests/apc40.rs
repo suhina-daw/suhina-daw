@@ -582,6 +582,26 @@ impl Fake {
 
     /// The same reading without changing the engine: feedback the subscription delivers late.
     fn report_launcher_state_tempo(&self, playing: &[(u32, u32)], tempo_bpm: f64) {
+        self.report_launcher_state(playing, &[], None, tempo_bpm);
+    }
+
+    /// A reading with a queued clip on each named track, and optionally a queued stop.
+    fn launcher_state_queued(&self, playing: &[(u32, u32)], queued: &[(u32, u32)]) {
+        self.report_launcher_state(playing, queued, None, 120.0);
+    }
+
+    /// A reading with a stop queued on `track`.
+    fn launcher_state_stop(&self, playing: &[(u32, u32)], track: u32) {
+        self.report_launcher_state(playing, &[], Some(track), 120.0);
+    }
+
+    fn report_launcher_state(
+        &self,
+        playing: &[(u32, u32)],
+        queued: &[(u32, u32)],
+        stop: Option<u32>,
+        tempo_bpm: f64,
+    ) {
         let state = self.lua.create_table().unwrap();
         state.set("running", true).unwrap();
         state.set("tempo_bpm", tempo_bpm).unwrap();
@@ -592,6 +612,13 @@ impl Fake {
                 let now = self.lua.create_table().unwrap();
                 now.set("scene", *scene).unwrap();
                 column.set("playing", now).unwrap();
+            }
+            if stop == Some(track) {
+                column.set("queued", "stop").unwrap();
+            } else if let Some((_, scene)) = queued.iter().find(|(t, _)| *t == track) {
+                let next = self.lua.create_table().unwrap();
+                next.set("scene", *scene).unwrap();
+                column.set("queued", next).unwrap();
             }
             tracks.set(track + 1, column).unwrap();
         }
@@ -1676,6 +1703,52 @@ fn each_return_has_its_own_send_gesture() {
     assert_eq!(sends[0].return_track, Some(100), "{sends:?}");
     assert_eq!(sends[1].return_track, Some(101), "{sends:?}");
     assert_ne!(sends[0].gesture, sends[1].gesture, "each return is its own undo step: {sends:?}");
+}
+
+/// Playing clips pulse green, queued clips blink yellow and a take's pad pulses red, using the
+/// protocol's RGB type on the note's channel; a static pad keeps the primary channel.
+#[test]
+fn playing_queued_and_recording_pads_use_their_led_types() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[1, 2]);
+    fake.launcher_grid(&[(10, "Intro")]);
+    // Track 1's clip plays: its pad pulses green on the pulsing channel.
+    fake.launcher_state(&[(0, 0)]);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x96, 32, 21].as_slice()),
+        "the playing pad pulses green: {:?}",
+        fake.sends.borrow()
+    );
+    // Track 2's clip is queued: its pad blinks yellow.
+    fake.launcher_state_queued(&[(0, 0)], &[(1, 0)]);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x9B, 33, 13].as_slice()),
+        "the queued pad blinks yellow: {:?}",
+        fake.sends.borrow()
+    );
+    // A take into the first slot pulses that pad red.
+    fake.record_slot_take(1, 0);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x96, 32, 5].as_slice()),
+        "the recording pad pulses red: {:?}",
+        fake.sends.borrow()
+    );
+}
+
+/// A stop queued at the next boundary blinks the track's Clip Stop button.
+#[test]
+fn a_queued_stop_blinks_the_clip_stop_button() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[7]);
+    fake.launcher_grid(&[(10, "Intro")]);
+    fake.launcher_state_stop(&[(0, 0)], 0);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 52, 2].as_slice()),
+        "the Stop button blinks while the stop is queued: {:?}",
+        fake.sends.borrow()
+    );
 }
 
 /// The track and master faders use the window's volume law: 0 dB at 85 %, 40 dB a travel, and

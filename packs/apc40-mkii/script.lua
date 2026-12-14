@@ -41,6 +41,10 @@ end
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
 -- greys, white, red, yellow and green.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
+-- The RGB LED type is the note's MIDI channel: solid, pulsing 1/24 or blinking 1/24. An
+-- animated pad gets its animation channel and leaves the primary colour dark, so it pulses or
+-- blinks between its colour and off.
+local PRIMARY, PULSE, BLINK = 0, 6, 11
 -- The single-colour buttons (the per-track activator, solo and arm, play, metronome): the
 -- chart's own values — 0 is off, 1 to 127 on. The track's stop button has its own table: 0
 -- off, 1 lit, 2 triggered.
@@ -667,15 +671,21 @@ local function pad_color(text, dim)
     return velocity
 end
 
-local function pad_velocity(track, scene)
+-- A pad's colour and LED type: red pulsing while its take records, green pulsing while its clip
+-- plays, yellow blinking while it is queued, otherwise its clip's colour (or off).
+local function pad_state(track, scene)
     local project_scene = window_scene(scene)
+    local id = mixer_track(track)
+    if id ~= nil and slot_recording(id, project_scene) then
+        return RED, PULSE
+    end
     local column = column_state(track)
     if column ~= nil then
         if not is_nil(column.playing) and column.playing.scene == project_scene then
-            return GREEN
+            return GREEN, PULSE
         end
         if type(column.queued) == "table" and column.queued.scene == project_scene then
-            return YELLOW
+            return YELLOW, BLINK
         end
     end
     if not is_nil(grid) then
@@ -685,22 +695,25 @@ local function pad_velocity(track, scene)
             if slot ~= nil and not is_nil(slot.clip) then
                 local color = slot.color
                 if not is_nil(color) and type(color) == "string" then
-                    return pad_color(color, slot.enabled == false)
+                    return pad_color(color, slot.enabled == false), PRIMARY
                 end
                 if slot.enabled == false then
-                    return DIM
+                    return DIM, PRIMARY
                 end
-                return WHITE
+                return WHITE, PRIMARY
             end
         end
     end
-    return OFF
+    return OFF, PRIMARY
 end
 
 local function stop_velocity(track)
     local column = column_state(track)
     if column == nil then
         return OFF
+    end
+    if column.queued == "stop" then
+        return STOP_TRIGGERED
     end
     if not is_nil(column.playing) or type(column.queued) == "table" then
         return STOP_LIT
@@ -821,6 +834,21 @@ local function led(channel, note, velocity)
     leds[key] = velocity
     if out ~= nil then
         suhina.send(out, suhina.midi.note_on(channel, note, velocity))
+    end
+end
+
+-- One RGB pad: a solid colour on the primary channel, or an animation on its own channel with
+-- the primary dark, so a pulse or blink goes between the colour and off rather than over the
+-- previous colour.
+local function pad_led(note, velocity, kind)
+    if kind == PRIMARY then
+        led(PRIMARY, note, velocity)
+        led(PULSE, note, OFF)
+        led(BLINK, note, OFF)
+    else
+        led(PRIMARY, note, OFF)
+        led(PULSE, note, kind == PULSE and velocity or OFF)
+        led(BLINK, note, kind == BLINK and velocity or OFF)
     end
 end
 
@@ -994,7 +1022,8 @@ local function refresh()
     sync_encoder_rings()
     for track = 0, TRACKS - 1 do
         for scene = 0, SCENES - 1 do
-            led(0, pad_note(track, scene), pad_velocity(track, scene))
+            local velocity, kind = pad_state(track, scene)
+            pad_led(pad_note(track, scene), velocity, kind)
         end
         led(track, 52, stop_velocity(track))
         led(track, 50, activator_velocity(track))
