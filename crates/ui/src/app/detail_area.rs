@@ -193,11 +193,15 @@ impl App {
                 return;
             }
         };
+        let device = selected.or_else(|| self.session()?.clip_ara_device(request.track, request.clip));
+        let pending = self.ara_cache.claim(request.project, request.track, request.clip, device, &mut request.progress);
         let published = request.progress.clone();
         let (send, receive) = std::sync::mpsc::channel();
         match std::thread::Builder::new().name("suhina-ara-render".into()).spawn(move || {
+            let cached = pending.and_then(|take| take());
+            published.store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
             let _unheard =
-                send.send(job.render_with_progress(|n| published.store(n, std::sync::atomic::Ordering::Relaxed)));
+                send.send(job.render_cached(cached, |n| published.store(n, std::sync::atomic::Ordering::Relaxed)));
         }) {
             Ok(_) => {
                 request.work = AraWork::Rendering(receive);
@@ -1122,6 +1126,7 @@ impl App {
                     progress: job.map(|j| j.progress.load(std::sync::atomic::Ordering::Relaxed)),
                     opening: job.and_then(|j| Some((j.source.clone(), j.destination.clone()?))),
                     activity: session.rack().ara_activity(t),
+                    cache: self.ara_cache.status(t, c),
                 })
             })
             .unwrap_or_default();

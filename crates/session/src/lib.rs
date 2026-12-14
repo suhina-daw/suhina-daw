@@ -36,7 +36,7 @@ mod automation_range;
 pub mod backup;
 mod blank;
 mod clip_ara;
-pub use ara_render::{AraRender, AraRenderJob};
+pub use ara_render::{AraCache, AraRender, AraRenderJob};
 mod clip_audio;
 mod clip_color;
 mod clip_edges;

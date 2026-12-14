@@ -1134,7 +1134,6 @@ impl Document {
     }
 
     /// Whether the plug-in said its edits changed since this was last asked (ARA 2.3).
-    #[allow(dead_code, reason = "read once the project shows unsaved edits made in the plug-in (#593)")]
     pub(crate) fn take_changed(&self) -> bool {
         self.shared.borrow().host.changed.swap(false, Ordering::AcqRel)
     }
@@ -2012,6 +2011,11 @@ fn forget_analysis(
 /// Marks the notes to be read again, unless the plug-in says they stayed as they were.
 fn notes_may_have_changed(host: Option<&Host>, flags: ARAContentUpdateFlags) {
     suhina_plugins::trace!("ara content changed flags {flags:#x}");
+    if let Some(host) = host
+        && flags & kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags == 0
+    {
+        host.changed.store(true, Ordering::Release);
+    }
     if let Some(host) = host
         && flags & kARAContentUpdateNoteScopeRemainsUnchanged as ARAContentUpdateFlags == 0
     {

@@ -427,6 +427,8 @@ struct Instance {
     /// come, 0 to 1, while it runs ([`Rack::ara_activity`]).
     track: Option<suhina_model::TrackId>,
     ara_progress: Option<f32>,
+    ara_revision: u64,
+    param_revision: u64,
     /// How the editor was opened: embedded in the session's window, or in a window of its
     /// own. Set when it is asked to open, so a placement that comes while it opens is kept.
     editor_embedded: bool,
@@ -645,6 +647,8 @@ impl Instance {
             editor_open: false,
             track: None,
             ara_progress: None,
+            ara_revision: 0,
+            param_revision: 0,
             editor_embedded: false,
             editor_size: None,
             placement_wanted: None,
@@ -2187,6 +2191,9 @@ impl Rack {
                 (None, Some(watch)) => watch.take_param_edits(),
                 (None, None) => continue,
             };
+            if !taken.is_empty() {
+                instance.param_revision = instance.param_revision.wrapping_add(1);
+            }
             for (id, value) in taken {
                 edits.push((*key, id, value));
             }
@@ -2224,6 +2231,9 @@ impl Rack {
                 shown.push(layout);
             }
             let Some(control) = instance.control.as_mut() else { continue };
+            if let Some(revision) = control.ara_revision() {
+                instance.ara_revision = revision;
+            }
             if let Some(progress) = control.take_ara_analysis() {
                 instance.ara_progress = progress;
             }
@@ -2472,6 +2482,16 @@ impl Rack {
         self.rebinding.contains(&key)
     }
 
+    pub(crate) fn ara_stamp(&self, key: u64) -> Option<(u64, u64, u64)> {
+        let i = self.instances.get(&key)?;
+        (i.status == PluginStatus::Running && i.editor_open && i.ara_progress.is_none() && i.ara_layout.is_some())
+            .then_some((i.generation, i.ara_revision, i.param_revision))
+    }
+
+    pub(crate) fn render_reader(&mut self, key: u64) -> Result<suhina_plugins::RenderReader, CommandError> {
+        Ok(self.running(key)?.render_reader())
+    }
+
     /// The state of the plug-in device `key` as its plug-in gives it now, waiting for its
     /// answer. Unlike the states read for saving a project, never one read earlier: an error
     /// when the plug-in is not running or does not answer.
@@ -2690,7 +2710,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state, false).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false, false).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -2717,8 +2737,9 @@ fn start(
     launch: Launch,
     state: Option<SavedState>,
     render: bool,
+    background: bool,
 ) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
-    let (mut plugin, audio) = Plugin::start(launch)?;
+    let (mut plugin, audio) = if background { Plugin::start_background(launch)? } else { Plugin::start(launch)? };
     let mut refused = None;
     if let Some(state) = state {
         match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {

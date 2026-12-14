@@ -8,6 +8,7 @@
 
 mod actions;
 mod application_bar;
+mod ara_cache;
 mod audio_settings;
 mod background;
 mod browser_panel;
@@ -563,6 +564,7 @@ pub struct App {
     plugins_read: bool,
     scan: Option<RunningScan>,
     rendering_ara: Option<RenderingAra>,
+    ara_cache: ara_cache::Cache,
     /// Which keys run which action, and whether that changed and should be saved.
     keymap: Keymap,
     keymap_changed: bool,
@@ -940,6 +942,7 @@ impl App {
             plugins_read: false,
             scan: None,
             rendering_ara: None,
+            ara_cache: ara_cache::Cache::default(),
             keymap: Keymap::default(),
             keymap_changed: false,
             detail_showing: detail_view::Showing::Devices,
@@ -3976,6 +3979,7 @@ impl App {
         self.frame_trace.mark("input");
         self.poll_scan(ui.ctx());
         self.poll_ara_render(ui.ctx());
+        self.poll_ara_cache(ui.ctx());
         self.frame_trace.mark("plug-in scan");
         self.poll_export(ui.ctx());
         self.frame_trace.mark("export");

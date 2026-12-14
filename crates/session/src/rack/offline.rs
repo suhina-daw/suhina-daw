@@ -123,7 +123,7 @@ pub(crate) fn start_offline_without(
     if !missing.is_empty() {
         offline.notices.push(format!("not installed, passed through: {}", missing.join(", ")));
     }
-    if !analyzing.is_empty() && !wait_for_analysis(&mut offline.controls, &mut analyzing) {
+    if !analyzing.is_empty() && !wait_for_analysis(&mut offline.controls, &mut analyzing, None) {
         offline.notices.push("ARA analysis was still running when the render started".into());
     }
     offline
@@ -132,7 +132,11 @@ pub(crate) fn start_offline_without(
 /// An offline render can outrun an editor that reads the source in the background.
 /// Give all editors one model update (250 ms plus scheduling room) together. Only
 /// those reporting progress need a longer wait. Never block live audio or wait forever.
-fn wait_for_analysis(controls: &mut [Plugin], pending: &mut Vec<(usize, bool)>) -> bool {
+fn wait_for_analysis(
+    controls: &mut [Plugin],
+    pending: &mut Vec<(usize, bool)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> bool {
     let start = Instant::now();
     loop {
         let initial = start.elapsed() < Duration::from_millis(400);
@@ -146,7 +150,9 @@ fn wait_for_analysis(controls: &mut [Plugin], pending: &mut Vec<(usize, bool)>) 
         if pending.is_empty() {
             return true;
         }
-        if start.elapsed() >= Duration::from_secs(30) {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            || start.elapsed() >= Duration::from_secs(30)
+        {
             return false;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -165,7 +171,7 @@ pub fn start_offline_device(
     sample_rate: u32,
     state: Option<SavedState>,
 ) -> Result<Option<OfflineDevice>, PluginError> {
-    start_single(project, audio, env, key, sample_rate, OfflineSetup { state, stage_frames: None })
+    start_single(project, audio, env, key, sample_rate, OfflineSetup { state, ..OfflineSetup::default() })
 }
 
 #[derive(Default)]
@@ -173,6 +179,7 @@ pub(crate) struct OfflineSetup {
     pub state: Option<SavedState>,
     /// A single ARA stage reads its document and needs only a stereo return.
     pub stage_frames: Option<u32>,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub(crate) fn start_single(
@@ -184,10 +191,11 @@ pub(crate) fn start_single(
     setup: OfflineSetup,
 ) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(found) = plugin_devices(project).into_iter().find(|d| d.key == key) else { return Ok(None) };
+    let cancel = setup.cancel.clone();
     let mut device = start_one(project, audio, env, &found, sample_rate, &next_ara_document(), setup)?;
     if let Some(started) = &mut device
         && !started._ara_sources.is_empty()
-        && !wait_for_analysis(std::slice::from_mut(&mut started.control), &mut vec![(0, false)])
+        && !wait_for_analysis(std::slice::from_mut(&mut started.control), &mut vec![(0, false)], cancel.as_deref())
     {
         return Err(PluginError::Timeout("ARA analysis"));
     }
@@ -258,7 +266,7 @@ fn start_one(
         ara,
     };
     let rendering_ara = launch.ara.is_some();
-    let (control, audio, refused) = start(launch, state, rendering_ara)?;
+    let (control, audio, refused) = start(launch, state, rendering_ara, setup.cancel.is_some())?;
     Ok(Some(OfflineDevice {
         control,
         audio,

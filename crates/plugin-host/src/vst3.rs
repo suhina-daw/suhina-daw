@@ -1295,6 +1295,10 @@ impl Vst3Plugin {
         );
     }
 
+    pub(crate) fn take_ara_changed(&self) -> bool {
+        self.ara.as_ref().is_some_and(|ara| ara.take_changed())
+    }
+
     /// How far the analysis of a bound ARA document's track has come, when it changed.
     pub(crate) fn take_ara_analysis(&self) -> Option<Option<f32>> {
         self.ara.as_ref().and_then(|ara| ara.take_analysis())

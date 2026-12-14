@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 22;
+pub const VERSION: u64 = 23;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -732,6 +732,10 @@ pub enum Message {
         notes: Vec<AraNote>,
         truncated: bool,
     },
+    /// An edit invalidated a speculative render of this ARA document.
+    AraChanged {
+        instance: u32,
+    },
     /// How far an ARA plug-in's analysis of the instance's track has come, 0 to 1 (the least
     /// done of its sources), or `None` once nothing is being analysed (unasked): sent when it
     /// moves by a percent, so its clips can say so.
@@ -790,6 +794,7 @@ impl Message {
             | Self::EditorResized { instance, .. }
             | Self::LatencyChanged { instance, .. }
             | Self::AraNotes { instance, .. }
+            | Self::AraChanged { instance }
             | Self::AraAnalysis { instance, .. }
             | Self::CloseEditor { instance }
             | Self::EditorClosed { instance } => Some(*instance),
@@ -914,6 +919,7 @@ impl Message {
                 "op": "ara_notes", "instance": instance, "region": region, "truncated": truncated,
                 "notes": notes.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             }),
+            Self::AraChanged { instance } => json!({ "op": "ara_changed", "instance": instance }),
             Self::AraAnalysis { instance, progress } => {
                 json!({ "op": "ara_analysis", "instance": instance, "progress": progress })
             }
@@ -1150,6 +1156,7 @@ impl Message {
                     .collect::<Option<Vec<_>>>()?,
                 truncated: value.get("truncated")?.as_bool()?,
             },
+            "ara_changed" => Self::AraChanged { instance: instance()? },
             "ara_analysis" => Self::AraAnalysis {
                 instance: instance()?,
                 progress: match value.get("progress") {

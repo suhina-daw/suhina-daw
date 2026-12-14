@@ -6,6 +6,7 @@
 use crate::{CommandError, PluginEnv, ProjectId, Projects, Session};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use suhina_engine::{AudioData, AudioPool};
 use suhina_model::{AudioRegion, Clip, ClipId, ContentId, ContentLane, DeviceId, LaneData, Project, TrackId};
 use suhina_plugins::{Event, offline};
@@ -16,6 +17,10 @@ pub struct AraRenderJob {
     audio: AudioPool,
     env: Arc<PluginEnv>,
     key: u64,
+    reader: Option<suhina_plugins::RenderReader>,
+    volatile_component: bool,
+    stamp: Option<(u64, u64, u64)>,
+    hidden: Vec<(u32, u64)>,
     state: suhina_plugins::SavedState,
     settings: Vec<(u32, f64)>,
     rate: u32,
@@ -128,6 +133,32 @@ impl Session {
         Ok(())
     }
 
+    /// A cheap hint for the idle timer. A hit is always validated against a fresh snapshot.
+    pub fn ara_cache_stamp(&self, track: TrackId, device: usize) -> Option<(u64, u64, u64, u64)> {
+        let channel = self.project.channel_of_track(track)?;
+        let host = channel.devices.get(device)?;
+        if !host.enabled || !host.clip_host {
+            return None;
+        }
+        let key = if host.id.is_some() {
+            suhina_engine::plugin_key(channel.id, &host.kind, host.id, 0)?
+        } else {
+            crate::plugin_key_at(&self.project, track, device)?
+        };
+        let (generation, document, params) = self.plugins.ara_stamp(key)?;
+        Some((self.change_count(), generation, document, params))
+    }
+
+    /// No host requests on the window thread for speculative work.
+    pub fn prepare_ara_cache(
+        &mut self,
+        track: TrackId,
+        id: ClipId,
+        device: usize,
+    ) -> Result<AraRenderJob, CommandError> {
+        self.ara_job(track, id, Some(device), String::new(), true)
+    }
+
     /// Capture the current edit, refusing stale state or a missing source.
     pub fn prepare_ara_render(
         &mut self,
@@ -135,6 +166,17 @@ impl Session {
         id: ClipId,
         selected: Option<usize>,
         next: String,
+    ) -> Result<AraRenderJob, CommandError> {
+        self.ara_job(track, id, selected, next, false)
+    }
+
+    fn ara_job(
+        &mut self,
+        track: TrackId,
+        id: ClipId,
+        selected: Option<usize>,
+        next: String,
+        background: bool,
     ) -> Result<AraRenderJob, CommandError> {
         let folder =
             self.source().and_then(|p| p.parent()).ok_or("Save the project before rendering an ARA edit")?.join("ARA");
@@ -165,16 +207,11 @@ impl Session {
         if clip.audio.ara_stages.iter().take_while(|s| s.host != host).any(|s| s.stale) {
             return Err("Render the first stage marked * before rendering a later stage".into());
         }
-        let state = self.plugins.state_now(key)?;
-        // An ARA archive can describe only the document. Capture the live controller's
-        // settings too, including changes made directly in the native editor.
-        let settings = self
-            .plugins
-            .params(key)?
-            .into_iter()
-            .filter(|p| !p.read_only && !p.hidden && p.value.is_finite())
-            .map(|p| (p.id, p.value))
-            .collect();
+        let (reader, state, params) = if background {
+            (Some(self.plugins.render_reader(key)?), Default::default(), Vec::new())
+        } else {
+            (None, self.plugins.state_now(key)?, self.plugins.params(key)?)
+        };
         let mut rate = self.player().map_or(48000, crate::Player::sample_rate);
         if let Some(at) = clip.audio.ara_stages.iter().position(|stage| stage.host == host) {
             let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |s| s.input);
@@ -202,8 +239,12 @@ impl Session {
             audio: self.audio().clone(),
             env,
             key,
+            reader,
+            volatile_component: false,
+            stamp: self.plugins.ara_stamp(key),
+            hidden: hidden_values(&params),
             state,
-            settings,
+            settings: render_settings(params),
             rate,
             folder,
             host,
@@ -212,6 +253,37 @@ impl Session {
             next,
         })
     }
+}
+
+fn hidden_values(params: &[suhina_plugins::ParamInfo]) -> Vec<(u32, u64)> {
+    params.iter().filter(|p| p.hidden && !p.read_only).map(|p| (p.id, p.value.to_bits())).collect()
+}
+
+// Some components emit different opaque bytes even across consecutive reads.
+// This can include the length. Never interpret the component format. Only
+// compare ARA-backed snapshots with identical nonempty archives and controllers.
+fn component_pair<'a>(
+    a: &'a suhina_plugins::SavedState,
+    b: &'a suhina_plugins::SavedState,
+) -> Option<(&'a [u8], &'a [u8])> {
+    let (left, archive) = suhina_plugins::protocol::unwrap_ara_state(&a.data);
+    let (right, other) = suhina_plugins::protocol::unwrap_ara_state(&b.data);
+    if left.is_empty() || right.is_empty() || a.controller != b.controller || archive != other || archive?.1.is_empty()
+    {
+        return None;
+    }
+    Some((left, right))
+}
+
+fn render_settings(params: Vec<suhina_plugins::ParamInfo>) -> Vec<(u32, f64)> {
+    params.into_iter().filter(|p| !p.read_only && !p.hidden && p.value.is_finite()).map(|p| (p.id, p.value)).collect()
+}
+
+/// Only a successful explicit render writes to the project. This single-use
+/// candidate stays in memory and does not own a file or a live plug-in.
+pub struct AraCache {
+    job: AraRenderJob,
+    samples: Vec<f32>,
 }
 
 const STAGE_FRAMES: u32 = 8192;
@@ -258,6 +330,104 @@ impl AraRenderJob {
 
     /// The range 0..100 covers audio processing. At 100 the WAV is being saved.
     pub fn render_with_progress(self, progress: impl FnMut(u8)) -> Result<AraRender, String> {
+        self.render_cached(None, progress)
+    }
+
+    fn accepts_state(&self, current: &suhina_plugins::SavedState) -> bool {
+        if self.state == *current {
+            return true;
+        }
+        self.volatile_component && component_pair(&self.state, current).is_some()
+    }
+
+    fn same_input(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.track == other.track
+            && self.host == other.host
+            && self.clip == other.clip
+            && self.rate == other.rate
+            && self.stamp == other.stamp
+            && self.hidden == other.hidden
+            && other.accepts_state(&self.state)
+            && self.settings == other.settings
+            && self.project == other.project
+            && Arc::ptr_eq(&self.env, &other.env)
+            && self.audio.files.len() == other.audio.files.len()
+            && self
+                .audio
+                .files
+                .iter()
+                .all(|(key, data)| other.audio.files.get(key).is_some_and(|d| Arc::ptr_eq(data, d)))
+    }
+
+    pub fn prefetch(mut self, cancel: Arc<AtomicBool>, mut progress: impl FnMut(u8)) -> Option<AraCache> {
+        let map = self.project.transport.tempo_map(f64::from(self.rate));
+        let frames = map.time_at(self.clip.start + self.clip.length) - map.time_at(self.clip.start);
+        // Cap the speculative stereo result at 128 MiB.
+        if !(1.0..=16_777_216.0).contains(&frames) || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let reader = self.reader.take()?;
+        let (state, params) = reader.snapshot()?;
+        self.hidden = hidden_values(&params);
+        self.state = state;
+        self.settings = render_settings(params);
+        if !cancel.load(Ordering::Relaxed)
+            && !self.settings.is_empty()
+            && let Some((a, _)) = component_pair(&self.state, &self.state)
+            && a.len() <= 65536
+            && self.state.data.len() <= 2 * 1024 * 1024
+        {
+            let (second, controls) = reader.snapshot()?;
+            if self.hidden != hidden_values(&controls) || self.settings != render_settings(controls) {
+                return None;
+            }
+            let (_, b) = component_pair(&self.state, &second)?;
+            if a != b {
+                let (third, controls) = reader.snapshot()?;
+                if self.hidden != hidden_values(&controls) || self.settings != render_settings(controls) {
+                    return None;
+                }
+                let (_, c) = component_pair(&self.state, &third)?;
+                self.volatile_component = a != c && b != c;
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut blocks = 0u32;
+        let samples = self
+            .process(Some(cancel.clone()), |n| {
+                progress(n.min(99));
+                blocks += 1;
+                // Cooperatively leave time for foreground work, including on Windows.
+                if blocks.is_multiple_of(16) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                !cancel.load(Ordering::Relaxed)
+            })
+            .ok()?;
+        (!cancel.load(Ordering::Relaxed)).then_some(AraCache { job: self, samples })
+    }
+
+    pub fn render_cached(self, cache: Option<AraCache>, mut progress: impl FnMut(u8)) -> Result<AraRender, String> {
+        if self.reader.is_some() {
+            return Err("A speculative render cannot be applied directly".into());
+        }
+        let samples = if let Some(cached) = cache.filter(|c| self.same_input(&c.job)) {
+            suhina_plugins::trace!("ARA stage cache hit");
+            progress(100);
+            cached.samples
+        } else {
+            self.process(None, |n| {
+                progress(n);
+                true
+            })?
+        };
+        self.save(samples)
+    }
+
+    fn process(&self, cancel: Option<Arc<AtomicBool>>, progress: impl FnMut(u8) -> bool) -> Result<Vec<f32>, String> {
         let map = self.project.transport.tempo_map(f64::from(self.rate));
         let start = map.time_at(self.clip.start).round();
         let frames = map.time_at(self.clip.start + self.clip.length).round() - start;
@@ -265,28 +435,32 @@ impl AraRenderJob {
             return Err("The ARA render needs a clip up to one hour long".into());
         }
         let mut block = stage_frames(&self.project);
-        let start_stage = |state, frames| {
+        let start_stage = |frames| {
             crate::rack::start_single(
                 &self.project,
                 &self.audio,
                 &self.env,
                 self.key,
                 self.rate,
-                crate::rack::OfflineSetup { state: Some(state), stage_frames: Some(frames) },
+                crate::rack::OfflineSetup {
+                    state: Some(self.state.clone()),
+                    stage_frames: Some(frames),
+                    cancel: cancel.clone(),
+                },
             )
         };
         // A plug-in may reject the larger processing setup. Retry the ordinary
         // engine size before processing any samples, never after a crash or timeout.
         let started = if block > ENGINE_FRAMES {
-            match start_stage(self.state.clone(), block) {
+            match start_stage(block) {
                 Err(suhina_plugins::PluginError::Host(_)) => {
                     block = ENGINE_FRAMES;
-                    start_stage(self.state, block)
+                    start_stage(block)
                 }
                 result => result,
             }
         } else {
-            start_stage(self.state, block)
+            start_stage(block)
         };
         let mut device = started.map_err(|e| e.to_string())?.ok_or("The ARA editor is unavailable")?;
         if let Some(reason) = device.refused {
@@ -303,7 +477,7 @@ impl AraRenderJob {
                 .filter(|p| !p.read_only && !p.hidden)
                 .map(|p| (p.id, p.value))
                 .collect::<std::collections::HashMap<_, _>>();
-            for (id, value) in self.settings {
+            for &(id, value) in &self.settings {
                 if restored.get(&id).is_some_and(|v| (v - value).abs() > 1e-7) {
                     device.control.set_param(id, value).map_err(|e| e.to_string())?;
                 }
@@ -311,7 +485,7 @@ impl AraRenderJob {
         }
         let total = (frames as u32).checked_add(device.control.latency()).ok_or("ARA render is too long")?;
         let transport = events(&self.project, self.rate, start as u64, total, block);
-        let rendered = offline::render_with_progress(
+        let rendered = offline::render_cancellable(
             &mut device.control,
             &mut device.audio,
             &[],
@@ -325,6 +499,10 @@ impl AraRenderJob {
         if !samples.iter().all(|s| s.is_finite()) || !samples.iter().any(|s| *s != 0.0) {
             return Err("The ARA editor returned no usable audio. The clip was left unchanged".into());
         }
+        Ok(samples)
+    }
+
+    fn save(self, samples: Vec<f32>) -> Result<AraRender, String> {
         std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
         let path = crate::editing::free_path(&self.folder, &format!("ARA clip {}", self.clip.id.0))
             .map_err(|e| e.message().to_owned())?;
@@ -427,6 +605,69 @@ impl AraRender {
 mod tests {
     use super::*;
     use suhina_model::{ArrangementLane, ClipContent};
+    #[test]
+    fn ara_cache_requires_an_exact_signal_match_but_not_the_destination() {
+        let env = Arc::new(PluginEnv::new(Default::default(), PathBuf::from("host")));
+        let mut audio = AudioPool::new();
+        audio
+            .files
+            .insert("voice".into(), Arc::new(AudioData { sample_rate: 48000, channels: 2, samples: vec![0.1, 0.2] }));
+        let job = || AraRenderJob {
+            project: Project::default(),
+            audio: audio.clone(),
+            env: env.clone(),
+            key: 1,
+            reader: None,
+            volatile_component: false,
+            stamp: None,
+            hidden: vec![],
+            state: Default::default(),
+            settings: vec![(3, 0.2)],
+            rate: 48000,
+            folder: PathBuf::new(),
+            track: TrackId(1),
+            clip: Clip::new(ContentId(1), 0.0, 1.0),
+            host: DeviceId(1),
+            next: String::new(),
+        };
+        let original = job();
+        let mut other = job();
+        other.next = "Melodyne".into();
+        assert!(original.same_input(&other));
+        other.stamp = Some((1, 1, 1));
+        assert!(!original.same_input(&other));
+        other.stamp = None;
+        other.state.data.push(1);
+        assert!(!original.same_input(&other));
+        let mut stable = job();
+        stable.state.data = suhina_plugins::protocol::wrap_ara_state(vec![1, 2], Some(("id".into(), vec![8])));
+        let mut repeated = job();
+        repeated.state.data = suhina_plugins::protocol::wrap_ara_state(vec![1, 3], Some(("id".into(), vec![8])));
+        assert!(!stable.same_input(&repeated));
+        repeated.volatile_component = true;
+        assert!(stable.same_input(&repeated));
+        repeated.hidden = vec![(3, 5)];
+        assert!(!stable.same_input(&repeated));
+        repeated.hidden.clear();
+        repeated.state.data = suhina_plugins::protocol::wrap_ara_state(vec![1, 3], Some(("id".into(), vec![9])));
+        assert!(!stable.same_input(&repeated));
+        let mut other = job();
+        other.settings[0].1 = 0.7;
+        assert!(!original.same_input(&other));
+        let mut other = job();
+        other.project.transport.tempo_bpm += 1.0;
+        assert!(!original.same_input(&other));
+        let mut other = job();
+        other.clip.start += 1.0;
+        assert!(!original.same_input(&other));
+        let mut other = job();
+        other
+            .audio
+            .files
+            .insert("voice".into(), Arc::new(AudioData { sample_rate: 48000, channels: 2, samples: vec![0.4, 0.1] }));
+        assert!(!original.same_input(&other));
+    }
+
     #[test]
     fn intermediate_replaces_only_the_selected_source_and_preserves_mix_settings() {
         let mut p = Project::default();

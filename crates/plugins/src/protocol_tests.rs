@@ -79,9 +79,10 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 22);
+    assert_eq!(VERSION, 23);
     let messages = [
         Message::Hello { version: VERSION },
+        Message::AraChanged { instance: 7 },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
         Message::ResetAudio { instance: 7 },
         Message::AudioReset { instance: 7, latency: 512 },
@@ -275,6 +276,8 @@ fn malformed_lines_are_refused() {
         r#"{"op":"place_editor","instance":1,"placement":{"x":0,"y":0,"clip_x":0,"clip_y":0,"clip_width":-1,"clip_height":0}}"#,
         r#"{"op":"place_editor","instance":1,"placement":{"x":3000000000,"y":0,"clip_x":0,"clip_y":0,"clip_width":1,"clip_height":1}}"#,
         r#"{"op":"editor_resized","instance":1,"height":2}"#,
+        r#"{"op":"ara_changed"}"#,
+        r#"{"op":"ara_changed","instance":-1}"#,
         r#"{"op":"ara_select","region":"clip-1"}"#,
         r#"{"op":"ara_update","instance":1}"#,
         r#"{"op":"ara_update","instance":1,"document":{}}"#,

@@ -93,6 +93,22 @@ pub fn render_with_progress(
     block_frames: u32,
     mut progress: impl FnMut(u8),
 ) -> Result<Rendered, PluginError> {
+    render_cancellable(plugin, audio, input, events, tail_frames, block_frames, |n| {
+        progress(n);
+        true
+    })
+}
+
+/// Returning false from the callback discards the incomplete output.
+pub fn render_cancellable(
+    plugin: &mut Plugin,
+    audio: &mut crate::PluginAudio,
+    input: &[f32],
+    events: &[Event],
+    tail_frames: usize,
+    block_frames: u32,
+    mut progress: impl FnMut(u8) -> bool,
+) -> Result<Rendered, PluginError> {
     if block_frames == 0 || block_frames > plugin.launch.max_frames {
         return Err(PluginError::Protocol("invalid offline block size".into()));
     }
@@ -162,7 +178,9 @@ pub fn render_with_progress(
             }
         }
         frame += frames;
-        progress((frame.saturating_mul(100) / total) as u8);
+        if !progress((frame.saturating_mul(100) / total) as u8) {
+            return Err(PluginError::Protocol("offline render cancelled".into()));
+        }
     }
     let skip = (latency as usize * 2).min(output.len());
     let mut samples = output.split_off(skip);

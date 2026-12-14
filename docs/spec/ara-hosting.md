@@ -62,6 +62,20 @@ track's, so the plug-in is no longer one of the track's effects:
   Stage renders use a stereo link and 8,192-frame blocks. A tempo or meter change anywhere
   in the project keeps the engine block size, as does a host refusing the larger setup.
   Live playback and whole-project export keep their usual block sizes.
+  While stopped, one visible ARA stage may prepare a stereo result in memory after 750 ms
+  without edits. The worker yields between batches and stops on playback, recording or a
+  change of target. Its own host runs without the audio thread priority boost and below
+  normal process priority on Windows. It writes no files and changes no clips. **Ready** means a candidate
+  is available. Adding an editor or choosing **Render this state** checks the live archive,
+  controller values, sources, timing and stage again before using it. A mismatch falls back
+  to a fresh render. Some VST3 components return different bytes on consecutive state reads.
+  If three consecutive snapshots all differ in the component alone, use the nonempty
+  ARA archive, controller state, exposed and hidden settings and edit revisions instead
+  of the unstable component bytes. Other components must match byte for byte.
+  Only explicit commands publish a WAV and change the downstream input.
+  ARA modification and playback-region notifications invalidate the whole candidate. A time
+  range alone does not establish a safe restart point for a stateful pitch processor.
+  See [ARA model updates](https://github.com/Celemony/ARA_API/blob/main/ARAInterface.h#L1914-L1942).
   Save the project first so the intermediate WAV has a home. An edited clip
   also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
 - **ARA stages.** Save the project, then choose **Render <editor> into ›** on a clip to

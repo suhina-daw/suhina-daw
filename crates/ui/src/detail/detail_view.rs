@@ -2005,6 +2005,7 @@ pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions:
 pub(crate) struct StageInfo {
     pub progress: Option<u8>,
     pub opening: Option<(String, String)>,
+    pub cache: Option<(usize, String)>,
     pub activity: Option<(String, Option<f32>)>,
     pub live: Option<usize>,
     pub printed: Vec<usize>,
@@ -2128,6 +2129,12 @@ pub(crate) fn show_ara_steps(
             && plugin == name
         {
             activity = p.map_or_else(|| "Loading…".to_owned(), |v| format!("Analyzing {:.0}%", 100.0 * v));
+            &activity
+        } else if let Some((at, status)) = &info.cache
+            && at == device
+            && !rendering
+        {
+            activity = format!("{state} · {status}");
             &activity
         } else {
             state
