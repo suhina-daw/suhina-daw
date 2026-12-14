@@ -332,7 +332,7 @@ pub const ELEMENTS: &[Element] = &[
         .parts(&["clip", "slot-mark", "slot-record"])
         .attributes(&["selected", "queued", "kind"])
         .settings(&["track-artwork"]),
-    element("control-surface", Drawn, "The outline around the slots a control surface shows in the Launcher, in its `color`, by its place among the surfaces: `kind=\"1\"` to `kind=\"5\"`, repeating after the fifth.")
+    element("control-surface", Drawn, "The outline around the slots a control surface shows in the Launcher, in its `color`, by its place among the surfaces: `kind=\"1\"` to `kind=\"6\"`, repeating after the sixth.")
         .attributes(&["kind"]),
     element("mapping-overlay", Drawn, "The tint over a control while keys are mapped to the Launcher, `[selected]` on the one picked; its `color` is the keys' text.")
         .attributes(&["selected"]),

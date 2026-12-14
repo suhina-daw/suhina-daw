@@ -212,6 +212,7 @@ control-surface[kind="2"] { color: var(--control-surface-2); }
 control-surface[kind="3"] { color: var(--control-surface-3); }
 control-surface[kind="4"] { color: var(--control-surface-4); }
 control-surface[kind="5"] { color: var(--control-surface-5); }
+control-surface[kind="6"] { color: var(--control-surface-6); }
 session track-header[kind="main"] { background-color: var(--control-background); color: var(--text-primary); border-color: var(--accent); }
 label[kind="scene-number"] { color: var(--text-hint); }
 

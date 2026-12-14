@@ -158,8 +158,9 @@ pub const BASE_COLORS: &[(&str, &str)] = &[
     ("--control-surface-1", "#E5484D"),
     ("--control-surface-2", "#F2C94C"),
     ("--control-surface-3", "#6FA8FF"),
-    ("--control-surface-4", "#FF7A9A"),
-    ("--control-surface-5", "#FF9A3C"),
+    ("--control-surface-4", "#8BC48A"),
+    ("--control-surface-5", "#FF7A9A"),
+    ("--control-surface-6", "#FF9A3C"),
 ];
 
 /// Whether `name` is one of the base sheet's own colors ([`BASE_COLORS`]).

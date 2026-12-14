@@ -301,10 +301,11 @@ track and scene, and the tracks and scenes it has room for. Its track numbers co
 columns, so the outline follows the tracks by identity through a reordered list, a presentation
 folder, or a folded group. The view outlines those visible slots with a 2 px `control-surface`
 line, colored by the surface's place among the surfaces: red for the first, yellow for the
-second, blue for the third, pink for the fourth and orange for the fifth, repeating after the
-fifth. Each color is a base-sheet variable (`--control-surface-1` to `--control-surface-5`) or a
-`control-surface[kind]` rule, which a theme may change. The outline is clipped to the tracks and
-scenes there are, so the APC40 MkII's 8×5 box follows its Bank Select arrows. A reordered track or presentation folder between two of the window's columns breaks
+second, blue for the third, green for the fourth, pink for the fifth and orange for the sixth,
+repeating after the sixth. Each color is a base-sheet variable (`--control-surface-1` to
+`--control-surface-6`) or a `control-surface[kind]` rule, which a theme may change. The outline is
+clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank Select
+arrows. A reordered track or presentation folder between two of the window's columns breaks
 the outline into separate visible runs; it never encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth is refused. It is not saved and
 records no undo step. It draws nothing while a surface has not reported a window, after the
 surface clears it with `surface.clearWindow` because its device left, or when its program stops.

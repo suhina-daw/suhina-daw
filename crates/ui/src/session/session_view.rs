@@ -380,10 +380,10 @@ fn surface_track_runs(
     runs
 }
 
-/// The `control-surface` kind of the surface at `index`: the five base-sheet palette entries in
-/// order, repeating after the fifth.
+/// The `control-surface` kind of the surface at `index`: the six base-sheet palette entries in
+/// order, repeating after the sixth.
 fn surface_outline_kind(index: usize) -> &'static str {
-    const KINDS: [&str; 5] = ["1", "2", "3", "4", "5"];
+    const KINDS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
     KINDS[index % KINDS.len()]
 }
 
@@ -600,9 +600,9 @@ pub fn show(
         empty_space(ui, &painter, below_headers, actions);
     }
     // Each control surface's window: the slots it shows, outlined by its place among the
-    // surfaces in a five-color palette — red, yellow, blue, pink, orange — repeating after the
-    // fifth. The colors are the base sheet's `control-surface[kind]` colors, which themes may
-    // change.
+    // surfaces in a six-color palette — red, yellow, blue, green, pink, orange — repeating after
+    // the sixth. The colors are the base sheet's `control-surface[kind]` colors, which themes
+    // may change.
     let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
     for (index, surface) in grid.control_surfaces.iter().enumerate() {
         let visible = spans.iter().map(|(column, span)| (column.launcher, *span));

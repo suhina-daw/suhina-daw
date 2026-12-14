@@ -495,8 +495,8 @@ page's (ADR 0031, amendment of 2026-11-15).
   a + on a control's fill); the browser's icons by kind (`--browser-icon-midi`,
   `--browser-icon-sample`, `--browser-icon-instrument`, `--browser-icon-effect`); the sample
   map's kinds; the control surface outlines by place (`control-surface[kind="1"]` to
-  `control-surface[kind="5"]`, `--control-surface-1` to `--control-surface-5`, red, yellow, blue,
-  pink and orange); the grey of a muted Arrangement clip and track header (#1393),
+  `control-surface[kind="6"]`, `--control-surface-1` to `--control-surface-6`, red, yellow, blue,
+  green, pink and orange); the grey of a muted Arrangement clip and track header (#1393),
   `arrangement clip[muted] { background-color: var(--clip-mutedBackground); }` (`#A9A6A0`, and
   `--clip-mutedSelectedBackground`, `#BDBAB4`, with `[selected]`) and `arrangement
   track-header[muted]` (`--track-headerMutedBackground`, `#A9A6A0`, and
