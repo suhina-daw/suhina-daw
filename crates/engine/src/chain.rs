@@ -2257,6 +2257,11 @@ fn send_plugins(
     late_follower_times(slots, at);
     // A clip host runs on its own: its output is scaled and mixed before the next plug-in (#990).
     if alone {
+        // Clip hosts skip find_joined, which normally delivers the lead slot's
+        // parameter events. They still need the same events before processing.
+        if let Some(DeviceSlot::Plugin(plugin)) = slots.get_mut(at) {
+            plugin.automate(from_to.0, from_to.1);
+        }
         joined.len = 0;
     } else {
         find_joined(slots, at, from_to, joined, &mut members);
