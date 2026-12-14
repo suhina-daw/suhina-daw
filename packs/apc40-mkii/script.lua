@@ -41,6 +41,8 @@ end
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
 -- greys, white, red, yellow and green.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
+-- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
+local AMBER = 8
 -- The RGB LED type is the note's MIDI channel: solid, pulsing 1/24 or blinking 1/24. An
 -- animated pad gets its animation channel and leaves the primary colour dark, so it pulses or
 -- blinks between its colour and off.
@@ -800,7 +802,7 @@ local function overview_velocity(block_track, block_scene)
     local covers_track = first_visible <= last_track and last_visible >= first_track
     local covers_scene = scene_offset <= last_scene and scene_offset + SCENES - 1 >= first_scene
     if covers_track and covers_scene then
-        return YELLOW
+        return AMBER
     end
     return RED
 end

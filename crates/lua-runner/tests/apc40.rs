@@ -626,13 +626,7 @@ impl Fake {
         self.report_launcher_state(playing, &[], Some(track), 120.0);
     }
 
-    fn report_launcher_state(
-        &self,
-        playing: &[(u32, u32)],
-        queued: &[(u32, u32)],
-        stop: Option<u32>,
-        tempo_bpm: f64,
-    ) {
+    fn report_launcher_state(&self, playing: &[(u32, u32)], queued: &[(u32, u32)], stop: Option<u32>, tempo_bpm: f64) {
         let state = self.lua.create_table().unwrap();
         state.set("running", true).unwrap();
         state.set("tempo_bpm", tempo_bpm).unwrap();
@@ -1635,7 +1629,7 @@ fn shift_shows_session_overview_and_selects_a_matrix() {
     fake.press(98);
     // The current matrix has clips but nothing plays yet: amber.
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 13].as_slice()),
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 8].as_slice()),
         "the current matrix is amber: {:?}",
         fake.sends.borrow()
     );
@@ -1987,13 +1981,8 @@ fn each_return_has_its_own_send_gesture() {
     fake.press(88);
     fake.release(88);
     fake.encoder(0, 127);
-    let sends: Vec<Command> = fake
-        .commands
-        .borrow()
-        .iter()
-        .filter(|command| command.id == "track.setSend")
-        .cloned()
-        .collect();
+    let sends: Vec<Command> =
+        fake.commands.borrow().iter().filter(|command| command.id == "track.setSend").cloned().collect();
     assert_eq!(sends.len(), 2, "{sends:?}");
     assert_eq!(sends[0].return_track, Some(100), "{sends:?}");
     assert_eq!(sends[1].return_track, Some(101), "{sends:?}");

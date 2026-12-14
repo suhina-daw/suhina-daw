@@ -149,7 +149,8 @@ controller's ring uses the same normalized position either way
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
   dials in panel order and a page change moving them; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
-  the plug-in's.
+  the plug-in's; the reading's `main` flag and its device's `previous`/`next` siblings, in a
+  chain and inside a group's branch.
 - A removal clearing the selection before a later read, and undo not restoring it. Stepping
   through a folder into its child and back; Main staying selected.
 - The window: a command-set selection showing (the highlight and the chain), a click changing
