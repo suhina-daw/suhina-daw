@@ -206,6 +206,12 @@ session clip[queued] { border-color: var(--accent); }
 frozen[kind="clip"] { background-color: color-mix(in srgb, var(--window-background) 45%, transparent); }
 frozen[kind="devices"] { background-color: color-mix(in srgb, var(--window-background) 70%, transparent); color: var(--text-primary); }
 mapping-overlay { accent-color: var(--accent); border-color: var(--accent); color: var(--text-primary); }
+/* A control surface's Launcher window outline, colored by its place among the surfaces. */
+control-surface[kind="1"] { color: var(--control-surface-1); }
+control-surface[kind="2"] { color: var(--control-surface-2); }
+control-surface[kind="3"] { color: var(--control-surface-3); }
+control-surface[kind="4"] { color: var(--control-surface-4); }
+control-surface[kind="5"] { color: var(--control-surface-5); }
 session track-header[kind="main"] { background-color: var(--control-background); color: var(--text-primary); border-color: var(--accent); }
 label[kind="scene-number"] { color: var(--text-hint); }
 
