@@ -82,7 +82,7 @@ pub(crate) fn start_offline_without(
             continue;
         }
         let Some(device) = device_of(project, &found) else { continue };
-        match start_one(project, audio, env, &found, sample_rate, &ara_document, None) {
+        match start_one(project, audio, env, &found, sample_rate, &ara_document, OfflineSetup::default()) {
             Ok(Some(mut started)) => {
                 if let Some(why) = started.refused.take() {
                     offline.notices.push(format!("{} did not take its saved settings ({why})", device.name));
@@ -165,8 +165,26 @@ pub fn start_offline_device(
     sample_rate: u32,
     state: Option<SavedState>,
 ) -> Result<Option<OfflineDevice>, PluginError> {
+    start_single(project, audio, env, key, sample_rate, OfflineSetup { state, stage_frames: None })
+}
+
+#[derive(Default)]
+pub(crate) struct OfflineSetup {
+    pub state: Option<SavedState>,
+    /// A single ARA stage reads its document and needs only a stereo return.
+    pub stage_frames: Option<u32>,
+}
+
+pub(crate) fn start_single(
+    project: &Project,
+    audio: &AudioPool,
+    env: &PluginEnv,
+    key: u64,
+    sample_rate: u32,
+    setup: OfflineSetup,
+) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(found) = plugin_devices(project).into_iter().find(|d| d.key == key) else { return Ok(None) };
-    let mut device = start_one(project, audio, env, &found, sample_rate, &next_ara_document(), state)?;
+    let mut device = start_one(project, audio, env, &found, sample_rate, &next_ara_document(), setup)?;
     if let Some(started) = &mut device
         && !started._ara_sources.is_empty()
         && !wait_for_analysis(std::slice::from_mut(&mut started.control), &mut vec![(0, false)])
@@ -185,7 +203,7 @@ fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> O
 }
 
 /// Starts the plug-in device `found` for an offline render, in the ARA document
-/// `ara_document`, with `state` or else the state the project saved; `Ok(None)` when it is not
+/// `ara_document`, with the supplied state or else the state the project saved; `Ok(None)` when it is not
 /// installed.
 fn start_one(
     project: &Project,
@@ -194,7 +212,7 @@ fn start_one(
     found: &suhina_engine::PluginDevice,
     sample_rate: u32,
     ara_document: &str,
-    state: Option<SavedState>,
+    setup: OfflineSetup,
 ) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(device) = device_of(project, found) else { return Ok(None) };
     let (spec, instrument, group, parameter_identity_matches, imported) = match &device.kind {
@@ -217,7 +235,7 @@ fn start_one(
     if device.clip_host && !env.catalog.ara_enabled(&spec) {
         return Ok(None);
     }
-    let state = state.or_else(|| saved_state(device));
+    let state = setup.state.or_else(|| saved_state(device));
     let mut ara_sources = Vec::new();
     // Bound to its clips as the live rack binds it ([`crate::ara::binds_clips`]).
     let ara = found
@@ -232,8 +250,8 @@ fn start_one(
     let launch = Launch {
         host: env.host.clone(),
         plugin: spec,
-        channels: 4,
-        max_frames: MAX_BLOCK_FRAMES as u32,
+        channels: if setup.stage_frames.is_some() { 2 } else { 4 },
+        max_frames: setup.stage_frames.unwrap_or(MAX_BLOCK_FRAMES as u32),
         sample_rate: f64::from(sample_rate),
         timeout: START_TIMEOUT,
         group,

@@ -59,6 +59,9 @@ track's, so the plug-in is no longer one of the track's effects:
   (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
   picking the first editor binds the clip. Picking an existing track editor opens it.
   For a new editor after a live one, Suhina renders the live output into the new editor.
+  Stage renders use a stereo link and 8,192-frame blocks. A tempo or meter change anywhere
+  in the project keeps the engine block size, as does a host refusing the larger setup.
+  Live playback and whole-project export keep their usual block sizes.
   Save the project first so the intermediate WAV has a home. An edited clip
   also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
 - **ARA stages.** Save the project, then choose **Render <editor> into ›** on a clip to

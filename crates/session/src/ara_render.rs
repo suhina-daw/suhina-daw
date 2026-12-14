@@ -214,12 +214,26 @@ impl Session {
     }
 }
 
+const STAGE_FRAMES: u32 = 8192;
+const ENGINE_FRAMES: u32 = suhina_engine::MAX_BLOCK_FRAMES as u32;
+
+/// The host samples tempo and meter once per block. Keep their live resolution
+/// when either changes. Otherwise batch more audio into each offline round trip.
+fn stage_frames(project: &Project) -> u32 {
+    let transport = &project.transport;
+    if transport.tempo_changes.is_empty() && transport.time_signature_changes.is_empty() {
+        STAGE_FRAMES
+    } else {
+        ENGINE_FRAMES
+    }
+}
+
 /// Transport events must refer to the original song position, even for a trimmed clip.
-fn events(project: &Project, rate: u32, start: u64, total: u32) -> Vec<Event> {
+fn events(project: &Project, rate: u32, start: u64, total: u32, block: u32) -> Vec<Event> {
     let map = project.transport.tempo_map(f64::from(rate));
     let meter = project.transport.meter();
     let mut events = Vec::new();
-    for frame in (0..total).step_by(suhina_engine::MAX_BLOCK_FRAMES) {
+    for frame in (0..total).step_by(block as usize) {
         let position = start + u64::from(frame);
         let beat = map.beat_at(position as f64);
         let bar = meter.position(beat);
@@ -250,10 +264,31 @@ impl AraRenderJob {
         if !(start >= 0.0 && frames >= 1.0 && frames <= f64::from(self.rate) * 3600.0) {
             return Err("The ARA render needs a clip up to one hour long".into());
         }
-        let mut device =
-            crate::start_offline_device(&self.project, &self.audio, &self.env, self.key, self.rate, Some(self.state))
-                .map_err(|e| e.to_string())?
-                .ok_or("The ARA editor is unavailable")?;
+        let mut block = stage_frames(&self.project);
+        let start_stage = |state, frames| {
+            crate::rack::start_single(
+                &self.project,
+                &self.audio,
+                &self.env,
+                self.key,
+                self.rate,
+                crate::rack::OfflineSetup { state: Some(state), stage_frames: Some(frames) },
+            )
+        };
+        // A plug-in may reject the larger processing setup. Retry the ordinary
+        // engine size before processing any samples, never after a crash or timeout.
+        let started = if block > ENGINE_FRAMES {
+            match start_stage(self.state.clone(), block) {
+                Err(suhina_plugins::PluginError::Host(_)) => {
+                    block = ENGINE_FRAMES;
+                    start_stage(self.state, block)
+                }
+                result => result,
+            }
+        } else {
+            start_stage(self.state, block)
+        };
+        let mut device = started.map_err(|e| e.to_string())?.ok_or("The ARA editor is unavailable")?;
         if let Some(reason) = device.refused {
             return Err(format!("The ARA editor refused its settings: {reason}"));
         }
@@ -275,14 +310,14 @@ impl AraRenderJob {
             }
         }
         let total = (frames as u32).checked_add(device.control.latency()).ok_or("ARA render is too long")?;
-        let transport = events(&self.project, self.rate, start as u64, total);
+        let transport = events(&self.project, self.rate, start as u64, total, block);
         let rendered = offline::render_with_progress(
             &mut device.control,
             &mut device.audio,
             &[],
             &transport,
             frames as usize,
-            suhina_engine::MAX_BLOCK_FRAMES as u32,
+            block,
             progress,
         )
         .map_err(|e| e.to_string())?;
@@ -519,8 +554,18 @@ mod tests {
 
     #[test]
     fn offline_editor_gets_continuous_absolute_transport() {
-        let events = events(&Project::default(), 48000, 96000, 1025);
-        assert_eq!(events[0], Event::transport(true, 96000));
-        assert_eq!(events[4], Event { frame: 1024, ..Event::transport(true, 97024) });
+        let mut project = Project::default();
+        assert_eq!(stage_frames(&project), STAGE_FRAMES);
+        for block in [STAGE_FRAMES, ENGINE_FRAMES] {
+            let stamps = events(&project, 48000, 96000, block + 1, block);
+            assert_eq!(stamps.len(), 8);
+            assert_eq!(stamps[0], Event::transport(true, 96000));
+            assert_eq!(stamps[4], Event { frame: block, ..Event::transport(true, 96000 + u64::from(block)) });
+        }
+        project
+            .transport
+            .time_signature_changes
+            .push(suhina_model::TimeSignatureChange { bar: 2, time_signature: project.transport.time_signature });
+        assert_eq!(stage_frames(&project), ENGINE_FRAMES);
     }
 }
