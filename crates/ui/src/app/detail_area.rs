@@ -197,30 +197,40 @@ impl App {
         }
     }
 
-    /// Opens the selected clip in the ARA plug-in `spec` (the clip menu's **ARA ›**): in its editor
-    /// when the clip plays through it already, else the clip plays through it from now on (its
-    /// clip host on the track, added when there is none) and its editor opens once it runs.
+    /// Opening a tab is navigation. Only a new stage needs a new audio source.
     pub(super) fn open_ara_in(&mut self, spec: &str) {
-        let current =
-            self.ara_clip().and_then(|(track, _, device)| self.session().and_then(|s| s.device_spec(track, device)));
-        if current.as_deref() == Some(spec) {
-            self.open_ara_editor();
-        } else if let Some((track, id, _)) = self.ara_clip()
-            && let Some(project) = self.projects.active()
+        if let Some((track, id, _)) = self.ara_clip()
             && let Some(session) = self.session()
-            && let Some((device, _, _)) = session
-                .ara_chain(track, id)
+        {
+            if let Some((device, _, _)) = session
+                .ara_tabs(track, id)
                 .into_iter()
                 .find(|(i, _, _)| session.device_spec(track, *i).as_deref() == Some(spec))
-        {
-            self.ara_stage = Some((project, track, id, device));
-            self.ara_armed = Some((track, id));
-            self.ara_opened = None;
-            self.detail_showing = detail_view::Showing::Clip;
-            self.show_editor();
-        } else {
-            self.add_ara_plugin(Some(spec));
+            {
+                self.focus_ara_stage(track, id, device);
+                self.detail_showing = detail_view::Showing::Clip;
+                self.show_editor();
+                return;
+            }
+            if session.project().clip(id).is_some_and(|c| c.ara.is_some()) {
+                self.start_ara_render(track, id, None, spec);
+                return;
+            }
         }
+        self.add_ara_plugin(Some(spec));
+    }
+
+    pub(super) fn focus_ara_stage(&mut self, track: TrackId, id: ClipId, device: usize) {
+        let Some(project) = self.projects.active() else { return };
+        let clip = self.session().and_then(|s| s.ara_target(track, id, device)).unwrap_or(id);
+        if clip != id && self.shown == View::Arrangement {
+            self.arrangement.select_clip(track, clip);
+        }
+        self.ara_stage = Some((project, track, clip, device));
+        self.ara_armed = Some((track, clip));
+        self.ara_opened = None;
+        self.ara_was_open = None;
+        self.ara_open_asked = None;
     }
 
     /// Opens the selected clip in its track's plug-in that edits clips (ARA): the detail area
@@ -388,12 +398,22 @@ impl App {
         // An audio clip on a track whose plug-in edits clips (ARA) has that plug-in's editor in
         // the piano roll's place: the plug-in is told the clip is selected, and its editor opens
         // on its own the first time the clip is shown.
-        let steps = match clip {
-            Some(ClipRef::Arrangement(t, c)) if piano.is_none() => {
-                self.session().map(|s| s.ara_chain(t, c)).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        let context = clip.map(ClipRef::track).or(track).and_then(|t| {
+            let session = self.session()?;
+            let preferred =
+                self.arrangement.selected_clip().filter(|(tr, _)| *tr == t).map_or(ClipId::NONE, |(_, c)| c);
+            let selected = self.ara_stage.filter(|(project, tr, id, _)| {
+                self.projects.active() == Some(*project) && *tr == t && (*id == preferred || preferred == ClipId::NONE)
+            });
+            let device = selected
+                .map(|(_, _, _, d)| d)
+                .filter(|d| session.project().clip_hosts(t).contains(d))
+                .or_else(|| session.clip_ara_device(t, preferred))
+                .or_else(|| session.project().clip_hosts(t).first().copied())?;
+            let target = session.ara_target(t, preferred, device);
+            Some((t, target.unwrap_or(preferred), device, target.is_some()))
+        });
+        let steps = context.and_then(|(t, c, _, _)| self.session().map(|s| s.ara_tabs(t, c))).unwrap_or_default();
         let ara = match clip {
             Some(ClipRef::Arrangement(t, c)) if piano.is_none() => self.session().and_then(|session| {
                 let editors = reports.iter().filter_map(|((track, path), report)| {
@@ -405,16 +425,25 @@ impl App {
                     && (track, id) == (t, c)
                     && steps.iter().any(|(i, _, _)| *i == index)
                 {
-                    return editors.into_iter().find(|(i, _)| *i == index).map(|(i, open)| (t, c, i, open));
+                    let open = reports.get(&(t, vec![index])).is_some_and(|r| r.editor_open);
+                    return Some((t, c, index, open));
                 }
-                ara_editor(session, t, c, editors)
+                ara_editor(session, t, c, editors).or_else(|| {
+                    let owner = session.clip_ara_device(t, c)?;
+                    session.project().clip_hosts(t).contains(&owner).then_some((t, c, owner, true))
+                })
             }),
             _ => None,
         };
         // An audio clip with no plug-in editor shows its waveform, large, in the piano roll's
         // place (`docs/spec/ui-audio-editor.md`).
         let audio = if piano.is_none() && ara.is_none() { self.audio_clip(clip) } else { None };
-        let told = ara.map(|(t, c, device, _)| (t, c, device));
+        let track_editor = context.filter(|_| ara_tab).map(|(t, c, d, _)| {
+            let open = reports.get(&(t, vec![d])).is_none_or(|r| r.editor_open);
+            (t, c, d, open)
+        });
+        let visible = track_editor.or(ara);
+        let told = visible.map(|(t, c, device, _)| (t, c, device));
         if told != self.ara_told {
             if let Ok(session) = self.projects.session_mut(None) {
                 // The track shown before shows nothing selected any more.
@@ -438,8 +467,8 @@ impl App {
             self.ara_armed = Some((t, c));
             self.ara_opened = None;
         }
-        match ara.filter(|(t, c, _, _)| {
-            self.detail_showing == detail_view::Showing::Clip && self.ara_armed == Some((*t, *c))
+        match visible.filter(|(t, c, _, _)| {
+            ara_tab || self.detail_showing == detail_view::Showing::Clip && self.ara_armed == Some((*t, *c))
         }) {
             Some((t, c, device, open)) => {
                 let key = (t, c, device);
@@ -455,7 +484,10 @@ impl App {
                     }
                     let now = ui.input(|i| i.time);
                     let due = self.ara_open_asked.is_none_or(|(asked, at)| asked != key || now - at >= 1.0);
-                    if self.ara_opened != Some(key) && due {
+                    if self.ara_opened != Some(key)
+                        && due
+                        && reports.get(&(t, vec![device])).is_some_and(|r| r.status == PluginStatus::Running)
+                    {
                         self.ara_open_asked = Some((key, now));
                         actions.push(Action::new("device.openEditor", json!({ "track": t.0, "device": device })));
                         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -472,7 +504,8 @@ impl App {
         // own beside the view, shown with Devices while the editor stays open (› Stacked in
         // `docs/spec/ui-clip-editor.md`).
         // Settings › Devices › Devices beside piano roll does the same in a row.
-        let split = (stacked || self.settings.view.stack_in_piano_roll)
+        let split = !ara_tab
+            && (stacked || self.settings.view.stack_in_piano_roll)
             && (piano.is_some() || ara.is_some() || audio.is_some());
         let side_devices = split && self.detail_showing == detail_view::Showing::Devices;
         let stacked = stacked && !split;
@@ -1030,7 +1063,25 @@ impl App {
         // for it as for the window's other dialogs (`App::dialog_holds_actions`).
         let mut reset_shown = false;
         let picked = ui.scope_builder(egui::UiBuilder::new().max_rect(detail), |ui| {
-            if let (Some(piano), detail_view::Detail::Clip(info, _)) = (&piano, &shown) {
+            if let Some((t, id, device, bound)) = context.filter(|_| ara_tab)
+                && let detail_view::Detail::Devices(chain) | detail_view::Detail::Clip(_, chain) = &shown
+                && !chain.frozen
+            {
+                let (area, picked) = if let detail_view::Detail::Clip(info, _) = &shown {
+                    let editor = crate::kit::element::CLIP_EDITOR.enter();
+                    detail_view::show_clip_column(ui, &editor, info, stacked, None, actions)
+                } else {
+                    (ui.available_rect_before_wrap(), detail_view::Picked::default())
+                };
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    let rest = detail_view::ara_track_area(ui, chain, device, actions);
+                    let mut body =
+                        detail_view::show_ara_steps(ui, rest, (t, id, device, bound), &steps, rendering, actions);
+                    body.set_right(area.right());
+                    detail_view::show_ara_editor(ui, body, chain, device, actions, &mut places);
+                });
+                picked
+            } else if let (Some(piano), detail_view::Detail::Clip(info, _)) = (&piano, &shown) {
                 // The clip editor holds the clip's column, its note tools and the piano roll.
                 let editor = crate::kit::element::CLIP_EDITOR.enter();
                 let mut styled_ui = editor.ui(ui);
@@ -1099,7 +1150,14 @@ impl App {
                 let mut styled_ui = editor.ui(ui);
                 let ui = &mut *styled_ui;
                 let (rest, picked) = detail_view::show_clip_column(ui, &editor, info, stacked, None, actions);
-                let rest = detail_view::show_ara_steps(ui, rest, (chain.track, id, device), &steps, rendering, actions);
+                let rest = detail_view::show_ara_steps(
+                    ui,
+                    rest,
+                    (chain.track, id, device, context.is_some_and(|(_, _, _, bound)| bound)),
+                    &steps,
+                    rendering,
+                    actions,
+                );
                 detail_view::show_ara_editor(ui, rest, chain, device, actions, &mut places);
                 picked
             } else if stacked {
@@ -1144,7 +1202,8 @@ impl App {
             self.pick_device(track, at, false, false);
             self.pending_device_remove = None;
         }
-        self.place_editors(&places);
+        // Native child windows otherwise cover egui menus, including nested ARA menus.
+        self.place_editors(if egui::Popup::is_any_open(ui.ctx()) { &[] } else { &places });
         // The toolbar's × hides the editor.
         if std::mem::take(&mut self.piano_roll.hide_requested) {
             self.hide_editor();

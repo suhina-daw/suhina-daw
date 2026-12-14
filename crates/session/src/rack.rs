@@ -1583,7 +1583,11 @@ impl Rack {
     fn slot_info(&self) -> HashMap<u64, PluginSlotInfo> {
         self.instances
             .iter()
-            .filter(|(_, i)| i.status != PluginStatus::Missing)
+            .filter(|(_, i)| {
+                // A clip routed to an empty renderer has no input to pass through.
+                // Keep its source audible until the host is ready, including after a crash.
+                i.status != PluginStatus::Missing && (i.ara_layout.is_none() || i.status == PluginStatus::Running)
+            })
             .map(|(key, i)| (*key, i.info))
             .collect()
     }
@@ -1748,7 +1752,7 @@ impl Rack {
         changed |= self.follow_latencies();
         self.follow_notes(project, &devices);
         self.send_placements();
-        self.watch(&mut notices);
+        changed |= self.watch(&mut notices);
         // The parameters that take steps, from the lists the plug-ins gave as they started
         // (#1205): the engine holds their lanes' values.
         let steps = self.step_map();
@@ -2091,6 +2095,7 @@ impl Rack {
                     // sync when its queue is full: that passes, and is no failure to start.
                     instance.unsent = Some(Box::new(hosted));
                     instance.status = PluginStatus::Running;
+                    changed |= instance.ara_layout.is_some();
                     // The host found it supports ARA where the catalog did not say so: the
                     // catalog learns it. The device stays as it was loaded: an insert is not
                     // bound to the clips for supporting ARA.
@@ -2268,9 +2273,10 @@ impl Rack {
     }
 
     /// Notices plug-ins that crashed or hung, and now and then reads each one's state.
-    fn watch(&mut self, notices: &mut Vec<String>) {
+    fn watch(&mut self, notices: &mut Vec<String>) -> bool {
+        let mut reroute = false;
         if self.checked.elapsed() < HEALTH_EVERY {
-            return;
+            return false;
         }
         self.checked = Instant::now();
         let save = self.saved.elapsed() >= self.save_every;
@@ -2299,6 +2305,7 @@ impl Rack {
                     notices
                         .push(format!("{name} crashed; the project plays on without it (restart it from its device)"));
                     instance.status = PluginStatus::Crashed("its host process exited".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
                 Health::Hung if still_in_grace(&mut instance.hung_since, control.answered(), Instant::now()) => {}
                 Health::Hung => {
@@ -2307,6 +2314,7 @@ impl Rack {
                         "{name} stopped answering; the project plays on without it (restart it from its device)"
                     ));
                     instance.status = PluginStatus::Crashed("it stopped answering".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
             }
         }
@@ -2314,6 +2322,7 @@ impl Rack {
         for key in to_save {
             let _busy_then_next_time = self.lend(key, read_state);
         }
+        reroute
     }
 
     /// Forgets the state kept for a plug-in restart, as a Faust source change makes it stale.

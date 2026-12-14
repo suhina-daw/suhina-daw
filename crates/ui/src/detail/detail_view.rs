@@ -1182,7 +1182,9 @@ pub fn show_ara_editor(
     let track = chain.track;
     let device_params = json!({ "track": track.0, "device": device.index });
     // Embedded: a row with Float above the editor, which takes it out to a window of its own.
-    if let Some(size) = plugin.editor_size(ui.ctx().pixels_per_point()) {
+    if matches!(plugin.state, PluginState::Running)
+        && let Some(size) = plugin.editor_size(ui.ctx().pixels_per_point())
+    {
         let float = Rect::from_min_size(area.min + Vec2::splat(PAD), Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT));
         let params = json!({ "track": track.0, "device": device.index, "float": true });
         ara_button(
@@ -1245,6 +1247,10 @@ pub fn show_ara_editor(
         PluginState::Running => {
             buttons.push(("Open editor", Action::new("device.openEditor", device_params)));
             format!("Open {} to edit this clip", device.name)
+        }
+        PluginState::Crashed => {
+            buttons.push(("Restart", Action::new("device.restart", device_params)));
+            format!("{}: {}", device.name, plugin.line)
         }
         _ => format!("{}: {}", device.name, plugin.line),
     };
@@ -1859,11 +1865,38 @@ mod styled_gallery;
 #[path = "../../../device-sdk/examples/orbit_filter.rs"]
 mod custom_panel;
 
+/// The Devices view keeps its vertical switch but shares the clip editor's toolbar.
+pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions: &mut Vec<Action>) -> Rect {
+    let area = ui.available_rect_before_wrap();
+    let painter = ui.painter_at(area);
+    let (mut rest, _) = with_ara_tabs(ui, &painter, area, chain);
+    if rest.width() > 400.0
+        && let Some(host) = chain.hosts.iter().find(|h| h.index == device)
+    {
+        let button = Rect::from_min_size(
+            Pos2::new(rest.right() - PAD - BUTTON_WIDTH, rest.top() + PAD),
+            Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT),
+        );
+        ara_button(
+            ui,
+            &painter,
+            button,
+            (chain.track, "insert"),
+            "Use as insert",
+            &host.name,
+            Action::new("device.setAra", json!({"track":chain.track.0,"device":device,"on":false})),
+            actions,
+        );
+        rest.set_right(button.left());
+    }
+    rest
+}
+
 /// The editor being viewed is independent of the last stage heard on the track.
 pub(crate) fn show_ara_steps(
     ui: &Ui,
     mut area: Rect,
-    (track, clip, current): (TrackId, suhina_engine::model::ClipId, usize),
+    (track, clip, current, bound): (TrackId, suhina_engine::model::ClipId, usize, bool),
     steps: &[(usize, String, bool)],
     rendering: bool,
     actions: &mut Vec<Action>,
@@ -1875,11 +1908,17 @@ pub(crate) fn show_ara_steps(
     let painter = ui.painter_at(area);
     let params = |device: usize| json!({"track":track.0,"clip":clip.0,"device":device});
     let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
-    let label = if rendering { "Rendering…" } else { "Render this state" };
+    let label = if !bound {
+        "No clips"
+    } else if rendering {
+        "Rendering…"
+    } else {
+        "Render this state"
+    };
     let response = widgets::button_area(ui, render, egui::Id::unique(("ara-render", track.0)), label)
         .on_hover_text("Write this stage to a new WAV. The next editor keeps its place in the chain.");
     push_button(ui, &painter, render, "ara-button", &response, label);
-    if !rendering && response.clicked() {
+    if bound && !rendering && response.clicked() {
         actions.push(Action::new("view.araRender", params(current)));
     }
     let width = ((render.left() - area.left() - PAD * 2.0) / steps.len() as f32).min(176.0);

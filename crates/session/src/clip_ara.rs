@@ -302,3 +302,22 @@ fn plugin_kind(session: &Session, plugin: &str) -> Result<suhina_model::DeviceKi
     }
     Ok(crate::rack::device_kind(found))
 }
+
+/// Copy, paste and move can also introduce a second instance. Allow existing
+/// projects to be edited while refusing new duplicates on the same channel.
+pub(crate) fn check_unique_hosts(before: &Project, project: &Project) -> Result<(), CommandError> {
+    for channel in &project.channels {
+        for (i, host) in channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host) {
+            let count = |devices: &[suhina_model::Device]| {
+                devices.iter().filter(|d| d.clip_host && d.kind == host.kind).count()
+            };
+            let earlier = count(&channel.devices[..i]);
+            if earlier > 0
+                && earlier >= before.channels.iter().find(|c| c.id == channel.id).map_or(0, |c| count(&c.devices))
+            {
+                return Err(format!("{} already edits clips on this track", host.name).into());
+            }
+        }
+    }
+    Ok(())
+}

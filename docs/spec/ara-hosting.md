@@ -57,12 +57,19 @@ track's, so the plug-in is no longer one of the track's effects:
   sources, as described below. A clip from a file before clips named their host (`"ara": true`) plays through its channel's first one.
 - **The clip's menu:** **ARA ›** lists the installed plug-ins that edit clips
   (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
-  picking one plays the clip through it and opens its editor in the clip's place. An edited clip
+  picking the first editor binds the clip. Picking an existing track editor opens it.
+  For a new editor after a live one, Suhina renders the live output into the new editor.
+  Save the project first so the intermediate WAV has a home. An edited clip
   also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
 - **ARA stages.** Save the project, then choose **Render <editor> into ›** on a clip to
   feed one editor's output to another. The numbered buttons open the retained editors.
   Choosing an editor to view leaves the signal path alone. The same plug-in can appear
-  once per clip. **Render this state** prints just the selected editor, before clip gain,
+  once per track and serve several clips. Both the clip editor and Devices › ARA show
+  the selected clip's stages first, then the track's other editors. A tab for another
+  clip selects that clip. A host without clips has no render target. During a menu the
+  embedded editor hides until the menu closes. While a host loads or after it crashes,
+  the source plays through the track directly. **Restart** retries a crashed editor.
+  **Render this state** prints just the selected editor, before clip gain,
   fades and track devices, to a new stereo float WAV in the project's `ARA/` folder.
   On the last stage the WAV plays directly. On an earlier stage the next editor gets the
   new samples with the same source and modification IDs. The editor decides how it

@@ -3061,3 +3061,32 @@ fn ara_stage_buttons_address_the_selected_editor() {
     assert_eq!(harness.state()[1].id, "view.araStage");
     assert_eq!(harness.state()[1].params["device"], 1);
 }
+
+#[test]
+fn ara_tab_and_render_target_the_chosen_stage() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let steps = [(3, "Tune".to_owned(), false), (1, "Pitch".to_owned(), false)];
+            show_ara_steps(
+                ui,
+                ui.available_rect_before_wrap(),
+                (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                &steps,
+                false,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("2  Pitch").click();
+    harness.run();
+    harness.get_by_label("Render this state").click();
+    harness.run();
+    let actions = harness.state();
+    assert_eq!(actions[0].id, "view.araStage");
+    assert_eq!(actions[0].params["device"], 1);
+    assert_eq!(actions[1].id, "view.araRender");
+    assert_eq!(actions[1].params, json!({"track":2,"clip":7,"device":3}));
+}

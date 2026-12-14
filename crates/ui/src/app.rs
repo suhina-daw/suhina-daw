@@ -4950,18 +4950,13 @@ impl App {
             // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
             // its ARA submenu (`plugin`).
             "view.araStage" | "view.araRender" => {
-                if let (Some(project), Some(track), Some(clip), Some(device)) = (
-                    self.projects.active(),
-                    number("track").map(TrackId),
-                    number("clip").map(ClipId),
-                    number("device").map(|v| v as usize),
-                ) {
+                if let (Some(track), Some(clip), Some(device)) =
+                    (number("track").map(TrackId), number("clip").map(ClipId), number("device").map(|v| v as usize))
+                {
                     if action.id == "view.araRender" {
                         self.start_ara_render(track, clip, Some(device), "");
                     } else {
-                        self.ara_stage = Some((project, track, clip, device));
-                        self.ara_armed = Some((track, clip));
-                        self.ara_opened = None;
+                        self.focus_ara_stage(track, clip, device);
                     }
                 }
             }

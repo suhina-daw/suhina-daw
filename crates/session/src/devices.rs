@@ -1921,6 +1921,9 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         return Ok(json!({ "device": at, "on": on, "changed": false }));
     }
     if on {
+        if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind) {
+            return Err(format!("{} already edits clips on this track", device.name).into());
+        }
         if !is_plugin(&device.kind) || device.instrument {
             return Err(format!("{} does not edit clips over ARA; only an effect plug-in can", device.name).into());
         }
@@ -3105,6 +3108,9 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     let may_edit_clips = plugin.ara || plugin.plugin_format() == suhina_plugins::scan::PluginFormat::Vst3;
     let clip_host = may_edit_clips && Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true);
     let hosts = channel.devices.iter().filter(|d| d.clip_host).count();
+    if clip_host && let Some(at) = channel.devices.iter().position(|d| d.clip_host && d.kind == device.kind) {
+        return Ok(json!({"device": at, "clip_host": true, "ara": plugin.ara, "changed": false}));
+    }
     let moved_first = clip_host && Args::new(params).has("position") && position != hosts;
     let position = if clip_host { hosts } else { position };
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);

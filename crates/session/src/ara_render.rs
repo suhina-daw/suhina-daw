@@ -57,6 +57,36 @@ impl Session {
         chain
     }
 
+    /// The clip's signal path first, followed by the track's other editors.
+    /// Viewing another host never changes which clips it plays.
+    pub fn ara_tabs(&self, track: TrackId, id: ClipId) -> Vec<(usize, String, bool)> {
+        let mut tabs = self.ara_chain(track, id);
+        if let Some(channel) = self.project.channel_of_track(track) {
+            for (i, device) in channel.devices.iter().enumerate() {
+                if device.clip_host && !tabs.iter().any(|(at, _, _)| *at == i) {
+                    tabs.push((i, device.name.clone(), false));
+                }
+            }
+        }
+        tabs
+    }
+
+    /// Keep the selected clip when possible. A host with no regions has no render target.
+    pub fn ara_target(&self, track: TrackId, preferred: ClipId, device: usize) -> Option<ClipId> {
+        let host = self.project.channel_of_track(track)?.devices.get(device)?.id;
+        self.project
+            .arrangement
+            .lanes
+            .iter()
+            .filter(|l| l.track == Some(track))
+            .flat_map(|l| &l.clips)
+            .filter(|c| {
+                self.project.clip_host_of(track, c) == Some(device) || c.audio.ara_stages.iter().any(|s| s.host == host)
+            })
+            .map(|c| c.id)
+            .min_by_key(|id| *id != preferred)
+    }
+
     /// Capture the current edit, refusing stale state or a missing source.
     pub fn prepare_ara_render(
         &mut self,
@@ -355,6 +385,15 @@ mod tests {
         let mut s = Session::new(p);
         let data = |v| AudioData { sample_rate: 48000, channels: 2, samples: vec![v; 192000] };
         s.add_audio("take.wav".into(), data(0.1));
+        let mut duplicate = s.project.clone();
+        let channel = duplicate.channel_mut(channel).unwrap();
+        channel.devices.push(channel.devices[0].clone());
+        assert!(crate::clip_ara::check_unique_hosts(&s.project, &duplicate).is_err());
+        assert!(crate::clip_ara::check_unique_hosts(&duplicate, &duplicate).is_ok());
+        assert_eq!(s.ara_tabs(track, id).len(), 3);
+        assert_eq!(s.ara_chain(track, id).len(), 1);
+        assert_eq!(s.ara_target(track, ClipId::NONE, 0), Some(id));
+        assert_eq!(s.ara_target(track, id, 1), None);
         let render = |s: &mut Session, host: DeviceId, n: u32| {
             let clip = s.project.clip(id).unwrap().clone();
             let path = std::env::temp_dir().join(format!("ara-stage-{n}.wav"));
@@ -366,6 +405,9 @@ mod tests {
         s.project.clip_mut(id).unwrap().ara = Some(hosts[1]);
         render(&mut s, hosts[1], 3);
         s.project.clip_mut(id).unwrap().ara = Some(hosts[2]);
+        assert_eq!(s.ara_target(track, id, 0), Some(id));
+        assert_eq!(s.ara_target(track, id, 2), Some(id));
+        assert_eq!(s.ara_tabs(track, id), s.ara_chain(track, id));
         let before = s.project.clone();
         let document =
             |s: &Session, i| crate::ara::Layout::of(&s.project, s.audio(), track, i).document(s.audio()).unwrap().0;

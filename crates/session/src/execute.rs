@@ -210,6 +210,7 @@ impl Session {
             if prepared.spec.id == "device.add" {
                 crate::devices::follow_preset(self, params, &value);
             }
+            crate::clip_ara::check_unique_hosts(before, &self.project)?;
             crate::clip_ara::keep_hosts_first(&mut self.project);
             crate::clip_ara::keep_legacy_owners(before, &mut self.project);
             // A clip whose clip host was removed (or is no host now) plays as it is.
