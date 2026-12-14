@@ -137,6 +137,12 @@ pub enum NewProject {
     Template(PathBuf),
 }
 
+struct RunningScan {
+    receive: std::sync::mpsc::Receiver<ScanDone>,
+    progress: std::sync::Arc<suhina_plugins::scan::ScanProgress>,
+    started: std::time::Instant,
+}
+
 /// A finished plug-in scan: the library with its new catalog, and how many files were read and
 /// failed, or why the scan could not run.
 struct ScanDone {
@@ -539,7 +545,7 @@ pub struct App {
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
     plugins_read: bool,
-    scan: Option<std::sync::mpsc::Receiver<ScanDone>>,
+    scan: Option<RunningScan>,
     /// Which keys run which action, and whether that changed and should be saved.
     keymap: Keymap,
     keymap_changed: bool,

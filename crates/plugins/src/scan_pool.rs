@@ -196,6 +196,17 @@ pub fn scan_files(
     workers: usize,
     timeout: &(dyn Fn(&str) -> Duration + Sync),
 ) -> Vec<Scanned> {
+    scan_pass(host, files, workers, timeout, &Default::default(), false)
+}
+
+fn scan_pass(
+    host: &Path,
+    files: &[String],
+    workers: usize,
+    timeout: &(dyn Fn(&str) -> Duration + Sync),
+    progress: &crate::scan::ScanProgress,
+    retry: bool,
+) -> Vec<Scanned> {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| !files.get(i).is_some_and(|f| is_shell(Path::new(f))));
     let queue = Mutex::new(order.into_iter().collect::<VecDeque<usize>>());
@@ -207,6 +218,7 @@ pub fn scan_files(
                 loop {
                     let Some(index) = queue.lock().ok().and_then(|mut q| q.pop_front()) else { return };
                     let Some(file) = files.get(index) else { continue };
+                    progress.started(Path::new(file), retry);
                     let scanned = if file.contains('\n') {
                         Scanned::Failed("the path has a line break".into())
                     } else {
@@ -222,6 +234,7 @@ pub fn scan_files(
                             None => Scanned::Failed("could not start the scanner".into()),
                         }
                     };
+                    progress.finished(Path::new(file), retry || !matches!(scanned, Scanned::Failed(_)));
                     if let Ok(mut results) = results.lock()
                         && let Some(slot) = results.get_mut(index)
                     {
@@ -249,14 +262,24 @@ pub fn scan_files_retrying(
     workers: usize,
     timeout: &(dyn Fn(&str) -> Duration + Sync),
 ) -> (Vec<Scanned>, Vec<usize>) {
-    let mut results = scan_files(host, files, workers, timeout);
+    scan_files_with_progress(host, files, workers, timeout, &Default::default())
+}
+
+pub(crate) fn scan_files_with_progress(
+    host: &Path,
+    files: &[String],
+    workers: usize,
+    timeout: &(dyn Fn(&str) -> Duration + Sync),
+    progress: &crate::scan::ScanProgress,
+) -> (Vec<Scanned>, Vec<usize>) {
+    let mut results = scan_pass(host, files, workers, timeout, progress, false);
     let failed: Vec<usize> =
         results.iter().enumerate().filter(|(_, r)| matches!(r, Scanned::Failed(_))).map(|(i, _)| i).collect();
     if failed.is_empty() {
         return (results, failed);
     }
     let again: Vec<String> = failed.iter().filter_map(|&i| files.get(i).cloned()).collect();
-    for (&index, scanned) in failed.iter().zip(scan_files(host, &again, 1, timeout)) {
+    for (&index, scanned) in failed.iter().zip(scan_pass(host, &again, 1, timeout, progress, true)) {
         if let Some(slot) = results.get_mut(index) {
             *slot = scanned;
         }

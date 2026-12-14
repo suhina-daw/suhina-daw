@@ -1953,8 +1953,60 @@ fn selected(
     }
 }
 
-/// The status bar: how many plug-ins, shown and picked on the left, the scan on the right.
+fn scan_label(progress: &suhina_plugins::scan::ScanSnapshot) -> (String, Option<f32>) {
+    use suhina_plugins::scan::ScanStage;
+    match progress.stage {
+        ScanStage::Finding => ("Finding plug-ins…".into(), None),
+        ScanStage::AudioUnits => ("Scanning Audio Units…".into(), None),
+        ScanStage::Saving => ("Saving plug-ins…".into(), None),
+        ScanStage::Reading | ScanStage::Retrying if progress.total == 0 => ("Checking catalog…".into(), None),
+        ScanStage::Reading | ScanStage::Retrying => {
+            let action = if progress.stage == ScanStage::Retrying { "Retrying" } else { "Scanning" };
+            let unit = if progress.total == 1 { "file" } else { "files" };
+            (
+                format!("{action}  {} / {} {unit}", progress.completed, progress.total),
+                Some(progress.completed as f32 / progress.total as f32),
+            )
+        }
+    }
+}
+
+/// The file count replaces the selection while the table still shows the old catalog.
+fn scan_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView) {
+    let small = theme::ui_font(theme::TEXT_SMALL);
+    let (label, fraction) = scan_label(&plugins.scan_progress);
+    let elapsed = plugins.scan_elapsed;
+    let file =
+        plugins.scan_progress.active.last().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy();
+    let label = format!("{label}   ·   {:02}:{:02}     {file}", elapsed / 60, elapsed % 60);
+    let width = (rect.width() * 0.32).min(320.0);
+    let right = rect.right() - 46.0;
+    let track = Rect::from_min_size(Pos2::new(right - width, rect.center().y - 3.0), Vec2::new(width, 6.0));
+    let mut left = rect;
+    left.set_right(track.left() - 12.0);
+    widgets::text_in(painter, left, Align2::LEFT_CENTER, &label, small.clone(), ink().secondary);
+    painter.rect_filled(track, 3.0, ink().line);
+    let mut fill = track;
+    if let Some(done) = fraction {
+        fill.set_width(width * done);
+        let percent = format!(
+            "{}%",
+            (plugins.scan_progress.completed * 100).checked_div(plugins.scan_progress.total).unwrap_or_default()
+        );
+        widgets::text_in(painter, rect, Align2::RIGHT_CENTER, &percent, small, ink().secondary);
+    } else {
+        let phase = painter.ctx().input(|i| (i.time * 3.0).sin() as f32);
+        fill.set_width(width * 0.25);
+        fill = fill.translate(Vec2::new(width * 0.375 * (1.0 + phase), 0.0));
+    }
+    if fill.width() > 0.0 {
+        painter.rect_filled(fill, 3.0, ink().accent);
+    }
+}
 fn status_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView, lines: &[Line]) {
+    if plugins.scanning {
+        return scan_bar(painter, rect, plugins);
+    }
     let small = theme::ui_font(theme::TEXT_SMALL);
     let total = plugins.found.len() + plugins.failed.len() + plugins.incompatible.len();
     let mut left = format!("{} plug-ins", plugins.found.len());
@@ -1963,7 +2015,7 @@ fn status_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView, lines:
     }
     left += &format!(" · {} selected", plugins.manager.picked.len());
     widgets::text_in(painter, rect, Align2::LEFT_CENTER, &left, small.clone(), ink().secondary);
-    let (word, dot) = if plugins.scanning { ("Scanning…", ink().accent) } else { ("Scan complete", ink().ok) };
+    let (word, dot) = ("Scan complete", ink().ok);
     let width = painter.layout_no_wrap(word.to_string(), small.clone(), ink().secondary).size().x;
     widgets::text_in(painter, rect, Align2::RIGHT_CENTER, word, small, ink().secondary);
     painter.circle_filled(Pos2::new(rect.right() - width - 10.0, rect.center().y), 3.5, dot);

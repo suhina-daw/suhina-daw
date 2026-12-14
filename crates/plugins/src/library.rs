@@ -602,6 +602,11 @@ impl Library {
     /// Scans every folder and saves the catalog. With `all`, forgets what earlier scans learned
     /// first, so every file is read again (failed ones too).
     pub fn scan(&mut self, all: bool) -> Result<Report, String> {
+        self.scan_with_progress(all, &Default::default())
+    }
+
+    /// Like [Self::scan], with live progress for the manager.
+    pub fn scan_with_progress(&mut self, all: bool, progress: &crate::scan::ScanProgress) -> Result<Report, String> {
         self.load();
         if !self.host.exists() {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
@@ -613,7 +618,7 @@ impl Library {
         }
         let folders = self.folders();
         let listed = self.folder_list();
-        let mut report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let mut report = self.catalog.scan_folders_with_progress(&self.host, &folders, SCAN_TIMEOUT, progress);
         // Audio Units come from the system registry, not from a folder: the standard Component
         // folders switch that scan on. A library without standard folders does not ask; with
         // standard folders but none listed there is no switch to turn off, so it still asks;
@@ -621,6 +626,7 @@ impl Library {
         let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
         let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
         if audio_units_on(self.standard, listed_au, au_on) {
+            progress.stage(crate::scan::ScanStage::AudioUnits);
             let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
             // The registry's own rows count in the report too: its units are what a Mac scan
             // found, and a registry that did not answer is a failure, not a silent empty list.
@@ -630,6 +636,7 @@ impl Library {
         } else {
             self.catalog.forget_audio_units();
         }
+        progress.stage(crate::scan::ScanStage::Saving);
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }

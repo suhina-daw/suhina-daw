@@ -415,3 +415,14 @@ fn ara_filter_keeps_disabled_editors_available_to_switch_back_on() {
     *plugins.found.last_mut().unwrap() = editor;
     assert_eq!(names(&plugins, &state), ["Tune"]);
 }
+
+#[test]
+fn scan_progress_only_shows_a_fraction_for_known_work() {
+    let progress = suhina_plugins::scan::ScanProgress::default();
+    assert_eq!(scan_label(&progress.snapshot()).1, None);
+    progress.begin(0);
+    assert_eq!(scan_label(&progress.snapshot()).1, None);
+    progress.begin(4);
+    progress.finished(std::path::Path::new("delay.clap"), true);
+    assert_eq!(scan_label(&progress.snapshot()), ("Scanning  1 / 4 files".into(), Some(0.25)));
+}

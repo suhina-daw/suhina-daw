@@ -66,7 +66,10 @@ current theme: switching the theme changes the manager with the rest of the app.
   click switches on the ones that are off, as `plugin.setEnabled` each), **Scan N files again**
   for the picked files, and the list of what is picked with each one's state.
 - **Status bar:** how many plug-ins, how many rows the filters show when not all, and how many
-  are picked on the left; whether a scan runs on the right.
+  are picked. During a scan this area shows the stage, elapsed time and an active filename.
+  Once the file count is known, the bar and percentage show completed files out of those
+  needing a read. A file with several plug-ins counts once, and a retry counts only when it
+  finishes. Discovery, Audio Unit lookup and saving show a moving bar without a percentage.
 
 A dialog too narrow for all three drops the selected plug-in's panel first, then the sidebar.
 

@@ -133,6 +133,8 @@ pub struct PluginsView {
     pub incompatible: Vec<(String, String, Option<String>)>,
     /// A scan is running in the background.
     pub scanning: bool,
+    pub scan_progress: suhina_plugins::scan::ScanSnapshot,
+    pub scan_elapsed: u64,
     /// The folder typed into the add field, and the format chosen for it.
     pub new_folder: String,
     pub new_format: suhina_plugins::scan::FolderFormat,

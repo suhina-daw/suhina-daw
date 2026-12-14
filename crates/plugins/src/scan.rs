@@ -24,6 +24,75 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// Current work in a background scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScanStage {
+    /// Walking folders and checking the cache.
+    #[default]
+    Finding,
+    /// Reading files for the first time.
+    Reading,
+    /// Giving failed files a second chance.
+    Retrying,
+    /// Querying the system registry.
+    AudioUnits,
+    /// Writing the catalog.
+    Saving,
+}
+
+/// One consistent reading of all workers' progress.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanSnapshot {
+    /// What the scanner is doing.
+    pub stage: ScanStage,
+    /// Files to read, excluding cache hits.
+    pub total: usize,
+    /// Files with their final result, including failures.
+    pub completed: usize,
+    /// Files still open in workers, most recently started last.
+    pub active: Vec<PathBuf>,
+}
+
+/// Shared by a scan's workers and polled by the window.
+#[derive(Default)]
+pub struct ScanProgress(std::sync::Mutex<ScanSnapshot>);
+
+impl ScanProgress {
+    fn state(&self) -> std::sync::MutexGuard<'_, ScanSnapshot> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Read without holding the lock while painting.
+    pub fn snapshot(&self) -> ScanSnapshot {
+        self.state().clone()
+    }
+
+    /// Start a batch after discovery.
+    pub fn begin(&self, total: usize) {
+        *self.state() = ScanSnapshot { total, stage: ScanStage::Reading, ..Default::default() };
+    }
+
+    pub(crate) fn stage(&self, stage: ScanStage) {
+        self.state().stage = stage;
+    }
+
+    /// Track a file until this attempt ends.
+    pub fn started(&self, file: &Path, retry: bool) {
+        let mut state = self.state();
+        state.stage = if retry { ScanStage::Retrying } else { ScanStage::Reading };
+        state.active.push(file.to_owned());
+    }
+
+    /// A first failure stays pending until the serial retry finishes.
+    pub fn finished(&self, file: &Path, final_result: bool) {
+        let mut state = self.state();
+        state.active.retain(|p| p != file);
+        if final_result {
+            state.completed += 1;
+        }
+    }
+}
+
 /// The line the host prints its scan result on; anything else a plug-in prints is ignored.
 pub const SCAN_MARKER: &str = "SUHINA-SCAN ";
 /// Folder levels a scan goes down.
@@ -895,6 +964,16 @@ impl Catalog {
 
     /// [`Catalog::scan`] with a format for each folder ([`find_files_of`]).
     pub fn scan_folders(&mut self, host: &Path, folders: &[(PathBuf, FolderFormat)], timeout: Duration) -> Report {
+        self.scan_folders_with_progress(host, folders, timeout, &ScanProgress::default())
+    }
+
+    pub(crate) fn scan_folders_with_progress(
+        &mut self,
+        host: &Path,
+        folders: &[(PathBuf, FolderFormat)],
+        timeout: Duration,
+        progress: &ScanProgress,
+    ) -> Report {
         let now = now();
         let files = find_files_of(folders);
         let mut report = Report::default();
@@ -927,7 +1006,8 @@ impl Catalog {
             }
             to_read.push((file, modified, size));
         }
-        let fresh = read_files(host, to_read, timeout, now, &mut report);
+        progress.begin(to_read.len());
+        let fresh = read_files(host, to_read, timeout, now, &mut report, progress);
         self.take_in(fresh, &mut report);
         report
     }
@@ -988,7 +1068,14 @@ impl Catalog {
         }
         let (modified, size) = stamp(file).ok_or_else(|| format!("{} is gone", file.display()))?;
         let mut report = Report::default();
-        let fresh = read_files(host, vec![(file.to_path_buf(), modified, size)], timeout, now(), &mut report);
+        let fresh = read_files(
+            host,
+            vec![(file.to_path_buf(), modified, size)],
+            timeout,
+            now(),
+            &mut report,
+            &ScanProgress::default(),
+        );
         self.take_in(fresh, &mut report);
         Ok(report)
     }
@@ -1104,6 +1191,7 @@ fn read_files(
     timeout: Duration,
     now: u64,
     report: &mut Report,
+    progress: &ScanProgress,
 ) -> Vec<Entry> {
     use crate::scan_pool::module_info;
     let mut fresh: Vec<Entry> = Vec::new();
@@ -1128,11 +1216,12 @@ fn read_files(
                 }
             },
         };
+        progress.finished(&file, true);
         fresh.push(Entry { path: file, bundle: None, modified, size, scanned, tried: now });
     }
-    load_files(host, native, timeout, now, report, &mut fresh);
+    load_files(host, native, timeout, now, report, &mut fresh, progress);
     if let Some(bridge) = bridge_host {
-        load_files(&bridge, bridged, timeout, now, report, &mut fresh);
+        load_files(&bridge, bridged, timeout, now, report, &mut fresh, progress);
     }
     fresh
 }
@@ -1145,13 +1234,15 @@ fn load_files(
     now: u64,
     report: &mut Report,
     fresh: &mut Vec<Entry>,
+    progress: &ScanProgress,
 ) {
-    use crate::scan_pool::{default_workers, scan_files_retrying, timeout_for};
+    use crate::scan_pool::{default_workers, scan_files_with_progress, timeout_for};
     if to_load.is_empty() {
         return;
     }
     let names: Vec<String> = to_load.iter().map(|(f, _, _)| f.display().to_string()).collect();
-    let (loaded, retried) = scan_files_retrying(host, &names, default_workers(), &|f| timeout_for(f, timeout));
+    let (loaded, retried) =
+        scan_files_with_progress(host, &names, default_workers(), &|f| timeout_for(f, timeout), progress);
     report.retried.extend(retried.iter().filter_map(|&i| to_load.get(i)).map(|(f, _, _)| f.clone()));
     for ((file, modified, size), mut scanned) in to_load.into_iter().zip(loaded) {
         if let Scanned::Plugins(plugins) = &mut scanned {

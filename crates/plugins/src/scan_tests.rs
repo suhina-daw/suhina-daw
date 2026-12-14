@@ -392,3 +392,23 @@ fn old_shell_marks_are_cleared_until_the_next_scan() {
     assert!(read.plugins().all(|p| !p.ara));
     assert_eq!(read.entries()[0].modified, 0);
 }
+
+#[test]
+fn parallel_files_stay_visible_and_retries_count_once() {
+    let progress = ScanProgress::default();
+    let slow = Path::new("shell.vst3");
+    let fast = Path::new("delay.clap");
+    progress.begin(2);
+    progress.started(slow, false);
+    progress.started(fast, false);
+    progress.finished(fast, false);
+    assert_eq!(progress.snapshot().active, vec![slow.to_owned()]);
+    assert_eq!(progress.snapshot().completed, 0);
+    progress.finished(slow, true);
+    progress.started(fast, true);
+    assert_eq!(progress.snapshot().stage, ScanStage::Retrying);
+    assert_eq!(progress.snapshot().completed, 1);
+    progress.finished(fast, true);
+    assert_eq!(progress.snapshot().completed, 2);
+    assert!(progress.snapshot().active.is_empty());
+}

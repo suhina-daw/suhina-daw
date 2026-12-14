@@ -571,13 +571,19 @@ impl App {
             PluginRequest::ScanFiles(files) => {
                 let mut library = self.projects.library_mut().clone();
                 let (done, receive) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(suhina_plugins::scan::ScanProgress::default());
+                let worker = std::sync::Arc::clone(&progress);
                 let count = files.len();
+                progress.begin(count);
                 let started = std::thread::Builder::new().name("suhina-plugin-scan".into()).spawn(move || {
                     // Each file read again in turn; the first that cannot be stops the rest.
                     let mut totals = Ok((0, 0));
                     for file in &files {
-                        match library.scan_file_again(std::path::Path::new(file)) {
+                        let path = std::path::Path::new(file);
+                        worker.started(path, false);
+                        match library.scan_file_again(path) {
                             Ok(r) => {
+                                worker.finished(path, true);
                                 if let Ok((read, failed)) = &mut totals {
                                     *read += r.read.len();
                                     *failed += r.failed.len();
@@ -593,7 +599,9 @@ impl App {
                 });
                 match started {
                     Ok(_) => {
-                        self.scan = Some(receive);
+                        self.plugins.scan_progress = progress.snapshot();
+                        self.plugins.scan_elapsed = 0;
+                        self.scan = Some(RunningScan { receive, progress, started: Instant::now() });
                         self.plugins.scanning = true;
                         self.status = Status::Hint(if count == 1 {
                             "Scanning the file again".into()
@@ -613,13 +621,17 @@ impl App {
             PluginRequest::Scan { all } => {
                 let mut library = self.projects.library_mut().clone();
                 let (done, receive) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(suhina_plugins::scan::ScanProgress::default());
+                let worker = std::sync::Arc::clone(&progress);
                 let started = std::thread::Builder::new().name("suhina-plugin-scan".into()).spawn(move || {
-                    let report = library.scan(all).map(|r| (r.read.len(), r.failed.len()));
+                    let report = library.scan_with_progress(all, &worker).map(|r| (r.read.len(), r.failed.len()));
                     let _unheard = done.send(ScanDone { library, report });
                 });
                 match started {
                     Ok(_) => {
-                        self.scan = Some(receive);
+                        self.plugins.scan_progress = progress.snapshot();
+                        self.plugins.scan_elapsed = 0;
+                        self.scan = Some(RunningScan { receive, progress, started: Instant::now() });
                         self.plugins.scanning = true;
                         self.status = Status::Hint("Scanning for plug-ins".into());
                     }
@@ -631,8 +643,10 @@ impl App {
 
     /// Picks up a finished background scan.
     pub(super) fn poll_scan(&mut self, ctx: &egui::Context) {
-        let Some(receive) = &self.scan else { return };
-        match receive.try_recv() {
+        let Some(scan) = &self.scan else { return };
+        self.plugins.scan_progress = scan.progress.snapshot();
+        self.plugins.scan_elapsed = scan.started.elapsed().as_secs();
+        match scan.receive.try_recv() {
             Ok(ScanDone { library, report }) => {
                 *self.projects.library_mut() = library;
                 self.status = match report {
