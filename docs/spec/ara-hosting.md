@@ -120,6 +120,96 @@ track's, so the plug-in is no longer one of the track's effects:
   plug-in's own state, so a save or a restart keeps the edits and the binding until a document
   restores them.
 
+## ARA signal flow and refresh decisions
+
+The diagram follows one enabled arrangement clip. A, B and C stand for different
+editors. The order belongs to the clip. Switching tabs only changes which editor
+receives the selection.
+
+```mermaid
+flowchart TD
+    S["Scan VST3 classes • apply per-plug-in ARA setting"] --> A["Clip menu → ARA → choose live editor A"]
+    A --> Q{"User action"}
+    A -->|Playback| L
+    Q -->|Open a stage| V["Select its region • leave playback unchanged"]
+    V --> Q
+    Q -->|Choose a different live editor| X["Change live assignment • no audio transfer"]
+    Q -->|Render this state| P
+    Q -->|Render A into B| P
+    Q -->|Add B after a printed final stage| B
+    P{"Saved project, available source and host, earlier prints current?"}
+    P -->|No| F["Keep prior playback • show reason"]
+    P -->|Yes| R["Snapshot state → offline editor at song position → new float WAV"]
+    R -->|Failed, silent or nonfinite| F
+    R -->|Written| I{"Same clip and target? Private output on refresh?"}
+    I -->|No| O["Reject install • WAV may remain on disk"]
+    I -->|Yes| J{"Already printed?"}
+    J -->|No| N["Retain host, input and passes • make WAV the clip source"]
+    N -->|Render into B| B["Bind B to the new source"]
+    N -->|Render this state| D["Play the printed WAV"]
+    J -->|Yes| U["Replace only this output • keep content identity"]
+    U -->|Has successor| H["Notify next editor of changed samples • flag later prints *"]
+    H --> K{"Any later print marked *?"}
+    K -->|Yes| W["Keep previous downstream sound until refreshed"]
+    W -->|Render first starred stage| P
+    W -->|Playback| M
+    K -->|No| L["Live final editor"]
+    U -->|No successor| D
+    X --> L
+    B --> L
+    L --> M["Clip gain and fades → track devices → Main"]
+    D --> M
+```
+
+**Example with three editors.** A and B have been printed. C is live.
+
+```mermaid
+flowchart LR
+    O["Original"] --> A["A"] --> WA["WAV A"] --> B["B"] --> WB["WAV B"] --> C["C"] --> Mix["Mix"]
+```
+
+| Action | B reads | C reads | What reaches the mix |
+| --- | --- | --- | --- |
+| Open A and edit | A1 | B1 | C over B1 |
+| Render A | A2 | B1 | C over B1, B marked * |
+| Render B | A2 | B2 | C over B2 |
+| Render C | A2 | B2 | C1 WAV alone |
+| Undo the last print | A2 | B2 | C over B2 |
+
+Each number identifies a file revision. The star tracks a changed upstream print,
+not every unsaved gesture. A live successor can reanalyze immediately. Its own
+note boundaries and edits are plug-in dependent. No stage writes back upstream.
+While stopped, auditions are allowed. During playback only the assigned live host
+can contribute at the clip's frames. A fully printed clip bypasses all clip hosts.
+
+### Where to investigate a broken chain
+
+| Symptom or boundary | First check | Implementation |
+| --- | --- | --- |
+| Wrong editor appears | Class identity and the library ARA override | [Scanner](../../crates/plugins/src/scan.rs), [manager](../../crates/ui/src/settings/plugin_manager.rs) |
+| The wrong stage opens | Compare the selected tab with the live playback owner | [Detail area](../../crates/ui/src/app/detail_area.rs), [clip assignment](../../crates/session/src/clip_ara.rs) |
+| Printing fails | Check duration, previous file, stale predecessors, state capture and offline response. A clip must fit in one hour. | [Prepare, render and install](../../crates/session/src/ara_render.rs) |
+| The next editor reads old audio | Compare WAV versions, source ID, mapping address and modification ID. Check the host update after installation. | [Layout](../../crates/session/src/ara.rs), [rack](../../crates/session/src/rack.rs), [sample access](../../crates/plugin-host/src/ara.rs) |
+| A voice doubles | Check playback masks even when an old renderer returns nonzero samples | [Host gains](../../crates/engine/src/lib.rs), [mix](../../crates/engine/src/chain.rs) |
+| State differs after reopen or undo | Compare ordered host/input IDs, passes, stale flags, live owner, plug-in archives and external WAVs | [Model](../../crates/model/src/clip_audio.rs), [project file](../../crates/project-file/src/lib.rs) |
+
+### Regression cases to keep
+
+- Refresh A with B and C already printed. Refreshing C before B must fail. After B,
+  C stays starred until its own render. Repeat after saving and reopening.
+- Change a clip during the worker render, then try a shared output. Check both the
+  previous sound and any unreferenced WAV. Undo changes references and can need old files.
+- Test a moved, split, trimmed or looped clip and a tempo change. Compare saved passes
+  with the new song range. A duration change currently blocks refresh.
+- Change a pitch by hand upstream. Verify the downstream analysis and hand-edited notes
+  separately. Stable IDs alone cannot prove musical edits still align.
+- Simulate an editor refusing a source update. WAV installation and the host's later
+  response are separate events. Check for disagreement between live playback and reopen.
+
+Start with [the three-stage refresh and undo test](../../crates/session/src/ara_render.rs)
+and [the two-renderer playback tests](../../crates/engine/src/plugin_tests.rs).
+
+
 ## What runs
 
 What runs now, in [#667](https://github.com/suhina-daw/suhina-daw/pull/667) (stages 3 to 6 of
