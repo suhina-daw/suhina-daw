@@ -2004,10 +2004,23 @@ pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions:
 #[derive(Default)]
 pub(crate) struct StageInfo {
     pub progress: Option<u8>,
+    pub opening: Option<(String, String)>,
     pub activity: Option<(String, Option<f32>)>,
     pub live: Option<usize>,
     pub printed: Vec<usize>,
     pub preview: Option<usize>,
+}
+
+impl StageInfo {
+    fn opening_label(&self) -> Option<String> {
+        let (source, destination) = self.opening.as_ref()?;
+        let phase = match self.progress? {
+            u8::MAX => format!("Preparing {source}…"),
+            100 => "Saving WAV…".into(),
+            n => format!("Rendering {source} {n}%"),
+        };
+        Some(format!("Opening {destination} · {phase}"))
+    }
 }
 
 /// The editor being viewed is independent of the last stage heard on the track.
@@ -2026,30 +2039,60 @@ pub(crate) fn show_ara_steps(
     let y = area.top() + PAD;
     let painter = ui.painter_at(area);
     let params = |device: usize| json!({"track":track.0,"clip":clip.0,"device":device});
-    let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
-    let progress;
-    let label = if let Some(n) = info.progress {
-        progress = match n {
-            u8::MAX => "Preparing…".to_owned(),
-            100 => "Saving WAV…".to_owned(),
-            n => format!("Rendering {n}%"),
+    let opening = info.opening_label();
+    let mut limit = if let Some(label) = opening {
+        let font = theme::ui_font(theme::TEXT);
+        let width = (widgets::text_width(ui, &label, font.clone()) + 24.0).min((area.width() * 0.72).max(0.0));
+        let after_tabs = area.left() + PAD * 2.0 + 198.0 * steps.len() as f32;
+        let left = after_tabs.min(area.right() - PAD - width);
+        let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BUTTON_HEIGHT));
+        let accent = crate::kit::element::CLIP_EDITOR.enter().accent();
+        let response = ui.interact(rect, Id::unique(("ara-opening", track.0)), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        response.on_hover_text(&label);
+        painter.rect_filled(rect, 3.0, accent.gamma_multiply(0.18));
+        let paint = painter.with_clip_rect(rect);
+        let text = rect.shrink2(Vec2::new(8.0, 0.0));
+        widgets::text_in(&paint, text, Align2::LEFT_CENTER, &label, font, accent);
+        let (start, end) = match info.progress {
+            Some(n @ 0..=99) => (0.0, f32::from(n) / 100.0),
+            _ => {
+                let position = ui.input(|i| (i.time * 0.8).fract() as f32);
+                (position * 1.25 - 0.25, position * 1.25)
+            }
         };
-        &progress
-    } else if !bound {
-        "No clips"
-    } else if rendering {
-        "Rendering…"
+        paint.hline(
+            rect.left() + start * width..=rect.left() + end * width,
+            rect.bottom() - 1.0,
+            egui::Stroke::new(2.0, accent),
+        );
+        rect.left()
     } else {
-        "Render this state"
+        let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
+        let progress;
+        let label = if let Some(n) = info.progress {
+            progress = match n {
+                u8::MAX => "Preparing…".to_owned(),
+                100 => "Saving WAV…".to_owned(),
+                n => format!("Rendering {n}%"),
+            };
+            &progress
+        } else if !bound {
+            "No clips"
+        } else if rendering {
+            "Rendering…"
+        } else {
+            "Render this state"
+        };
+        let response = widgets::button_area(ui, render, egui::Id::unique(("ara-render", track.0)), label)
+            .on_hover_text("Write this stage to a new WAV. The next editor keeps its place in the chain.");
+        push_button(ui, &painter, render, "ara-button", &response, label);
+        if bound && !rendering && response.clicked() {
+            actions.push(Action::new("view.araRender", params(current)));
+        }
+        render.left()
     };
-    let response = widgets::button_area(ui, render, egui::Id::unique(("ara-render", track.0)), label)
-        .on_hover_text("Write this stage to a new WAV. The next editor keeps its place in the chain.");
-    push_button(ui, &painter, render, "ara-button", &response, label);
-    if bound && !rendering && response.clicked() {
-        actions.push(Action::new("view.araRender", params(current)));
-    }
-    let mut limit = render.left();
-    if info.printed.contains(&current) && area.width() > 350.0 {
+    if info.opening.is_none() && info.printed.contains(&current) && area.width() > 350.0 {
         let listen = Rect::from_min_size(Pos2::new(limit - 106.0, y), Vec2::new(102.0, BUTTON_HEIGHT));
         let active = info.preview == Some(current);
         let label = if active { "End preview" } else { "Listen live" };

@@ -3148,3 +3148,34 @@ fn ara_menu_and_submenu_only_cover_their_own_pixels() {
     clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(270.0, 215.0), egui::pos2(410.0, 900.0)));
     assert_eq!(p, Placement { menus: [[30, 0, 190, 41], [190, 15, 330, 600], [0; 4], [0; 4]], ..original });
 }
+
+#[test]
+fn ara_stage_announces_the_destination_before_its_tab_exists() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, progress: &mut u8| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                    &[(3, "Auto-Tune".into(), false)],
+                    &StageInfo {
+                        opening: Some(("Auto-Tune".into(), "Melodyne".into())),
+                        progress: Some(*progress),
+                        ..StageInfo::default()
+                    },
+                    true,
+                    &mut Vec::new(),
+                );
+            },
+            u8::MAX,
+        );
+    for (progress, phase) in [(u8::MAX, "Preparing Auto-Tune…"), (42, "Rendering Auto-Tune 42%"), (100, "Saving WAV…")]
+    {
+        *harness.state_mut() = progress;
+        harness.run();
+        harness.get_by_label(&format!("Opening Melodyne · {phase}"));
+    }
+}

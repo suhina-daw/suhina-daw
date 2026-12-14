@@ -137,6 +137,12 @@ pub enum NewProject {
     Template(PathBuf),
 }
 
+enum AraWork {
+    // Let the window present the destination before reading the native editor's archive.
+    Opening { spec: String, announced: bool },
+    Rendering(std::sync::mpsc::Receiver<Result<suhina_session::AraRender, String>>),
+}
+
 struct RenderingAra {
     progress: std::sync::Arc<std::sync::atomic::AtomicU8>,
     source: String,
@@ -144,7 +150,7 @@ struct RenderingAra {
     project: ProjectId,
     track: TrackId,
     clip: ClipId,
-    receive: std::sync::mpsc::Receiver<Result<suhina_session::AraRender, String>>,
+    work: AraWork,
 }
 
 struct RunningScan {

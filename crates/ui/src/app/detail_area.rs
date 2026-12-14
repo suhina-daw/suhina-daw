@@ -155,17 +155,6 @@ impl App {
         }
         let Some(project) = self.projects.active() else { return };
         self.end_other_ara_preview(None);
-        let job = self
-            .projects
-            .session_mut(Some(project))
-            .and_then(|s| s.prepare_ara_render(track, clip, selected, spec.to_owned()));
-        let job = match job {
-            Ok(job) => job,
-            Err(e) => {
-                self.status = Status::Error(e.message().to_owned());
-                return;
-            }
-        };
         let source = self
             .session()
             .and_then(|s| {
@@ -173,27 +162,74 @@ impl App {
                 Some(s.project().channel_of_track(track)?.devices.get(at)?.name.clone())
             })
             .unwrap_or_else(|| "ARA".to_owned());
-        let destination =
-            self.session().and_then(|s| s.ara_plugins().into_iter().find(|(_, id)| id == spec).map(|(name, _)| name));
+        let destination = (!spec.is_empty()).then(|| {
+            self.session()
+                .and_then(|s| s.ara_plugins().into_iter().find(|(_, id)| id == spec).map(|(name, _)| name))
+                .unwrap_or_else(|| "ARA editor".to_owned())
+        });
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(u8::MAX));
-        let published = progress.clone();
+        let work = AraWork::Opening { spec: spec.to_owned(), announced: false };
+        let request = RenderingAra { project, track, clip, progress, source, destination, work };
+        if let Some(name) = &request.destination {
+            self.status = Status::Hint(format!("Opening {name}… · Preparing {}", request.source));
+            self.detail_showing = detail_view::Showing::Clip;
+            self.show_editor();
+            self.rendering_ara = Some(request);
+            self.detail_redraw = true;
+        } else {
+            self.begin_ara_render(request, selected, spec);
+        }
+    }
+
+    fn begin_ara_render(&mut self, mut request: RenderingAra, selected: Option<usize>, spec: &str) {
+        let job = self
+            .projects
+            .session_mut(Some(request.project))
+            .and_then(|s| s.prepare_ara_render(request.track, request.clip, selected, spec.to_owned()));
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                return;
+            }
+        };
+        let published = request.progress.clone();
         let (send, receive) = std::sync::mpsc::channel();
         match std::thread::Builder::new().name("suhina-ara-render".into()).spawn(move || {
             let _unheard =
                 send.send(job.render_with_progress(|n| published.store(n, std::sync::atomic::Ordering::Relaxed)));
         }) {
             Ok(_) => {
-                self.rendering_ara =
-                    Some(RenderingAra { project, track, clip, receive, progress, source, destination });
-                self.status = Status::Hint("Rendering this ARA stage…".into());
+                request.work = AraWork::Rendering(receive);
+                if request.destination.is_none() {
+                    self.status = Status::Hint("Rendering this ARA stage…".into());
+                }
+                self.rendering_ara = Some(request);
             }
             Err(e) => self.status = Status::Error(e.to_string()),
         }
     }
 
     pub(super) fn poll_ara_render(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.rendering_ara.take() else { return };
-        let result = match job.receive.try_recv() {
+        let Some(mut job) = self.rendering_ara.take() else { return };
+        let receive = match &mut job.work {
+            AraWork::Opening { spec, announced } => {
+                if self.projects.active() != Some(job.project) {
+                    return;
+                }
+                if *announced {
+                    let spec = std::mem::take(spec);
+                    self.begin_ara_render(job, None, &spec);
+                } else {
+                    *announced = true;
+                    self.rendering_ara = Some(job);
+                }
+                ctx.request_repaint();
+                return;
+            }
+            AraWork::Rendering(receive) => receive,
+        };
+        let result = match receive.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 if self.projects.active() == Some(job.project) {
@@ -223,7 +259,10 @@ impl App {
                     self.ara_opened = None;
                     self.ara_armed = Some((job.track, job.clip));
                 }
-                self.status = Status::Done("ARA stage rendered".into());
+                self.status = Status::Done(match job.destination {
+                    Some(name) => format!("Rendered {} for {name}", job.source),
+                    None => "ARA stage rendered".into(),
+                });
             }
             Err(e) => self.status = Status::Error(e),
         }
@@ -1067,6 +1106,10 @@ impl App {
                 let project = session.project();
                 let clip = project.clip(c)?;
                 let devices = &project.channel_of_track(t)?.devices;
+                let job = self
+                    .rendering_ara
+                    .as_ref()
+                    .filter(|j| self.projects.active() == Some(j.project) && j.track == t && j.clip == c);
                 Some(detail_view::StageInfo {
                     live: project.clip_host_of(t, clip),
                     printed: clip
@@ -1076,11 +1119,8 @@ impl App {
                         .filter_map(|s| devices.iter().position(|d| d.clip_host && d.id == s.host))
                         .collect(),
                     preview: session.ara_preview().map(|(_, _, d)| d),
-                    progress: self
-                        .rendering_ara
-                        .as_ref()
-                        .filter(|j| self.projects.active() == Some(j.project) && j.track == t && j.clip == c)
-                        .map(|j| j.progress.load(std::sync::atomic::Ordering::Relaxed)),
+                    progress: job.map(|j| j.progress.load(std::sync::atomic::Ordering::Relaxed)),
+                    opening: job.and_then(|j| Some((j.source.clone(), j.destination.clone()?))),
                     activity: session.rack().ara_activity(t),
                 })
             })

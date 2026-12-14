@@ -70,7 +70,8 @@ track's, so the plug-in is no longer one of the track's effects:
   editor. On Windows, plug-in protocol 22 carries up to four menu rectangles. The host
   excludes only those pixels from the editor window. Other hosts retain a rectangular viewport. The editor stays visible during a divider drag. Suhina limits intermediate size
   requests while the plug-in catches up and sends the final size on release.
-  The toolbar reports render progress and the destination editor's analysis. While a host loads or after it crashes,
+  The toolbar names the opening editor before the host reads the source state, then shows
+  render progress, WAV saving and the destination editor's analysis. While a host loads or after it crashes,
   the source plays through the track directly. **Restart** retries a crashed editor.
   The ARA menu marks every plug-in already used on this track as **In use**.
   Dragging tabs changes their display order for this session. The stage numbers keep
