@@ -1639,6 +1639,7 @@ impl Renderer {
         };
         self.songs.record(song, frames);
         for chain in &mut self.graph.chains {
+            chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
             chain.automate_mix(&self.songs, frames);

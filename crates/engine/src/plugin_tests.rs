@@ -1510,7 +1510,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     let mut host = plug(vst3());
     host.clip_host = true;
     let (p, pool) = hosted_project(0.5, vec![host.clone()], true, true);
-    let stand = Stand::new(Behavior::Render(BEAT));
+    let stand = Stand::new(Behavior::Render(2 * BEAT));
     let out = render_offline_from(
         &p,
         RenderInputs::from_audio(&pool, suhina_device_registry::factory())
@@ -1538,7 +1538,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     assert!((out[middle] - full[middle]).abs() < 1e-5, "{} vs {}", out[middle], full[middle]);
     // The click guard at the clip's start scales the host's output too.
     assert!(out[0].abs() < 1e-6, "{}", out[0]);
-    // The second beat: the plain clip, past the host (which is silent there).
+    // The second beat: the plain clip, past the host even if it keeps rendering.
     let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
     let raw = left(
         &render_offline_from(
@@ -1600,7 +1600,8 @@ fn the_last_hosted_clip_sets_the_render_length() {
 /// Two clip hosts lead the chain, each with the clips that name it (ADR 0033 › Amendment: several
 /// ARA plug-ins on a track): two clips of one track play through two hosts, the first beat's
 /// through the first and the second beat's through the second, each at its own clip's gains. Each
-/// runs on silence and their outputs add up, rather than one feeding the other.
+/// erroneously renders both beats, as a plug-in can after a region is reassigned. Only the
+/// renderer assigned to each clip may reach the mix.
 #[test]
 fn two_clips_play_through_two_clip_hosts() {
     let mut first = plug(vst3());
@@ -1618,8 +1619,8 @@ fn two_clips_play_through_two_clip_hosts() {
             RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
                 &p,
                 vec![
-                    (Stand::new(Behavior::RenderSpan(0, BEAT)), EFFECT),
-                    (Stand::new(Behavior::RenderSpan(BEAT, BEAT * 2)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
                 ],
             )),
             SR,

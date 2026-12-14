@@ -67,9 +67,9 @@ track's, so the plug-in is no longer one of the track's effects:
   (`Device::clip_host`), which lead the chain in the order they were added, which the device lists
   leave out and which a device command never puts behind another device. The engine runs each on
   its own (never in a joint block with the plug-ins after it), fed with nothing, so it renders only
-  its own clips; its output is scaled frame by frame by its playing ARA clip's gain and fade (1
-  while stopped, so the editor's auditions sound), the hosts' outputs are summed, and the track's
-  other clips are added after them. Overlaps of ARA clips stay refused (decision 6), so one
+  its own clips. During playback only the assigned host passes each clip's frames, scaled by the
+  clip's gain and fades. A previous editor still rendering a removed region stays silent. While
+  stopped the hosts pass editor auditions at unity. The track's other clips are added after them. Overlaps of ARA clips stay refused (decision 6), so one
   renderer per host is enough; overlaps would need one per concurrently sounding region, round
   robin. A disabled or missing host leaves its clips playing as they are, and so does a removed
   one, whose clips then name none. The default render range includes the end of the last

@@ -288,7 +288,7 @@ pub(crate) fn tap_index(tap: suhina_model::TapPoint) -> usize {
 
 /// A chain's clip hosts' buffers (#990, ADR 0033 › Amendment: several ARA plug-ins on a track):
 /// for each host, the chain's first slots in order, `env`, the gains its output takes frame by
-/// frame (its playing ARA clip's gain and fades; 1 where none plays); `sum`, the hosts' scaled
+/// frame (its playing ARA clip's gain and fades; zero elsewhere during playback); `sum`, the hosts' scaled
 /// outputs so far; and `bypass`, the sound of the track's other clips, which go through none of
 /// them. All interleaved stereo, a block long.
 pub(crate) struct AraHost {
@@ -875,11 +875,6 @@ impl Chain {
         }
         if let Some(host) = self.ara.as_mut() {
             let block = ..frames.min(MAX_BLOCK) * 2;
-            for env in &mut host.env {
-                if let Some(env) = env.get_mut(block) {
-                    env.fill(1.0);
-                }
-            }
             for buffer in [&mut host.sum, &mut host.bypass] {
                 if let Some(buffer) = buffer.get_mut(block) {
                     buffer.fill(0.0);
@@ -1216,6 +1211,19 @@ impl Chain {
                 }
             }
             None => self.add(frame, left, right),
+        }
+    }
+
+    /// Some renderers keep playing after a clip moves to a different editor.
+    /// During playback only host_gains opens the assigned renderer for each frame.
+    /// While stopped, leave editor auditions audible.
+    pub(crate) fn prepare_host_gains(&mut self, frames: usize, running: bool) {
+        if let Some(host) = &mut self.ara {
+            for env in &mut host.env {
+                if let Some(block) = env.get_mut(..frames.min(MAX_BLOCK) * 2) {
+                    block.fill(if running { 0.0 } else { 1.0 });
+                }
+            }
         }
     }
 
