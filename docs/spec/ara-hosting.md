@@ -69,6 +69,15 @@ track's, so the plug-in is no longer one of the track's effects:
   clip selects that clip. A host without clips has no render target. During a menu the
   embedded editor hides until the menu closes. While a host loads or after it crashes,
   the source plays through the track directly. **Restart** retries a crashed editor.
+  The ARA menu marks every plug-in already used on this track as **In use**.
+  Dragging tabs changes their display order for this session. The stage numbers keep
+  their meaning. A **Track** tab opens an editor assigned to a different clip or no clip.
+  **Live** identifies the final processor. **Rendered** means the mix uses a snapshot.
+  Choose **Listen live** on a rendered stage to audition its current settings without
+  later stages. **End preview**, switching stages, hiding the panel, rendering, or
+  rebuilding the playback graph restores the mix. Saving and exporting use the project
+  chain. Right-click a tab to render it or delete the editor from the entire track.
+  Deleting drops the editor's links but keeps existing prints until an upstream refresh.
   **Render this state** prints just the selected editor, before clip gain,
   fades and track devices, to a new stereo float WAV in the project's `ARA/` folder.
   On the last stage the WAV plays directly. On an earlier stage the next editor gets the

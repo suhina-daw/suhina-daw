@@ -4332,6 +4332,7 @@ impl App {
                     over_view(ui, "panel-detail", detail, main, |ui| self.detail_area(ui, &mut actions, geometry))
                 }
                 closed => {
+                    self.end_other_ara_preview(None);
                     self.place_editors(&[]);
                     // A hidden piano roll does not keep the keyboard, nor the view to one track, and
                     // a note its audition sounds goes off.
@@ -4510,6 +4511,14 @@ impl App {
                         // parameter chooser (#1205); read before the session is borrowed.
                         let plugin_lists = self.plugin_lists_for_lanes();
                         if let Some(session) = self.projects.active().and_then(|id| self.projects.get(id)) {
+                            self.arrangement.ara_in_use.clear();
+                            for track in &session.project().tracks {
+                                for device in session.project().clip_hosts(track.id) {
+                                    if let Some(spec) = session.device_spec(track.id, device) {
+                                        self.arrangement.ara_in_use.push((track.id, spec));
+                                    }
+                                }
+                            }
                             self.arrangement.stack_audio = self.settings.sample_stacking;
                             self.arrangement.stack_midi = self.settings.midi_stacking;
                             self.arrangement.double_click_does_nothing = !self.settings.view.double_click_clip;
@@ -4949,11 +4958,26 @@ impl App {
             "view.editor" => self.hide_editor(),
             // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
             // its ARA submenu (`plugin`).
-            "view.araStage" | "view.araRender" => {
+            "view.araSize" => {
+                self.detail_height = if action.params["large"] == true { 820.0 } else { 400.0 };
+                self.detail_max = false;
+            }
+            "view.araStage" | "view.araRender" | "view.araListen" => {
                 if let (Some(track), Some(clip), Some(device)) =
                     (number("track").map(TrackId), number("clip").map(ClipId), number("device").map(|v| v as usize))
                 {
-                    if action.id == "view.araRender" {
+                    if action.id == "view.araListen" {
+                        let target = (track, clip, device);
+                        if let Ok(session) = self.projects.session_mut(None) {
+                            let listen = session.ara_preview() != Some(target);
+                            match session.listen_ara(listen.then_some(target)) {
+                                Ok(()) => self.status = Status::Hint(if listen {
+                                    "Listening to this stage live. Later stages are bypassed until you end preview or render."
+                                } else { "Playing the full chain" }.into()),
+                                Err(e) => self.status = Status::Error(e.message().to_owned()),
+                            }
+                        }
+                    } else if action.id == "view.araRender" {
                         self.start_ara_render(track, clip, Some(device), "");
                     } else {
                         self.focus_ara_stage(track, clip, device);

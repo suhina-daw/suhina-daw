@@ -139,12 +139,22 @@ impl App {
         })
     }
 
+    pub(super) fn end_other_ara_preview(&mut self, keep: Option<(TrackId, ClipId, usize)>) {
+        if self.session().and_then(Session::ara_preview).is_some_and(|target| Some(target) != keep)
+            && let Ok(session) = self.projects.session_mut(None)
+            && let Err(e) = session.listen_ara(None)
+        {
+            self.status = Status::Error(e.message().to_owned());
+        }
+    }
+
     pub(super) fn start_ara_render(&mut self, track: TrackId, clip: ClipId, selected: Option<usize>, spec: &str) {
         if self.rendering_ara.is_some() {
             self.status = Status::Hint("An ARA render is already running".into());
             return;
         }
         let Some(project) = self.projects.active() else { return };
+        self.end_other_ara_preview(None);
         let job = self
             .projects
             .session_mut(Some(project))
@@ -1028,6 +1038,25 @@ impl App {
             self.piano_roll.hide();
         }
         let rendering = self.rendering_ara.is_some();
+        self.end_other_ara_preview(track_editor.or(ara).map(|(t, c, d, _)| (t, c, d)));
+        let stage_info = context
+            .and_then(|(t, c, _, _)| {
+                let session = self.session()?;
+                let project = session.project();
+                let clip = project.clip(c)?;
+                let devices = &project.channel_of_track(t)?.devices;
+                Some(detail_view::StageInfo {
+                    live: project.clip_host_of(t, clip),
+                    printed: clip
+                        .audio
+                        .ara_stages
+                        .iter()
+                        .filter_map(|s| devices.iter().position(|d| d.clip_host && d.id == s.host))
+                        .collect(),
+                    preview: session.ara_preview().map(|(_, _, d)| d),
+                })
+            })
+            .unwrap_or_default();
         let mut places = Vec::new();
         let options = piano_roll::Options {
             toolbar_size: self.settings.toolbar_size,
@@ -1075,8 +1104,15 @@ impl App {
                 };
                 ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                     let rest = detail_view::ara_track_area(ui, chain, device, actions);
-                    let mut body =
-                        detail_view::show_ara_steps(ui, rest, (t, id, device, bound), &steps, rendering, actions);
+                    let mut body = detail_view::show_ara_steps(
+                        ui,
+                        rest,
+                        (t, id, device, bound),
+                        &steps,
+                        &stage_info,
+                        rendering,
+                        actions,
+                    );
                     body.set_right(area.right());
                     detail_view::show_ara_editor(ui, body, chain, device, actions, &mut places);
                 });
@@ -1155,6 +1191,7 @@ impl App {
                     rest,
                     (chain.track, id, device, context.is_some_and(|(_, _, _, bound)| bound)),
                     &steps,
+                    &stage_info,
                     rendering,
                     actions,
                 );

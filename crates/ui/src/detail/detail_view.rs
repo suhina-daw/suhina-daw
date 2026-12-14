@@ -1226,10 +1226,27 @@ pub fn show_ara_editor(
         if response.clicked() {
             actions.push(Action::new("view.editor", json!({})));
         }
-        let rect = Rect::from_min_size(Pos2::new(area.left() + PAD, float.bottom() + PAD), size);
+        if area.width() > BUTTON_WIDTH * 2.0 + 5.0 * PAD + BUTTON_HEIGHT {
+            let resize = float.translate(Vec2::new(BUTTON_WIDTH + PAD, 0.0));
+            let label = if area.height() < 600.0 { "Enlarge" } else { "Compact" };
+            ara_button(
+                ui,
+                &painter,
+                resize,
+                (track, "size"),
+                label,
+                &device.name,
+                Action::new("view.araSize", json!({"large":area.height()<600.0})),
+                actions,
+            );
+        }
+        let room = Rect::from_min_max(Pos2::new(area.left() + PAD, float.bottom() + PAD), area.max - Vec2::splat(PAD));
+        // Editors which enforce an aspect ratio leave space beside the native window.
+        // Center that window without feeding its narrower width back into the next fit.
+        let origin = Pos2::new(room.left() + ((room.width() - size.x) * 0.5).max(0.0), room.top());
+        let rect = Rect::from_min_size(origin, size);
         let mut place = editor_place(ui, area, rect.expand(PAD), size, track, device, rect.min);
         // The editor is asked to take the room under Float, as a piano roll fills it.
-        let room = Rect::from_min_max(rect.min, area.max - Vec2::splat(PAD));
         let scale = ui.ctx().pixels_per_point();
         let pixels = |points: f32| (points * scale).max(0.0).round() as u32;
         place.fit = Some((pixels(room.width()), pixels(room.height())));
@@ -1892,12 +1909,20 @@ pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions:
     rest
 }
 
+#[derive(Default)]
+pub(crate) struct StageInfo {
+    pub live: Option<usize>,
+    pub printed: Vec<usize>,
+    pub preview: Option<usize>,
+}
+
 /// The editor being viewed is independent of the last stage heard on the track.
 pub(crate) fn show_ara_steps(
     ui: &Ui,
     mut area: Rect,
     (track, clip, current, bound): (TrackId, suhina_engine::model::ClipId, usize, bool),
     steps: &[(usize, String, bool)],
+    info: &StageInfo,
     rendering: bool,
     actions: &mut Vec<Action>,
 ) -> Rect {
@@ -1921,18 +1946,49 @@ pub(crate) fn show_ara_steps(
     if bound && !rendering && response.clicked() {
         actions.push(Action::new("view.araRender", params(current)));
     }
-    let width = ((render.left() - area.left() - PAD * 2.0) / steps.len() as f32).min(176.0);
-    for (i, (device, name, stale)) in steps.iter().enumerate() {
-        let left = area.left() + PAD + i as f32 * width;
+    let mut limit = render.left();
+    if info.printed.contains(&current) && area.width() > 350.0 {
+        let listen = Rect::from_min_size(Pos2::new(limit - 106.0, y), Vec2::new(102.0, BUTTON_HEIGHT));
+        let active = info.preview == Some(current);
+        let label = if active { "End preview" } else { "Listen live" };
+        let response = widgets::button_area(ui, listen, Id::unique(("ara-listen", track.0)), label)
+            .on_hover_text("Hear edits immediately without later stages. Render to update the next stage.");
+        push_button(ui, &painter, listen, "ara-button", &response, label);
+        if response.clicked() && !rendering {
+            actions.push(Action::new("view.araListen", params(current)));
+        }
+        limit = listen.left();
+    }
+    let width = ((limit - area.left() - PAD * 2.0) / steps.len() as f32).clamp(1.0, 198.0);
+    let order_key =
+        Id::unique(("ara-tab-order", track.0, steps.iter().map(|(i, name, _)| (*i, name)).collect::<Vec<_>>()));
+    let mut order = ui.data(|d| d.get_temp::<Vec<usize>>(order_key)).unwrap_or_else(|| (0..steps.len()).collect());
+    let mut moved = None;
+    for (slot, &i) in order.iter().enumerate() {
+        let (device, name, stale) = &steps[i];
+        let left = area.left() + PAD + slot as f32 * width;
         let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new((width - 3.0).max(0.0), BUTTON_HEIGHT));
-        let label = format!("{}  {}{}", i + 1, if *stale { "* " } else { "" }, name);
-        let hint = if *stale {
-            format!("{name} · Input changed. Render this state to update the next stage.")
+        let printed = info.printed.contains(device);
+        let state = if info.preview == Some(*device) {
+            "Preview"
+        } else if printed {
+            "Rendered"
+        } else if info.live == Some(*device) {
+            if info.preview.is_some() { "Bypassed" } else { "Live" }
         } else {
-            name.clone()
+            "Track"
         };
-        let response = widgets::button_area(ui, rect, egui::Id::unique(("ara-stage", track.0, *device)), &label)
-            .on_hover_text(hint);
+        let label = format!("{}  {}{} · {state}", i + 1, if *stale { "* " } else { "" }, name);
+        let hint = if *stale {
+            "Input changed. Render this stage to update its output."
+        } else if printed {
+            "The mix uses a WAV. Listen live to hear new edits, then render."
+        } else {
+            "Drag to arrange tabs. Numbers show processing order. Right-click for actions."
+        };
+        let response = ui.interact(rect, Id::unique(("ara-stage", track.0, *device)), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        let response = response.on_hover_text(hint);
         push_button(ui, &painter, rect, "ara-button", &response, &label);
         if *device == current {
             painter.hline(
@@ -1944,6 +2000,53 @@ pub(crate) fn show_ara_steps(
         if response.clicked() {
             actions.push(Action::new("view.araStage", params(*device)));
         }
+        if (response.dragged() || response.drag_stopped())
+            && let Some(p) = ui.input(|input| input.pointer.latest_pos())
+        {
+            let dest = (((p.x - area.left() - PAD) / width).floor() as usize).min(steps.len() - 1);
+            let x = area.left() + PAD + (dest + usize::from(dest > slot)) as f32 * width;
+            painter.vline(x, rect.y_range(), egui::Stroke::new(2.0, crate::kit::element::CLIP_EDITOR.enter().accent()));
+            if response.drag_stopped() && area.expand(4.0).contains(p) && dest != slot {
+                moved = Some((slot, dest));
+            }
+        }
+        response.context_menu(|ui| {
+            use crate::kit::menu;
+            if menu::entry(ui, "Open editor", None, true).clicked() {
+                actions.push(Action::new("view.araStage", params(*device)));
+                ui.close();
+            }
+            if menu::entry(ui, "Render", None, !rendering && (printed || info.live == Some(*device))).clicked() {
+                actions.push(Action::new("view.araRender", params(*device)));
+                ui.close();
+            }
+            if printed
+                && menu::entry(
+                    ui,
+                    if info.preview == Some(*device) { "End preview" } else { "Listen live" },
+                    None,
+                    !rendering,
+                )
+                .clicked()
+            {
+                actions.push(Action::new("view.araStage", params(*device)));
+                actions.push(Action::new("view.araListen", params(*device)));
+                ui.close();
+            }
+            menu::separator(ui);
+            menu::submenu(ui, "Delete from track", false, |ui| {
+                menu::hint(ui, "Removes this editor for all clips. Printed audio stays.");
+                if menu::entry(ui, "Delete", None, !rendering).clicked() {
+                    actions.push(Action::new("device.remove", json!({"track":track.0,"device":device})));
+                    ui.close();
+                }
+            });
+        });
+    }
+    if let Some((from, to)) = moved {
+        let item = order.remove(from);
+        order.insert(to, item);
+        ui.data_mut(|d| d.insert_temp(order_key, order));
     }
     area.set_top(y + BUTTON_HEIGHT);
     area

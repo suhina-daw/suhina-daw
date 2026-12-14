@@ -145,7 +145,12 @@ fn ara_harness(edited: Option<&'static str>) -> egui_kittest::Harness<'static, V
             crate::kit::theme::install(ui.ctx());
             let plugins =
                 [("Melodyne".to_string(), "vst3:mel#1".to_string()), ("Tune".to_string(), "vst3:tune#2".to_string())];
-            ui.button("Clip").context_menu(|ui| ara_menu(ui, TrackId(2), ClipId(7), &plugins, edited, actions));
+            let used = if edited.is_some() {
+                vec![(TrackId(2), "vst3:tune#2".to_owned()), (TrackId(2), "vst3:mel#1".to_owned())]
+            } else {
+                vec![]
+            };
+            ui.button("Clip").context_menu(|ui| ara_menu(ui, TrackId(2), ClipId(7), &plugins, &used, edited, actions));
         },
         Vec::new(),
     )
@@ -311,4 +316,20 @@ fn an_edited_clip_can_render_into_another_editor() {
     harness.get_by_label("Melodyne").click();
     harness.run();
     assert_eq!(harness.state()[0].params, json!({"track":2,"clip":7,"plugin":"vst3:mel#1","render":true}));
+}
+
+#[test]
+fn ara_menu_marks_all_editors_on_the_track() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = ara_harness(Some("Tune"));
+    harness.run();
+    harness.get_by_label("Clip").click_secondary();
+    harness.run();
+    harness.get_by_label("ARA").hover();
+    harness.run();
+    harness.run();
+    harness.get_by_label_contains("Tune  ·  In use");
+    harness.get_by_label_contains("Melodyne  ·  In use").click();
+    harness.run();
+    assert_eq!(harness.state()[0].params["plugin"], "vst3:mel#1");
 }

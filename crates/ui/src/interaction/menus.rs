@@ -894,6 +894,7 @@ pub fn ara_menu(
     track: TrackId,
     clip: ClipId,
     plugins: &[(String, String)],
+    in_use: &[(TrackId, String)],
     edited: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
@@ -926,7 +927,9 @@ pub fn ara_menu(
             menu::hint(ui, "No ARA plug-in is installed; Settings › Plug-ins scans for them");
         }
         for (name, spec) in plugins {
-            if menu::item(ui, name, edited == Some(name.as_str())).clicked() {
+            let used = in_use.iter().any(|(t, s)| *t == track && s == spec);
+            let label = if used { format!("{name}  ·  In use") } else { name.clone() };
+            if menu::item(ui, &label, used || edited == Some(name.as_str())).clicked() {
                 actions
                     .push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0, "plugin": spec })));
                 ui.close();

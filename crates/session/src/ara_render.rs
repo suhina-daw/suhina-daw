@@ -87,6 +87,46 @@ impl Session {
             .min_by_key(|id| *id != preferred)
     }
 
+    /// Audition a retained editor in place of the final output, without changing its
+    /// document, the saved project, undo history, or any of the later audio sources.
+    pub fn ara_preview(&self) -> Option<(TrackId, ClipId, usize)> {
+        self.player()?.ara_preview
+    }
+
+    pub fn listen_ara(&mut self, target: Option<(TrackId, ClipId, usize)>) -> Result<(), CommandError> {
+        if self.ara_preview() == target {
+            return Ok(());
+        }
+        let Some((track, clip, device)) = target else {
+            if let Some(player) = &mut self.sync.player {
+                player.update(&self.project)?;
+            }
+            return Ok(());
+        };
+        let host = self
+            .project
+            .channel_of_track(track)
+            .and_then(|c| c.devices.get(device))
+            .filter(|d| d.enabled && d.clip_host)
+            .ok_or("Enable the ARA editor first")?
+            .id;
+        if self.ara_target(track, clip, device) != Some(clip)
+            || !self.plugin_report(track, device).is_some_and(|r| r.status == crate::PluginStatus::Running)
+        {
+            return Err("Wait for the ARA editor to be ready".into());
+        }
+        let mut audition = self.project.clone();
+        let source = audition.clip_mut(clip).ok_or("Missing clip")?;
+        if !source.audio.ara_stages.iter().any(|s| s.host == host) {
+            return Err("Only a rendered stage needs a live preview".into());
+        }
+        source.ara = Some(host);
+        let player = self.player_mut()?;
+        player.update(&audition)?;
+        player.ara_preview = target;
+        Ok(())
+    }
+
     /// Capture the current edit, refusing stale state or a missing source.
     pub fn prepare_ara_render(
         &mut self,
@@ -427,6 +467,12 @@ mod tests {
         let reopened = suhina_project_file::from_json(&saved).unwrap();
         assert_eq!(reopened, s.project);
         assert_eq!(reopened.clip_host_of(track, reopened.clip(id).unwrap()), Some(2));
+        s.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute("device.remove", &serde_json::json!({"track":track.0,"device":0})).unwrap();
+        assert_eq!(s.project.clip(id).unwrap().content, before.clip(id).unwrap().content);
+        assert_eq!(s.project.clip(id).unwrap().audio.ara_stages.len(), 1);
+        assert_eq!(s.ara_tabs(track, id).len(), 2);
         s.execute("edit.undo", &serde_json::json!({})).unwrap();
         assert_eq!(s.project, before);
     }

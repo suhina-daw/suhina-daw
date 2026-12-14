@@ -1679,7 +1679,14 @@ pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, Com
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let removed = remove_at(&mut channel.devices, &path).ok_or("the device is missing")?;
-    Ok(json!({ "removed": removed.name, "devices": channel.devices.len() }))
+    let remaining = channel.devices.len();
+    if removed.clip_host {
+        // Keep the printed audio in place. A later refresh can replace that print.
+        for clip in session.project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+            clip.audio.ara_stages.retain(|stage| stage.host != removed.id);
+        }
+    }
+    Ok(json!({ "removed": removed.name, "devices": remaining }))
 }
 
 /// The device paths `params.devices` names among `devices`, each once and none inside another

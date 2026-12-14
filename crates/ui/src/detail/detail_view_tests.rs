@@ -3045,6 +3045,7 @@ fn ara_stage_buttons_address_the_selected_editor() {
                     area,
                     (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
                     &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
+                    &StageInfo { live: Some(1), printed: vec![3], preview: None },
                     false,
                     actions,
                 );
@@ -3060,6 +3061,15 @@ fn ara_stage_buttons_address_the_selected_editor() {
     harness.run();
     assert_eq!(harness.state()[1].id, "view.araStage");
     assert_eq!(harness.state()[1].params["device"], 1);
+    harness.get_by_label("Listen live").click();
+    harness.run();
+    assert_eq!(harness.state()[2].id, "view.araListen");
+    harness.get_by_label_contains("Pitch").click_secondary();
+    harness.run();
+    harness.get_by_label("Render").click();
+    harness.run();
+    assert_eq!(harness.state()[3].id, "view.araRender");
+    assert_eq!(harness.state()[3].params["device"], 1);
 }
 
 #[test]
@@ -3073,6 +3083,7 @@ fn ara_tab_without_regions_can_navigate_but_cannot_render() {
                 ui.available_rect_before_wrap(),
                 (TrackId(2), suhina_engine::model::ClipId::NONE, 3, false),
                 &steps,
+                &StageInfo::default(),
                 false,
                 actions,
             );

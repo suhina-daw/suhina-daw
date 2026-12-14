@@ -209,6 +209,7 @@ pub struct ArrangementViewState {
     /// offers to open the clip in each ([`Session::ara_plugins`](suhina_session::Session)). The
     /// window sets it before each frame.
     pub ara_plugins: Vec<(String, String)>,
+    pub ara_in_use: Vec<(TrackId, String)>,
     pub header_width: f32,
     pub(super) heights: HashMap<TrackId, f32>,
     /// How far Alt and the wheel have zoomed the lanes since the project opened: a track added
@@ -395,6 +396,7 @@ impl Default for ArrangementViewState {
             stretch_alt: true,
             double_click_does_nothing: false,
             ara_plugins: Vec::new(),
+            ara_in_use: Vec::new(),
             header_width: HEADER_COLUMN,
             heights: HashMap::new(),
             lane_zoom: 1.0,
