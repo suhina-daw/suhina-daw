@@ -1042,7 +1042,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     }
     // The pipeline is done when the last CC's value marker comes out on the output port: the
     // script sends it after its command came back, so the newest value has landed. What
-    // landed is the oracle: CC 99 is -60 + 99/127 of the fader's range, -8.6 dB — a queue
+    // landed is the oracle: CC 99 is the volume law at 99/127 of the travel, -2.8 dB — a queue
     // check could not be waited on, being drained by the very look that writes it out. The
     // storm's byte 99 plays twice (values 35 and 99), so the marker is waited for twice:
     // the second is the last handler's, and the handlers run in the messages' order, so
@@ -1053,7 +1053,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     fixture.pump_until(|f| markers(f) >= 1, "the last CC's marker");
     fixture.pump_until(|f| markers(f) >= 2, "the last CC's marker again");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-8.6), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-2.8), "{tracks}");
 }
 
 /// A controller's command wakes the window when it queues, the way the plug-in host wakes it
@@ -1076,13 +1076,13 @@ fn a_programs_command_wakes_the_window() {
     let before = woken.load(std::sync::atomic::Ordering::Relaxed);
     fixture.midi.play("APC in", 1, &[0xB0, 0x07, 64]);
     // The pipeline is done when the value marker comes out on the output port: the script
-    // sends it after its command came back, so the volume has landed. CC 64 is -60 + 64/127
-    // of the fader's range, -26.8 dB. The landed volume is the oracle: the runner's marker
+    // sends it after its command came back, so the volume has landed. CC 64 is the volume law
+    // at 64/127 of the travel, -13.8 dB. The landed volume is the oracle: the runner's marker
     // for the command is drained by the very look that writes it out, so a queue check would
     // depend on the order the threads ran in; the wait itself is on the supervisor's signal.
     fixture.pump_until(|f| written_contains(f, [0xB1, 64, 1]), "the CC's marker");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-26.8), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-13.8), "{tracks}");
     let after = woken.load(std::sync::atomic::Ordering::Relaxed);
     assert!(after > before, "the command's queueing woke no frame");
 }
@@ -1090,6 +1090,13 @@ fn a_programs_command_wakes_the_window() {
 /// The fader through the pipeline: each CC of one gesture runs the volume command and marks
 /// its value back, so a test can wait for the storm's last one.
 const SCRIPT_FADER_PIPELINE: &str = r#"
+local function volume_db(value)
+    if value <= 0 then return "-inf" end
+    local position = value / 127
+    local db = 40 * position - 34
+    if position < 0.4 then db = db - 207 * (0.4 - position) * (0.4 - position) end
+    return math.floor(db * 10 + 0.5) / 10
+end
 suhina.on_port_message(function(bytes, port, timestamp)
     local message = suhina.midi.parse(bytes)
     if message ~= nil and message.kind == "cc" and message.controller == 7 then
@@ -1097,8 +1104,7 @@ suhina.on_port_message(function(bytes, port, timestamp)
         -- The entry marker (controller 0) says the handler ran; the value marker (after the
         -- command) says the command came back.
         suhina.send("APC out", suhina.midi.cc(1, 0, 1))
-        local db = "-inf"
-        if value > 0 then db = math.floor((-60 + (value / 127) * 66) * 10) / 10 end
+        local db = volume_db(value)
         local ok, err = suhina.command("track.setVolume", { tracks = { 1 }, db = db }, "apc40-mkii volume")
         suhina.send("APC out", suhina.midi.cc(1, value, ok and 1 or 0))
     end

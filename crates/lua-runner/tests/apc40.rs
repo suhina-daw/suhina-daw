@@ -1678,6 +1678,55 @@ fn each_return_has_its_own_send_gesture() {
     assert_ne!(sends[0].gesture, sends[1].gesture, "each return is its own undo step: {sends:?}");
 }
 
+/// The track and master faders use the window's volume law: 0 dB at 85 %, 40 dB a travel, and
+/// the faster fall below 40 %, not a straight dB line.
+#[test]
+fn the_faders_follow_the_volume_fader_law() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[7]);
+    // 108 of 127 is 85 %: 0 dB.
+    fake.message(&[0xB0, 7, 108]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setVolume", "{command:?}");
+    assert_eq!(command.tracks, [7], "{command:?}");
+    assert_eq!(command.db, Some(0.0), "{command:?}");
+    // Half travel is -13.8 dB on the law, not the -26.8 of a straight -60…+6 line.
+    fake.message(&[0xB0, 7, 64]);
+    assert_eq!(fake.last_command().db, Some(-13.8), "{:?}", fake.last_command());
+    // The bottom is silence, which the command takes as text.
+    fake.message(&[0xB0, 7, 0]);
+    assert_eq!(fake.last_command().db, None, "{:?}", fake.last_command());
+    // The master fader is the same law.
+    fake.message(&[0xB0, 14, 108]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "mixer.setMainVolume", "{command:?}");
+    assert_eq!(command.db, Some(0.0), "{command:?}");
+    fake.message(&[0xB0, 14, 127]);
+    assert_eq!(fake.last_command().db, Some(6.0), "{:?}", fake.last_command());
+}
+
+/// The send knob covers the send's own -70…0 dB range, and its ring uses the same range.
+#[test]
+fn the_send_knob_uses_the_send_range() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips_mixer(&[(7, false, &[-35.0])]);
+    fake.press(88);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0xB0, 48, 64].as_slice()),
+        "a send at -35 dB sits halfway on the -70…0 ring: {:?}",
+        fake.sends.borrow()
+    );
+    // One click up is about -69.4 dB, not -59.5.
+    fake.encoder(0, 1);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setSend", "{command:?}");
+    assert_eq!(command.level, Some(-69.4), "{command:?}");
+    fake.encoder(0, 127);
+    assert_eq!(fake.last_command().level, Some(0.0), "{:?}", fake.last_command());
+}
+
 fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s.to_string_lossy().to_string()),

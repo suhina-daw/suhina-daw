@@ -376,12 +376,37 @@ local function send_of(track)
     return sends[send_index + 1]
 end
 
--- A send level in dB as its ring position, 0 at silence and 127 at 0 dB.
+-- A send level in dB as its ring position, 0 at silence and 127 at 0 dB. The send knob covers
+-- -70 dB to 0 dB (crates/model/src/automation.rs › SEND_RANGE), so its ring uses that range too.
+local SEND_MIN_DB = -70
 local function send_position(level_db)
-    if is_nil(level_db) or level_db <= -60 then
+    if is_nil(level_db) or level_db <= SEND_MIN_DB then
         return 0
     end
-    return math.floor((math.min(0, level_db) + 60) / 60 * 127 + 0.5)
+    return math.floor((math.min(0, level_db) - SEND_MIN_DB) / -SEND_MIN_DB * 127 + 0.5)
+end
+
+-- The volume fader's law (docs/spec/automation.md › The volume fader): 40 dB a travel from
+-- -18 dB at 40 % to +6 dB at the top, 0 dB at 85 %, and 207 times the square of the travel
+-- below 40 %. A fader's 0 is silence, so it has no finite dB.
+local function volume_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    local position = value / 127
+    local db = 40 * position - 34
+    if position < 0.4 then
+        db = db - 207 * (0.4 - position) * (0.4 - position)
+    end
+    return math.floor(db * 10 + 0.5) / 10
+end
+
+-- A send's value on the encoder as dB, from the same -70…0 dB range.
+local function send_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    return math.floor((SEND_MIN_DB + (value / 127) * -SEND_MIN_DB) * 10 + 0.5) / 10
 end
 
 -- The tempo the engine reports, or nil before its first reading.
@@ -1243,19 +1268,20 @@ local function press(channel, note, timestamp)
     end
 end
 
--- A fader or an encoder: the mixer. The fader's bottom is silence, its top +6 dB; the pan
--- encoder's centre is centre. One gesture per control, so a move is one undo step.
+-- A fader or an encoder: the mixer. The fader follows the window's volume law, its bottom
+-- silence and its top +6 dB; the pan encoder's centre is centre. One gesture per control, so a
+-- move is one undo step.
 local function cc_received(channel, controller, value)
     if controller == 7 and channel >= 0 and channel < TRACKS then
         local id = mixer_track(channel)
         if id == nil then
             return
         end
-        local db = "-inf"
-        if value > 0 then
-            db = math.floor((-60 + (value / 127) * 66) * 10) / 10
-        end
-        suhina.command("track.setVolume", { tracks = { id }, db = db }, "apc40-mkii volume " .. id)
+        suhina.command(
+            "track.setVolume",
+            { tracks = { id }, db = volume_db(value) },
+            "apc40-mkii volume " .. id
+        )
     elseif controller >= 16 and controller <= 23 and channel == 0 then
         -- The device knobs: the bank's dials, the knob's 0-127. A dial with a normalized
         -- position (a built-in's, from its panel) sends that position, so a logarithmic time
@@ -1304,10 +1330,7 @@ local function cc_received(channel, controller, value)
             if send == nil or is_nil(target) then
                 return
             end
-            local db = "-inf"
-            if value > 0 then
-                db = math.floor((-60 + (value / 127) * 60) * 10) / 10
-            end
+            local db = send_db(value)
             suhina.command(
                 "track.setSend",
                 { track = id, ["return"] = target, level = db },
@@ -1335,12 +1358,8 @@ local function cc_received(channel, controller, value)
             cue_step(delta)
         end
     elseif controller == 14 then
-        -- The master fader (CC 14): the main output's volume, the same curve.
-        local db = "-inf"
-        if value > 0 then
-            db = math.floor((-60 + (value / 127) * 66) * 10) / 10
-        end
-        suhina.command("mixer.setMainVolume", { db = db }, "apc40-mkii main volume")
+        -- The master fader (CC 14): the main output's volume, the same law as a track fader.
+        suhina.command("mixer.setMainVolume", { db = volume_db(value) }, "apc40-mkii main volume")
     end
 end
 
