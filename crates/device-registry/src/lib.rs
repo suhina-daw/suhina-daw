@@ -73,7 +73,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 18] = [
+pub const ENTRIES: [Entry; 19] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -84,6 +84,12 @@ pub const ENTRIES: [Entry; 18] = [
         info: &suhina_device_fm_synth::INFO,
         make: |rate| boxed(suhina_device_fm_synth::FmSynth::with_rate(rate)),
         layout: LayoutSource::Json(include_str!("../../../devices/fm-synth/panel.json")),
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_subtractive::INFO,
+        make: |rate| boxed(suhina_device_subtractive::Subtractive::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_subtractive::layout),
         file: None,
     },
     Entry {
@@ -1049,6 +1055,13 @@ const STOCK_FILES: &[(&str, &str)] = &[
     ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
     ("fm-synth/wide-trance-pad", include_str!("../../../presets/fm-synth/Wide Trance Pad.fm-synth.preset.suhina")),
     ("fm-synth/slow-warm-pad", include_str!("../../../presets/fm-synth/Slow Warm Pad.fm-synth.preset.suhina")),
+    ("subtractive/warm-poly-pad", include_str!("../../../presets/subtractive/Warm Poly Pad.subtractive.preset.suhina")),
+    ("subtractive/round-bass", include_str!("../../../presets/subtractive/Round Bass.subtractive.preset.suhina")),
+    ("subtractive/glass-keys", include_str!("../../../presets/subtractive/Glass Keys.subtractive.preset.suhina")),
+    (
+        "subtractive/wide-unison-lead",
+        include_str!("../../../presets/subtractive/Wide Unison Lead.subtractive.preset.suhina"),
+    ),
     (
         "nam-amp-modeler/bright-clean",
         include_str!("../../../presets/nam-amp-modeler/Bright Clean.nam-amp-modeler.preset.suhina"),

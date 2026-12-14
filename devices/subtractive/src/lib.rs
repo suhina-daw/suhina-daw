@@ -1,0 +1,870 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Subtractive: Suhina's native subtractive synthesizer (docs/spec/subtractive.md).
+//!
+//! Two band-limited oscillators and white noise run into a switchable 12 or 24 dB/octave
+//! low-pass filter and a high-pass filter with gain-staged saturation, amplitude and modulation
+//! envelopes, a cycling envelope, one LFO, local modulation slots and a three-row matrix, four
+//! voice modes, per-voice variation, loudness compensation and identified per-note expression.
+//! Everything is per-sample and allocation-free in the real-time path.
+
+mod panel;
+pub mod params;
+mod voice;
+
+#[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
+mod tests;
+
+use suhina_device_api::{
+    DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, NoteEvent, NoteExpressionState,
+    NoteInstanceDevice, NoteInstanceDispatchError, NoteInstanceEvent, NoteInstanceId, NoteLifetimes, ParamBank,
+    ProcessContext, Role, check_sample_rate, controller,
+};
+use suhina_dsp::Smoother;
+use suhina_dsp::lfo::ModShape;
+use suhina_dsp::oscillator::Waveform;
+use suhina_dsp::synth_filter::FilterKind;
+
+use crate::params::{COUNT, PARAMS, p};
+use crate::voice::{FrameParams, Rate, Voice, frequency_from_semitones, noise_seed, rate_frequency, sync_beats};
+
+pub use crate::panel::layout;
+
+/// The instrument's static description.
+pub static INFO: DeviceInfo = DeviceInfo::new("subtractive", "Subtractive", Role::Instrument, &PARAMS);
+
+/// Maximum number of voice slots.
+pub const MAX_VOICES: usize = 32;
+/// Maximum number of identified occurrences whose lifetimes are tracked.
+const MAX_INSTANCES: usize = 64;
+/// Smoothing ramp for continuous performance controls.
+const SMOOTH_SECONDS: f64 = 0.006;
+
+/// Continuous controls that are smoothed so edits do not click.
+struct Smoothed {
+    osc1_shape: Smoother,
+    osc1_shape_mod_amount: Smoother,
+    osc1_gain_db: Smoother,
+    osc2_detune: Smoother,
+    osc2_gain_db: Smoother,
+    noise_gain_db: Smoother,
+    filter_freq_log2: Smoother,
+    filter_res: Smoother,
+    filter_hp_log2: Smoother,
+    variation: Smoother,
+    volume_db: Smoother,
+    vel_to_vol: Smoother,
+}
+
+impl Smoothed {
+    fn new(params: &ParamBank<COUNT>, sample_rate: f64) -> Self {
+        let ramp = Smoother::ramp_frames(SMOOTH_SECONDS, sample_rate);
+        let at = |index: usize| params.get(index) as f32;
+        let log = |index: usize| (params.get(index).max(1.0)).log2() as f32;
+        Self {
+            osc1_shape: Smoother::new(at(p::OSC1_SHAPE), ramp),
+            osc1_shape_mod_amount: Smoother::new(at(p::OSC1_SHAPE_MOD_AMOUNT), ramp),
+            osc1_gain_db: Smoother::new(at(p::OSC1_GAIN), ramp),
+            osc2_detune: Smoother::new(at(p::OSC2_DETUNE), ramp),
+            osc2_gain_db: Smoother::new(at(p::OSC2_GAIN), ramp),
+            noise_gain_db: Smoother::new(at(p::NOISE_GAIN), ramp),
+            filter_freq_log2: Smoother::new(log(p::FILTER_FREQ), ramp),
+            filter_res: Smoother::new(at(p::FILTER_RES), ramp),
+            filter_hp_log2: Smoother::new(log(p::FILTER_HP), ramp),
+            variation: Smoother::new(at(p::VARIATION), ramp),
+            volume_db: Smoother::new(at(p::VOLUME), ramp),
+            vel_to_vol: Smoother::new(at(p::VEL_TO_VOL), ramp),
+        }
+    }
+
+    fn set_ramp(&mut self, frames: u32) {
+        self.osc1_shape.set_ramp(frames);
+        self.osc1_shape_mod_amount.set_ramp(frames);
+        self.osc1_gain_db.set_ramp(frames);
+        self.osc2_detune.set_ramp(frames);
+        self.osc2_gain_db.set_ramp(frames);
+        self.noise_gain_db.set_ramp(frames);
+        self.filter_freq_log2.set_ramp(frames);
+        self.filter_res.set_ramp(frames);
+        self.filter_hp_log2.set_ramp(frames);
+        self.variation.set_ramp(frames);
+        self.volume_db.set_ramp(frames);
+        self.vel_to_vol.set_ramp(frames);
+    }
+
+    fn snap(&mut self, params: &ParamBank<COUNT>) {
+        let at = |index: usize| params.get(index) as f32;
+        let log = |index: usize| params.get(index).max(1.0).log2() as f32;
+        self.osc1_shape.reset(at(p::OSC1_SHAPE));
+        self.osc1_shape_mod_amount.reset(at(p::OSC1_SHAPE_MOD_AMOUNT));
+        self.osc1_gain_db.reset(at(p::OSC1_GAIN));
+        self.osc2_detune.reset(at(p::OSC2_DETUNE));
+        self.osc2_gain_db.reset(at(p::OSC2_GAIN));
+        self.noise_gain_db.reset(at(p::NOISE_GAIN));
+        self.filter_freq_log2.reset(log(p::FILTER_FREQ));
+        self.filter_res.reset(at(p::FILTER_RES));
+        self.filter_hp_log2.reset(log(p::FILTER_HP));
+        self.variation.reset(at(p::VARIATION));
+        self.volume_db.reset(at(p::VOLUME));
+        self.vel_to_vol.reset(at(p::VEL_TO_VOL));
+    }
+
+    fn target(&mut self, index: usize, value: f64) {
+        let value = value as f32;
+        match index {
+            p::OSC1_SHAPE => self.osc1_shape.set_target(value),
+            p::OSC1_SHAPE_MOD_AMOUNT => self.osc1_shape_mod_amount.set_target(value),
+            p::OSC1_GAIN => self.osc1_gain_db.set_target(value),
+            p::OSC2_DETUNE => self.osc2_detune.set_target(value),
+            p::OSC2_GAIN => self.osc2_gain_db.set_target(value),
+            p::NOISE_GAIN => self.noise_gain_db.set_target(value),
+            p::FILTER_FREQ => self.filter_freq_log2.set_target(value.max(1.0).log2()),
+            p::FILTER_RES => self.filter_res.set_target(value),
+            p::FILTER_HP => self.filter_hp_log2.set_target(value.max(1.0).log2()),
+            p::VARIATION => self.variation.set_target(value),
+            p::VOLUME => self.volume_db.set_target(value),
+            p::VEL_TO_VOL => self.vel_to_vol.set_target(value),
+            _ => {}
+        }
+    }
+}
+
+/// The arguments for starting one voice slot.
+#[derive(Debug, Clone, Copy)]
+struct VoiceStart {
+    slot: usize,
+    key: u8,
+    velocity: f32,
+    seq: i64,
+    pan: f32,
+    level: f32,
+    detune_cents: f64,
+    phase_offset: f64,
+    instance: Option<(NoteInstanceId, NoteExpressionState)>,
+}
+
+/// The Subtractive instrument.
+pub struct Subtractive {
+    params: ParamBank<COUNT>,
+    sample_rate: f64,
+    voices: [Voice; MAX_VOICES],
+    next_seq: i64,
+    sustain: bool,
+    mod_wheel: f64,
+    pressure: f64,
+    pitch_bend: f64,
+    mono_order: [u8; 128],
+    mono_count: usize,
+    free_lfo_phase: f64,
+    beat: f64,
+    peaks: [f32; 2],
+    active_voices: f32,
+    lifetimes: NoteLifetimes<MAX_INSTANCES>,
+    live_ids: [Option<NoteInstanceId>; MAX_INSTANCES],
+    smooth: Smoothed,
+    last_mode: usize,
+}
+
+impl Default for Subtractive {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Subtractive {
+    /// A new device at the default sample rate.
+    pub fn new() -> Self {
+        Self::at(DEFAULT_SAMPLE_RATE)
+    }
+
+    /// A new device at `sample_rate`, refusing an unsupported rate. Allocates.
+    pub fn with_rate(sample_rate: f64) -> Result<Self, DeviceError> {
+        check_sample_rate(sample_rate).map(Self::at)
+    }
+
+    fn at(sample_rate: f64) -> Self {
+        let params = ParamBank::new(&PARAMS);
+        let smooth = Smoothed::new(&params, sample_rate);
+        Self {
+            params,
+            sample_rate,
+            voices: std::array::from_fn(Voice::at),
+            next_seq: 0,
+            sustain: false,
+            mod_wheel: 0.0,
+            pressure: 0.0,
+            pitch_bend: 0.0,
+            mono_order: [0; 128],
+            mono_count: 0,
+            free_lfo_phase: 0.0,
+            beat: 0.0,
+            peaks: [-100.0; 2],
+            active_voices: 0.0,
+            lifetimes: NoteLifetimes::default(),
+            live_ids: [None; MAX_INSTANCES],
+            smooth,
+            last_mode: 0,
+        }
+    }
+
+    /// Ordinary note event entry point; identified callers use [`NoteInstanceDevice`].
+    pub fn event(&mut self, event: NoteEvent) {
+        Device::event(self, event);
+    }
+
+    #[inline]
+    fn value(&self, index: usize) -> f64 {
+        self.params.get(index)
+    }
+
+    #[inline]
+    fn choice(&self, index: usize) -> usize {
+        self.params.get(index).round().max(0.0) as usize
+    }
+
+    #[inline]
+    fn on(&self, index: usize) -> bool {
+        self.params.on(index)
+    }
+
+    fn voice_budget(&self) -> usize {
+        let index = self.choice(p::VOICES).min(params::VOICE_COUNT_VALUES.len() - 1);
+        params::VOICE_COUNT_VALUES.get(index).copied().unwrap_or(16).clamp(4, MAX_VOICES)
+    }
+
+    fn voice_mode(&self) -> usize {
+        self.choice(p::VOICE_MODE).min(params::VOICE_MODES.len() - 1)
+    }
+
+    fn build_frame(&mut self, beats_per_second: f64) -> FrameParams {
+        let raw = *self.params.values();
+        let value = |index: usize| raw.get(index).copied().unwrap_or(0.0);
+        let choice = |index: usize| raw.get(index).copied().unwrap_or(0.0).round().max(0.0) as usize;
+        let on = |index: usize| raw.get(index).copied().unwrap_or(0.0) >= 0.5;
+        let wave1 = Waveform::osc1(choice(p::OSC1_WAVE).min(params::OSC1_WAVES.len() - 1)).unwrap_or(Waveform::Saw);
+        let wave2 = Waveform::osc2(choice(p::OSC2_WAVE).min(params::OSC2_WAVES.len() - 1)).unwrap_or(Waveform::Saw);
+        let shape = f64::from(self.smooth.osc1_shape.next_value());
+        let shape_mod_amount = f64::from(self.smooth.osc1_shape_mod_amount.next_value());
+        let osc1_gain = f64::from(self.smooth.osc1_gain_db.next_value());
+        let osc2_detune = f64::from(self.smooth.osc2_detune.next_value());
+        let osc2_gain = f64::from(self.smooth.osc2_gain_db.next_value());
+        let noise_gain = f64::from(self.smooth.noise_gain_db.next_value());
+        let filter_freq_log2 = f64::from(self.smooth.filter_freq_log2.next_value());
+        let filter_res = f64::from(self.smooth.filter_res.next_value());
+        let filter_hp_log2 = f64::from(self.smooth.filter_hp_log2.next_value());
+        let variation = f64::from(self.smooth.variation.next_value());
+        let volume_db = f64::from(self.smooth.volume_db.next_value());
+        let vel_to_vol = f64::from(self.smooth.vel_to_vol.next_value());
+        let filter_kind = if choice(p::FILTER_TYPE) == 1 { FilterKind::Deep24 } else { FilterKind::Warm12 };
+        let lfo_wave =
+            ModShape::from_index(choice(p::LFO_WAVE).min(params::LFO_WAVES.len() - 1)).unwrap_or(ModShape::Sine);
+        let lfo_rate = value(p::LFO_RATE);
+        let lfo_ratio = value(p::LFO_RATIO);
+        let lfo_time = value(p::LFO_TIME);
+        let lfo_beats = sync_beats(choice(p::LFO_SYNC).min(params::SYNC_NAMES.len() - 1));
+        let env2_beats = sync_beats(choice(p::ENV2_SYNC).min(params::SYNC_NAMES.len() - 1));
+        let lfo_rate_mode = choice(p::LFO_RATE_MODE).min(3);
+        // Advance a free-running LFO phase for new notes with Retrigger off.
+        if !lfo_wave.is_one_shot() {
+            let choice = Rate::new(lfo_rate_mode, lfo_rate, lfo_ratio, lfo_time, lfo_beats);
+            let note_hz = if lfo_rate_mode == 1 { frequency_from_semitones(60.0 + value(p::TRANSPOSE)) } else { 0.0 };
+            let hz = rate_frequency(&choice, note_hz, beats_per_second, self.sample_rate);
+            self.free_lfo_phase = (self.free_lfo_phase + (hz / self.sample_rate).max(0.0)).rem_euclid(1.0);
+        }
+        FrameParams {
+            sample_rate: self.sample_rate,
+            beats_per_second,
+            osc1_on: on(p::OSC1_ON),
+            osc1_wave: wave1,
+            osc1_oct: value(p::OSC1_OCT),
+            osc1_shape: shape,
+            osc1_shape_mod_src: choice(p::OSC1_SHAPE_MOD_SRC).min(params::SOURCES.len() - 1),
+            osc1_shape_mod_amount: shape_mod_amount,
+            osc1_gain_db: osc1_gain,
+            osc1_to_filter: on(p::OSC1_TO_FILTER),
+            osc2_on: on(p::OSC2_ON),
+            osc2_wave: wave2,
+            osc2_oct: value(p::OSC2_OCT),
+            osc2_detune,
+            osc2_gain_db: osc2_gain,
+            osc2_to_filter: on(p::OSC2_TO_FILTER),
+            noise_on: on(p::NOISE_ON),
+            noise_gain_db: noise_gain,
+            noise_to_filter: on(p::NOISE_TO_FILTER),
+            pitch_mods: [
+                (choice(p::PITCH_MOD1_SRC).min(params::SOURCES.len() - 1), value(p::PITCH_MOD1_AMOUNT)),
+                (choice(p::PITCH_MOD2_SRC).min(params::SOURCES.len() - 1), value(p::PITCH_MOD2_AMOUNT)),
+            ],
+            filter_kind,
+            filter_freq_log2,
+            filter_res,
+            filter_key: value(p::FILTER_KEY),
+            filter_hp_log2,
+            filter_mods: [
+                (choice(p::FILTER_MOD1_SRC).min(params::SOURCES.len() - 1), value(p::FILTER_MOD1_AMOUNT)),
+                (choice(p::FILTER_MOD2_SRC).min(params::SOURCES.len() - 1), value(p::FILTER_MOD2_AMOUNT)),
+            ],
+            env1: [value(p::ENV1_ATTACK), value(p::ENV1_DECAY), value(p::ENV1_SUSTAIN), value(p::ENV1_RELEASE)],
+            env2: [value(p::ENV2_ATTACK), value(p::ENV2_DECAY), value(p::ENV2_SUSTAIN), value(p::ENV2_RELEASE)],
+            env2_cycling: on(p::ENV2_CYCLING),
+            env2_tilt: value(p::ENV2_TILT),
+            env2_hold: value(p::ENV2_HOLD),
+            env2_rate_mode: choice(p::ENV2_RATE_MODE).min(3),
+            env2_rate: value(p::ENV2_RATE),
+            env2_ratio: value(p::ENV2_RATIO),
+            env2_time: value(p::ENV2_TIME),
+            env2_beats,
+            lfo_wave,
+            lfo_rate_mode,
+            lfo_rate,
+            lfo_ratio,
+            lfo_time,
+            lfo_beats,
+            lfo_amount: value(p::LFO_AMOUNT),
+            lfo_amount_mod_src: choice(p::LFO_AMOUNT_MOD_SRC).min(params::SOURCES.len() - 1),
+            lfo_amount_mod_amount: value(p::LFO_AMOUNT_MOD_AMOUNT),
+            mods: [
+                (
+                    choice(p::MOD1_SRC).min(params::SOURCES.len() - 1),
+                    choice(p::MOD1_DST).min(params::DESTINATIONS.len() - 1),
+                    value(p::MOD1_AMOUNT),
+                ),
+                (
+                    choice(p::MOD2_SRC).min(params::SOURCES.len() - 1),
+                    choice(p::MOD2_DST).min(params::DESTINATIONS.len() - 1),
+                    value(p::MOD2_AMOUNT),
+                ),
+                (
+                    choice(p::MOD3_SRC).min(params::SOURCES.len() - 1),
+                    choice(p::MOD3_DST).min(params::DESTINATIONS.len() - 1),
+                    value(p::MOD3_AMOUNT),
+                ),
+            ],
+            variation,
+            variation_seed: choice(p::VARIATION_SEED).min(65_535) as u32,
+            transpose: value(p::TRANSPOSE),
+            pitch_bend_range: value(p::PB_RANGE),
+            note_pb: on(p::NOTE_PB),
+            volume_db,
+            vel_to_vol,
+            glide_seconds: value(p::GLIDE),
+            mod_wheel: self.mod_wheel,
+            pressure: self.pressure,
+            pitch_bend: self.pitch_bend,
+        }
+    }
+
+    /// Marks finished identified occurrences and retires their lifetimes.
+    fn finish_orphans(&mut self) {
+        for slot in &mut self.live_ids {
+            let Some(id) = *slot else { continue };
+            let still_sounding = self.voices.iter().any(|v| v.instance == Some(id) && v.is_playing());
+            if !still_sounding {
+                self.lifetimes.finish(id);
+                *slot = None;
+            }
+        }
+    }
+
+    fn admit_instance(&mut self, id: NoteInstanceId) -> Result<usize, NoteInstanceDispatchError> {
+        let free = self.live_ids.iter().position(Option::is_none).ok_or(NoteInstanceDispatchError::Capacity)?;
+        self.lifetimes.admit(id)?;
+        Ok(free)
+    }
+
+    fn choose_slot(&self, budget: usize, taken: &[usize]) -> usize {
+        let budget = budget.clamp(1, MAX_VOICES);
+        let available = |i: usize| !taken.contains(&i);
+        // An inactive slot first.
+        if let Some(i) = (0..budget).find(|&i| available(i) && !self.voices[i].active) {
+            return i;
+        }
+        // Then the oldest released voice.
+        if let Some(i) = (0..budget)
+            .filter(|&i| available(i) && !self.voices[i].down && !self.voices[i].sustained)
+            .min_by_key(|&i| (self.voices[i].seq, i))
+        {
+            return i;
+        }
+        // Then the oldest held voice.
+        (0..budget).filter(|&i| available(i)).min_by_key(|&i| (self.voices[i].seq, i)).unwrap_or(0)
+    }
+
+    fn lfo_start_phase(&self) -> f64 {
+        let wave = ModShape::from_index(self.choice(p::LFO_WAVE)).unwrap_or(ModShape::Sine);
+        if self.on(p::LFO_RETRIGGER) || wave.is_one_shot() { 0.0 } else { self.free_lfo_phase }
+    }
+
+    fn choke_all(&mut self) {
+        for voice in &mut self.voices {
+            voice.active = false;
+            voice.down = false;
+            voice.sustained = false;
+            voice.env1.reset();
+            voice.env2.reset();
+            voice.instance = None;
+            voice.glide_pos = 1.0;
+        }
+        self.finish_orphans();
+    }
+
+    fn start_voice(&mut self, start: VoiceStart) {
+        let seed = self.choice(p::VARIATION_SEED) as u32;
+        let retrigger = self.on(p::RETRIGGER);
+        let lfo_phase = self.lfo_start_phase();
+        let excite_filter = self.value(p::FILTER_RES) >= 0.95;
+        let slot_index = start.slot as u8;
+        let voice = &mut self.voices[start.slot];
+        voice.key = start.key;
+        voice.velocity = start.velocity;
+        voice.seq = start.seq;
+        voice.instance = start.instance.map(|(id, _)| id);
+        voice.expression = start.instance.map_or(NoteExpressionState::NEUTRAL, |(_, expression)| expression);
+        voice.noise_state = noise_seed(seed, slot_index);
+        voice.pitch_target = f64::from(start.key);
+        voice.trigger(retrigger, lfo_phase, start.phase_offset, start.pan, start.level, start.detune_cents);
+        if excite_filter {
+            let slot = voice.slot;
+            let velocity = voice.velocity;
+            let key = voice.key;
+            voice.filter.excite(f64::from(slot) + f64::from(velocity) * 0.37 + f64::from(key) * 0.01);
+        }
+    }
+
+    fn note_on(&mut self, key: u8, velocity: f32, instance: Option<(NoteInstanceId, NoteExpressionState)>) {
+        if key > 127 {
+            return;
+        }
+        let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.0 };
+        let mode = self.voice_mode();
+        if mode != self.last_mode {
+            self.mono_count = 0;
+            self.last_mode = mode;
+        }
+        let budget = self.voice_budget();
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let identified = instance.is_some();
+
+        if mode == 1 {
+            // Mono: keep a last-note-priority stack of held keys.
+            self.mono_push(key);
+            let overlapping = self.mono_count > 1;
+            let legato = self.on(p::LEGATO);
+            if overlapping && legato && !identified {
+                // Retune the held group, optionally gliding.
+                let glide = self.value(p::GLIDE) > 0.0;
+                for voice in &mut self.voices {
+                    if voice.is_held() && voice.instance.is_none() {
+                        voice.retune(key, glide);
+                    }
+                }
+                return;
+            }
+            // A new mono note chokes whatever was sounding.
+            if self.voices.iter().any(|v| v.active) {
+                self.choke_all();
+            }
+            let thickness = self.value(p::MONO_THICKNESS);
+            let extra = thickness * 0.75;
+            let norm = 1.0 + 3.0 * extra;
+            let levels = [1.0 / norm, extra / norm, extra / norm, extra / norm];
+            let detunes = [0.0, -5.0 * thickness, 4.0 * thickness, 8.0 * thickness];
+            let mut taken = [usize::MAX; 4];
+            for i in 0..4 {
+                let slot = self.choose_slot(budget, &taken[..i]);
+                if let Some(t) = taken.get_mut(i) {
+                    *t = slot;
+                }
+                let phase_offset = if i == 0 { 0.0 } else { i as f64 * 0.23 };
+                self.start_voice(VoiceStart {
+                    slot,
+                    key,
+                    velocity,
+                    seq,
+                    pan: 0.0,
+                    level: levels[i] as f32,
+                    detune_cents: detunes[i],
+                    phase_offset,
+                    instance,
+                });
+            }
+            self.finish_orphans();
+            return;
+        }
+
+        let needed = if mode == 2 {
+            2
+        } else if mode == 3 {
+            4
+        } else {
+            1
+        };
+        let mut taken = [usize::MAX; 4];
+        for i in 0..needed {
+            let slot = self.choose_slot(budget, &taken[..i]);
+            if let Some(t) = taken.get_mut(i) {
+                *t = slot;
+            }
+        }
+        match mode {
+            2 => {
+                let spread = self.value(p::STEREO_SPREAD);
+                let separation = 0.25 + 0.75 * spread;
+                let level = std::f64::consts::FRAC_1_SQRT_2;
+                for (i, &slot) in taken.iter().take(2).enumerate() {
+                    let sign = if i == 0 { -1.0 } else { 1.0 };
+                    self.start_voice(VoiceStart {
+                        slot,
+                        key,
+                        velocity,
+                        seq,
+                        pan: (sign * separation) as f32,
+                        level: level as f32,
+                        detune_cents: sign * 2.5 * spread,
+                        phase_offset: if i == 0 { 0.0 } else { 0.25 },
+                        instance,
+                    });
+                }
+            }
+            3 => {
+                let strength = self.value(p::UNISON_STRENGTH);
+                let offsets = [-1.0, -0.35, 0.35, 1.0];
+                let pans = [-0.75, -0.25, 0.25, 0.75];
+                for (i, &slot) in taken.iter().take(4).enumerate() {
+                    self.start_voice(VoiceStart {
+                        slot,
+                        key,
+                        velocity,
+                        seq,
+                        pan: pans[i],
+                        level: 0.5,
+                        detune_cents: offsets[i] * strength * 30.0,
+                        phase_offset: i as f64 * 0.25,
+                        instance,
+                    });
+                }
+            }
+            _ => {
+                self.start_voice(VoiceStart {
+                    slot: taken[0],
+                    key,
+                    velocity,
+                    seq,
+                    pan: 0.0,
+                    level: 1.0,
+                    detune_cents: 0.0,
+                    phase_offset: 0.0,
+                    instance,
+                });
+            }
+        }
+        self.finish_orphans();
+    }
+
+    fn mono_push(&mut self, key: u8) {
+        self.mono_remove(key);
+        if let Some(slot) = self.mono_order.get_mut(self.mono_count) {
+            *slot = key;
+        }
+        if self.mono_count < self.mono_order.len() {
+            self.mono_count += 1;
+        }
+    }
+
+    fn mono_remove(&mut self, key: u8) {
+        if let Some(pos) = self.mono_order[..self.mono_count].iter().position(|&k| k == key) {
+            self.mono_order.copy_within(pos + 1..self.mono_count, pos);
+            self.mono_count = self.mono_count.saturating_sub(1);
+        }
+    }
+
+    fn note_off(&mut self, key: u8) {
+        if self.voice_mode() == 1 {
+            let was_current = self.mono_order[..self.mono_count].last() == Some(&key);
+            self.mono_remove(key);
+            if !was_current {
+                return;
+            }
+            if self.mono_count > 0 {
+                let next = self.mono_order[..self.mono_count].last().copied().unwrap_or(key);
+                let glide = self.on(p::LEGATO) && self.value(p::GLIDE) > 0.0;
+                for voice in &mut self.voices {
+                    if voice.is_held() {
+                        voice.retune(next, glide);
+                    }
+                }
+            } else if self.sustain {
+                for voice in &mut self.voices {
+                    if voice.down {
+                        voice.down = false;
+                        voice.sustained = true;
+                    }
+                }
+            } else {
+                for voice in &mut self.voices {
+                    if voice.is_held() {
+                        voice.down = false;
+                        voice.sustained = false;
+                        voice.release();
+                    }
+                }
+            }
+            return;
+        }
+        for voice in &mut self.voices {
+            if voice.active && voice.key == key && voice.down {
+                voice.down = false;
+                if self.sustain {
+                    voice.sustained = true;
+                } else {
+                    voice.sustained = false;
+                    voice.release();
+                }
+            }
+        }
+    }
+
+    fn all_notes_off(&mut self) {
+        self.sustain = false;
+        self.mono_count = 0;
+        for voice in &mut self.voices {
+            if voice.is_held() {
+                voice.down = false;
+                voice.sustained = false;
+                voice.release();
+            }
+        }
+    }
+
+    fn set_sustain(&mut self, down: bool) {
+        if down {
+            self.sustain = true;
+            return;
+        }
+        let was = self.sustain;
+        self.sustain = false;
+        if was {
+            for voice in &mut self.voices {
+                if voice.sustained && !voice.down {
+                    voice.sustained = false;
+                    voice.release();
+                }
+            }
+        }
+    }
+}
+
+fn soft_output(x: f64) -> f64 {
+    if !x.is_finite() {
+        0.0
+    } else if x.abs() <= 1.0 {
+        x
+    } else {
+        x.signum() * (1.0 + (x.abs() - 1.0).tanh())
+    }
+}
+
+impl Device for Subtractive {
+    fn info(&self) -> &DeviceInfo {
+        &INFO
+    }
+
+    fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
+        let mut out = [0.0f32; MAX_READOUTS];
+        out[0] = self.peaks[0];
+        out[1] = self.peaks[1];
+        out[2] = self.active_voices;
+        let linear = |db: f32| if db <= -60.0 { 0.0 } else { 10.0f32.powf(db / 20.0).min(1.0) };
+        out[3] = linear(self.peaks[0]);
+        out[4] = linear(self.peaks[1]);
+        Some(out)
+    }
+
+    fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {
+        let sample_rate = check_sample_rate(sample_rate)?;
+        self.sample_rate = sample_rate;
+        self.smooth.set_ramp(Smoother::ramp_frames(SMOOTH_SECONDS, sample_rate));
+        self.reset();
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.voices = std::array::from_fn(Voice::at);
+        self.next_seq = 0;
+        self.sustain = false;
+        self.mod_wheel = 0.0;
+        self.pressure = 0.0;
+        self.pitch_bend = 0.0;
+        self.mono_order = [0; 128];
+        self.mono_count = 0;
+        self.free_lfo_phase = 0.0;
+        self.beat = 0.0;
+        self.peaks = [-100.0; 2];
+        self.active_voices = 0.0;
+        self.lifetimes.finish_all();
+        self.live_ids = [None; MAX_INSTANCES];
+        self.last_mode = self.voice_mode();
+        self.smooth.snap(&self.params);
+    }
+
+    fn set_param(&mut self, index: usize, value: f64) {
+        let Some(value) = self.params.set(index, value) else { return };
+        if index == p::VOICE_MODE {
+            self.mono_count = 0;
+        }
+        self.smooth.target(index, value);
+    }
+
+    fn param(&self, index: usize) -> Option<f64> {
+        self.params.param(index)
+    }
+
+    fn process(&mut self, context: &ProcessContext, buffer: &mut [f32]) {
+        let tempo = context.tempo_or_default();
+        let beats_per_second = tempo / 60.0;
+        if context.playing && (context.beat - self.beat).abs() > 1e-3 {
+            self.beat = context.beat;
+        }
+        let mut peaks = [0.0f32; 2];
+        let frame_step = beats_per_second / self.sample_rate;
+        for frame in buffer.as_chunks_mut::<2>().0 {
+            let f = self.build_frame(beats_per_second);
+            self.beat += frame_step;
+            let mut left = 0.0f64;
+            let mut right = 0.0f64;
+            let mut active = 0usize;
+            for voice in &mut self.voices {
+                if voice.active {
+                    let out = voice.render(&f);
+                    left += out[0];
+                    right += out[1];
+                    if voice.is_playing() {
+                        active += 1;
+                    }
+                }
+            }
+            let left = soft_output(left);
+            let right = soft_output(right);
+            frame[0] = left as f32;
+            frame[1] = right as f32;
+            peaks[0] = peaks[0].max((left as f32).abs());
+            peaks[1] = peaks[1].max((right as f32).abs());
+            self.active_voices = active as f32;
+        }
+        self.peaks = peaks.map(|p| if p > 1e-5 { 20.0 * p.log10() } else { -100.0 });
+    }
+
+    fn event(&mut self, event: NoteEvent) {
+        match event {
+            NoteEvent::Instance { id, event } => {
+                let _ = NoteInstanceDevice::event(self, id, event);
+            }
+            NoteEvent::On { key, velocity } if key <= 127 && velocity.is_finite() => {
+                if velocity <= 0.0 {
+                    self.note_off(key);
+                } else {
+                    self.note_on(key, velocity, None);
+                }
+            }
+            NoteEvent::Off { key, .. } if key <= 127 => self.note_off(key),
+            NoteEvent::Controller { number, value } if value.is_finite() => {
+                let value = value.clamp(0.0, 1.0);
+                match number {
+                    controller::MODULATION => self.mod_wheel = f64::from(value),
+                    controller::SUSTAIN => self.set_sustain(value >= 0.5),
+                    123 => self.all_notes_off(),
+                    _ => {}
+                }
+            }
+            NoteEvent::PitchBend(value) if value.is_finite() => {
+                self.pitch_bend = f64::from(value.clamp(-1.0, 1.0));
+            }
+            NoteEvent::Pressure(value) if value.is_finite() => {
+                self.pressure = f64::from(value.clamp(0.0, 1.0));
+            }
+            NoteEvent::AllNotesOff => self.all_notes_off(),
+            _ => {}
+        }
+    }
+
+    fn note_instances(&mut self) -> Option<&mut dyn NoteInstanceDevice> {
+        Some(self)
+    }
+}
+
+impl NoteInstanceDevice for Subtractive {
+    fn event(&mut self, id: NoteInstanceId, event: NoteInstanceEvent) -> Result<(), NoteInstanceDispatchError> {
+        let event = event.validated().ok_or(NoteInstanceDispatchError::InvalidEvent)?;
+        self.finish_orphans();
+        match event {
+            NoteInstanceEvent::On { key, velocity, expression } => {
+                if self.lifetimes.contains(id) {
+                    return Err(NoteInstanceDispatchError::AlreadyActive);
+                }
+                let free = self.admit_instance(id)?;
+                self.note_on(key, velocity, Some((id, expression)));
+                if let Some(slot) = self.live_ids.get_mut(free) {
+                    *slot = Some(id);
+                }
+                Ok(())
+            }
+            NoteInstanceEvent::Expression { kind, value } => {
+                let mut found = false;
+                for voice in &mut self.voices {
+                    if voice.instance == Some(id) {
+                        voice.expression.set(kind, value);
+                        found = true;
+                    }
+                }
+                if found { Ok(()) } else { Err(NoteInstanceDispatchError::UnknownInstance) }
+            }
+            NoteInstanceEvent::Off { .. } => {
+                let mut found = false;
+                for voice in &mut self.voices {
+                    if voice.instance == Some(id) && voice.active {
+                        voice.down = false;
+                        voice.sustained = false;
+                        voice.release();
+                        found = true;
+                    }
+                }
+                if found { Ok(()) } else { Err(NoteInstanceDispatchError::UnknownInstance) }
+            }
+            NoteInstanceEvent::Choke { .. } => {
+                let mut found = false;
+                for voice in &mut self.voices {
+                    if voice.instance == Some(id) {
+                        voice.active = false;
+                        voice.down = false;
+                        voice.sustained = false;
+                        voice.env1.reset();
+                        voice.env2.reset();
+                        voice.instance = None;
+                        found = true;
+                    }
+                }
+                if found {
+                    self.finish_orphans();
+                    Ok(())
+                } else {
+                    Err(NoteInstanceDispatchError::UnknownInstance)
+                }
+            }
+        }
+    }
+
+    fn drain_finished(&mut self, output: &mut [Option<NoteInstanceId>]) -> usize {
+        self.finish_orphans();
+        self.lifetimes.drain(output)
+    }
+}
+
+/// Tests call this helper to inspect the number of live voice slots.
+#[cfg(test)]
+fn voice_count(device: &Subtractive) -> usize {
+    device.voices.iter().filter(|v| v.active).count()
+}

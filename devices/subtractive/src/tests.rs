@@ -1,0 +1,673 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use suhina_device_api::conformance_test;
+use suhina_device_api::{NoteExpressionKind, NoteIdAllocator, controller};
+
+conformance_test!(Subtractive::with_rate);
+
+const SR: f64 = 48_000.0;
+
+fn set(device: &mut Subtractive, id: &str, value: f64) {
+    let index = INFO.param_index(id).expect("parameter id");
+    device.set_param(index, value);
+}
+
+fn render(device: &mut Subtractive, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames * 2];
+    for block in out.chunks_mut(512) {
+        device.process(&ProcessContext::default(), block);
+    }
+    out
+}
+
+fn render_with_tempo(device: &mut Subtractive, frames: usize, tempo: f64, playing: bool) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames * 2];
+    let mut beat = 0.0;
+    for block in out.chunks_mut(512) {
+        let frames_in_block = block.len() / 2;
+        let context = ProcessContext { tempo, beat, playing };
+        device.process(&context, block);
+        if playing {
+            beat += frames_in_block as f64 * tempo / 60.0 / SR;
+        }
+    }
+    out
+}
+
+fn left(samples: &[f32]) -> Vec<f64> {
+    samples.as_chunks::<2>().0.iter().map(|f| f64::from(f[0])).collect()
+}
+
+fn right(samples: &[f32]) -> Vec<f64> {
+    samples.as_chunks::<2>().0.iter().map(|f| f64::from(f[1])).collect()
+}
+
+fn rms(signal: &[f64]) -> f64 {
+    if signal.is_empty() {
+        return 0.0;
+    }
+    (signal.iter().map(|s| s * s).sum::<f64>() / signal.len() as f64).sqrt()
+}
+
+fn magnitude(signal: &[f64], hz: f64, sample_rate: f64) -> f64 {
+    let n = signal.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let (mut re, mut im) = (0.0, 0.0);
+    let mut weight = 0.0;
+    for (i, &x) in signal.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos();
+        let phase = std::f64::consts::TAU * hz * i as f64 / sample_rate;
+        re += x * w * phase.cos();
+        im += x * w * phase.sin();
+        weight += w;
+    }
+    if weight <= 0.0 { 0.0 } else { 2.0 * re.hypot(im) / weight }
+}
+
+/// A clean, steady, mostly bypassed sound for isolated tests.
+fn clean(device: &mut Subtractive) {
+    for (id, value) in [
+        ("osc1_on", 1.0),
+        ("osc1_wave", 4.0),
+        ("osc1_oct", 0.0),
+        ("osc1_shape", 0.0),
+        ("osc1_shape_mod_src", 0.0),
+        ("osc1_shape_mod_amount", 0.0),
+        ("osc1_gain", 0.0),
+        ("osc1_to_filter", 0.0),
+        ("osc2_on", 0.0),
+        ("noise_on", 0.0),
+        ("pitch_mod1_src", 0.0),
+        ("pitch_mod1_amount", 0.0),
+        ("pitch_mod2_src", 0.0),
+        ("pitch_mod2_amount", 0.0),
+        ("filter_mod1_src", 0.0),
+        ("filter_mod1_amount", 0.0),
+        ("filter_mod2_src", 0.0),
+        ("filter_mod2_amount", 0.0),
+        ("env1_attack", 0.001),
+        ("env1_decay", 0.1),
+        ("env1_sustain", 1.0),
+        ("env1_release", 0.05),
+        ("env2_cycling", 0.0),
+        ("lfo_amount", 0.0),
+        ("lfo_amount_mod_src", 0.0),
+        ("lfo_amount_mod_amount", 0.0),
+        ("mod1_src", 0.0),
+        ("mod1_dst", 0.0),
+        ("mod1_amount", 0.0),
+        ("mod2_src", 0.0),
+        ("mod2_dst", 0.0),
+        ("mod2_amount", 0.0),
+        ("mod3_src", 0.0),
+        ("mod3_dst", 0.0),
+        ("mod3_amount", 0.0),
+        ("voice_mode", 0.0),
+        ("voices", 2.0),
+        ("mono_thickness", 0.0),
+        ("stereo_spread", 0.0),
+        ("unison_strength", 0.0),
+        ("legato", 0.0),
+        ("glide", 0.0),
+        ("variation", 0.0),
+        ("variation_seed", 1.0),
+        ("transpose", 0.0),
+        ("pitch_bend_range", 2.0),
+        ("note_pb", 1.0),
+        ("volume", 0.0),
+        ("vel_to_vol", 0.0),
+    ] {
+        set(device, id, value);
+    }
+    device.reset();
+}
+
+fn play_clean(device: &mut Subtractive, key: u8, frames: usize) -> Vec<f64> {
+    device.event(NoteEvent::On { key, velocity: 0.8 });
+    let out = render(device, frames);
+    left(&out)
+}
+
+#[test]
+fn default_patch_plays_and_releases() {
+    let mut device = Subtractive::new();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let out = render(&mut device, 4_800);
+    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak > 0.01 && peak.is_finite(), "peak {peak}");
+    device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = render(&mut device, 96_000);
+    assert!(tail.iter().skip(tail.len() - 4096).all(|v| v.abs() < 1e-4), "note did not release");
+}
+
+#[test]
+fn tuning_is_equal_tempered_at_a4() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    let out = play_clean(&mut device, 69, 24_000);
+    let tail = &out[4_000..];
+    let a4 = magnitude(tail, 440.0, SR);
+    let sharp = magnitude(tail, 466.16, SR);
+    assert!(a4 > 0.05, "A4 magnitude {a4}");
+    assert!(a4 > sharp * 10.0, "A4 {a4} vs sharp {sharp}");
+}
+
+#[test]
+fn every_oscillator_shape_changes_the_wave_and_stays_clean() {
+    for wave in 0..7 {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", wave as f64);
+        set(&mut device, "osc1_shape", 0.15);
+        device.reset();
+        let a = play_clean(&mut device, 57, 8_000);
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", wave as f64);
+        set(&mut device, "osc1_shape", 0.85);
+        device.reset();
+        let b = play_clean(&mut device, 57, 8_000);
+        assert!(a.iter().all(|v| v.is_finite()) && b.iter().all(|v| v.is_finite()));
+        let diff: f64 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 20.0, "wave {wave}: Shape made little difference ({diff})");
+        assert!(rms(&a[2_000..]) > 0.01 && rms(&b[2_000..]) > 0.01, "wave {wave} is silent");
+    }
+}
+
+#[test]
+fn shape_modulation_moves_the_shape_from_zero() {
+    let mut plain = Subtractive::new();
+    clean(&mut plain);
+    set(&mut plain, "osc1_wave", 0.0);
+    set(&mut plain, "osc1_shape", 0.0);
+    set(&mut plain, "osc1_shape_mod_src", 1.0); // Env 1
+    set(&mut plain, "osc1_shape_mod_amount", 0.0);
+    plain.reset();
+    let a = play_clean(&mut plain, 60, 4_800);
+
+    let mut moved = Subtractive::new();
+    clean(&mut moved);
+    set(&mut moved, "osc1_wave", 0.0);
+    set(&mut moved, "osc1_shape", 0.0);
+    set(&mut moved, "osc1_shape_mod_src", 1.0);
+    set(&mut moved, "osc1_shape_mod_amount", 0.9);
+    moved.reset();
+    let b = play_clean(&mut moved, 60, 4_800);
+    let diff: f64 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
+    assert!(diff > 10.0, "shape modulation did nothing ({diff})");
+}
+
+#[test]
+fn noise_is_available_and_has_its_own_gain() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "osc1_on", 0.0);
+    set(&mut device, "noise_on", 1.0);
+    set(&mut device, "noise_gain", -6.0);
+    device.reset();
+    let out = play_clean(&mut device, 60, 8_000);
+    assert!(rms(&out[2_000..]) > 0.02, "noise is silent");
+    set(&mut device, "noise_gain", -70.6);
+    device.reset();
+    let quiet = play_clean(&mut device, 60, 8_000);
+    let peak = quiet.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(peak < 1e-6, "noise at minimum gain is not silent: {peak}");
+}
+
+#[test]
+fn oscillator_routing_and_gain_staging_distort_the_filtered_path() {
+    // Filtered vs bypassed: with the filter at 200 Hz the bypassed saw keeps its harmonics.
+    let mut bypassed = Subtractive::new();
+    clean(&mut bypassed);
+    set(&mut bypassed, "filter_freq", 200.0);
+    set(&mut bypassed, "filter_res", 0.0);
+    set(&mut bypassed, "osc1_to_filter", 0.0);
+    bypassed.reset();
+    let bypass = play_clean(&mut bypassed, 57, 12_000);
+
+    let mut filtered = Subtractive::new();
+    clean(&mut filtered);
+    set(&mut filtered, "filter_freq", 200.0);
+    set(&mut filtered, "filter_res", 0.0);
+    set(&mut filtered, "osc1_to_filter", 1.0);
+    filtered.reset();
+    let filtered_out = play_clean(&mut filtered, 57, 12_000);
+    let high = magnitude(&bypass[4_000..], 880.0, SR);
+    let filtered_high = magnitude(&filtered_out[4_000..], 880.0, SR);
+    assert!(high > 0.02 && filtered_high < high * 0.2, "bypass {high} filtered {filtered_high}");
+
+    // Saturation: pushing the filtered sine into the filter adds odd harmonics.
+    let harmonics = |gain: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", 0.0);
+        set(&mut device, "osc1_to_filter", 1.0);
+        set(&mut device, "osc1_gain", gain);
+        set(&mut device, "filter_freq", 20_000.0);
+        set(&mut device, "filter_res", 0.0);
+        set(&mut device, "filter_type", 1.0);
+        device.reset();
+        let out = play_clean(&mut device, 69, 24_000);
+        let window = &out[8_000..];
+        let fundamental = magnitude(window, 440.0, SR);
+        let third = magnitude(window, 1_320.0, SR);
+        third / fundamental.max(1e-9)
+    };
+    let clean_ratio = harmonics(-30.0);
+    let driven_ratio = harmonics(6.0);
+    assert!(driven_ratio > clean_ratio * 4.0, "clean {clean_ratio} driven {driven_ratio}");
+}
+
+#[test]
+fn filter_types_shape_the_same_source_differently() {
+    let render_type = |kind: f64, cutoff: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_to_filter", 1.0);
+        set(&mut device, "filter_type", kind);
+        set(&mut device, "filter_freq", cutoff);
+        set(&mut device, "filter_res", 0.25);
+        device.reset();
+        play_clean(&mut device, 57, 12_000)
+    };
+    let warm = render_type(0.0, 600.0);
+    let deep = render_type(1.0, 600.0);
+    let warm_high = rms(&warm[4_000..]);
+    let deep_high = rms(&deep[4_000..]);
+    assert!(warm_high > 0.01 && deep_high > 0.01);
+    let diff: f64 = warm.iter().zip(&deep).map(|(a, b)| (a - b).abs()).sum();
+    assert!(diff > 5.0, "filter Type I and II sound the same");
+}
+
+#[test]
+fn high_resonance_self_oscillates_without_oscillators() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "osc1_on", 0.0);
+    set(&mut device, "filter_type", 1.0);
+    set(&mut device, "filter_freq", 440.0);
+    set(&mut device, "filter_res", 1.1);
+    set(&mut device, "filter_key", 1.0);
+    set(&mut device, "env1_attack", 0.001);
+    set(&mut device, "env1_sustain", 1.0);
+    set(&mut device, "volume", 0.0);
+    device.reset();
+    let out = play_clean(&mut device, 60, 96_000);
+    let tail = &out[48_000..];
+    assert!(tail.iter().all(|v| v.is_finite() && v.abs() < 2.0), "self-oscillation is unbounded");
+    let level = rms(tail);
+    assert!(level > 0.001, "self-oscillation stayed silent: {level}");
+    let near = (380..=500).step_by(2).map(|hz| magnitude(tail, f64::from(hz), SR)).fold(0.0f64, f64::max);
+    assert!(near > 0.01, "self-oscillation is not near its cutoff: {near}");
+}
+
+#[test]
+fn envelopes_and_release_shape_the_note() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "env1_attack", 0.2);
+    set(&mut device, "env1_decay", 1.0);
+    set(&mut device, "env1_sustain", 0.0);
+    set(&mut device, "env1_release", 0.02);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 1.0 });
+    let out = left(&render(&mut device, 48_000));
+    let early = rms(&out[..1_000]);
+    let peak = rms(&out[8_400..11_400]);
+    let late = rms(&out[40_000..]);
+    assert!(peak > early * 1.5, "attack did not rise: {early} {peak}");
+    assert!(late < peak * 0.5, "decay did not fall: {peak} {late}");
+    device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = left(&render(&mut device, 4_800));
+    assert!(rms(&tail[3_000..]) < 0.005, "release did not finish");
+}
+
+#[test]
+fn env2_cycling_and_all_lfo_shapes_modulate_sound() {
+    // Cycling Env routed to main volume creates periodic amplitude movement.
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "env2_cycling", 1.0);
+    set(&mut device, "env2_rate_mode", 0.0);
+    set(&mut device, "env2_rate", 8.0);
+    set(&mut device, "mod1_src", 2.0); // Env 2
+    set(&mut device, "mod1_dst", 11.0); // Main Volume
+    set(&mut device, "mod1_amount", -0.8);
+    device.reset();
+    let out = play_clean(&mut device, 60, 24_000);
+    let windows: Vec<f64> = out[6_000..].as_chunks::<1_000>().0.iter().map(|chunk| rms(chunk)).collect();
+    let high = windows.iter().copied().fold(0.0f64, f64::max);
+    let low = windows.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(high > low * 2.0, "cycling envelope did not modulate volume: {low}..{high}");
+
+    // Every LFO wave shapes the modulation. A square wave into volume gives two states.
+    for wave in 0..9 {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "lfo_wave", wave as f64);
+        set(&mut device, "lfo_rate", 12.0);
+        set(&mut device, "lfo_amount", 1.0);
+        set(&mut device, "mod1_src", 3.0); // LFO
+        set(&mut device, "mod1_dst", 11.0); // Main Volume
+        set(&mut device, "mod1_amount", -0.7);
+        device.reset();
+        let out = play_clean(&mut device, 60, 24_000);
+        let windows: Vec<f64> = out[1_200..20_000].as_chunks::<400>().0.iter().map(|chunk| rms(chunk)).collect();
+        let high = windows.iter().copied().fold(0.0f64, f64::max);
+        let low = windows.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(high > low * 1.2, "LFO wave {wave} did not modulate: {low}..{high}");
+    }
+}
+
+#[test]
+fn ratio_mode_lfo_produces_audio_rate_pitch_sidebands() {
+    let render_fm = |amount: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", 0.0);
+        set(&mut device, "pitch_mod1_src", 3.0); // LFO
+        set(&mut device, "pitch_mod1_amount", amount);
+        set(&mut device, "lfo_rate_mode", 1.0); // Ratio
+        set(&mut device, "lfo_ratio", 2.0);
+        set(&mut device, "lfo_wave", 0.0); // Sine
+        set(&mut device, "lfo_amount", 1.0);
+        device.reset();
+        play_clean(&mut device, 69, 24_000)
+    };
+    let plain = render_fm(0.0);
+    let fm = render_fm(0.25);
+    let sideband_plain = magnitude(&plain[4_000..], 440.0 * 3.0, SR);
+    let sideband_fm = magnitude(&fm[4_000..], 440.0 * 3.0, SR);
+    assert!(sideband_fm > sideband_plain * 10.0, "FM sideband did not appear: {sideband_plain} -> {sideband_fm}");
+}
+
+#[test]
+fn lfo_sync_follows_tempo_and_rate_modulation_moves_it() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "lfo_wave", 4.0); // square
+    set(&mut device, "lfo_rate_mode", 3.0); // sync
+    set(&mut device, "lfo_sync", 10.0); // 1/8
+    set(&mut device, "lfo_amount", 1.0);
+    set(&mut device, "mod1_src", 3.0);
+    set(&mut device, "mod1_dst", 11.0);
+    set(&mut device, "mod1_amount", -1.0);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let out = render_with_tempo(&mut device, 24_000, 120.0, true);
+    let windows: Vec<f64> = out[6_000..]
+        .as_chunks::<600>()
+        .0
+        .iter()
+        .map(|chunk| chunk.iter().map(|v| f64::from(*v)).sum::<f64>().abs())
+        .collect();
+    let high = windows.iter().copied().fold(0.0f64, f64::max);
+    let low = windows.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(high > low * 2.0, "synced LFO did not toggle: {low}..{high}");
+
+    let a = render_with_tempo(&mut device, 8_000, 120.0, true);
+    let mut moved = Subtractive::new();
+    clean(&mut moved);
+    set(&mut moved, "lfo_wave", 4.0);
+    set(&mut moved, "lfo_rate_mode", 3.0);
+    set(&mut moved, "lfo_sync", 10.0);
+    set(&mut moved, "lfo_amount", 1.0);
+    set(&mut moved, "mod1_src", 3.0);
+    set(&mut moved, "mod1_dst", 11.0);
+    set(&mut moved, "mod1_amount", -1.0);
+    set(&mut moved, "mod2_src", 1.0);
+    set(&mut moved, "mod2_dst", 9.0);
+    set(&mut moved, "mod2_amount", 0.8);
+    moved.reset();
+    moved.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let b = render_with_tempo(&mut moved, 8_000, 120.0, true);
+    let diff: f64 = a.iter().zip(&b).map(|(x, y)| (f64::from(*x) - f64::from(*y)).abs()).sum();
+    assert!(diff > 1.0, "LFO Rate modulation changed nothing ({diff})");
+}
+
+#[test]
+fn voice_modes_spend_the_expected_number_of_voices() {
+    // Stereo: two voices, left and right differ.
+    let mut stereo = Subtractive::new();
+    set(&mut stereo, "voice_mode", 2.0);
+    set(&mut stereo, "stereo_spread", 1.0);
+    stereo.reset();
+    stereo.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert_eq!(voice_count(&stereo), 2);
+    let out = render(&mut stereo, 4_800);
+    let (l, r) = (left(&out), right(&out));
+    let diff: f64 = l.iter().zip(&r).map(|(a, b)| (a - b).abs()).sum::<f64>();
+    assert!(diff > 1.0, "Stereo mode is not stereo ({diff})");
+
+    // Unison: four voices.
+    let mut unison = Subtractive::new();
+    set(&mut unison, "voice_mode", 3.0);
+    set(&mut unison, "unison_strength", 0.8);
+    unison.reset();
+    unison.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert_eq!(voice_count(&unison), 4);
+
+    // Mono: four voices, thickness 0 uses only the first audibly.
+    let mut mono = Subtractive::new();
+    set(&mut mono, "voice_mode", 1.0);
+    set(&mut mono, "mono_thickness", 0.0);
+    mono.reset();
+    mono.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert_eq!(voice_count(&mono), 4);
+    let levels: Vec<f32> = mono.voices.iter().map(|v| v.level).collect();
+    assert!((levels[0] - 1.0).abs() < 1e-6 && levels[1] == 0.0 && levels[2] == 0.0 && levels[3] == 0.0);
+
+    // Poly: one voice per note.
+    let mut poly = Subtractive::new();
+    poly.reset();
+    poly.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    poly.event(NoteEvent::On { key: 64, velocity: 0.8 });
+    assert_eq!(voice_count(&poly), 2);
+}
+
+#[test]
+fn mono_legato_retunes_without_retriggering_and_glides() {
+    let mut device = Subtractive::new();
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "legato", 1.0);
+    set(&mut device, "glide", 0.2);
+    set(&mut device, "mono_thickness", 0.5);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 4_800);
+    let before = device.voices.iter().find(|v| v.is_held()).expect("held mono voice").env1.value();
+    assert!(before > 0.2, "mono voice did not sound: {before}");
+    let pitch_before = device.voices.iter().find(|v| v.is_held()).expect("held").pitch_now;
+    device.event(NoteEvent::On { key: 72, velocity: 0.8 });
+    let after = device.voices.iter().find(|v| v.is_held()).expect("held mono voice").env1.value();
+    assert!((after - before).abs() < 1e-6, "legato reset the envelope: {before} -> {after}");
+    let pitch_at_start = device.voices.iter().find(|v| v.is_held()).expect("held").pitch_now;
+    assert!((pitch_at_start - pitch_before).abs() < 1e-6, "glide jumped immediately");
+    let _ = render(&mut device, 4_800);
+    let pitch_mid = device.voices.iter().find(|v| v.is_held()).expect("held").pitch_now;
+    assert!(pitch_mid > pitch_before + 1.0 && pitch_mid < 72.0, "glide did not move: {pitch_mid}");
+    let _ = render(&mut device, 12_000);
+    let pitch_end = device.voices.iter().find(|v| v.is_held()).expect("held").pitch_now;
+    assert!((pitch_end - 72.0).abs() < 0.01, "glide did not arrive: {pitch_end}");
+}
+
+#[test]
+fn voice_stealing_keeps_the_voice_budget_and_bounds_output() {
+    let mut device = Subtractive::new();
+    set(&mut device, "voices", 0.0); // 4 voices
+    device.reset();
+    for key in 48..60u8 {
+        device.event(NoteEvent::On { key, velocity: 0.8 });
+        let _ = render(&mut device, 400);
+        assert!(voice_count(&device) <= 4, "key {key}: {} voices", voice_count(&device));
+    }
+    let held: Vec<u8> = device.voices.iter().filter(|v| v.is_held()).map(|v| v.key).collect();
+    assert_eq!(held.len(), 4, "held keys {held:?}");
+    assert!(held.contains(&59) && !held.contains(&48), "oldest voices were not stolen: {held:?}");
+    let out = render(&mut device, 4_800);
+    assert!(out.iter().all(|v| v.is_finite() && v.abs() < 2.01));
+}
+
+#[test]
+fn sustain_pedal_holds_released_notes_until_lifted() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "env1_release", 0.02);
+    device.reset();
+    device.event(NoteEvent::Controller { number: controller::SUSTAIN, value: 0.9 });
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 4_800);
+    device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let held = render(&mut device, 12_000);
+    assert!(rms(&left(&held)[6_000..]) > 0.001, "sustain pedal did not hold the note");
+    device.event(NoteEvent::Controller { number: controller::SUSTAIN, value: 0.0 });
+    let tail = left(&render(&mut device, 24_000));
+    assert!(rms(&tail[18_000..]) < 1e-4, "lifting the pedal did not release the note");
+}
+
+#[test]
+fn variation_offsets_are_deterministic_per_serial_and_slot() {
+    let render_variation = |seed: f64, variation: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "variation", variation);
+        set(&mut device, "variation_seed", seed);
+        device.reset();
+        play_clean(&mut device, 60, 4_800)
+    };
+    let a = render_variation(1.0, 1.0);
+    let b = render_variation(1.0, 1.0);
+    let c = render_variation(2.0, 1.0);
+    let zero = render_variation(1.0, 0.0);
+    assert_eq!(a, b, "the same serial did not reproduce the same offsets");
+    let diff_seed: f64 = a.iter().zip(&c).map(|(x, y)| (x - y).abs()).sum();
+    let diff_zero: f64 = a.iter().zip(&zero).map(|(x, y)| (x - y).abs()).sum();
+    assert!(diff_seed > 1.0, "changing the serial changed nothing ({diff_seed})");
+    assert!(diff_zero > 1.0, "Variation at 100% matched Variation at 0% ({diff_zero})");
+}
+
+#[test]
+fn identified_notes_keep_expression_and_retire_only_when_finished() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(1).expect("allocator");
+    let id = ids.allocate().expect("id");
+    let expression = NoteExpressionState::new(0.0, 0.0, 0.5).expect("neutral");
+    let _ = device
+        .note_instances()
+        .expect("note instances supported")
+        .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression });
+    assert_eq!(voice_count(&device), 1);
+    // Duplicate identity is refused without disturbing the sounding voice.
+    let duplicate = device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::On { key: 64, velocity: 0.8, expression });
+    assert_eq!(duplicate, Err(NoteInstanceDispatchError::AlreadyActive));
+    assert_eq!(voice_count(&device), 1);
+    // Per-note expression updates only the addressed voice.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pitch, value: 2.0 })
+        .expect("expression");
+    let voice = device.voices.iter().find(|v| v.instance == Some(id)).expect("voice");
+    assert!((voice.expression.value(NoteExpressionKind::Pitch) - 2.0).abs() < 1e-9);
+    let out = render(&mut device, 4_800);
+    assert!(rms(&left(&out)[2_000..]) > 0.001);
+    // Release, then render the release; retirement arrives once finished.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+        .expect("off");
+    let mut drained = [None; 4];
+    assert_eq!(device.note_instances().expect("instances").drain_finished(&mut drained), 0);
+    let _ = render(&mut device, 96_000);
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(count >= 1 && drained[..count].contains(&Some(id)), "id was not retired: {drained:?}");
+    let unknown = device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, value: 0.5 });
+    assert_eq!(unknown, Err(NoteInstanceDispatchError::UnknownInstance));
+}
+
+#[test]
+fn identified_choke_silences_and_retires_at_once() {
+    let mut device = Subtractive::new();
+    let mut ids = NoteIdAllocator::new(2).expect("allocator");
+    let id = ids.allocate().expect("id");
+    let expression = NoteExpressionState::NEUTRAL;
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression })
+        .expect("on");
+    let _ = render(&mut device, 2_400);
+    device.note_instances().expect("instances").event(id, NoteInstanceEvent::Choke { key: 60 }).expect("choke");
+    let out = render(&mut device, 4_800);
+    assert!(out.iter().all(|v| v.abs() < 1e-6), "choke left sound behind");
+    let mut drained = [None; 4];
+    assert!(device.note_instances().expect("instances").drain_finished(&mut drained) >= 1);
+}
+
+#[test]
+fn aliasing_of_the_bypassed_saw_is_low() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    device.reset();
+    let out = play_clean(&mut device, 69, 48_000);
+    let tail = &out[4_000..];
+    let fundamental = magnitude(tail, 440.0, SR);
+    let mut worst_alias = 0.0f64;
+    // Harmonics above Nyquist fold back to these bins at 48 kHz for a 440 Hz saw.
+    for k in 55..120 {
+        let harmonic = 440.0 * f64::from(k);
+        let folded = (harmonic % SR - if (harmonic / SR) as i64 % 2 == 0 { 0.0 } else { SR }).abs();
+        let folded = folded.min(SR - folded);
+        if (100.0..20_000.0).contains(&folded) {
+            worst_alias = worst_alias.max(magnitude(tail, folded, SR));
+        }
+    }
+    let db = 20.0 * (worst_alias / fundamental.max(1e-12)).log10();
+    assert!(db < -35.0, "worst folded harmonic {db:.1} dB below the fundamental");
+}
+
+#[test]
+fn readouts_report_peaks_and_active_voices() {
+    let mut device = Subtractive::new();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 2_400);
+    let readouts = device.readouts().expect("readouts");
+    assert!(readouts[0] > -60.0 && readouts[0] <= 6.0, "peak {}", readouts[0]);
+    assert_eq!(readouts[2], 1.0);
+}
+
+#[test]
+fn change_of_parameters_while_sounding_does_not_explode() {
+    let mut device = Subtractive::new();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 1_000);
+    for (id, value) in [
+        ("filter_freq", 40.0),
+        ("filter_freq", 18_000.0),
+        ("filter_res", 1.1),
+        ("osc1_wave", 6.0),
+        ("osc1_shape", 1.0),
+        ("voice_mode", 3.0),
+        ("volume", -70.6),
+        ("volume", 0.0),
+    ] {
+        set(&mut device, id, value);
+        let out = render(&mut device, 500);
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 2.01), "{id}={value}");
+    }
+    device.event(NoteEvent::AllNotesOff);
+    let _ = render(&mut device, 48_000);
+}

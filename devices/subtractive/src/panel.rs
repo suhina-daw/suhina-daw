@@ -1,0 +1,1235 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Subtractive panel: a compact performance row and a larger editor with every parameter.
+//! Every interactive control is a typed SDK widget or a theme-aware drawing; nothing depends on
+//! a particular theme's colors or artwork.
+
+use suhina_device_sdk::builtin::{COMPACT_HEIGHT, Layout};
+use suhina_device_sdk::ui::{
+    CustomControl, DeviceUi, Draw, TextAlign, TextFormat, UiBinding, UiExpression, UiGesture, UiValue, Widget,
+};
+
+use crate::PARAMS;
+
+const COMPACT_WIDTH: f32 = 1080.0;
+const EXPANDED_WIDTH: f32 = 1264.0;
+const EXPANDED_HEIGHT: f32 = 560.0;
+
+/// The instrument's layout: the compact row and the expanded editor.
+pub fn layout() -> Layout {
+    Layout { ui: Some(compact()), expanded: Some(expanded()), ..Layout::default() }
+}
+
+fn hidden_parameters() -> Vec<String> {
+    PARAMS.iter().map(|p| p.id.to_string()).collect()
+}
+
+fn equals(parameter: &str, value: f32) -> UiValue {
+    UiValue::Expression(Box::new(UiExpression::Equal { a: UiValue::parameter(parameter, false), b: value.into() }))
+}
+
+fn show_last(ui: &mut DeviceUi, when: UiValue) {
+    if let Some(control) = ui.controls.last_mut() {
+        control.visible_when = Some(when);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push(
+    ui: &mut DeviceUi,
+    id: String,
+    name: &str,
+    bounds: [f32; 4],
+    widget: Option<Widget>,
+    gesture: UiGesture,
+    x: Option<UiBinding>,
+    y: Option<UiBinding>,
+    tooltip: &str,
+) {
+    ui.controls.push(CustomControl {
+        id,
+        name: name.into(),
+        tooltip: tooltip.into(),
+        bounds,
+        widget,
+        gesture,
+        x,
+        y,
+        drawing: vec![],
+        visible_when: None,
+    });
+}
+
+fn panel(ui: &mut DeviceUi, label: &str, bounds: [f32; 4]) {
+    push(
+        ui,
+        format!("panel_{}", ui.controls.len()),
+        label,
+        bounds,
+        Some(Widget::Panel { label: label.into() }),
+        UiGesture::Drag,
+        None,
+        None,
+        "",
+    );
+}
+
+fn label(ui: &mut DeviceUi, text: &str, bounds: [f32; 4]) {
+    push(
+        ui,
+        format!("label_{}", ui.controls.len()),
+        text,
+        bounds,
+        Some(Widget::Label { label: text.into() }),
+        UiGesture::Drag,
+        None,
+        None,
+        "",
+    );
+}
+
+fn graphic(ui: &mut DeviceUi, name: &str, bounds: [f32; 4], drawing: Vec<Draw>) {
+    push(
+        ui,
+        format!("graphic_{}", ui.controls.len()),
+        name,
+        bounds,
+        Some(Widget::Graphic { drawing }),
+        UiGesture::Drag,
+        None,
+        None,
+        name,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dial(
+    ui: &mut DeviceUi,
+    id: &str,
+    caption: &str,
+    bounds: [f32; 4],
+    format: TextFormat,
+    decimals: usize,
+    logarithmic: bool,
+    tooltip: &str,
+) {
+    let y = UiBinding { parameter: id.into(), logarithmic, drag_scale: 1.0 };
+    push(
+        ui,
+        format!("{id}_dial"),
+        caption,
+        bounds,
+        Some(Widget::Dial { label: caption.into(), decimals, format, image: None, readout: None }),
+        UiGesture::Drag,
+        None,
+        Some(y),
+        tooltip,
+    );
+}
+
+fn menu(ui: &mut DeviceUi, id: &str, bounds: [f32; 4], tooltip: &str) {
+    let x = UiBinding::new(id);
+    push(ui, format!("{id}_menu"), id, bounds, Some(Widget::Menu), UiGesture::Menu, Some(x), None, tooltip);
+}
+
+fn toggle(ui: &mut DeviceUi, id: &str, caption: &str, bounds: [f32; 4], tooltip: &str) {
+    let x = UiBinding::new(id);
+    push(
+        ui,
+        format!("{id}_toggle"),
+        caption,
+        bounds,
+        Some(Widget::Button { label: caption.into(), off_label: None, indicator: false }),
+        UiGesture::Toggle,
+        Some(x),
+        None,
+        tooltip,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn number(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    decimals: usize,
+    format: TextFormat,
+    center: bool,
+    logarithmic: bool,
+    tooltip: &str,
+) {
+    let y = UiBinding { parameter: id.into(), logarithmic, drag_scale: 1.0 };
+    push(
+        ui,
+        format!("{id}_number"),
+        name,
+        bounds,
+        Some(Widget::Number {
+            decimals,
+            format,
+            color: [3, 1, 1, 255],
+            center,
+            bordered: true,
+            prefix: String::new(),
+            suffix: String::new(),
+        }),
+        UiGesture::Drag,
+        None,
+        Some(y),
+        tooltip,
+    );
+}
+
+fn wave_graphic(width: f32, height: f32) -> Vec<Draw> {
+    let line = [3, 1, 4, 90];
+    let wave = [3, 0, 2, 230];
+    let mid = height / 2.0;
+    let mut points = Vec::with_capacity(41);
+    for i in 0..=40 {
+        let t = i as f32 / 40.0;
+        let x = t * width;
+        let y = mid
+            - (t * std::f32::consts::TAU * 2.0).sin() * (height * 0.32)
+            - (t * std::f32::consts::TAU * 4.0).sin() * (height * 0.08);
+        points.push([UiValue::from(x), UiValue::from(y)]);
+    }
+    vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
+        Draw::Line { from: [0.0.into(), mid.into()], to: [width.into(), mid.into()], color: line, width: 1.0 },
+        Draw::Path { points, color: wave, width: 1.5, closed: false, fill: None },
+    ]
+}
+
+fn envelope_graphic(width: f32, height: f32) -> Vec<Draw> {
+    let wave = [3, 0, 3, 230];
+    let grid = [3, 1, 4, 80];
+    let y = |value: f32| height - 2.0 - value * (height - 4.0);
+    let (attack, decay, sustain, release) = (width * 0.16, width * 0.26, width * 0.3, width * 0.28);
+    let points = vec![
+        [UiValue::from(0.0), UiValue::from(y(0.0))],
+        [UiValue::from(attack), UiValue::from(y(1.0))],
+        [UiValue::from(attack + decay * 0.55), UiValue::from(y(0.58))],
+        [UiValue::from(attack + decay), UiValue::from(y(0.42))],
+        [UiValue::from(attack + decay + sustain), UiValue::from(y(0.42))],
+        [UiValue::from(attack + decay + sustain + release * 0.5), UiValue::from(y(0.16))],
+        [UiValue::from(attack + decay + sustain + release), UiValue::from(y(0.0))],
+    ];
+    vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
+        Draw::Line { from: [0.0.into(), y(0.5).into()], to: [width.into(), y(0.5).into()], color: grid, width: 1.0 },
+        Draw::Path { points, color: wave, width: 1.6, closed: false, fill: None },
+    ]
+}
+
+fn lfo_graphic(width: f32, height: f32) -> Vec<Draw> {
+    let mid = height / 2.0;
+    let mut points = Vec::with_capacity(33);
+    for i in 0..=32 {
+        let t = i as f32 / 32.0;
+        let y = mid - (t * std::f32::consts::TAU * 2.0).sin() * (height * 0.36);
+        points.push([UiValue::from(t * width), UiValue::from(y)]);
+    }
+    vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
+        Draw::Line { from: [0.0.into(), mid.into()], to: [width.into(), mid.into()], color: [3, 1, 4, 80], width: 1.0 },
+        Draw::Path { points, color: [3, 0, 5, 230], width: 1.5, closed: false, fill: None },
+    ]
+}
+
+fn cycling_graphic(width: f32, height: f32) -> Vec<Draw> {
+    let points: Vec<[UiValue; 2]> = (0..=36)
+        .map(|i| {
+            let t = i as f32 / 36.0;
+            let value = suhina_dsp::envelope::cycling(0.62, 0.25, f64::from(t)) as f32;
+            [UiValue::from(t * width), UiValue::from(height - 3.0 - value * (height - 6.0))]
+        })
+        .collect();
+    vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
+        Draw::Path { points, color: [3, 0, 6, 230], width: 1.5, closed: false, fill: None },
+    ]
+}
+
+fn flow_graphic(width: f32, height: f32) -> Vec<Draw> {
+    let fill = [3, 1, 3, 255];
+    let text_color = [3, 1, 1, 220];
+    let accent = [3, 0, 2, 255];
+    let wire = [3, 1, 1, 140];
+    let box_x = 0.0;
+    let box_w = 58.0;
+    let box_h = 18.0;
+    let rows = [4.0, 34.0, 64.0];
+    let names = ["OSC 1", "OSC 2", "NOISE"];
+    let filter_x = 104.0;
+    let amp_x = 212.0;
+    let mut out = vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 4.0 },
+        Draw::Rect { rect: [filter_x.into(), 20.0.into(), 64.0.into(), 46.0.into()], color: fill, radius: 3.0 },
+        Draw::Line {
+            from: [filter_x.into(), 20.0.into()],
+            to: [UiValue::from(filter_x + 64.0), 20.0.into()],
+            color: accent,
+            width: 1.5,
+        },
+        Draw::Text {
+            position: [(filter_x + 32.0).into(), 34.0.into()],
+            text: "FILTER".into(),
+            size: 9.0,
+            color: text_color,
+            parameter: None,
+            decimals: 0,
+            align: TextAlign::Center,
+            format: TextFormat::Number,
+        },
+        Draw::Rect { rect: [amp_x.into(), 26.0.into(), 56.0.into(), 34.0.into()], color: fill, radius: 3.0 },
+        Draw::Line {
+            from: [amp_x.into(), 26.0.into()],
+            to: [UiValue::from(amp_x + 56.0), 26.0.into()],
+            color: [3, 0, 3, 255],
+            width: 1.5,
+        },
+        Draw::Text {
+            position: [(amp_x + 28.0).into(), 38.0.into()],
+            text: "AMP".into(),
+            size: 9.0,
+            color: text_color,
+            parameter: None,
+            decimals: 0,
+            align: TextAlign::Center,
+            format: TextFormat::Number,
+        },
+        Draw::Line {
+            from: [(filter_x + 64.0).into(), 43.0.into()],
+            to: [amp_x.into(), 43.0.into()],
+            color: wire,
+            width: 1.0,
+        },
+        Draw::Line {
+            from: [(filter_x + 64.0).into(), 43.0.into()],
+            to: [(filter_x + 82.0).into(), 43.0.into()],
+            color: accent,
+            width: 1.0,
+        },
+    ];
+    for (i, name) in names.iter().enumerate() {
+        let y = rows[i];
+        out.push(Draw::Rect { rect: [box_x.into(), y.into(), box_w.into(), box_h.into()], color: fill, radius: 3.0 });
+        out.push(Draw::Rect {
+            rect: [box_x.into(), y.into(), 3.0.into(), box_h.into()],
+            color: [3, 0, (2 + i as u8), 255],
+            radius: 1.5,
+        });
+        out.push(Draw::Text {
+            position: [(box_x + box_w / 2.0 + 1.0).into(), (y + 4.0).into()],
+            text: (*name).into(),
+            size: 9.0,
+            color: text_color,
+            parameter: None,
+            decimals: 0,
+            align: TextAlign::Center,
+            format: TextFormat::Number,
+        });
+        out.push(Draw::Line {
+            from: [(box_x + box_w).into(), (y + box_h / 2.0).into()],
+            to: [filter_x.into(), 43.0.into()],
+            color: wire,
+            width: 1.0,
+        });
+    }
+    out
+}
+
+fn peak_meter(width: f32, height: f32) -> Vec<Draw> {
+    let readout = |index: u8| UiValue::Expression(Box::new(UiExpression::Readout { index }));
+    let fraction = |index: u8| {
+        let value = readout(index);
+        let clamped = UiValue::Expression(Box::new(UiExpression::Max { a: UiValue::from(0.0), b: value }));
+        UiValue::Expression(Box::new(UiExpression::Min { a: UiValue::from(1.0), b: clamped }))
+    };
+    let bar = width - 4.0;
+    vec![
+        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 2.0 },
+        Draw::Rect {
+            rect: [2.0.into(), 2.0.into(), fraction(3) * bar.into(), 3.0.into()],
+            color: [3, 0, 2, 230],
+            radius: 1.0,
+        },
+        Draw::Rect {
+            rect: [2.0.into(), 7.0.into(), fraction(4) * bar.into(), 3.0.into()],
+            color: [3, 0, 3, 230],
+            radius: 1.0,
+        },
+    ]
+}
+
+fn compact() -> DeviceUi {
+    let mut ui = DeviceUi {
+        size: [COMPACT_WIDTH, COMPACT_HEIGHT],
+        viewport_size: Some([COMPACT_WIDTH, COMPACT_HEIGHT]),
+        hidden_parameters: hidden_parameters(),
+        ..DeviceUi::default()
+    };
+    let x = [4.0, 220.0, 436.0, 652.0, 868.0];
+    let w = 208.0;
+    let y = 4.0;
+    let h = 160.0;
+    for (i, title) in ["OSC 1", "OSC 2", "FILTER", "ENV / LFO", "VOICE"].iter().enumerate() {
+        panel(&mut ui, title, [x[i], y, w, h]);
+    }
+
+    // Osc 1.
+    let ox = x[0];
+    toggle(&mut ui, "osc1_on", "On", [ox + 154.0, 8.0, 48.0, 18.0], "Toggle oscillator 1");
+    menu(&mut ui, "osc1_wave", [ox + 10.0, 30.0, 188.0, 22.0], "Oscillator 1 waveform");
+    dial(
+        &mut ui,
+        "osc1_oct",
+        "Oct",
+        [ox + 6.0, 62.0, 64.0, 96.0],
+        TextFormat::Number,
+        0,
+        false,
+        "Octave transpose of oscillator 1",
+    );
+    dial(
+        &mut ui,
+        "osc1_shape",
+        "Shape",
+        [ox + 72.0, 62.0, 64.0, 96.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Waveform-specific Shape of oscillator 1",
+    );
+    dial(
+        &mut ui,
+        "osc1_gain",
+        "Gain",
+        [ox + 138.0, 62.0, 64.0, 96.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Oscillator 1 level into the filter or mix",
+    );
+
+    // Osc 2.
+    let ox = x[1];
+    toggle(&mut ui, "osc2_on", "On", [ox + 154.0, 8.0, 48.0, 18.0], "Toggle oscillator 2");
+    menu(&mut ui, "osc2_wave", [ox + 10.0, 30.0, 188.0, 22.0], "Oscillator 2 waveform");
+    dial(
+        &mut ui,
+        "osc2_oct",
+        "Oct",
+        [ox + 6.0, 62.0, 64.0, 96.0],
+        TextFormat::Number,
+        0,
+        false,
+        "Octave transpose of oscillator 2",
+    );
+    dial(
+        &mut ui,
+        "osc2_detune",
+        "Detune",
+        [ox + 72.0, 62.0, 64.0, 96.0],
+        TextFormat::Number,
+        2,
+        false,
+        "Fine detune of oscillator 2 in semitones",
+    );
+    dial(
+        &mut ui,
+        "osc2_gain",
+        "Gain",
+        [ox + 138.0, 62.0, 64.0, 96.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Oscillator 2 level into the filter or mix",
+    );
+
+    // Filter.
+    let ox = x[2];
+    menu(&mut ui, "filter_type", [ox + 10.0, 28.0, 96.0, 22.0], "Low-pass filter model");
+    toggle(&mut ui, "noise_on", "Noise", [ox + 120.0, 30.0, 76.0, 18.0], "Toggle the white-noise generator");
+    for (i, (id, caption, format, log, hint)) in [
+        ("filter_freq", "Freq", TextFormat::Frequency, true, "Low-pass cutoff frequency"),
+        ("filter_res", "Res", TextFormat::Percent, false, "Low-pass resonance; high values self-oscillate"),
+        ("filter_key", "Key", TextFormat::Percent, false, "Low-pass keyboard tracking around middle C"),
+        ("filter_hp", "HP", TextFormat::Frequency, true, "High-pass cutoff frequency"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        dial(&mut ui, id, caption, [ox + 3.0 + i as f32 * 50.0, 58.0, 48.0, 100.0], *format, 0, *log, hint);
+    }
+
+    // Env 1 and LFO panels inside column 4.
+    let ox = x[3];
+    panel(&mut ui, "ENV 1", [ox, 4.0, w, 78.0]);
+    for (i, (id, caption, format, hint)) in [
+        ("env1_attack", "A", TextFormat::Seconds, "Envelope 1 attack time"),
+        ("env1_decay", "D", TextFormat::Seconds, "Envelope 1 decay time"),
+        ("env1_sustain", "S", TextFormat::Percent, "Envelope 1 sustain level"),
+        ("env1_release", "R", TextFormat::Seconds, "Envelope 1 release time"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        dial(
+            &mut ui,
+            id,
+            caption,
+            [ox + 3.0 + i as f32 * 50.0, 14.0, 48.0, 64.0],
+            *format,
+            2,
+            matches!(id, &"env1_attack" | &"env1_decay" | &"env1_release"),
+            hint,
+        );
+    }
+    panel(&mut ui, "LFO", [ox, 86.0, w, 78.0]);
+    menu(&mut ui, "lfo_wave", [ox + 8.0, 106.0, 84.0, 20.0], "LFO waveform");
+    dial(
+        &mut ui,
+        "lfo_rate",
+        "Rate",
+        [ox + 96.0, 102.0, 54.0, 60.0],
+        TextFormat::Frequency,
+        2,
+        true,
+        "LFO rate in hertz",
+    );
+    dial(
+        &mut ui,
+        "lfo_amount",
+        "Amt",
+        [ox + 150.0, 102.0, 54.0, 60.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "LFO modulation amount",
+    );
+
+    // Voice.
+    let ox = x[4];
+    menu(&mut ui, "voice_mode", [ox + 10.0, 28.0, 96.0, 22.0], "Poly, Mono, Stereo or Unison");
+    menu(&mut ui, "voices", [ox + 112.0, 28.0, 86.0, 22.0], "Total voice budget");
+    dial(
+        &mut ui,
+        "variation",
+        "Variation",
+        [ox + 6.0, 58.0, 64.0, 86.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Per-voice pitch and cutoff variation",
+    );
+    dial(
+        &mut ui,
+        "glide",
+        "Glide",
+        [ox + 72.0, 58.0, 64.0, 86.0],
+        TextFormat::Seconds,
+        2,
+        false,
+        "Mono legato glide time",
+    );
+    dial(
+        &mut ui,
+        "volume",
+        "Volume",
+        [ox + 138.0, 58.0, 64.0, 86.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Master output volume",
+    );
+    graphic(&mut ui, "Output peak", [ox + 10.0, 148.0, 188.0, 12.0], peak_meter(188.0, 12.0));
+
+    ui
+}
+
+fn expanded() -> DeviceUi {
+    let mut ui = DeviceUi {
+        size: [EXPANDED_WIDTH, EXPANDED_HEIGHT],
+        viewport_size: Some([EXPANDED_WIDTH, EXPANDED_HEIGHT]),
+        hidden_parameters: hidden_parameters(),
+        ..DeviceUi::default()
+    };
+    let cols = [4.0, 320.0, 636.0, 952.0];
+    let cw = 308.0;
+    let top = 8.0;
+    let top_h = 232.0;
+    let bottom = 248.0;
+    let bottom_h = 304.0;
+    let titles = ["OSC 1", "OSC 2 / NOISE", "FILTER", "PITCH / ENV 1", "ENV 2 / CYCLING", "LFO", "MOD MATRIX", "VOICE"];
+    for (i, title) in titles.iter().enumerate() {
+        let (x, y, h) = if i < 4 { (cols[i], top, top_h) } else { (cols[i - 4], bottom, bottom_h) };
+        panel(&mut ui, title, [x, y, cw, h]);
+    }
+
+    // OSC 1.
+    let x = cols[0];
+    toggle(&mut ui, "osc1_on", "On", [x + 246.0, 12.0, 58.0, 20.0], "Toggle oscillator 1");
+    menu(&mut ui, "osc1_wave", [x + 10.0, 38.0, 180.0, 24.0], "Oscillator 1 waveform");
+    toggle(
+        &mut ui,
+        "osc1_to_filter",
+        "To Filter",
+        [x + 204.0, 40.0, 100.0, 20.0],
+        "Send oscillator 1 through the filter; off bypasses it",
+    );
+    dial(
+        &mut ui,
+        "osc1_oct",
+        "Oct",
+        [x + 8.0, 68.0, 72.0, 92.0],
+        TextFormat::Number,
+        0,
+        false,
+        "Octave transpose of oscillator 1",
+    );
+    dial(
+        &mut ui,
+        "osc1_shape",
+        "Shape",
+        [x + 83.0, 68.0, 72.0, 92.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Waveform-specific Shape of oscillator 1",
+    );
+    dial(
+        &mut ui,
+        "osc1_gain",
+        "Gain",
+        [x + 158.0, 68.0, 72.0, 92.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Oscillator 1 level",
+    );
+    dial(
+        &mut ui,
+        "osc1_shape_mod_amount",
+        "Shape Mod",
+        [x + 233.0, 68.0, 72.0, 92.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "How far the Shape Mod source moves oscillator 1 Shape",
+    );
+    label(&mut ui, "Shape Mod Source", [x + 10.0, 172.0, 180.0, 14.0]);
+    menu(&mut ui, "osc1_shape_mod_src", [x + 10.0, 190.0, 180.0, 24.0], "Modulation source for oscillator 1 Shape");
+    graphic(&mut ui, "Waveform display", [x + 200.0, 170.0, 106.0, 50.0], wave_graphic(106.0, 50.0));
+
+    // OSC 2 and Noise.
+    let x = cols[1];
+    toggle(&mut ui, "osc2_on", "On", [x + 246.0, 12.0, 58.0, 20.0], "Toggle oscillator 2");
+    menu(&mut ui, "osc2_wave", [x + 10.0, 38.0, 180.0, 24.0], "Oscillator 2 waveform");
+    toggle(
+        &mut ui,
+        "osc2_to_filter",
+        "To Filter",
+        [x + 204.0, 40.0, 100.0, 20.0],
+        "Send oscillator 2 through the filter; off bypasses it",
+    );
+    dial(
+        &mut ui,
+        "osc2_oct",
+        "Oct",
+        [x + 16.0, 68.0, 84.0, 80.0],
+        TextFormat::Number,
+        0,
+        false,
+        "Octave transpose of oscillator 2",
+    );
+    dial(
+        &mut ui,
+        "osc2_detune",
+        "Detune",
+        [x + 108.0, 68.0, 84.0, 80.0],
+        TextFormat::Number,
+        2,
+        false,
+        "Fine detune of oscillator 2 in semitones",
+    );
+    dial(
+        &mut ui,
+        "osc2_gain",
+        "Gain",
+        [x + 200.0, 68.0, 84.0, 80.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Oscillator 2 level",
+    );
+    panel(&mut ui, "NOISE", [x + 10.0, 150.0, 296.0, 74.0]);
+    dial(
+        &mut ui,
+        "noise_gain",
+        "Gain",
+        [x + 14.0, 158.0, 70.0, 60.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "White-noise level",
+    );
+    toggle(&mut ui, "noise_on", "On", [x + 92.0, 168.0, 68.0, 22.0], "Toggle the white-noise generator");
+    toggle(
+        &mut ui,
+        "noise_to_filter",
+        "To Filter",
+        [x + 168.0, 168.0, 112.0, 22.0],
+        "Send noise through the filter; off bypasses it",
+    );
+    label(&mut ui, "White noise source", [x + 92.0, 200.0, 180.0, 14.0]);
+
+    // Filter.
+    let x = cols[2];
+    menu(
+        &mut ui,
+        "filter_type",
+        [x + 10.0, 38.0, 140.0, 24.0],
+        "Low-pass filter model: Type I is 12 dB/octave, Type II 24 dB/octave",
+    );
+    dial(
+        &mut ui,
+        "filter_freq",
+        "Freq",
+        [x + 6.0, 68.0, 72.0, 84.0],
+        TextFormat::Frequency,
+        0,
+        true,
+        "Low-pass cutoff frequency",
+    );
+    dial(
+        &mut ui,
+        "filter_res",
+        "Res",
+        [x + 82.0, 68.0, 72.0, 84.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Low-pass resonance",
+    );
+    dial(
+        &mut ui,
+        "filter_key",
+        "Key",
+        [x + 158.0, 68.0, 72.0, 84.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Low-pass keyboard tracking around middle C",
+    );
+    dial(
+        &mut ui,
+        "filter_hp",
+        "HP",
+        [x + 234.0, 68.0, 72.0, 84.0],
+        TextFormat::Frequency,
+        0,
+        true,
+        "High-pass cutoff frequency",
+    );
+    label(&mut ui, "LP Freq Mod 1", [x + 10.0, 156.0, 140.0, 14.0]);
+    label(&mut ui, "Amount", [x + 166.0, 156.0, 100.0, 14.0]);
+    menu(&mut ui, "filter_mod1_src", [x + 10.0, 172.0, 150.0, 22.0], "Source for low-pass cutoff modulation 1");
+    number(
+        &mut ui,
+        "filter_mod1_amount",
+        "LP Freq Mod 1 Amount",
+        [x + 166.0, 172.0, 100.0, 22.0],
+        0,
+        TextFormat::Percent,
+        true,
+        false,
+        "Low-pass cutoff modulation 1 amount",
+    );
+    label(&mut ui, "LP Freq Mod 2", [x + 10.0, 196.0, 140.0, 14.0]);
+    label(&mut ui, "Amount", [x + 166.0, 196.0, 100.0, 14.0]);
+    menu(&mut ui, "filter_mod2_src", [x + 10.0, 212.0, 150.0, 22.0], "Source for low-pass cutoff modulation 2");
+    number(
+        &mut ui,
+        "filter_mod2_amount",
+        "LP Freq Mod 2 Amount",
+        [x + 166.0, 212.0, 100.0, 22.0],
+        0,
+        TextFormat::Percent,
+        true,
+        false,
+        "Low-pass cutoff modulation 2 amount",
+    );
+
+    // Pitch and Env 1.
+    let x = cols[3];
+    toggle(
+        &mut ui,
+        "retrigger",
+        "Retrigger",
+        [x + 204.0, 12.0, 102.0, 20.0],
+        "Reset both oscillator phases together at note-on",
+    );
+    label(&mut ui, "Pitch Mod 1", [x + 10.0, 36.0, 140.0, 14.0]);
+    label(&mut ui, "Amount", [x + 166.0, 36.0, 100.0, 14.0]);
+    menu(&mut ui, "pitch_mod1_src", [x + 10.0, 52.0, 150.0, 22.0], "Source for pitch modulation 1");
+    number(
+        &mut ui,
+        "pitch_mod1_amount",
+        "Pitch Mod 1 Amount",
+        [x + 166.0, 52.0, 100.0, 22.0],
+        0,
+        TextFormat::Percent,
+        true,
+        false,
+        "Pitch modulation 1 amount",
+    );
+    label(&mut ui, "Pitch Mod 2", [x + 10.0, 78.0, 140.0, 14.0]);
+    label(&mut ui, "Amount", [x + 166.0, 78.0, 100.0, 14.0]);
+    menu(&mut ui, "pitch_mod2_src", [x + 10.0, 94.0, 150.0, 22.0], "Source for pitch modulation 2");
+    number(
+        &mut ui,
+        "pitch_mod2_amount",
+        "Pitch Mod 2 Amount",
+        [x + 166.0, 94.0, 100.0, 22.0],
+        0,
+        TextFormat::Percent,
+        true,
+        false,
+        "Pitch modulation 2 amount",
+    );
+    dial(
+        &mut ui,
+        "env1_attack",
+        "Attack",
+        [x + 6.0, 124.0, 72.0, 72.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 1 attack time",
+    );
+    dial(
+        &mut ui,
+        "env1_decay",
+        "Decay",
+        [x + 82.0, 124.0, 72.0, 72.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 1 decay time",
+    );
+    dial(
+        &mut ui,
+        "env1_sustain",
+        "Sustain",
+        [x + 158.0, 124.0, 72.0, 72.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Envelope 1 sustain level",
+    );
+    dial(
+        &mut ui,
+        "env1_release",
+        "Release",
+        [x + 234.0, 124.0, 72.0, 72.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 1 release time",
+    );
+    graphic(&mut ui, "Envelope 1 shape", [x + 10.0, 200.0, 296.0, 26.0], envelope_graphic(296.0, 26.0));
+
+    // Env 2 and cycling.
+    let x = cols[0];
+    let y = bottom;
+    toggle(
+        &mut ui,
+        "env2_cycling",
+        "Cycling",
+        [x + 226.0, y + 8.0, 80.0, 20.0],
+        "Switch Envelope 2 between ADSR and the looping Cycling Envelope",
+    );
+    dial(
+        &mut ui,
+        "env2_attack",
+        "Attack",
+        [x + 6.0, y + 34.0, 72.0, 80.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 2 attack time",
+    );
+    dial(
+        &mut ui,
+        "env2_decay",
+        "Decay",
+        [x + 82.0, y + 34.0, 72.0, 80.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 2 decay time",
+    );
+    dial(
+        &mut ui,
+        "env2_sustain",
+        "Sustain",
+        [x + 158.0, y + 34.0, 72.0, 80.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Envelope 2 sustain level",
+    );
+    dial(
+        &mut ui,
+        "env2_release",
+        "Release",
+        [x + 234.0, y + 34.0, 72.0, 80.0],
+        TextFormat::Seconds,
+        2,
+        true,
+        "Envelope 2 release time",
+    );
+    label(&mut ui, "CYCLING SHAPE", [x + 14.0, y + 120.0, 140.0, 14.0]);
+    dial(
+        &mut ui,
+        "env2_tilt",
+        "Tilt",
+        [x + 14.0, y + 136.0, 70.0, 72.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Cycling Envelope midpoint: right for a long rise, left for a long fall",
+    );
+    dial(
+        &mut ui,
+        "env2_hold",
+        "Hold",
+        [x + 88.0, y + 136.0, 70.0, 72.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Cycling Envelope time held at the top",
+    );
+    label(&mut ui, "Rate Mode", [x + 166.0, y + 122.0, 140.0, 14.0]);
+    menu(
+        &mut ui,
+        "env2_rate_mode",
+        [x + 166.0, y + 140.0, 140.0, 24.0],
+        "Cycling Envelope rate, ratio, time or tempo sync",
+    );
+    for (index, caption, id, format, is_menu) in [
+        (0usize, "Rate (Hz)", "env2_rate", TextFormat::Frequency, false),
+        (1, "Ratio", "env2_ratio", TextFormat::Number, false),
+        (2, "Time (s)", "env2_time", TextFormat::Seconds, true),
+        (3, "Sync", "env2_sync", TextFormat::Number, true),
+    ] {
+        let _ = is_menu;
+        label(&mut ui, caption, [x + 14.0, y + 176.0, 140.0, 14.0]);
+        show_last(&mut ui, equals("env2_rate_mode", index as f32));
+        if index == 3 {
+            menu(&mut ui, "env2_sync", [x + 14.0, y + 192.0, 140.0, 24.0], "Tempo-synced Cycling Envelope division");
+            show_last(&mut ui, equals("env2_rate_mode", 3.0));
+        } else {
+            number(
+                &mut ui,
+                id,
+                caption,
+                [x + 14.0, y + 192.0, 140.0, 24.0],
+                2,
+                format,
+                false,
+                index == 0 || index == 2,
+                "Cycling Envelope rate",
+            );
+            show_last(&mut ui, equals("env2_rate_mode", index as f32));
+        }
+    }
+    graphic(&mut ui, "Cycling Envelope shape", [x + 166.0, y + 176.0, 140.0, 58.0], cycling_graphic(140.0, 58.0));
+    label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 236.0, 280.0, 14.0]);
+
+    // LFO.
+    let x = cols[1];
+    toggle(
+        &mut ui,
+        "lfo_retrigger",
+        "Retrigger",
+        [x + 214.0, y + 8.0, 92.0, 20.0],
+        "Restart the LFO on each note; off uses the free-running phase",
+    );
+    label(&mut ui, "Wave", [x + 10.0, y + 26.0, 140.0, 14.0]);
+    menu(&mut ui, "lfo_wave", [x + 10.0, y + 42.0, 150.0, 24.0], "LFO waveform");
+    label(&mut ui, "Rate Mode", [x + 166.0, y + 26.0, 140.0, 14.0]);
+    menu(&mut ui, "lfo_rate_mode", [x + 166.0, y + 42.0, 140.0, 24.0], "LFO rate, ratio, time or tempo sync");
+    dial(
+        &mut ui,
+        "lfo_amount",
+        "Amount",
+        [x + 12.0, y + 82.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "LFO modulation amount",
+    );
+    for (index, caption, id, format) in [
+        (0usize, "Rate (Hz)", "lfo_rate", TextFormat::Frequency),
+        (1, "Ratio", "lfo_ratio", TextFormat::Number),
+        (2, "Time (s)", "lfo_time", TextFormat::Seconds),
+        (3, "Sync", "lfo_sync", TextFormat::Number),
+    ] {
+        label(&mut ui, caption, [x + 98.0, y + 74.0, 150.0, 14.0]);
+        show_last(&mut ui, equals("lfo_rate_mode", index as f32));
+        if index == 3 {
+            menu(&mut ui, "lfo_sync", [x + 98.0, y + 90.0, 150.0, 24.0], "Tempo-synced LFO division");
+            show_last(&mut ui, equals("lfo_rate_mode", 3.0));
+        } else {
+            number(
+                &mut ui,
+                id,
+                caption,
+                [x + 98.0, y + 90.0, 150.0, 24.0],
+                2,
+                format,
+                false,
+                index == 0 || index == 2,
+                "LFO rate",
+            );
+            show_last(&mut ui, equals("lfo_rate_mode", index as f32));
+        }
+    }
+    label(&mut ui, "Amount Mod Source", [x + 10.0, y + 152.0, 150.0, 14.0]);
+    menu(&mut ui, "lfo_amount_mod_src", [x + 10.0, y + 168.0, 150.0, 24.0], "Source that modulates the LFO amount");
+    dial(
+        &mut ui,
+        "lfo_amount_mod_amount",
+        "Amt Mod",
+        [x + 170.0, y + 148.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "How far the source moves LFO amount",
+    );
+    graphic(&mut ui, "LFO waveform display", [x + 10.0, y + 212.0, 296.0, 54.0], lfo_graphic(296.0, 54.0));
+
+    // Modulation matrix.
+    let x = cols[2];
+    let y = bottom;
+    label(&mut ui, "Source", [x + 24.0, y + 28.0, 112.0, 14.0]);
+    label(&mut ui, "Destination", [x + 140.0, y + 28.0, 116.0, 14.0]);
+    label(&mut ui, "Amount", [x + 260.0, y + 28.0, 46.0, 14.0]);
+    for (i, (src, dst, amt, row)) in [
+        ("mod1_src", "mod1_dst", "mod1_amount", 1),
+        ("mod2_src", "mod2_dst", "mod2_amount", 2),
+        ("mod3_src", "mod3_dst", "mod3_amount", 3),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row_y = y + 46.0 + i as f32 * 44.0;
+        label(&mut ui, &format!("{row}"), [x + 10.0, row_y + 5.0, 14.0, 14.0]);
+        menu(&mut ui, src, [x + 24.0, row_y, 112.0, 24.0], "Modulation matrix source");
+        menu(&mut ui, dst, [x + 140.0, row_y, 116.0, 24.0], "Modulation matrix destination");
+        number(
+            &mut ui,
+            amt,
+            "Matrix Amount",
+            [x + 260.0, row_y, 46.0, 24.0],
+            0,
+            TextFormat::Percent,
+            true,
+            false,
+            "Modulation matrix amount",
+        );
+    }
+    graphic(&mut ui, "Signal flow", [x + 10.0, y + 190.0, 296.0, 96.0], flow_graphic(296.0, 96.0));
+
+    // Voice and global controls.
+    let x = cols[3];
+    let y = bottom;
+    label(&mut ui, "Mode", [x + 10.0, y + 26.0, 140.0, 14.0]);
+    menu(&mut ui, "voice_mode", [x + 10.0, y + 42.0, 140.0, 24.0], "Poly, Mono, Stereo or Unison voice mode");
+    label(&mut ui, "Voices", [x + 166.0, y + 26.0, 140.0, 14.0]);
+    menu(&mut ui, "voices", [x + 166.0, y + 42.0, 140.0, 24.0], "Total voice budget");
+    dial(
+        &mut ui,
+        "mono_thickness",
+        "Thickness",
+        [x + 6.0, y + 78.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Mono mode: relative level of the three extra voices",
+    );
+    dial(
+        &mut ui,
+        "stereo_spread",
+        "Spread",
+        [x + 82.0, y + 78.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Stereo mode: separation of the left and right pair",
+    );
+    dial(
+        &mut ui,
+        "unison_strength",
+        "Strength",
+        [x + 158.0, y + 78.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Unison mode: detune spread of the four voices",
+    );
+    dial(
+        &mut ui,
+        "variation",
+        "Variation",
+        [x + 234.0, y + 78.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "Per-voice pitch and cutoff variation",
+    );
+    dial(
+        &mut ui,
+        "glide",
+        "Glide",
+        [x + 10.0, y + 158.0, 86.0, 72.0],
+        TextFormat::Seconds,
+        2,
+        false,
+        "Mono legato glide time",
+    );
+    dial(
+        &mut ui,
+        "volume",
+        "Volume",
+        [x + 110.0, y + 158.0, 86.0, 72.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Master output volume",
+    );
+    dial(
+        &mut ui,
+        "vel_to_vol",
+        "Vel > Vol",
+        [x + 210.0, y + 158.0, 86.0, 72.0],
+        TextFormat::Percent,
+        0,
+        false,
+        "How much MIDI velocity controls volume",
+    );
+    label(&mut ui, "Transpose", [x + 10.0, y + 232.0, 68.0, 14.0]);
+    label(&mut ui, "PB Range", [x + 84.0, y + 232.0, 68.0, 14.0]);
+    label(&mut ui, "Serial", [x + 158.0, y + 232.0, 68.0, 14.0]);
+    number(
+        &mut ui,
+        "transpose",
+        "Transpose",
+        [x + 10.0, y + 248.0, 68.0, 22.0],
+        0,
+        TextFormat::Number,
+        true,
+        false,
+        "Global transpose in semitones",
+    );
+    number(
+        &mut ui,
+        "pitch_bend_range",
+        "PB Range",
+        [x + 84.0, y + 248.0, 68.0, 22.0],
+        1,
+        TextFormat::Number,
+        true,
+        false,
+        "Pitch bend range in semitones",
+    );
+    number(
+        &mut ui,
+        "variation_seed",
+        "Serial",
+        [x + 158.0, y + 248.0, 68.0, 22.0],
+        0,
+        TextFormat::Number,
+        true,
+        false,
+        "Seed of the per-voice Variation offsets",
+    );
+    toggle(
+        &mut ui,
+        "legato",
+        "Legato",
+        [x + 234.0, y + 222.0, 72.0, 22.0],
+        "Mono legato: overlapping notes retune without retriggering",
+    );
+    toggle(
+        &mut ui,
+        "note_pb",
+        "Note PB",
+        [x + 234.0, y + 250.0, 72.0, 22.0],
+        "Apply identified per-note pitch bend from MPE",
+    );
+    ui
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::INFO;
+    use suhina_device_sdk::ui::Widget;
+
+    #[test]
+    fn both_canvases_load_and_the_editor_binds_every_parameter() {
+        let loaded = layout().panel(&INFO).expect("layout loads");
+        let compact = loaded.ui.as_ref().expect("compact canvas");
+        let expanded = loaded.expanded.as_ref().expect("expanded canvas");
+        assert_eq!(compact.size, [COMPACT_WIDTH, COMPACT_HEIGHT]);
+        assert_eq!(expanded.size, [EXPANDED_WIDTH, EXPANDED_HEIGHT]);
+        assert_eq!(compact.hidden_parameters.len(), INFO.params.len());
+        assert_eq!(expanded.hidden_parameters.len(), INFO.params.len());
+        for canvas in [compact, expanded] {
+            for control in &canvas.controls {
+                let [x, y, w, h] = control.bounds;
+                assert!(w >= 8.0 && h >= 8.0, "{}", control.id);
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= canvas.size[0] && y + h <= canvas.size[1], "{}", control.id);
+            }
+        }
+        let bound: std::collections::HashSet<&str> = expanded
+            .controls
+            .iter()
+            .flat_map(|c| [c.x.as_ref(), c.y.as_ref()].into_iter().flatten())
+            .map(|b| b.parameter.as_str())
+            .collect();
+        for parameter in INFO.params.iter() {
+            assert!(bound.contains(&*parameter.id), "{} is not bound in the editor", parameter.id);
+        }
+        // The compact row draws only a subset; every parameter is still listed as drawn by the layout.
+        let compact_bound: Vec<&str> = compact
+            .controls
+            .iter()
+            .flat_map(|c| [c.x.as_ref(), c.y.as_ref()].into_iter().flatten())
+            .map(|b| b.parameter.as_str())
+            .collect();
+        assert!(compact_bound.contains(&"filter_freq"));
+        assert!(compact_bound.contains(&"volume"));
+        assert!(!compact_bound.contains(&"variation_seed"));
+        assert!(expanded.controls.iter().any(|c| matches!(c.widget, Some(Widget::Dial { .. }))));
+    }
+
+    #[test]
+    fn tooltips_explain_controls_without_mouse_instructions() {
+        let loaded = layout().panel(&INFO).expect("layout loads");
+        for canvas in [loaded.ui.as_ref().unwrap(), loaded.expanded.as_ref().unwrap()] {
+            for control in &canvas.controls {
+                assert!(!control.tooltip.to_lowercase().contains("drag"), "{}: {}", control.id, control.tooltip);
+                let bound = control.x.is_some() || control.y.is_some();
+                if bound && !control.tooltip.is_empty() {
+                    assert!(control.tooltip.len() > 6, "{} says too little", control.id);
+                }
+            }
+        }
+    }
+}

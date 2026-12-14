@@ -100,7 +100,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | filter | own (`dsp` filters) | planned |
 | FM synth: six operators, 43 algorithms, waveforms and drawn partials, DX7 and time envelopes, filter and shaper, two LFOs, modulation matrix, spread, randomizer ([spec](docs/spec/fm-synth.md)) | MSFA (Apache-2.0) via Dexed, own parts around it | done; import from Live Sets planned |
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
-| subtractive synth | own, Surge XT (GPL-3.0) for reference | planned |
+| Subtractive: two band-limited oscillators with waveform-specific Shape and noise, switchable 12/24 dB low-pass and high-pass filters with gain-staged saturation, two envelopes with a cycling Envelope 2, a nine-shape LFO, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, drift and per-note expression ([spec](docs/spec/subtractive.md)) | own | done |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
 | drum sampler | own | planned |
 | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |

@@ -461,6 +461,34 @@ fn the_instrument_editor_covers_sound_controls_without_exposing_metadata_or_navi
 }
 
 #[test]
+fn the_subtractive_panel_covers_every_parameter_and_has_a_live_meter() {
+    use suhina_device_sdk::ui::UiExpression;
+    let panel = panel("subtractive").unwrap();
+    let compact = panel.ui.as_ref().unwrap();
+    let expanded = panel.expanded.as_ref().unwrap();
+    assert_eq!(panel.parameters.len(), suhina_device_subtractive::INFO.params.len());
+    assert_eq!(compact.hidden_parameters.len(), panel.parameters.len());
+    let bound: std::collections::HashSet<&str> = expanded
+        .controls
+        .iter()
+        .flat_map(|c| [c.x.as_ref(), c.y.as_ref()].into_iter().flatten())
+        .map(|b| b.parameter.as_str())
+        .collect();
+    for parameter in suhina_device_subtractive::INFO.params.iter() {
+        assert!(bound.contains(&*parameter.id), "{} is not on the editor", parameter.id);
+    }
+    for canvas in [compact, expanded] {
+        for c in &canvas.controls {
+            let [x, y, w, h] = c.bounds;
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= canvas.size[0] && y + h <= canvas.size[1], "{} is outside", c.id);
+        }
+    }
+    let meter = compact.controls.iter().find(|c| c.name == "Output peak").expect("the compact meter");
+    assert!(matches!(meter.widget, Some(suhina_device_sdk::ui::Widget::Graphic { .. })));
+    let _ = UiExpression::Readout { index: 3 };
+}
+
+#[test]
 fn every_device_has_a_panel_with_its_parameters() {
     for info in DEVICES {
         let panel = panel(&info.id).unwrap_or_else(|| panic!("{} has no panel", info.id));
