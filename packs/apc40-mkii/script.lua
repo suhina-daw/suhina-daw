@@ -90,9 +90,15 @@ local reported_window = nil
 local ports_open = false
 
 -- The encoders' mode: pan, a return track's sends, or the user's own. In sends mode the sends
--- are paged: pressing Sends again takes the next one.
+-- are paged: pressing Sends again takes the next one, or holding Sends and pressing a Track
+-- Select chooses that page.
 local encoder_mode = "pan"
 local send_index = 0
+-- Sends is held while its button is down: a Track Select then chooses a send page, and a plain
+-- press and release pages (or switches to Sends mode).
+local sends_down = false
+local sends_page_on_release = false
+local sends_used = false
 -- Whether the Session Record button arms empty slots to record on the pads.
 local session_record = false
 -- The taps whose spacing makes the tap tempo, in microseconds, at most the last four.
@@ -1245,20 +1251,17 @@ local function press(channel, note, timestamp)
         encoder_mode = "pan"
         refresh()
     elseif channel == 0 and note == SENDS_MODE then
-        local before_mode, before_index = encoder_mode, send_index
-        if encoder_mode == "sends" then
-            local count = send_count()
-            if count > 0 then
-                send_index = (send_index + 1) % count
+        if not sends_down then
+            sends_down = true
+            sends_used = false
+            sends_page_on_release = encoder_mode == "sends"
+            if encoder_mode ~= "sends" then
+                encoder_mode = "sends"
+                send_index = 0
+                forget_encoder_rings()
+                refresh()
             end
-        else
-            encoder_mode = "sends"
-            send_index = 0
         end
-        if before_mode ~= "sends" or send_index ~= before_index then
-            forget_encoder_rings()
-        end
-        refresh()
     elseif channel == 0 and note == USER_MODE then
         if encoder_mode ~= "user" then
             forget_encoder_rings()
@@ -1367,8 +1370,19 @@ local function press(channel, note, timestamp)
     elseif channel == 0 and note == MASTER_SELECT then
         suhina.command("track.select", { track = "main" })
     elseif channel >= 0 and channel < TRACKS then
-        -- Shift+Track Select 1-8 chooses the global launch quantisation; the track is not
-        -- selected while Shift is held.
+        -- Held Sends with a Track Select chooses that send page; Shift+Track Select chooses the
+        -- global quantisation. Neither selects the track.
+        if note == TRACK_SELECT and sends_down then
+            sends_used = true
+            local count = send_count()
+            if count > 0 then
+                send_index = math.min(channel, count - 1)
+                encoder_mode = "sends"
+                forget_encoder_rings()
+                refresh()
+            end
+            return
+        end
         if note == TRACK_SELECT and shift_down then
             suhina.command("launcher.setQuantization", { value = QUANTIZE_VALUES[channel + 1] })
             return
@@ -1503,11 +1517,23 @@ local function cc_received(channel, controller, value)
     end
 end
 
--- A button letting go; Shift is the one whose held state matters.
+-- A button letting go; Shift and Sends are the ones whose held state matters.
 local function release(channel, note)
     if channel == 0 and note == SHIFT and shift_down then
         shift_down = false
         refresh()
+    elseif channel == 0 and note == SENDS_MODE and sends_down then
+        sends_down = false
+        if sends_page_on_release and not sends_used and encoder_mode == "sends" then
+            local count = send_count()
+            if count > 0 then
+                send_index = (send_index + 1) % count
+                forget_encoder_rings()
+                refresh()
+            end
+        end
+        sends_page_on_release = false
+        sends_used = false
     end
 end
 
@@ -1558,6 +1584,9 @@ end)
 suhina.on_ports(function(inputs, outputs)
     out = outputs[1]
     ports_open = #inputs + #outputs > 0
+    -- A port set change can lose the button-up note; no held mode survives it.
+    shift_down, sends_down = false, false
+    sends_page_on_release, sends_used = false, false
     if not ports_open then
         -- The device left: no outline stays behind. A replug reports the window again.
         reported_window = nil

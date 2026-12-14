@@ -735,6 +735,10 @@ impl Fake {
     fn press(&self, note: u8) {
         self.message(&[0x90, note, 127]);
     }
+
+    fn release(&self, note: u8) {
+        self.message(&[0x80, note, 0]);
+    }
 }
 
 #[test]
@@ -1047,6 +1051,7 @@ fn the_encoder_modes_take_pan_sends_and_user() {
     assert!((command.pan.unwrap_or_default() + 1.0).abs() < 1e-6, "{command:?}");
     // Sends: the first send, full up.
     fake.press(88);
+    fake.release(88);
     fake.encoder(0, 127);
     let command = fake.last_command();
     assert_eq!(command.id, "track.setSend", "{command:?}");
@@ -1056,6 +1061,7 @@ fn the_encoder_modes_take_pan_sends_and_user() {
     assert_eq!(command.gesture.as_deref(), Some("apc40-mkii send 7:100"), "{command:?}");
     // Sends again pages to the second return; its bottom is silence.
     fake.press(88);
+    fake.release(88);
     fake.encoder(0, 0);
     let command = fake.last_command();
     assert_eq!(command.id, "track.setSend", "{command:?}");
@@ -1078,6 +1084,28 @@ fn the_encoder_modes_take_pan_sends_and_user() {
     let before = fake.commands.borrow().len();
     fake.encoder(0, 64);
     assert_eq!(fake.commands.borrow().len(), before, "User leaves the encoder alone: {:?}", fake.commands());
+}
+
+/// Holding Sends and pressing a Track Select chooses that send page; the track is not selected
+/// and the release does not page again.
+#[test]
+fn holding_sends_and_a_track_select_chooses_the_send_page() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips_mixer(&[(7, false, &[-6.0, -12.0])]);
+    fake.press(88);
+    fake.message(&[0x92, 51, 127]);
+    assert!(
+        !fake.commands().iter().any(|id| id == "track.select"),
+        "the Track Select chooses a send while Sends is held: {:?}",
+        fake.commands()
+    );
+    fake.encoder(0, 127);
+    assert_eq!(fake.last_command().return_track, Some(101), "{:?}", fake.last_command());
+    // The release is not another page: the second send stays under the encoder.
+    fake.release(88);
+    fake.encoder(0, 127);
+    assert_eq!(fake.last_command().return_track, Some(101), "{:?}", fake.last_command());
 }
 
 /// A ring value reported for one mode is not an echo of the next mode's value: returning to Pan
@@ -1820,8 +1848,10 @@ fn each_return_has_its_own_send_gesture() {
     fake.ports();
     fake.strips_mixer(&[(7, false, &[-6.0, -12.0])]);
     fake.press(88);
+    fake.release(88);
     fake.encoder(0, 127);
     fake.press(88);
+    fake.release(88);
     fake.encoder(0, 127);
     let sends: Vec<Command> = fake
         .commands
