@@ -17,6 +17,7 @@ pub struct AraRenderJob {
     env: Arc<PluginEnv>,
     key: u64,
     state: suhina_plugins::SavedState,
+    settings: Vec<(u32, f64)>,
     rate: u32,
     folder: PathBuf,
     track: TrackId,
@@ -165,6 +166,15 @@ impl Session {
             return Err("Render the first stage marked * before rendering a later stage".into());
         }
         let state = self.plugins.state_now(key)?;
+        // An ARA archive can describe only the document. Capture the live controller's
+        // settings too, including changes made directly in the native editor.
+        let settings = self
+            .plugins
+            .params(key)?
+            .into_iter()
+            .filter(|p| !p.read_only && !p.hidden && p.value.is_finite())
+            .map(|p| (p.id, p.value))
+            .collect();
         let mut rate = self.player().map_or(48000, crate::Player::sample_rate);
         if let Some(at) = clip.audio.ara_stages.iter().position(|stage| stage.host == host) {
             let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |s| s.input);
@@ -193,6 +203,7 @@ impl Session {
             env,
             key,
             state,
+            settings,
             rate,
             folder,
             host,
@@ -240,6 +251,23 @@ impl AraRenderJob {
                 .ok_or("The ARA editor is unavailable")?;
         if let Some(reason) = device.refused {
             return Err(format!("The ARA editor refused its settings: {reason}"));
+        }
+        // Restore only differences, so the document's own settings stay untouched
+        // when the plug-in has already restored them from its state.
+        if !self.settings.is_empty() {
+            let restored = device
+                .control
+                .params()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|p| !p.read_only && !p.hidden)
+                .map(|p| (p.id, p.value))
+                .collect::<std::collections::HashMap<_, _>>();
+            for (id, value) in self.settings {
+                if restored.get(&id).is_some_and(|v| (v - value).abs() > 1e-7) {
+                    device.control.set_param(id, value).map_err(|e| e.to_string())?;
+                }
+            }
         }
         let total = (frames as u32).checked_add(device.control.latency()).ok_or("ARA render is too long")?;
         let transport = events(&self.project, self.rate, start as u64, total);
