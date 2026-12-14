@@ -72,6 +72,10 @@ local DEVICE_LOCK, CLIP_DEVICE_VIEW, DETAIL_VIEW = 63, 64, 65
 local SHIFT, BANK_LOCK = 98, 103
 local TRACK_SELECT, MASTER_SELECT, STOP_ALL_CLIPS = 51, 80, 81
 
+-- The eight global launch quantisation settings the hardware's Shift+Track Select 1-8 choose,
+-- in the user guide's order.
+local QUANTIZE_VALUES = { "none", "8 bars", "4 bars", "2 bars", "1 bar", "1/4", "1/8", "1/16" }
+
 -- What the subscriptions last reported: the grid (which slots hold clips, which have stop
 -- buttons), the launcher's state (what plays and what is queued, the transport), the tracks
 -- (mute, solo, armed, pan, sends), the selection (the selected track and device, #1679), the
@@ -721,6 +725,48 @@ local function stop_velocity(track)
     return OFF
 end
 
+-- Session Overview: each pad is an 8-track by 5-scene matrix. Off when it holds no clips, green
+-- when one of them plays, amber while it is one of the matrices the window covers, otherwise
+-- red. A window between two matrices marks both.
+local function overview_velocity(block_track, block_scene)
+    if is_nil(grid) then
+        return OFF
+    end
+    local first_track, first_scene = block_track * 8, block_scene * SCENES
+    local last_track = first_track + 7
+    local last_scene = first_scene + SCENES - 1
+    local clips, playing = 0, 0
+    for index = 1, #grid.tracks do
+        local track = index - 1
+        if track >= first_track and track <= last_track then
+            local column_grid = grid.tracks[index]
+            for scene = first_scene, math.min(last_scene, #grid.scenes - 1) do
+                local slot = column_grid.slots and column_grid.slots[scene + 1] or nil
+                if slot ~= nil and not is_nil(slot.clip) then
+                    clips = clips + 1
+                end
+            end
+            local column = not is_nil(state) and state.tracks[index] or nil
+            local playing_scene = (column ~= nil and not is_nil(column.playing)) and column.playing.scene or nil
+            if playing_scene ~= nil and playing_scene >= first_scene and playing_scene <= last_scene then
+                playing = playing + 1
+            end
+        end
+    end
+    if clips == 0 then
+        return OFF
+    end
+    if playing > 0 then
+        return GREEN
+    end
+    local covers_track = track_offset <= last_track and track_offset + TRACKS - 1 >= first_track
+    local covers_scene = scene_offset <= last_scene and scene_offset + SCENES - 1 >= first_scene
+    if covers_track and covers_scene then
+        return YELLOW
+    end
+    return RED
+end
+
 -- Whether every clip in the scene's row plays, and there is one: the scene the window's
 -- button calls playing, which lights its launch button and makes a press stop it.
 local function scene_playing(scene)
@@ -1022,8 +1068,12 @@ local function refresh()
     sync_encoder_rings()
     for track = 0, TRACKS - 1 do
         for scene = 0, SCENES - 1 do
-            local velocity, kind = pad_state(track, scene)
-            pad_led(pad_note(track, scene), velocity, kind)
+            if shift_down then
+                pad_led(pad_note(track, scene), overview_velocity(track, scene), PRIMARY)
+            else
+                local velocity, kind = pad_state(track, scene)
+                pad_led(pad_note(track, scene), velocity, kind)
+            end
         end
         led(track, 52, stop_velocity(track))
         led(track, 50, activator_velocity(track))
@@ -1107,10 +1157,30 @@ local function scroll(track_delta, scene_delta)
     refresh()
 end
 
+-- Shift and a device button jumps to that bank of the hardware's eight (1-8), clamped to the
+-- last bank the device has; the button's normal action does not run.
+local function jump_bank(index)
+    local last = last_bank(device_dials())
+    if index > last then
+        index = last
+    end
+    if bank ~= index then
+        bank = index
+        refresh()
+    end
+end
+
 -- A press: pads and scenes launch, the track buttons act, the transport runs.
 local function press(channel, note, timestamp)
     if channel == 0 and note >= 0 and note <= 39 then
         local track, scene = pad_of(note)
+        if shift_down then
+            -- Session Overview: the pad chooses that 8-track by 5-scene matrix.
+            track_offset = track * 8
+            scene_offset = scene * SCENES
+            refresh()
+            return
+        end
         local id = mixer_track(track)
         if id == nil or is_nil(grid) then
             return
@@ -1154,7 +1224,14 @@ local function press(channel, note, timestamp)
     elseif channel == 0 and note == STOP_ALL_CLIPS then
         suhina.command("launcher.stopAll")
     elseif channel == 0 and note == 91 then
-        if state ~= nil and state.running == true then
+        if shift_down then
+            -- Shift+Play: return to the start without starting. Stop first if it runs, then move
+            -- the play start marker and the playhead to beat 0.
+            if state ~= nil and state.running == true then
+                suhina.command("transport.stop")
+            end
+            suhina.command("transport.setPosition", { beats = 0 })
+        elseif state ~= nil and state.running == true then
             suhina.command("transport.stop")
         else
             suhina.command("transport.play")
@@ -1208,31 +1285,50 @@ local function press(channel, note, timestamp)
     elseif channel == 0 and note == ARROW_RIGHT then
         scroll(shift_down and 8 or 1, 0)
     elseif channel == 0 and note == DEVICE_LEFT then
-        suhina.command("device.selectPrevious")
+        if shift_down then
+            jump_bank(0)
+        else
+            suhina.command("device.selectPrevious")
+        end
     elseif channel == 0 and note == DEVICE_RIGHT then
-        suhina.command("device.selectNext")
+        if shift_down then
+            jump_bank(1)
+        else
+            suhina.command("device.selectNext")
+        end
     elseif channel == 0 and note == BANK_LEFT then
-        if bank > 0 then
+        if shift_down then
+            jump_bank(2)
+        elseif bank > 0 then
             bank = bank - 1
             refresh()
         end
     elseif channel == 0 and note == BANK_RIGHT then
-        if bank < last_bank(device_dials()) then
+        if shift_down then
+            jump_bank(3)
+        elseif bank < last_bank(device_dials()) then
             bank = bank + 1
             refresh()
         end
     elseif channel == 0 and note == DEVICE_ON_OFF then
-        local device = selected_device()
-        if device ~= nil then
-            suhina.command("device.setEnabled", {
-                track = device_track(),
-                device = device.path,
-                enabled = device.enabled ~= true,
-            })
+        if shift_down then
+            jump_bank(4)
+        else
+            local device = selected_device()
+            if device ~= nil then
+                suhina.command("device.setEnabled", {
+                    track = device_track(),
+                    device = device.path,
+                    enabled = device.enabled ~= true,
+                })
+            end
         end
     elseif channel == 0 and note == DEVICE_LOCK then
-        if device_locked then
+        if shift_down then
+            jump_bank(5)
+        elseif device_locked then
             unlock_device()
+            refresh()
         else
             local device = selected_device()
             if device ~= nil and not is_nil(selection) then
@@ -1248,20 +1344,35 @@ local function press(channel, note, timestamp)
                 locked_token = suhina.subscribe("device.read", { track = locked_track, device = locked_path })
                 kinds[locked_token] = "locked_device"
             end
+            refresh()
         end
-        refresh()
     elseif channel == 0 and note == BANK_LOCK then
         bank_locked = not bank_locked
         refresh()
     elseif channel == 0 and note == CLIP_DEVICE_VIEW then
-        suhina.command("view.devices", {})
+        if shift_down then
+            jump_bank(6)
+        else
+            suhina.command("view.devices", {})
+        end
     elseif channel == 0 and note == DETAIL_VIEW then
-        suhina.command("view.detail", {})
+        if shift_down then
+            jump_bank(7)
+        else
+            suhina.command("view.detail", {})
+        end
     elseif channel == 0 and note == SHIFT then
         shift_down = true
+        refresh()
     elseif channel == 0 and note == MASTER_SELECT then
         suhina.command("track.select", { track = "main" })
     elseif channel >= 0 and channel < TRACKS then
+        -- Shift+Track Select 1-8 chooses the global launch quantisation; the track is not
+        -- selected while Shift is held.
+        if note == TRACK_SELECT and shift_down then
+            suhina.command("launcher.setQuantization", { value = QUANTIZE_VALUES[channel + 1] })
+            return
+        end
         local id = mixer_track(channel)
         if id == nil then
             return
@@ -1394,8 +1505,9 @@ end
 
 -- A button letting go; Shift is the one whose held state matters.
 local function release(channel, note)
-    if channel == 0 and note == SHIFT then
+    if channel == 0 and note == SHIFT and shift_down then
         shift_down = false
+        refresh()
     end
 end
 

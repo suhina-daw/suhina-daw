@@ -22,6 +22,7 @@ struct Command {
     device: Option<String>,
     param: Option<String>,
     value: Option<f64>,
+    value_text: Option<String>,
     normalized: Option<f64>,
     assign: Option<String>,
     scene: Option<u64>,
@@ -175,6 +176,7 @@ impl Fake {
                         device,
                         param: text_field("param"),
                         value: field("value").and_then(|v| number(&v)),
+                        value_text: text_field("value"),
                         normalized: field("normalized").and_then(|v| number(&v)),
                         assign: text_field("assign"),
                         scene: scene.map(|n| n as u64),
@@ -1431,12 +1433,141 @@ fn shift_makes_the_bank_select_arrows_jump() {
     fake.press(82);
     assert_eq!(fake.last_command().scene, Some(10), "five scenes up: {:?}", fake.last_command());
     fake.press(96);
-    fake.press(32);
-    assert_eq!(fake.last_command().track, Some(9), "eight tracks right: {:?}", fake.last_command());
+    let command = fake.last_command();
+    assert_eq!(command.id, "surface.setWindow", "{command:?}");
+    assert_eq!(command.track, Some(8), "eight tracks right: {command:?}");
     fake.message(&[0x80, 98, 0]);
     fake.press(97);
     fake.press(32);
     assert_eq!(fake.last_command().track, Some(8), "one track left after Shift: {:?}", fake.last_command());
+}
+
+/// Shift and a Track Select button set the global launch quantisation, and the track is not
+/// selected while Shift is held.
+#[test]
+fn shift_track_select_sets_the_global_quantization() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[7, 8, 9]);
+    fake.press(98);
+    fake.message(&[0x92, 51, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "launcher.setQuantization", "{command:?}");
+    assert_eq!(command.value_text.as_deref(), Some("4 bars"), "{command:?}");
+    // Every track's button has its own setting.
+    fake.press(51);
+    assert_eq!(fake.last_command().value_text.as_deref(), Some("none"), "{:?}", fake.last_command());
+    fake.message(&[0x97, 51, 127]);
+    assert_eq!(fake.last_command().value_text.as_deref(), Some("1/16"), "{:?}", fake.last_command());
+    // Released, the same button selects its track again.
+    fake.message(&[0x80, 98, 0]);
+    fake.message(&[0x92, 51, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.select", "{command:?}");
+    assert_eq!(command.track, Some(9), "{command:?}");
+}
+
+/// Shift and a device button jump to that bank of the hardware's eight, clamped to the last the
+/// device has, and the button's normal action does not run.
+#[test]
+fn shift_device_buttons_jump_the_banks() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.selection(4, 1, 0);
+    fake.press(98);
+    // Device Right is Bank 2 (the stand-in's second bank).
+    fake.press(59);
+    fake.knob(0, 127);
+    assert_eq!(fake.last_command().param.as_deref(), Some("dial9"), "{:?}", fake.last_command());
+    // Device Left is Bank 1.
+    fake.press(58);
+    fake.knob(0, 127);
+    assert_eq!(fake.last_command().param.as_deref(), Some("dial6"), "{:?}", fake.last_command());
+    // Dev On/Off is Bank 5, clamped here to the last; it does not switch the device.
+    fake.press(62);
+    assert!(
+        !fake.commands().iter().any(|id| id == "device.setEnabled"),
+        "Shift+Dev On/Off must not switch the device: {:?}",
+        fake.commands()
+    );
+    // Dev Lock is Bank 6; it does not lock the device.
+    fake.press(63);
+    assert!(
+        !fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 63, 127].as_slice()),
+        "Shift+Dev Lock must not lock: {:?}",
+        fake.sends.borrow()
+    );
+    // Clip/Dev and Detail are Banks 7 and 8; they do not ask the window for their views.
+    fake.press(64);
+    fake.press(65);
+    assert!(
+        !fake.commands().iter().any(|id| id == "view.devices" || id == "view.detail"),
+        "Shift+view buttons must jump banks: {:?}",
+        fake.commands()
+    );
+}
+
+/// Shift+Play stops a running transport and returns to the start without playing.
+#[test]
+fn shift_play_returns_to_the_start_without_playing() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.launcher_state(&[]);
+    fake.press(98);
+    fake.press(91);
+    let commands = fake.commands();
+    assert!(commands.iter().any(|id| id == "transport.stop"), "{commands:?}");
+    assert!(commands.iter().any(|id| id == "transport.setPosition"), "{commands:?}");
+    assert_eq!(fake.last_command().id, "transport.setPosition", "{commands:?}");
+    assert!(!commands.iter().any(|id| id == "transport.play"), "Shift+Play does not start: {commands:?}");
+}
+
+/// Shift turns the pads into Session Overview: a pad is an 8x5 matrix, colored off, green for
+/// playing, amber for the current matrix and red for clips elsewhere, and a press selects it.
+#[test]
+fn shift_shows_session_overview_and_selects_a_matrix() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let scenes: Vec<(u64, &str)> = (0..11).map(|i| (10 + i, "Scene")).collect();
+    fake.launcher_grid_huge(&scenes);
+    fake.press(98);
+    // The current matrix has clips but nothing plays yet: amber.
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 13].as_slice()),
+        "the current matrix is amber: {:?}",
+        fake.sends.borrow()
+    );
+    // The next matrix has clips but is not current and plays nothing: red.
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 33, 5].as_slice()),
+        "another matrix is red: {:?}",
+        fake.sends.borrow()
+    );
+    // A matrix past the clips is off.
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 7, 0].as_slice()),
+        "an empty matrix is off: {:?}",
+        fake.sends.borrow()
+    );
+    // A clip playing inside the current matrix turns its pad green.
+    fake.launcher_state(&[(0, 0)]);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 21].as_slice()),
+        "a playing matrix is green: {:?}",
+        fake.sends.borrow()
+    );
+    // Pressing a matrix pad moves the window there, without launching a clip.
+    fake.press(33);
+    let command = fake.last_command();
+    assert_eq!(command.id, "surface.setWindow", "{command:?}");
+    assert_eq!(command.track, Some(8), "{command:?}");
+    // Letting Shift go restores the clip pads, here the second track's static white.
+    fake.message(&[0x80, 98, 0]);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 33, 3].as_slice()),
+        "the clip pad is back: {:?}",
+        fake.sends.borrow()
+    );
 }
 
 /// The Launcher box follows the surface's window: the script reports where it starts, and the
