@@ -45,9 +45,10 @@ covers:
   returns to the start and Shift turns the pads into Session Overview; holding Sends and pressing
   a Track Select chooses that send; a stepped or listed plug-in parameter snaps to its panel's
   step; the send gesture names its return, so paging starts a new undo step; and Clip/Dev View and
-  Detail View queue the window's actions. The whole script's run through the real supervisor — the
-  mode message, clip stop, activator, solo and record arm, and their LEDs — is covered in
-  `crates/lua-runner/tests/programs.rs`.
+  Detail View queue the window's actions. Their LEDs read `view.state` — whether the detail area is
+  open and shows devices — so they follow the keyboard and View menu too. The whole script's run
+  through the real supervisor — the mode message, clip stop, activator, solo and record arm, and
+  their LEDs — is covered in `crates/lua-runner/tests/programs.rs`.
 
 ## What ships
 

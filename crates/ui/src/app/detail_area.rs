@@ -57,6 +57,19 @@ impl App {
         if (self.track_devices, self.detail_showing, self.detail_open) != before {
             self.detail_redraw = true;
         }
+        self.publish_view_state();
+    }
+
+    /// Publishes the detail area's state for a controller's Detail View and Clip/Device View
+    /// LEDs, after the frame's detail area was drawn and what it changed has settled.
+    fn publish_view_state(&mut self) {
+        let state = suhina_session::ViewState {
+            detail_open: self.detail_open,
+            detail_devices: self.detail_open && self.detail_showing == detail_view::Showing::Devices,
+        };
+        if let Ok(session) = self.projects.session_mut(None) {
+            session.set_view_state(state);
+        }
     }
 
     /// Opens the selected clip's editor as a double-click on the clip does (the next frame shows

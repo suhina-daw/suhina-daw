@@ -23,6 +23,34 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// The detail area publishes its state for a controller's Detail View and Clip/Device View LEDs,
+/// including when the window changes it without the controller.
+#[test]
+fn the_window_publishes_its_detail_state() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Devices;
+    app.devices_asked();
+    assert_eq!(
+        app.session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true }
+    );
+    app.detail_showing = detail_view::Showing::Clip;
+    app.devices_asked();
+    assert_eq!(
+        app.session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: false }
+    );
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    app.devices_asked();
+    assert_eq!(
+        app.session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+}
+
 /// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
 /// chain, and a chain of only Faust devices has no editor for the key to toggle.
 #[test]

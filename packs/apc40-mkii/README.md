@@ -93,8 +93,10 @@ same path starts its own bank; with it on, the old bank is kept, clamped to the 
 Shift with a device or bank button jumps to that bank of the hardware's eight, Shift+Track Select
 1-8 sets the global launch quantization, and Shift turns the pads into Session Overview — off,
 green while a matrix plays, amber for the matrices the window covers and red for clips elsewhere;
-a pad press selects that 8x5 matrix. The Clip/Dev and Detail View buttons queue the window's own actions
-(`view.devices`, `view.detail`). Relative tempo and cue clicks read the engine's current value
+a pad press selects that 8x5 matrix. The Clip/Dev and Detail View buttons queue the window's own
+actions (`view.devices`, `view.detail`), and their LEDs follow the window's `view.state`: Detail
+while the area is open, Clip/Dev while its devices show, including changes made by the keyboard or
+the View menu. Relative tempo and cue clicks read the engine's current value
 before stepping, so delayed feedback or an edit elsewhere cannot add the wrong step. Quitting
 Suhina turns every LED off before the MIDI output closes, so the controller is dark when the app
 is gone.

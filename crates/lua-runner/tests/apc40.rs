@@ -345,7 +345,7 @@ impl Fake {
     /// The locked device's next state, with an explicit identity at the locked path.
     fn locked_device_with_id(&self, path: u32, device_id: u64) {
         let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
-        handler.call::<()>((7u64, self.selection_device(path, device_id, 0.0, DIALS))).unwrap();
+        handler.call::<()>((8u64, self.selection_device(path, device_id, 0.0, DIALS))).unwrap();
     }
 
     /// One Utility-like device reading at `path`, with `device_id`, its first dial's Gain at
@@ -681,12 +681,21 @@ impl Fake {
         handler.call::<()>((6u64, state)).unwrap();
     }
 
+    /// The window's detail-area state, as `view.state` gives it.
+    fn view_state(&self, detail_open: bool, detail_devices: bool) {
+        let state = self.lua.create_table().unwrap();
+        state.set("detail_open", detail_open).unwrap();
+        state.set("detail_devices", detail_devices).unwrap();
+        let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
+        handler.call::<()>((7u64, state)).unwrap();
+    }
+
     /// The locked device's next subscription state: it is gone, as `device.read` answers null.
     fn locked_missing(&self) {
         let suhina: mlua::Table = self.lua.globals().get("suhina").unwrap();
         let null: Value = suhina.get("null").unwrap();
         let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
-        handler.call::<()>((7u64, null)).unwrap();
+        handler.call::<()>((8u64, null)).unwrap();
     }
 
     fn record_state_with(&self, arrangement: bool, slot_take: Option<(u32, u32)>) {
@@ -929,6 +938,49 @@ fn master_and_device_arrow_leds_follow_the_selection_flags() {
     assert!(
         fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 59, 0].as_slice()),
         "Device Right is dark at the chain's end: {:?}",
+        fake.sends.borrow()
+    );
+}
+
+/// The Detail View and Clip/Device View LEDs follow the window's detail area, including changes
+/// made without the controller.
+#[test]
+fn the_view_leds_follow_the_window() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.view_state(true, true);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 127].as_slice()),
+        "Detail View lights while the area is open: {:?}",
+        fake.sends.borrow()
+    );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 127].as_slice()),
+        "Clip/Device View lights while devices show: {:?}",
+        fake.sends.borrow()
+    );
+    // A clip view: the Detail LED stays on, the Clip/Device LED goes dark.
+    fake.view_state(true, false);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 0].as_slice()),
+        "Clip view clears Clip/Device: {:?}",
+        fake.sends.borrow()
+    );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 127].as_slice()),
+        "Detail View stays lit: {:?}",
+        fake.sends.borrow()
+    );
+    // Closed: both go dark.
+    fake.view_state(false, false);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 0].as_slice()),
+        "closing clears Detail View: {:?}",
+        fake.sends.borrow()
+    );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 0].as_slice()),
+        "closing clears Clip/Device View: {:?}",
         fake.sends.borrow()
     );
 }

@@ -81,8 +81,10 @@ local QUANTIZE_VALUES = { "none", "8 bars", "4 bars", "2 bars", "1 bar", "1/4", 
 -- What the subscriptions last reported: the grid (which slots hold clips, which have stop
 -- buttons), the launcher's state (what plays and what is queued, the transport), the tracks
 -- (mute, solo, armed, pan, sends), the selection (the selected track and device, #1679), the
--- record state (whether the arrangement records), and the audio output (the cue's level).
-local grid, state, strips, selection, record_state, audio_state = nil, nil, nil, nil, nil, nil
+-- record state (whether the arrangement records), the audio output (the cue's level), and the
+-- window's detail area (its view LEDs).
+local grid, state, strips, selection, record_state, audio_state, view_state =
+    nil, nil, nil, nil, nil, nil, nil
 
 -- The first track and scene the 5x8 window shows, moved by the Bank Select arrows.
 local track_offset, scene_offset = 0, 0
@@ -1072,6 +1074,12 @@ local function refresh_device()
         bank_on = bank_locked
     end
     led(0, BANK, bank_on and ON or OFF_BUTTON)
+    -- The window publishes whether the detail area is open and shows devices; the buttons' LEDs
+    -- follow it, including changes made by the keyboard or the View menu.
+    local detail_open = not is_nil(view_state) and view_state.detail_open == true
+    local devices_view = detail_open and view_state.detail_devices == true
+    led(0, DETAIL_VIEW, detail_open and ON or OFF_BUTTON)
+    led(0, CLIP_DEVICE_VIEW, devices_view and ON or OFF_BUTTON)
 end
 
 -- Tells the window which slots this surface sees, for its outline in the Launcher. The window
@@ -1638,6 +1646,8 @@ suhina.on_state(function(token, value)
         record_state = value
     elseif kind == "audio" then
         audio_state = value
+    elseif kind == "view" then
+        view_state = value
     end
     refresh()
 end)
@@ -1670,6 +1680,7 @@ kinds[suhina.subscribe("project.tracks")] = "strips"
 kinds[suhina.subscribe("project.selection")] = "selection"
 kinds[suhina.subscribe("record.state")] = "record"
 kinds[suhina.subscribe("audio.info")] = "audio"
+kinds[suhina.subscribe("view.state")] = "view"
 
 -- The controller's own quit reset: the host writes it when the app quits, so the session does
 -- not have to know this device's LED map (docs/spec/surface-programs.md › Quitting). Every

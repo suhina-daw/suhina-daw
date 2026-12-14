@@ -24,6 +24,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         run: toggle_devices,
         policy: Policy::DEFAULT,
     },
+    CommandSpec {
+        id: "view.state",
+        label: "Read the window's detail area: whether it is open and whether it shows the track's devices, for a controller's Detail View and Clip/Device View LEDs",
+        params: &[],
+        kind: CommandKind::READ,
+        run: view_state,
+        policy: Policy::DEFAULT,
+    },
 ];
 
 /// Most window actions a session holds before a window drains them.
@@ -46,4 +54,9 @@ fn toggle_detail(session: &mut Session, _: &Value) -> Result<Value, CommandError
 
 fn toggle_devices(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     queue(session, "view.devices", json!({}))
+}
+
+fn view_state(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    let state = session.view_state();
+    Ok(json!({ "detail_open": state.detail_open, "detail_devices": state.detail_devices }))
 }
