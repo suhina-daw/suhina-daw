@@ -7,6 +7,7 @@ last_verified: 2026-12-03
 covers:
   - crates/plugin-host/src/ara.rs
   - crates/session/src/ara.rs
+  - crates/session/src/ara_render.rs
   - crates/session/src/clip_ara.rs
   - crates/ipc/src/source.rs
 ---
@@ -52,20 +53,25 @@ track's, so the plug-in is no longer one of the track's effects:
   ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: several ARA plug-ins on a track):
   `clip.setAra` with `plugin` uses the track's clip host of that plug-in, adding it after the
   others when there is none; without `plugin`, the track's first clip host, or the installed one
-  (Melodyne first). A clip names one ARA plug-in: an ARA plug-in reads the clip's audio from its
-  source, so two in a row would not hear each other. A clip from a file before clips named their
-  host (`"ara": true`) plays through its channel's first one.
+  (Melodyne first). One live editor plays the clip. Earlier editors read their own retained
+  sources, as described below. A clip from a file before clips named their host (`"ara": true`) plays through its channel's first one.
 - **The clip's menu:** **ARA ›** lists the installed plug-ins that edit clips
   (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
   picking one plays the clip through it and opens its editor in the clip's place. An edited clip
   also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
-- **Render into** on an edited clip lets a second editor analyze the first editor's output.
-  Save the project first. **Render <editor> into ›** captures the live editor's state, runs
-  only that editor over the clip's song range and writes a stereo float WAV under `ARA/`
-  beside the project. The next editor reads that new source at offset zero. The original
-  file and other linked clips stay unchanged. Undo restores the previous clip assignment.
-  This is a snapshot. Later changes do not propagate back or refresh earlier stages.
-- **Signal flow:** the clip's raw audio → its ARA plug-in → the clip's gain and fades → the track's
+- **ARA stages.** Save the project, then choose **Render <editor> into ›** on a clip to
+  feed one editor's output to another. The numbered buttons open the retained editors.
+  Choosing an editor to view leaves the signal path alone. The same plug-in can appear
+  once per clip. **Render this state** prints just the selected editor, before clip gain,
+  fades and track devices, to a new stereo float WAV in the project's `ARA/` folder.
+  On the last stage the WAV plays directly. On an earlier stage the next editor gets the
+  new samples with the same source and modification IDs. The editor decides how it
+  reanalyzes changed samples. Further printed stages keep their audio and show `*`
+  until rendered in order. A refresh needs the same duration and a private output.
+  Undo brings back the old source. The project keeps the ordered stage device IDs,
+  input contents, original loop passes and refresh flags in `audio.ara_stages`.
+  Only the live final editor occupies `clip.ara`. Keep the WAVs with the project.
+- **Signal flow:** source → rendered stages → optional live editor → clip gain and fades → the track's
   devices → Main. The plug-in reads the source itself (ADR 0033 › 4), so gain never reaches its
   analysis; the host applies each clip's gain and fades to the renderer's output, as the ARA API
   describes for per-region processing in the host. The track's other clips go past the plug-in.

@@ -3032,3 +3032,32 @@ fn the_ara_tab_can_float_and_dock_the_editor_of_its_own_host() {
         );
     }
 }
+
+#[test]
+fn ara_stage_buttons_address_the_selected_editor() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3),
+                    &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
+                    false,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Render this state").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "view.araRender");
+    assert_eq!(harness.state()[0].params, json!({"track":2,"clip":7,"device":3}));
+    harness.get_by_label_contains("Pitch").click();
+    harness.run();
+    assert_eq!(harness.state()[1].id, "view.araStage");
+    assert_eq!(harness.state()[1].params["device"], 1);
+}

@@ -1341,10 +1341,18 @@ impl Session {
     /// Tells the plug-ins on `track` that edit clips (ARA, ADR 0033) which of its arrangement
     /// clips is selected, so their editors show it; `None` selects none. Never waits for a host.
     pub fn select_ara_clip(&mut self, track: suhina_model::TrackId, clip: Option<suhina_model::ClipId>) {
-        let Some(channel) = self.project.track(track).and_then(|t| t.channel) else {
-            return;
-        };
         let owner = clip.and_then(|id| self.clip_ara_device(track, id));
+        self.select_ara_stage(track, clip, owner);
+    }
+
+    /// Focus a retained editor without changing which stage plays.
+    pub fn select_ara_stage(
+        &mut self,
+        track: suhina_model::TrackId,
+        clip: Option<suhina_model::ClipId>,
+        owner: Option<usize>,
+    ) {
+        let Some(channel) = self.project.track(track).and_then(|t| t.channel) else { return };
         let region = clip.map(|c| format!("clip-{}", c.0));
         for device in suhina_engine::plugin_devices(&self.project).into_iter().filter(|d| d.channel == channel) {
             let selected = if device.path.len() == 1 && owner == Some(device.position) { region.clone() } else { None };
@@ -1425,7 +1433,10 @@ impl Session {
             .filter(|l| l.track == Some(track))
             .flat_map(|l| &l.clips)
             .find(|c| c.id == clip)?;
-        p.clip_host_of(track, clip)
+        p.clip_host_of(track, clip).or_else(|| {
+            let last = clip.audio.ara_stages.last()?;
+            p.channel_of_track(track)?.devices.iter().position(|d| d.clip_host && d.id == last.host)
+        })
     }
 
     /// The spec of the installed plug-in of the device at `device` in `track`'s chain, as

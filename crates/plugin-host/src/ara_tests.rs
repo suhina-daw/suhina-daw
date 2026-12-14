@@ -155,7 +155,7 @@ fn a_position_asked_for_is_shown_until_the_engine_is_there() {
 #[test]
 fn reading_fills_each_channel_with_silence_outside() {
     let audio = AudioSource::from_interleaved(&[1.0, -1.0, 2.0, -2.0], 2, 48_000.0).unwrap();
-    let source = Box::new(Source { audio: AudioSource::open(&audio.address()).unwrap() });
+    let source = Box::new(Source { audio: AudioSource::open(&audio.address()).unwrap().into() });
     let source_ref: *const Source = &*source;
     // SAFETY: a reader of a live source, used and destroyed here.
     let reader = unsafe { create_reader(std::ptr::null_mut(), source_ref.cast_mut().cast(), 0) };

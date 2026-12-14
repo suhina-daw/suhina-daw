@@ -892,6 +892,10 @@ fn clip_box(project: &Project, track: TrackId, clip: &Clip, index: usize, track_
         take: None,
         ara: project
             .clip_host_of(track, clip)
+            .or_else(|| {
+                let last = clip.audio.ara_stages.last()?;
+                project.channel_of_track(track)?.devices.iter().position(|d| d.clip_host && d.id == last.host)
+            })
             .and_then(|at| project.channel_of_track(track)?.devices.get(at))
             .map(|d| d.name.clone()),
         linked: false,

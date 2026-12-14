@@ -7,7 +7,7 @@ use crate::{CommandError, PluginEnv, ProjectId, Projects, Session};
 use std::path::PathBuf;
 use std::sync::Arc;
 use suhina_engine::{AudioData, AudioPool};
-use suhina_model::{AudioRegion, Clip, ClipId, ContentId, ContentLane, LaneData, Project, TrackId};
+use suhina_model::{AudioRegion, Clip, ClipId, ContentId, ContentLane, DeviceId, LaneData, Project, TrackId};
 use suhina_plugins::{Event, offline};
 
 /// A snapshot for a worker. Only the selected editor runs, before clip gain and fades.
@@ -21,6 +21,7 @@ pub struct AraRenderJob {
     folder: PathBuf,
     track: TrackId,
     clip: Clip,
+    host: DeviceId,
     next: String,
 }
 
@@ -28,23 +29,61 @@ pub struct AraRenderJob {
 pub struct AraRender {
     track: TrackId,
     clip: Clip,
+    host: DeviceId,
     next: String,
     path: PathBuf,
     data: AudioData,
 }
 
 impl Session {
+    /// Clip editors in signal order, with their device positions and pending refresh flags.
+    pub fn ara_chain(&self, track: TrackId, id: ClipId) -> Vec<(usize, String, bool)> {
+        let Some(channel) = self.project.channel_of_track(track) else { return Vec::new() };
+        let Some(clip) = self.project.clip(id) else { return Vec::new() };
+        let mut chain: Vec<_> = clip
+            .audio
+            .ara_stages
+            .iter()
+            .filter_map(|s| {
+                let (i, d) = channel.devices.iter().enumerate().find(|(_, d)| d.clip_host && d.id == s.host)?;
+                Some((i, d.name.clone(), s.stale))
+            })
+            .collect();
+        if let Some(i) = self.project.clip_host_of(track, clip)
+            && let Some(d) = channel.devices.get(i)
+        {
+            chain.push((i, d.name.clone(), false));
+        }
+        chain
+    }
+
     /// Capture the current edit, refusing stale state or a missing source.
     pub fn prepare_ara_render(
         &mut self,
         track: TrackId,
         id: ClipId,
+        selected: Option<usize>,
         next: String,
     ) -> Result<AraRenderJob, CommandError> {
         let folder =
             self.source().and_then(|p| p.parent()).ok_or("Save the project before rendering an ARA edit")?.join("ARA");
-        let device = self.clip_ara_device(track, id).ok_or("The clip has no ARA editor")?;
+        let device = selected.or_else(|| self.clip_ara_device(track, id)).ok_or("The clip has no ARA editor")?;
+        let host = self
+            .project
+            .channel_of_track(track)
+            .and_then(|c| c.devices.get(device))
+            .filter(|d| d.clip_host && d.enabled)
+            .ok_or("Enable the ARA editor first")?
+            .id;
         let clip = self.project.clip(id).ok_or("The clip no longer exists")?.clone();
+        if !next.is_empty()
+            && self.ara_chain(track, id).iter().any(|(i, _, _)| self.device_spec(track, *i).as_deref() == Some(&next))
+        {
+            return Err("That editor is already in this clip’s ARA chain".into());
+        }
+        if clip.audio.ara_stages.len() >= 32 && !clip.audio.ara_stages.iter().any(|s| s.host == host) {
+            return Err("The ARA chain is full".into());
+        }
         if !clip.enabled
             || !crate::ara::Layout::of(&self.project, self.audio(), track, device).has_region(&format!("clip-{}", id.0))
         {
@@ -52,8 +91,32 @@ impl Session {
         }
         let key = crate::plugin_key_at(&self.project, track, device).ok_or("The ARA editor is missing")?;
         let env = self.plugins.env_handle().ok_or("Plug-in hosting is unavailable")?;
+        if clip.audio.ara_stages.iter().take_while(|s| s.host != host).any(|s| s.stale) {
+            return Err("Render the first stage marked * before rendering a later stage".into());
+        }
         let state = self.plugins.state_now(key)?;
-        let rate = self.player().map_or(48000, crate::Player::sample_rate);
+        let mut rate = self.player().map_or(48000, crate::Player::sample_rate);
+        if let Some(at) = clip.audio.ara_stages.iter().position(|stage| stage.host == host) {
+            let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |s| s.input);
+            let audio = self
+                .project
+                .content(output)
+                .and_then(|c| {
+                    c.lanes.iter().find_map(|l| match &l.data {
+                        LaneData::Audio(r) => self.audio().files.get(r.pool_key().as_ref()),
+                        _ => None,
+                    })
+                })
+                .ok_or("The previous ARA render is missing")?;
+            rate = audio.sample_rate;
+            let map = self.project.transport.tempo_map(f64::from(rate));
+            let frames = map.time_at(clip.start + clip.length).round() - map.time_at(clip.start).round();
+            if frames as usize != audio.samples.len() / 2 {
+                return Err(
+                    "The clip duration changed. Restore its original length before refreshing this stage".into()
+                );
+            }
+        }
         Ok(AraRenderJob {
             project: self.project.clone(),
             audio: self.audio().clone(),
@@ -62,6 +125,7 @@ impl Session {
             state,
             rate,
             folder,
+            host,
             track,
             clip,
             next,
@@ -125,6 +189,7 @@ impl AraRenderJob {
         Ok(AraRender {
             track: self.track,
             clip: self.clip,
+            host: self.host,
             next: self.next,
             path,
             data: AudioData { sample_rate: self.rate, channels: 2, samples },
@@ -135,7 +200,10 @@ impl AraRenderJob {
 impl Projects {
     /// Install the new source and choose the next editor in one undoable edit.
     pub fn apply_ara_render(&mut self, id: ProjectId, render: AraRender) -> Result<(), CommandError> {
-        let params = serde_json::json!({"clips":[{"clip":render.clip.id.0}],"on":true,"plugin":render.next});
+        let mut params = serde_json::json!({"clips":[{"clip":render.clip.id.0}],"on":true});
+        if !render.next.is_empty() {
+            params["plugin"] = serde_json::json!(render.next);
+        }
         self.session_mut(Some(id))?.pending_ara_render = Some(render);
         let result = self.execute_in(Some(id), "clip.setAra", &params);
         self.session_mut(Some(id))?.pending_ara_render = None;
@@ -153,7 +221,7 @@ impl AraRender {
         let [(track, index)] = clips else { return Err("Select one clip to render".into()) };
         let p = &mut session.project;
         let current = p.arrangement.lanes.iter().find(|l| l.track == Some(*track)).and_then(|l| l.clips.get(*index));
-        if *track != self.track || current != Some(&self.clip) || wanted != Some(self.next.as_str()) {
+        if *track != self.track || current != Some(&self.clip) || wanted.unwrap_or_default() != self.next {
             return Err("The clip changed during the ARA render. Render it again".into());
         }
         let key = crate::files::absolute(&self.path).display().to_string();
@@ -165,6 +233,23 @@ impl AraRender {
             duration_seconds: Some((self.data.samples.len() / 2) as f64 / f64::from(self.data.sample_rate)),
             stream: None,
         };
+        if let Some(at) = self.clip.audio.ara_stages.iter().position(|s| s.host == self.host) {
+            // Preserve the downstream modification ID, and change only this edge's samples.
+            let output = self.clip.audio.ara_stages.get(at + 1).map_or(self.clip.content, |s| s.input);
+            if p.all_clips().any(|c| {
+                c.id != self.clip.id && (c.content == output || c.audio.ara_stages.iter().any(|s| s.input == output))
+            }) {
+                return Err("This render is shared by other clips. Make a separate copy before refreshing it".into());
+            }
+            let target = p.contents.iter_mut().find(|c| c.id == output).ok_or("Missing intermediate source")?;
+            target.lanes = vec![ContentLane { target: None, data: LaneData::Audio(region) }].into();
+            let clip = p.clip_mut(self.clip.id).ok_or("Missing clip")?;
+            for (index, stage) in clip.audio.ara_stages.iter_mut().enumerate().skip(at) {
+                stage.stale = index > at;
+            }
+            session.add_audio(key, self.data);
+            return Ok(());
+        }
         let mut content =
             p.contents.iter().find(|c| c.id == self.clip.content).ok_or("Missing source content")?.clone();
         content.id =
@@ -172,7 +257,15 @@ impl AraRender {
         content.linked = false;
         content.length = self.clip.length;
         content.lanes = vec![ContentLane { target: None, data: LaneData::Audio(region) }].into();
+        let passes = crate::ara::source_passes(&self.clip, p.transport.tempo_bpm);
         let clip = p.clip_mut(self.clip.id).ok_or("Missing clip")?;
+        clip.audio.ara_stages.push(suhina_model::AraStage {
+            input: clip.content,
+            host: self.host,
+            passes,
+            stale: false,
+        });
+        clip.ara = None;
         clip.content = content.id;
         clip.offset = 0.0;
         clip.loop_range = None;
@@ -220,6 +313,7 @@ mod tests {
         let make = || AraRender {
             track,
             clip: clip.clone(),
+            host: DeviceId(7),
             next: "next".into(),
             path: path.clone(),
             data: AudioData { sample_rate: 48000, channels: 2, samples: vec![0.5; 48000] },
@@ -235,6 +329,64 @@ mod tests {
         let layout = crate::ara::Layout::of(&session.project, session.audio(), track, 0);
         assert!(layout.has_region("clip-1"));
         assert_eq!(session.audio().files[&path.display().to_string()].samples[0], 0.5);
+    }
+
+    #[test]
+    fn refresh_preserves_downstream_edits_and_survives_reopen_and_undo() {
+        use suhina_model::{Device, DeviceKind};
+        use suhina_test_support::ProjectBuilder;
+        let mut p = ProjectBuilder::new()
+            .audio_track(1, "Vocal")
+            .audio(1, "Take", 4.0, AudioRegion::new("take.wav"))
+            .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+            .build();
+        let track = TrackId(1);
+        let channel = p.tracks[0].channel.unwrap();
+        for name in ["Tune", "Pitch", "Time"] {
+            let mut d = Device::new(name, DeviceKind::Vst3 { id: name.to_string() });
+            d.clip_host = true;
+            p.channel_mut(channel).unwrap().devices.push(d);
+        }
+        p.assign_ids().unwrap();
+        let devices = &p.channel_of_track(track).unwrap().devices;
+        let hosts = [devices[0].id, devices[1].id, devices[2].id];
+        let id = p.arrangement.lanes[0].clips[0].id;
+        p.clip_mut(id).unwrap().ara = Some(hosts[0]);
+        let mut s = Session::new(p);
+        let data = |v| AudioData { sample_rate: 48000, channels: 2, samples: vec![v; 192000] };
+        s.add_audio("take.wav".into(), data(0.1));
+        let render = |s: &mut Session, host: DeviceId, n: u32| {
+            let clip = s.project.clip(id).unwrap().clone();
+            let path = std::env::temp_dir().join(format!("ara-stage-{n}.wav"));
+            s.pending_ara_render =
+                Some(AraRender { track, clip, next: String::new(), host, path, data: data(n as f32 / 10.0) });
+            s.execute("clip.setAra", &serde_json::json!({"clips":[{"clip":id.0}],"on":true})).unwrap();
+        };
+        render(&mut s, hosts[0], 2);
+        s.project.clip_mut(id).unwrap().ara = Some(hosts[1]);
+        render(&mut s, hosts[1], 3);
+        s.project.clip_mut(id).unwrap().ara = Some(hosts[2]);
+        let before = s.project.clone();
+        let document =
+            |s: &Session, i| crate::ara::Layout::of(&s.project, s.audio(), track, i).document(s.audio()).unwrap().0;
+        let mid = document(&s, 1);
+        let last = document(&s, 2);
+        render(&mut s, hosts[0], 4);
+        let now = document(&s, 1);
+        assert_eq!(mid.sources[0].id, now.sources[0].id);
+        assert_ne!(mid.sources[0].name, now.sources[0].name);
+        assert_eq!(mid.regions, now.regions);
+        assert_eq!(document(&s, 2).sources[0].name, last.sources[0].name);
+        assert_eq!(
+            s.ara_chain(track, id),
+            vec![(0, "Tune".into(), false), (1, "Pitch".into(), true), (2, "Time".into(), false)]
+        );
+        let saved = suhina_project_file::to_json(&s.project);
+        let reopened = suhina_project_file::from_json(&saved).unwrap();
+        assert_eq!(reopened, s.project);
+        assert_eq!(reopened.clip_host_of(track, reopened.clip(id).unwrap()), Some(2));
+        s.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(s.project, before);
     }
 
     #[test]

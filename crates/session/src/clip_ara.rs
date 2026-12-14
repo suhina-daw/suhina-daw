@@ -196,6 +196,9 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
     let wanted = Args::new(params).raw_str("plugin").map(str::to_string);
     if let Some(render) = session.pending_ara_render.take() {
         render.install(session, &clips, wanted.as_deref())?;
+        if wanted.is_none() {
+            return Ok(json!({"clips":1,"on":true}));
+        }
     }
     let mut hosts: Vec<(TrackId, DeviceId)> = Vec::new();
     if on {
@@ -214,6 +217,12 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
             .find(|l| l.track == Some(track))
             .and_then(|l| l.clips.get_mut(index))
         {
+            if host.is_some_and(|id| clip.audio.ara_stages.iter().any(|s| s.host == id)) {
+                return Err("The editor already has a stage on this clip".into());
+            }
+            if !on && clip.ara.is_none() {
+                clip.audio.ara_stages.clear();
+            }
             clip.ara = host;
         }
     }

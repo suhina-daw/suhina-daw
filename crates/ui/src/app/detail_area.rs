@@ -135,18 +135,20 @@ impl App {
                     .iter()
                     .filter(|l| l.track == Some(track))
                     .flat_map(|l| &l.clips)
-                    .any(|c| c.id == clip && p.clip_host_of(track, c).is_some())
+                    .any(|c| c.id == clip && (p.clip_host_of(track, c).is_some() || !c.audio.ara_stages.is_empty()))
         })
     }
 
-    pub(super) fn start_ara_render(&mut self, track: TrackId, clip: ClipId, spec: &str) {
+    pub(super) fn start_ara_render(&mut self, track: TrackId, clip: ClipId, selected: Option<usize>, spec: &str) {
         if self.rendering_ara.is_some() {
             self.status = Status::Hint("An ARA render is already running".into());
             return;
         }
         let Some(project) = self.projects.active() else { return };
-        let job =
-            self.projects.session_mut(Some(project)).and_then(|s| s.prepare_ara_render(track, clip, spec.to_owned()));
+        let job = self
+            .projects
+            .session_mut(Some(project))
+            .and_then(|s| s.prepare_ara_render(track, clip, selected, spec.to_owned()));
         let job = match job {
             Ok(job) => job,
             Err(e) => {
@@ -160,7 +162,7 @@ impl App {
         }) {
             Ok(_) => {
                 self.rendering_ara = Some(RenderingAra { project, track, clip, receive });
-                self.status = Status::Hint("Rendering the clip for the next ARA editor…".into());
+                self.status = Status::Hint("Rendering this ARA stage…".into());
             }
             Err(e) => self.status = Status::Error(e.to_string()),
         }
@@ -189,7 +191,7 @@ impl App {
                     self.ara_opened = None;
                     self.ara_armed = Some((job.track, job.clip));
                 }
-                self.status = Status::Done("Rendered the clip for the next ARA editor".into());
+                self.status = Status::Done("ARA stage rendered".into());
             }
             Err(e) => self.status = Status::Error(e),
         }
@@ -203,6 +205,19 @@ impl App {
             self.ara_clip().and_then(|(track, _, device)| self.session().and_then(|s| s.device_spec(track, device)));
         if current.as_deref() == Some(spec) {
             self.open_ara_editor();
+        } else if let Some((track, id, _)) = self.ara_clip()
+            && let Some(project) = self.projects.active()
+            && let Some(session) = self.session()
+            && let Some((device, _, _)) = session
+                .ara_chain(track, id)
+                .into_iter()
+                .find(|(i, _, _)| session.device_spec(track, *i).as_deref() == Some(spec))
+        {
+            self.ara_stage = Some((project, track, id, device));
+            self.ara_armed = Some((track, id));
+            self.ara_opened = None;
+            self.detail_showing = detail_view::Showing::Clip;
+            self.show_editor();
         } else {
             self.add_ara_plugin(Some(spec));
         }
@@ -373,12 +388,25 @@ impl App {
         // An audio clip on a track whose plug-in edits clips (ARA) has that plug-in's editor in
         // the piano roll's place: the plug-in is told the clip is selected, and its editor opens
         // on its own the first time the clip is shown.
+        let steps = match clip {
+            Some(ClipRef::Arrangement(t, c)) if piano.is_none() => {
+                self.session().map(|s| s.ara_chain(t, c)).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let ara = match clip {
             Some(ClipRef::Arrangement(t, c)) if piano.is_none() => self.session().and_then(|session| {
                 let editors = reports.iter().filter_map(|((track, path), report)| {
                     let &[device] = path.as_slice() else { return None };
                     (*track == t && report.ara).then_some((device, report.editor_open))
                 });
+                if let Some((project, track, id, index)) = self.ara_stage
+                    && self.projects.active() == Some(project)
+                    && (track, id) == (t, c)
+                    && steps.iter().any(|(i, _, _)| *i == index)
+                {
+                    return editors.into_iter().find(|(i, _)| *i == index).map(|(i, open)| (t, c, i, open));
+                }
                 ara_editor(session, t, c, editors)
             }),
             _ => None,
@@ -394,8 +422,8 @@ impl App {
                 {
                     session.select_ara_clip(before, None);
                 }
-                if let Some((t, c, _)) = told {
-                    session.select_ara_clip(t, Some(c));
+                if let Some((t, c, device)) = told {
+                    session.select_ara_stage(t, Some(c), Some(device));
                 }
             }
             self.ara_told = told;
@@ -966,6 +994,7 @@ impl App {
             actions.extend(self.piano_roll.settle_on_hide());
             self.piano_roll.hide();
         }
+        let rendering = self.rendering_ara.is_some();
         let mut places = Vec::new();
         let options = piano_roll::Options {
             toolbar_size: self.settings.toolbar_size,
@@ -1065,11 +1094,12 @@ impl App {
                     audio_editor.set_focused(crate::kit::widgets::pointer_over(ui, detail).is_some());
                 }
                 picked
-            } else if let (Some((_, _, device, _)), detail_view::Detail::Clip(info, chain)) = (ara, &shown) {
+            } else if let (Some((_, id, device, _)), detail_view::Detail::Clip(info, chain)) = (ara, &shown) {
                 let editor = crate::kit::element::CLIP_EDITOR.enter();
                 let mut styled_ui = editor.ui(ui);
                 let ui = &mut *styled_ui;
                 let (rest, picked) = detail_view::show_clip_column(ui, &editor, info, stacked, None, actions);
+                let rest = detail_view::show_ara_steps(ui, rest, (chain.track, id, device), &steps, rendering, actions);
                 detail_view::show_ara_editor(ui, rest, chain, device, actions, &mut places);
                 picked
             } else if stacked {

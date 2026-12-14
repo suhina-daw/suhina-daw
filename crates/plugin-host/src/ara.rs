@@ -110,7 +110,7 @@ static INITIALISED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// What the plug-in reads one source from.
 struct Source {
-    audio: AudioSource,
+    audio: std::sync::RwLock<AudioSource>,
 }
 
 /// A reader the plug-in made for a source.
@@ -450,7 +450,11 @@ impl Shared {
             if !self.source_ids.contains(&described.id) && !new_sources.iter().any(|(id, _, _)| *id == described.id) {
                 let audio = AudioSource::open(&described.address)
                     .map_err(|e| format!("an audio source could not be opened: {e}"))?;
-                new_sources.push((described.id.clone(), described.name.clone(), Box::new(Source { audio })));
+                new_sources.push((
+                    described.id.clone(),
+                    described.name.clone(),
+                    Box::new(Source { audio: audio.into() }),
+                ));
             }
         }
         Ok(new_sources)
@@ -465,6 +469,43 @@ impl Shared {
         document: &AraDocument,
         new_sources: Vec<(String, String, Box<Source>)>,
     ) -> Result<(), String> {
+        // A newly printed file for the same chain edge keeps its source and modification
+        // identities. Stop sample access before swapping, and never call out with a lock held.
+        for described in document.sources.iter().filter(|s| s.id.starts_with("suhina-ara-render-")) {
+            let Some(index) = self.source_ids.iter().position(|id| id == &described.id) else { continue };
+            let source = self.host.sources.get(index).ok_or("Missing ARA render source")?;
+            let reference = *self.sources.get(index).ok_or("Missing ARA source reference")?;
+            let replacement = {
+                let old = source.audio.read().map_err(|_| "The ARA source is unavailable")?;
+                if old.address() == described.address {
+                    continue;
+                }
+                let new = AudioSource::open(&described.address).map_err(|e| e.to_string())?;
+                if old.frames() != new.frames()
+                    || old.channels() != new.channels()
+                    || old.sample_rate() != new.sample_rate()
+                {
+                    return Err("The ARA render changed format or duration".into());
+                }
+                new
+            };
+            let enable = dc.interface.enableAudioSourceSamplesAccess.ok_or("Cannot suspend ARA sample access")?;
+            let update = dc.interface.updateAudioSourceContent.ok_or("The editor cannot refresh audio")?;
+            // SAFETY: this live source belongs to the controller being edited on its model thread.
+            unsafe { enable(dc.reference, reference, 0) };
+            *source.audio.write().unwrap_or_else(std::sync::PoisonError::into_inner) = replacement;
+            // SAFETY: unchanged sample layout, with all samples replaced. A null range covers
+            // the entire source. Its readers see the new mapping when access resumes.
+            unsafe {
+                update(
+                    dc.reference,
+                    reference,
+                    std::ptr::null(),
+                    kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
+                );
+                enable(dc.reference, reference, 1);
+            }
+        }
         if self.host.set_context(document)
             && !self.context.is_null()
             && let Some(update) = dc.interface.updateMusicalContextContent
@@ -499,7 +540,7 @@ impl Shared {
         let make = dc.interface.createAudioSource.ok_or("the document controller cannot make an audio source")?;
         let source_ref: *const Source = &**self.host.sources.get(index).ok_or("an audio source is missing")?;
         // SAFETY: the box lives as long as the document and does not move.
-        let audio = unsafe { &(*source_ref).audio };
+        let audio = unsafe { &(*source_ref).audio }.read().map_err(|_| "The ARA source is unavailable")?;
         let properties = ARAAudioSourceProperties {
             structSize: size_of::<ARAAudioSourceProperties>(),
             name: self.text(name),
@@ -1621,7 +1662,8 @@ unsafe extern "C" fn read_samples(
         return 0;
     }
     let mut chunk = [0.0f32; CHUNK];
-    for channel in 0..source.audio.channels() as usize {
+    let Ok(audio) = source.audio.read() else { return 0 };
+    for channel in 0..audio.channels() as usize {
         // SAFETY: the plug-in passes one buffer per channel of the source.
         let buffer = unsafe { buffers.wrapping_add(channel).read() };
         if buffer.is_null() {
@@ -1631,7 +1673,7 @@ unsafe extern "C" fn read_samples(
         while done < count {
             let len = (count - done).min(CHUNK);
             let at = position.saturating_add(done as i64);
-            source.audio.read(channel as u32, at, &mut chunk[..len]);
+            audio.read(channel as u32, at, &mut chunk[..len]);
             if reader.wide {
                 // SAFETY: the plug-in's buffer holds `count` doubles (it asked for 64-bit
                 // samples); this writes `len` of them from `done`.

@@ -574,6 +574,7 @@ pub struct App {
     /// The clip whose ARA editor the user closed while it was shown: not opened again on its
     /// own until another clip is shown or Alt+M asks (#719).
     ara_opened: Option<(TrackId, ClipId, usize)>,
+    ara_stage: Option<(ProjectId, TrackId, ClipId, usize)>,
     /// The clip whose ARA editor was open last frame, and when the editor was last asked to
     /// open for which clip (seconds of the window's clock): a refused or lost open is asked
     /// again a second later, as a plug-in that is busy or reloading misses it (#719).
@@ -937,6 +938,7 @@ impl App {
             detail_redraw: false,
             ara_told: None,
             ara_opened: None,
+            ara_stage: None,
             ara_was_open: None,
             ara_open_asked: None,
             ara_armed: None,
@@ -4947,14 +4949,40 @@ impl App {
             "view.editor" => self.hide_editor(),
             // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
             // its ARA submenu (`plugin`).
+            "view.araStage" | "view.araRender" => {
+                if let (Some(project), Some(track), Some(clip), Some(device)) = (
+                    self.projects.active(),
+                    number("track").map(TrackId),
+                    number("clip").map(ClipId),
+                    number("device").map(|v| v as usize),
+                ) {
+                    if action.id == "view.araRender" {
+                        self.start_ara_render(track, clip, Some(device), "");
+                    } else {
+                        self.ara_stage = Some((project, track, clip, device));
+                        self.ara_armed = Some((track, clip));
+                        self.ara_opened = None;
+                    }
+                }
+            }
             "view.araEditor" => {
+                self.ara_stage = None;
                 if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
                     self.arrangement.select_clip(TrackId(track), ClipId(clip));
                 }
                 match action.params.get("plugin").and_then(Value::as_str) {
                     Some(spec) if action.params.get("render") == Some(&Value::Bool(true)) => {
                         if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
-                            self.start_ara_render(TrackId(track), ClipId(clip), spec);
+                            let (t, c) = (TrackId(track), ClipId(clip));
+                            if self
+                                .session()
+                                .and_then(|s| s.project().clip(c))
+                                .is_some_and(|clip| clip.ara.is_none() && !clip.audio.ara_stages.is_empty())
+                            {
+                                self.add_ara_plugin(Some(spec));
+                            } else {
+                                self.start_ara_render(t, c, None, spec);
+                            }
                         }
                     }
                     Some(spec) => self.open_ara_in(spec),

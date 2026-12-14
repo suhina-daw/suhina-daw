@@ -32,7 +32,7 @@ pub use tempo::{
 
 pub use audio_data::{AudioData, AudioPool};
 pub use clip_audio::{
-    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
+    AraStage, CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
     MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
     envelope_db_at, gain_to_db, max_clip_gain,
 };
@@ -1839,6 +1839,9 @@ impl Project {
             }
             for clip in &lane.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
                 if !clip.fades_valid() {
                     errors.push(ValidationError::BadFades { lane: lane.id, clip: clip.id });
                 }
@@ -1848,6 +1851,9 @@ impl Project {
             track_ref(take.track, &mut errors);
             for clip in &take.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
         for (index, marker) in self.arrangement.markers.iter().enumerate() {
@@ -1862,6 +1868,9 @@ impl Project {
             track_ref(column.track, &mut errors);
             for clip in column.slots.iter().filter_map(|s| s.clip.as_ref()) {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
 

@@ -1859,6 +1859,57 @@ mod styled_gallery;
 #[path = "../../../device-sdk/examples/orbit_filter.rs"]
 mod custom_panel;
 
+/// The editor being viewed is independent of the last stage heard on the track.
+pub(crate) fn show_ara_steps(
+    ui: &Ui,
+    mut area: Rect,
+    (track, clip, current): (TrackId, suhina_engine::model::ClipId, usize),
+    steps: &[(usize, String, bool)],
+    rendering: bool,
+    actions: &mut Vec<Action>,
+) -> Rect {
+    if steps.is_empty() || area.height() < BUTTON_HEIGHT * 2.0 + PAD * 4.0 {
+        return area;
+    }
+    let y = area.top() + PAD;
+    let painter = ui.painter_at(area);
+    let params = |device: usize| json!({"track":track.0,"clip":clip.0,"device":device});
+    let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
+    let label = if rendering { "Rendering…" } else { "Render this state" };
+    let response = widgets::button_area(ui, render, egui::Id::unique(("ara-render", track.0)), label)
+        .on_hover_text("Write this stage to a new WAV. The next editor keeps its place in the chain.");
+    push_button(ui, &painter, render, "ara-button", &response, label);
+    if !rendering && response.clicked() {
+        actions.push(Action::new("view.araRender", params(current)));
+    }
+    let width = ((render.left() - area.left() - PAD * 2.0) / steps.len() as f32).min(176.0);
+    for (i, (device, name, stale)) in steps.iter().enumerate() {
+        let left = area.left() + PAD + i as f32 * width;
+        let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new((width - 3.0).max(0.0), BUTTON_HEIGHT));
+        let label = format!("{}  {}{}", i + 1, if *stale { "* " } else { "" }, name);
+        let hint = if *stale {
+            format!("{name} · Input changed. Render this state to update the next stage.")
+        } else {
+            name.clone()
+        };
+        let response = widgets::button_area(ui, rect, egui::Id::unique(("ara-stage", track.0, *device)), &label)
+            .on_hover_text(hint);
+        push_button(ui, &painter, rect, "ara-button", &response, &label);
+        if *device == current {
+            painter.hline(
+                rect.x_range(),
+                rect.bottom(),
+                egui::Stroke::new(2.0, crate::kit::element::CLIP_EDITOR.enter().accent()),
+            );
+        }
+        if response.clicked() {
+            actions.push(Action::new("view.araStage", params(*device)));
+        }
+    }
+    area.set_top(y + BUTTON_HEIGHT);
+    area
+}
+
 #[cfg(test)]
 #[path = "detail_view_tests.rs"]
 mod tests;

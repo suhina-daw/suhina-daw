@@ -244,6 +244,7 @@ fn everything() -> Project {
                         enabled: false,
                         loop_range: None,
                         audio: ClipAudio {
+                            ara_stages: Vec::new(),
                             warped: true,
                             stretch: StretchMode::HighQuality,
                             warp_markers: vec![

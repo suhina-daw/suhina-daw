@@ -742,6 +742,12 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         "warp_markers": a.warp_markers.iter().map(|m| json!({ "time": number(m.time), "audio_time": number(m.audio_time) })).collect::<Vec<_>>(),
     });
     if let Some(map) = out.as_object_mut() {
+        if !a.ara_stages.is_empty() {
+            map.insert("ara_stages".into(),Value::Array(a.ara_stages.iter().map(|stage|json!({
+                "host":stage.host.0, "input":stage.input.0,"stale":stage.stale,
+                "passes":stage.passes.iter().map(|[from,length,offset]|json!({"from":from,"length":length,"offset":offset})).collect::<Vec<_>>()
+            })).collect()));
+        }
         if !a.gain_envelope.is_empty() {
             let points = a.gain_envelope.iter().map(|p| {
                 let mut point = json!({ "beat": number(p.beat), "db": number(p.db) });
@@ -2205,7 +2211,23 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
     if !(gain >= 0.0 && gain <= max_clip_gain() * (1.0 + 1e-9)) {
         return Err(format!("{at}.gain: {gain} is outside 0 to {} (+{CLIP_GAIN_MAX_DB} dB)", max_clip_gain()).into());
     }
-    Ok(ClipAudio {
+    let mut ara_stages = Vec::new();
+    for stage in list(a, "ara_stages", at)? {
+        let stage = object(stage, at)?;
+        let mut passes = Vec::new();
+        for pass in list(stage, "passes", at)? {
+            let pass = object(pass, at)?;
+            passes.push([float(pass, "from", at)?, float(pass, "length", at)?, float(pass, "offset", at)?]);
+        }
+        ara_stages.push(suhina_model::AraStage {
+            host: DeviceId(whole(stage, "host", at)?),
+            input: ContentId(whole(stage, "input", at)?),
+            stale: flag(stage, "stale", false, at)?,
+            passes,
+        });
+    }
+    let audio = ClipAudio {
+        ara_stages,
         gain,
         gain_envelope,
         transpose: float_or(a, "transpose", 0.0, at)?,
@@ -2214,7 +2236,11 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
         warp_markers,
         tempo_source,
         warp: read_warp_settings(a, at)?,
-    })
+    };
+    if !audio.ara_stages.is_empty() && !audio.is_valid() {
+        return Err(format!("{at}: invalid ARA stages").into());
+    }
+    Ok(audio)
 }
 
 /// Most warp markers the clips of a file before version 10 are given in all, copied from their
