@@ -59,6 +59,12 @@ track's, so the plug-in is no longer one of the track's effects:
   (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
   picking one plays the clip through it and opens its editor in the clip's place. An edited clip
   also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
+- **Render into** on an edited clip lets a second editor analyze the first editor's output.
+  Save the project first. **Render <editor> into ›** captures the live editor's state, runs
+  only that editor over the clip's song range and writes a stereo float WAV under `ARA/`
+  beside the project. The next editor reads that new source at offset zero. The original
+  file and other linked clips stay unchanged. Undo restores the previous clip assignment.
+  This is a snapshot. Later changes do not propagate back or refresh earlier stages.
 - **Signal flow:** the clip's raw audio → its ARA plug-in → the clip's gain and fades → the track's
   devices → Main. The plug-in reads the source itself (ADR 0033 › 4), so gain never reaches its
   analysis; the host applies each clip's gain and fades to the renderer's output, as the ARA API

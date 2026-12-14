@@ -297,3 +297,18 @@ fn freeze_takes_the_selected_tracks_in_the_same_state() {
     assert!(freeze_with(TrackId(5), &selection, frozen).is_empty(), "a group");
     assert!(freeze_with(TrackId(1), &[TrackId(2)], frozen).is_empty(), "not selected itself");
 }
+
+#[test]
+fn an_edited_clip_can_render_into_another_editor() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = ara_harness(Some("Tune"));
+    harness.run();
+    harness.get_by_label("Clip").click_secondary();
+    harness.run();
+    harness.get_by_label("Render Tune into").hover();
+    harness.run();
+    harness.run();
+    harness.get_by_label("Melodyne").click();
+    harness.run();
+    assert_eq!(harness.state()[0].params, json!({"track":2,"clip":7,"plugin":"vst3:mel#1","render":true}));
+}

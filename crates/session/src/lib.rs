@@ -27,6 +27,7 @@
 //! after a crash reads, `project.autosave`; spec (`docs/spec/backups.md`)).
 
 mod ara;
+mod ara_render;
 pub mod audio;
 mod audio_timing;
 mod automation;
@@ -35,6 +36,7 @@ mod automation_range;
 pub mod backup;
 mod blank;
 mod clip_ara;
+pub use ara_render::{AraRender, AraRenderJob};
 mod clip_audio;
 mod clip_color;
 mod clip_edges;
@@ -402,6 +404,7 @@ pub struct Session {
     pub(crate) sync: player_sync::PlayerSync,
     /// The project's plug-ins, running while it plays (ADR 0006).
     pub(crate) plugins: rack::Rack,
+    pending_ara_render: Option<AraRender>,
     audio: project_audio::ProjectAudio,
     device_files: device_files::DeviceFiles,
     /// The frozen tracks' renders (`freeze.rs`).
@@ -480,6 +483,7 @@ impl Session {
             one_new_track_color: false,
             new_clips_take_track_color: true,
             plugins: rack::Rack::default(),
+            pending_ara_render: None,
             audio: project_audio::ProjectAudio::default(),
             device_files: device_files::DeviceFiles::default(),
             freezes: freeze::Freezes::default(),

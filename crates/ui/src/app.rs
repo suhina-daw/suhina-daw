@@ -137,6 +137,13 @@ pub enum NewProject {
     Template(PathBuf),
 }
 
+struct RenderingAra {
+    project: ProjectId,
+    track: TrackId,
+    clip: ClipId,
+    receive: std::sync::mpsc::Receiver<Result<suhina_session::AraRender, String>>,
+}
+
 struct RunningScan {
     receive: std::sync::mpsc::Receiver<ScanDone>,
     progress: std::sync::Arc<suhina_plugins::scan::ScanProgress>,
@@ -546,6 +553,7 @@ pub struct App {
     plugins: PluginsView,
     plugins_read: bool,
     scan: Option<RunningScan>,
+    rendering_ara: Option<RenderingAra>,
     /// Which keys run which action, and whether that changed and should be saved.
     keymap: Keymap,
     keymap_changed: bool,
@@ -921,6 +929,7 @@ impl App {
             plugins: PluginsView::default(),
             plugins_read: false,
             scan: None,
+            rendering_ara: None,
             keymap: Keymap::default(),
             keymap_changed: false,
             detail_showing: detail_view::Showing::Devices,
@@ -3955,6 +3964,7 @@ impl App {
         }
         self.frame_trace.mark("input");
         self.poll_scan(ui.ctx());
+        self.poll_ara_render(ui.ctx());
         self.frame_trace.mark("plug-in scan");
         self.poll_export(ui.ctx());
         self.frame_trace.mark("export");
@@ -4942,6 +4952,11 @@ impl App {
                     self.arrangement.select_clip(TrackId(track), ClipId(clip));
                 }
                 match action.params.get("plugin").and_then(Value::as_str) {
+                    Some(spec) if action.params.get("render") == Some(&Value::Bool(true)) => {
+                        if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
+                            self.start_ara_render(TrackId(track), ClipId(clip), spec);
+                        }
+                    }
                     Some(spec) => self.open_ara_in(spec),
                     None => self.open_ara_editor(),
                 }

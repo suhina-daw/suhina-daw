@@ -194,6 +194,9 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         }
     }
     let wanted = Args::new(params).raw_str("plugin").map(str::to_string);
+    if let Some(render) = session.pending_ara_render.take() {
+        render.install(session, &clips, wanted.as_deref())?;
+    }
     let mut hosts: Vec<(TrackId, DeviceId)> = Vec::new();
     if on {
         for &track in &tracks {

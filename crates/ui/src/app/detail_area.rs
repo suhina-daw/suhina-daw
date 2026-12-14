@@ -139,6 +139,62 @@ impl App {
         })
     }
 
+    pub(super) fn start_ara_render(&mut self, track: TrackId, clip: ClipId, spec: &str) {
+        if self.rendering_ara.is_some() {
+            self.status = Status::Hint("An ARA render is already running".into());
+            return;
+        }
+        let Some(project) = self.projects.active() else { return };
+        let job =
+            self.projects.session_mut(Some(project)).and_then(|s| s.prepare_ara_render(track, clip, spec.to_owned()));
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => {
+                self.status = Status::Error(e.message().to_owned());
+                return;
+            }
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        match std::thread::Builder::new().name("suhina-ara-render".into()).spawn(move || {
+            let _unheard = send.send(job.render());
+        }) {
+            Ok(_) => {
+                self.rendering_ara = Some(RenderingAra { project, track, clip, receive });
+                self.status = Status::Hint("Rendering the clip for the next ARA editor…".into());
+            }
+            Err(e) => self.status = Status::Error(e.to_string()),
+        }
+    }
+
+    pub(super) fn poll_ara_render(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.rendering_ara.take() else { return };
+        let result = match job.receive.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.rendering_ara = Some(job);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("The ARA render stopped".into()),
+        };
+        match result
+            .and_then(|render| self.projects.apply_ara_render(job.project, render).map_err(|e| e.message().to_owned()))
+        {
+            Ok(()) => {
+                if self.projects.active() == Some(job.project)
+                    && self.shown_clip() == Some(ClipRef::Arrangement(job.track, job.clip))
+                {
+                    self.detail_showing = detail_view::Showing::Clip;
+                    self.show_editor();
+                    self.ara_opened = None;
+                    self.ara_armed = Some((job.track, job.clip));
+                }
+                self.status = Status::Done("Rendered the clip for the next ARA editor".into());
+            }
+            Err(e) => self.status = Status::Error(e),
+        }
+    }
+
     /// Opens the selected clip in the ARA plug-in `spec` (the clip menu's **ARA ›**): in its editor
     /// when the clip plays through it already, else the clip plays through it from now on (its
     /// clip host on the track, added when there is none) and its editor opens once it runs.

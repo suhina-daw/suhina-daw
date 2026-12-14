@@ -903,6 +903,19 @@ pub fn ara_menu(
             actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
             ui.close();
         }
+        if plugins.iter().any(|(name, _)| name != plugin) {
+            menu::submenu(ui, &format!("Render {plugin} into"), false, |ui| {
+                for (name, spec) in plugins.iter().filter(|(name, _)| name != plugin) {
+                    if menu::item(ui, name, false).clicked() {
+                        actions.push(Action::new(
+                            "view.araEditor",
+                            json!({"track":track.0,"clip":clip.0,"plugin":spec,"render":true}),
+                        ));
+                        ui.close();
+                    }
+                }
+            });
+        }
         if menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
             actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
             ui.close();

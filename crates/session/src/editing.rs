@@ -391,7 +391,7 @@ pub(crate) fn sanitized(name: &str) -> String {
 }
 
 /// `<folder>/<name>.wav`, or with " 2", " 3" … after the name when that file exists.
-fn free_path(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
+pub(crate) fn free_path(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
     for n in 1..=MAX_NAME_TRIES {
         let file = if n == 1 { format!("{name}.wav") } else { format!("{name} {n}.wav") };
         let path = folder.join(file);
