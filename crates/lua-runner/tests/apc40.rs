@@ -1449,7 +1449,7 @@ fn a_missing_locked_device_releases_the_lock() {
 }
 
 /// Unlocking a device whose bank was moved leaves the newly selected device on its first bank,
-/// or within its own last bank when Bank Lock holds it.
+/// or within its own last bank when Shift+Bank holds it.
 #[test]
 fn unlocking_device_lock_reconciles_the_bank() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
@@ -1463,25 +1463,29 @@ fn unlocking_device_lock_reconciles_the_bank() {
     assert_eq!(fake.last_command().param.as_deref(), Some("dial6"), "{:?}", fake.last_command());
 }
 
-/// Bank Lock keeps the bank across a device change; without it another device starts at its
-/// first bank.
+/// Shift+Bank keeps the parameter bank across a device change; without it another device starts
+/// at its first bank.
 #[test]
 fn the_bank_lock_holds_the_parameter_bank() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
     fake.selection(4, 1, 0);
     fake.press(61);
+    fake.press(98);
     fake.press(103);
     assert!(
         fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 127].as_slice()),
-        "Bank Lock lights: {:?}",
+        "Shift+Bank shows the parameter lock on the Bank LED: {:?}",
         fake.sends.borrow()
     );
+    fake.release(98);
     fake.selection(4, 2, 1);
     fake.knob(0, 127);
     assert_eq!(fake.last_command().param.as_deref(), Some("dial9"), "{:?}", fake.last_command());
     // Unlocked, the next device's bank starts at its first dial.
+    fake.press(98);
     fake.press(103);
+    fake.release(98);
     fake.selection(4, 2, 0);
     fake.knob(0, 127);
     assert_eq!(fake.last_command().param.as_deref(), Some("dial6"), "{:?}", fake.last_command());
@@ -1501,12 +1505,14 @@ fn a_device_replaced_at_the_same_path_reconciles_the_bank() {
     fake.knob(0, 127);
     assert_eq!(fake.last_command().param.as_deref(), Some("dial6"), "{:?}", fake.last_command());
 
-    // With Bank Lock the old bank is held only while the replacement has one.
+    // With Shift+Bank the old bank is held only while the replacement has one.
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
     fake.selection_with_id(4, 1, 0, 12, 0.0);
     fake.press(61);
+    fake.press(98);
     fake.press(103);
+    fake.release(98);
     fake.press(63);
     fake.selection_with_dials(4, 1, 0, 13, 0.0, &["gain"]);
     fake.locked_device_with_id(0, 13);
@@ -1514,14 +1520,14 @@ fn a_device_replaced_at_the_same_path_reconciles_the_bank() {
     assert_eq!(fake.last_command().param.as_deref(), Some("gain"), "{:?}", fake.last_command());
 }
 
-/// Held Shift makes the Bank Select arrows jump five scenes and eight tracks.
+/// Bank makes the Bank Select arrows jump five scenes and eight tracks; Shift does not.
 #[test]
-fn shift_makes_the_bank_select_arrows_jump() {
+fn bank_makes_the_bank_select_arrows_jump() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
     let scenes: Vec<(u64, &str)> = (0..11).map(|i| (10 + i, "Scene")).collect();
     fake.launcher_grid_huge(&scenes);
-    fake.press(98);
+    fake.press(103);
     fake.press(95);
     fake.press(82);
     assert_eq!(fake.last_command().scene, Some(15), "five scenes down: {:?}", fake.last_command());
@@ -1532,10 +1538,50 @@ fn shift_makes_the_bank_select_arrows_jump() {
     let command = fake.last_command();
     assert_eq!(command.id, "surface.setWindow", "{command:?}");
     assert_eq!(command.track, Some(8), "eight tracks right: {command:?}");
-    fake.message(&[0x80, 98, 0]);
+    // Bank off, the same arrow moves one track.
+    fake.press(103);
     fake.press(97);
     fake.press(32);
-    assert_eq!(fake.last_command().track, Some(8), "one track left after Shift: {:?}", fake.last_command());
+    assert_eq!(fake.last_command().track, Some(8), "one track left after Bank: {:?}", fake.last_command());
+    // Shift+Right moves one track: Shift enters Session Overview, it does not jump.
+    fake.press(98);
+    fake.press(96);
+    let command = fake.last_command();
+    assert_eq!(command.id, "surface.setWindow", "{command:?}");
+    assert_eq!(command.track, Some(8), "Shift does not jump: {command:?}");
+    fake.message(&[0x80, 98, 0]);
+}
+
+/// The Bank LED shows the 8/5 jump, or the parameter lock while Shift is held.
+#[test]
+fn the_bank_led_shows_the_jump_or_the_shift_bank_lock() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.press(103);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 127].as_slice()),
+        "Bank lights the 8/5 jump: {:?}",
+        fake.sends.borrow()
+    );
+    fake.press(103);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 0].as_slice()),
+        "Bank dark when the jump is off: {:?}",
+        fake.sends.borrow()
+    );
+    fake.press(98);
+    fake.press(103);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 127].as_slice()),
+        "Shift+Bank shows the parameter lock: {:?}",
+        fake.sends.borrow()
+    );
+    fake.release(98);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 0].as_slice()),
+        "the Bank LED returns to the jump state: {:?}",
+        fake.sends.borrow()
+    );
 }
 
 /// Shift and a Track Select button set the global launch quantisation, and the track is not

@@ -63,11 +63,12 @@ it does; Session Record arms empty pads on armed tracks to record (a second pres
 slot ends its take), and lights while armed or a slot take runs; Tap Tempo takes its taps'
 spacing, the tempo encoder turns a BPM a click, and Nudge −/+ step it. The cue level knob sets the
 cue's volume (`output.setCueVolume`, one dB a click), and the four Bank Select arrows move the
-5x8 window one scene up or down and one track left or right; Shift makes them jump five scenes or
-eight tracks. The Launcher outlines the slots the APC40 sees in the theme's recording color, and
-the outline follows the arrows (`surface.setWindow`), covering only the Launcher columns still in
-view. Unplugging the controller clears the outline (`surface.clearWindow`); plugging it back in
-reports the window again.
+5x8 window one scene up or down and one track left or right; Bank makes them jump five scenes or
+eight tracks, and its LED shows that mode. Shift+Bank holds the parameter bank across devices
+(Suhina's own; while Shift is held, the Bank LED shows that lock). The Launcher outlines the
+slots the APC40 sees in the theme's recording color, and the outline follows the arrows
+(`surface.setWindow`), covering only the Launcher columns still in view. Unplugging the controller
+clears the outline (`surface.clearWindow`); plugging it back in reports the window again.
 
 The device control section follows the selection the window, commands and agents share
 (`project.selection`, #1679): the eight knobs turn the selected device's dials — the page its
@@ -86,13 +87,13 @@ same way, in the panel's order, and a stepped or listed slider snaps to the step
 The bank arrows light where there is another page, each device arrow while a device exists in
 that direction, the track select buttons for the selected track and Master for the main channel.
 Device Lock (`device.read`) holds the device section on its device while the selection moves
-elsewhere, and lets go when the device is removed or replaced, or its reading is gone; Bank Lock
-holds the parameter bank across devices. With it off, a replacement at the same path starts its
-own bank; with it on, the old bank is kept, clamped to the replacement's last. Shift with a device
-or bank button jumps to that bank of the hardware's eight, Shift+Track Select 1-8 sets the global
-launch quantization, and Shift turns the pads into Session Overview — off, green while a matrix
-plays, amber for the matrices the window covers and red for clips elsewhere; a pad press selects
-that 8x5 matrix. The Clip/Dev and Detail View buttons queue the window's own actions
+elsewhere, and lets go when the device is removed or replaced, or its reading is gone; Shift+Bank
+holds the parameter bank across devices (Suhina's own). With Shift+Bank off, a replacement at the
+same path starts its own bank; with it on, the old bank is kept, clamped to the replacement's last.
+Shift with a device or bank button jumps to that bank of the hardware's eight, Shift+Track Select
+1-8 sets the global launch quantization, and Shift turns the pads into Session Overview — off,
+green while a matrix plays, amber for the matrices the window covers and red for clips elsewhere;
+a pad press selects that 8x5 matrix. The Clip/Dev and Detail View buttons queue the window's own actions
 (`view.devices`, `view.detail`). Relative tempo and cue clicks read the engine's current value
 before stepping, so delayed feedback or an edit elsewhere cannot add the wrong step. Quitting
 Suhina turns every LED off before the MIDI output closes, so the controller is dark when the app

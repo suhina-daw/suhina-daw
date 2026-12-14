@@ -71,7 +71,7 @@ local ARROW_UP, ARROW_DOWN, ARROW_RIGHT, ARROW_LEFT = 94, 95, 96, 97
 local KNOB_SETTLE = 12
 local DEVICE_LEFT, DEVICE_RIGHT, BANK_LEFT, BANK_RIGHT, DEVICE_ON_OFF = 58, 59, 60, 61, 62
 local DEVICE_LOCK, CLIP_DEVICE_VIEW, DETAIL_VIEW = 63, 64, 65
-local SHIFT, BANK_LOCK = 98, 103
+local SHIFT, BANK = 98, 103
 local TRACK_SELECT, MASTER_SELECT, STOP_ALL_CLIPS = 51, 80, 81
 
 -- The eight global launch quantisation settings the hardware's Shift+Track Select 1-8 choose,
@@ -103,10 +103,13 @@ local sends_page_on_release = false
 local sends_used = false
 -- Whether the Session Record button arms empty slots to record on the pads.
 local session_record = false
--- The taps whose spacing makes the tap tempo, in microseconds, at most the last four.
+-- The tap tempo taps, in microseconds, at most the last four.
 local tap_times = {}
+-- The Bank button toggles the 8/5 jump for the Bank Select arrows; Shift+Bank holds the device
+-- parameter bank across devices (Suhina's own).
+local bank_jump = false
 -- The bank of eight parameters the device knobs show: 0 for the first eight, 1 for the next,
--- and back to 0 when another device is selected unless Bank Lock holds the bank.
+-- and back to 0 when another device is selected unless Shift+Bank holds the bank.
 local bank = 0
 local bank_device = nil
 local bank_locked = false
@@ -115,7 +118,7 @@ local bank_locked = false
 -- device.read while the selection moves elsewhere.
 local device_locked = false
 local locked_track, locked_path, locked_reading, locked_token, locked_id = nil, nil, nil, nil, nil
--- Shift is held while its button is down, for the arrow jumps and other combinations.
+-- Shift is held while its button is down, for Session Overview and the other combinations.
 local shift_down = false
 
 -- What each LED last had, so a refresh writes only what changed; and the output port.
@@ -277,7 +280,7 @@ local function last_bank(dials)
 end
 
 -- Reconciles the bank with the device the section now controls: a new device starts at its
--- first bank unless Bank Lock holds it, and a held bank past the device's end moves to its last.
+-- first bank unless Shift+Bank holds it, and a held bank past the device's end moves to its last.
 -- The dial list can also shrink under one identity — a page or operator change in the window, or
 -- a live plug-in's panel — so the clamp runs on every look, not only when the device changes.
 local function sync_bank()
@@ -1063,7 +1066,12 @@ local function refresh_device()
     led(0, BANK_RIGHT, bank < last_bank(dials) and ON or OFF_BUTTON)
     led(0, DEVICE_ON_OFF, (device ~= nil and device.enabled == true) and ON or OFF_BUTTON)
     led(0, DEVICE_LOCK, device_locked and ON or OFF_BUTTON)
-    led(0, BANK_LOCK, bank_locked and ON or OFF_BUTTON)
+    -- Shift shows the parameter bank lock on the Bank LED; otherwise it shows the 8/5 jump.
+    local bank_on = bank_jump
+    if shift_down then
+        bank_on = bank_locked
+    end
+    led(0, BANK, bank_on and ON or OFF_BUTTON)
 end
 
 -- Tells the window which slots this surface sees, for its outline in the Launcher. The window
@@ -1325,13 +1333,13 @@ local function press(channel, note, timestamp)
     elseif channel == 0 and note == NUDGE_UP then
         nudge_tempo(1)
     elseif channel == 0 and note == ARROW_UP then
-        scroll(0, shift_down and -5 or -1)
+        scroll(0, bank_jump and -5 or -1)
     elseif channel == 0 and note == ARROW_DOWN then
-        scroll(0, shift_down and 5 or 1)
+        scroll(0, bank_jump and 5 or 1)
     elseif channel == 0 and note == ARROW_LEFT then
-        scroll(shift_down and -8 or -1, 0)
+        scroll(bank_jump and -8 or -1, 0)
     elseif channel == 0 and note == ARROW_RIGHT then
-        scroll(shift_down and 8 or 1, 0)
+        scroll(bank_jump and 8 or 1, 0)
     elseif channel == 0 and note == DEVICE_LEFT then
         if shift_down then
             jump_bank(0)
@@ -1394,8 +1402,12 @@ local function press(channel, note, timestamp)
             end
             refresh()
         end
-    elseif channel == 0 and note == BANK_LOCK then
-        bank_locked = not bank_locked
+    elseif channel == 0 and note == BANK then
+        if shift_down then
+            bank_locked = not bank_locked
+        else
+            bank_jump = not bank_jump
+        end
         refresh()
     elseif channel == 0 and note == CLIP_DEVICE_VIEW then
         if shift_down then
@@ -1636,6 +1648,7 @@ suhina.on_ports(function(inputs, outputs)
     -- A port set change can lose the button-up note; no held mode survives it.
     shift_down, sends_down = false, false
     sends_page_on_release, sends_used = false, false
+    bank_jump = false
     if not ports_open then
         -- The device left: no outline stays behind. A replug reports the window again.
         reported_window = nil

@@ -35,11 +35,11 @@ covers:
   top-right controls switch the encoders, record the arrangement or a slot, set the tempo by tap,
   knob or nudge (each relative click reads the engine's current value before stepping, so delayed
   feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
-  arrows (five scenes and eight tracks while Shift is held), the Launcher outlines that window
+  arrows (five scenes and eight tracks while Bank is on), the Launcher outlines that window
   and clears it when the device is unplugged or the window is on returns; return tracks take the
   strips after the Launcher columns; the faders follow the volume fader law and sends use their
   -70…0 dB range; the device section locks its device (releasing it when the device is gone or
-  replaced) and holds its bank (with Bank Lock off a replacement at the same path starts its own
+  replaced) and holds its bank (with Shift+Bank off a replacement at the same path starts its own
   bank; with it on the old bank is kept, clamped to the replacement's last); Shift with the
   device/bank buttons jumps to a bank, Shift+Track Select sets the global quantisation, Shift+Play
   returns to the start and Shift turns the pads into Session Overview; holding Sends and pressing
