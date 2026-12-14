@@ -1188,43 +1188,44 @@ fn clip_for_menu(p: &mut Placement, menu: Rect) {
     if !menu.intersects(visible) {
         return;
     }
-    let top = (menu.bottom().ceil() as i32).max(p.clip_y);
-    let delta = top.saturating_sub(p.clip_y) as u32;
-    p.clip_height = p.clip_height.saturating_sub(delta);
-    p.clip_y = top;
+    // The host exposes one rectangular viewport. Keep the largest unobstructed
+    // part, including when a submenu extends all the way down the right edge.
+    let overlap = visible.intersect(menu);
+    let mut best = visible.with_max_y(overlap.top());
+    for candidate in
+        [visible.with_min_y(overlap.bottom()), visible.with_max_x(overlap.left()), visible.with_min_x(overlap.right())]
+    {
+        if candidate.area() > best.area() {
+            best = candidate;
+        }
+    }
+    p.clip_x = best.left().ceil() as i32;
+    p.clip_y = best.top().ceil() as i32;
+    p.clip_width = (best.right().floor() - p.clip_x as f32) as u32;
+    p.clip_height = (best.bottom().floor() - p.clip_y as f32) as u32;
 }
 
-/// A native window moves independently of the compositor. Keep it out of the
-/// splitter drag and show it again at the constrained size the plug-in accepts.
+/// Keep placing the live editor at its last reported size. Give a slow view
+/// time to finish layout before asking again. Fixed sizes may never reply.
 #[derive(Clone, Copy, Default)]
-enum AraResize {
-    #[default]
-    Ready,
-    Dragging,
-    Waiting {
-        before: Vec2,
-        until: f64,
-    },
+struct AraResize {
+    pending: Option<(Vec2, f64)>,
 }
 
 impl AraResize {
-    fn update(&mut self, dragging: bool, size: Vec2, time: f64, place: &mut EditorPlace) {
-        if dragging {
-            *self = Self::Dragging;
-            place.fit = None;
-        } else {
-            match *self {
-                Self::Ready => return,
-                Self::Dragging => *self = Self::Waiting { before: size, until: time + 0.15 },
-                Self::Waiting { before, until } if size != before || time >= until => {
-                    // A fixed-size view, or one already at the requested size, sends no reply.
-                    *self = Self::Ready;
-                    return;
-                }
-                Self::Waiting { .. } => place.fit = None,
+    fn allow_fit(&mut self, dragging: bool, size: Vec2, time: f64) -> bool {
+        if !dragging {
+            self.pending = None;
+            return true;
+        }
+        if let Some((before, sent)) = self.pending {
+            let interval = if before == size { 0.1 } else { 1.0 / 30.0 };
+            if time - sent < interval {
+                return false;
             }
         }
-        place.placement = Placement::HIDDEN;
+        self.pending = Some((size, time));
+        true
     }
 }
 
@@ -1325,26 +1326,8 @@ pub fn show_ara_editor(
         let dragging = ui.ctx().dragged_id() == Some(Id::unique("detail-splitter"));
         let key = Id::unique(("ara-resize", track.0, device.index));
         let now = ui.input(|i| i.time);
-        let mut resize = ui.data(|d| d.get_temp::<AraResize>(key)).unwrap_or_default();
-        if dragging || !matches!(resize, AraResize::Ready) {
-            resize.update(dragging, size, now, &mut place);
-            ui.data_mut(|d| d.insert_temp(key, resize));
-            if !matches!(resize, AraResize::Ready) {
-                if !dragging {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
-                }
-                if room.is_positive() {
-                    let preview = painter.with_clip_rect(room);
-                    preview.rect_stroke(room, 1.0, theme::hairline(hint_ink()), egui::StrokeKind::Inside);
-                    preview.text(
-                        room.center(),
-                        Align2::CENTER_CENTER,
-                        format!("{}  ·  {} × {}", device.name, fit.0, fit.1),
-                        theme::ui_font(theme::TEXT),
-                        hint_ink(),
-                    );
-                }
-            }
+        if !ui.data_mut(|d| d.get_temp_mut_or_default::<AraResize>(key).allow_fit(dragging, size, now)) {
+            place.fit = None;
         }
         places.push(place);
         return;
