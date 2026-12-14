@@ -322,49 +322,79 @@ local function window_scene(scene)
     return scene_offset + scene
 end
 
+local surface_ids, launcher_count = {}, 0
+
+-- The surface's track order: every Launcher column first, then the project's remaining tracks
+-- (the returns) in project order. The hardware shows returns as the rightmost tracks, so the
+-- eight strips reach them and their pads stay empty.
+local function sync_surface_tracks()
+    local ids, seen = {}, {}
+    if not is_nil(grid) then
+        for _, column in ipairs(grid.tracks) do
+            ids[#ids + 1] = column.track
+            seen[column.track] = true
+        end
+    end
+    launcher_count = #ids
+    if not is_nil(strips) then
+        for _, strip in ipairs(strips) do
+            if not seen[strip.id] then
+                ids[#ids + 1] = strip.id
+                seen[strip.id] = true
+            end
+        end
+    end
+    surface_ids = ids
+end
+
+local function surface_track(track)
+    return surface_ids[window_track(track) + 1]
+end
+
+-- The Launcher column under a surface index, or nil for a return.
+local function launcher_index(track)
+    local index = window_track(track) + 1
+    if index <= launcher_count then
+        return index
+    end
+    return nil
+end
+
+local function grid_column(track)
+    local index = launcher_index(track)
+    if index == nil or is_nil(grid) then
+        return nil
+    end
+    return grid.tracks[index]
+end
+
 local function strip_of(track)
     if is_nil(strips) then
         return nil
     end
-    if not is_nil(grid) then
-        local column = grid.tracks[window_track(track) + 1]
-        if column == nil then
-            -- The Launcher columns end here: the project's track list has groups and other
-            -- columns the surface does not show, so its index cannot stand in for this one.
-            return nil
-        end
-        for index = 1, #strips do
-            if strips[index].id == column.track then
-                return strips[index]
-            end
-        end
+    local id = surface_track(track)
+    if id == nil then
         return nil
     end
-    return strips[window_track(track) + 1]
+    for index = 1, #strips do
+        if strips[index].id == id then
+            return strips[index]
+        end
+    end
+    return nil
 end
 
 local function column_state(track)
-    if is_nil(state) then
+    local index = launcher_index(track)
+    if index == nil or is_nil(state) or index > #state.tracks then
         return nil
     end
-    return state.tracks[window_track(track) + 1]
+    return state.tracks[index]
 end
 
--- The mixer's track under a surface index: the window's track, from its strip, or from the
--- grid's track list until the strips have arrived.
+-- The mixer's track under a surface index: the Launcher column's track or a return.
 local function mixer_track(track)
-    local strip = strip_of(track)
-    if not is_nil(strip) then
-        return strip.id
-    end
-    if is_nil(grid) then
-        return nil
-    end
-    local column = grid.tracks[window_track(track) + 1]
-    if is_nil(column) then
-        return nil
-    end
-    return column.track
+    return surface_track(track)
 end
 
 -- The most sends any strip has, which Sends pages through.
@@ -699,7 +729,7 @@ local function pad_state(track, scene)
         end
     end
     if not is_nil(grid) then
-        local column_grid = grid.tracks[window_track(track) + 1]
+        local column_grid = grid_column(track)
         if column_grid ~= nil then
             local slot = column_grid.slots and column_grid.slots[project_scene + 1] or nil
             if slot ~= nil and not is_nil(slot.clip) then
@@ -765,7 +795,9 @@ local function overview_velocity(block_track, block_scene)
     if playing > 0 then
         return GREEN
     end
-    local covers_track = track_offset <= last_track and track_offset + TRACKS - 1 >= first_track
+    local first_visible = math.min(track_offset, launcher_count)
+    local last_visible = math.min(track_offset + TRACKS, launcher_count) - 1
+    local covers_track = first_visible <= last_track and last_visible >= first_track
     local covers_scene = scene_offset <= last_scene and scene_offset + SCENES - 1 >= first_scene
     if covers_track and covers_scene then
         return YELLOW
@@ -805,7 +837,7 @@ local function scene_velocity(scene)
     end
     local project_scene = window_scene(scene)
     for track = 0, TRACKS - 1 do
-        local column = state.tracks[window_track(track) + 1]
+        local column = column_state(track)
         if column ~= nil and type(column.queued) == "table" and column.queued.scene == project_scene then
             return YELLOW
         end
@@ -1030,31 +1062,39 @@ local function refresh_device()
     led(0, BANK_LOCK, bank_locked and ON or OFF_BUTTON)
 end
 
--- Tells the window which slots this surface sees, for its outline in the Launcher.
+-- Tells the window which slots this surface sees, for its outline in the Launcher. The window
+-- covers Launcher columns first and then returns; the outline only covers the Launcher columns
+-- in view, and is cleared when the window is on returns alone.
 local function report_window()
     if not ports_open or is_nil(grid) then
         return
     end
-    local key = tostring(grid) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset)
+    local first = math.min(track_offset, launcher_count)
+    local count = math.max(0, math.min(track_offset + TRACKS, launcher_count) - first)
+    local key = tostring(grid) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset) .. ":" .. tostring(count)
     if key == reported_window then
         return
     end
     reported_window = key
-    suhina.command("surface.setWindow", {
-        id = "apc40-mkii",
-        name = "APC40 MkII",
-        track = track_offset,
-        scene = scene_offset,
-        tracks = 8,
-        scenes = 5,
-    })
+    if count == 0 then
+        suhina.command("surface.clearWindow", { id = "apc40-mkii" })
+    else
+        suhina.command("surface.setWindow", {
+            id = "apc40-mkii",
+            name = "APC40 MkII",
+            track = first,
+            scene = scene_offset,
+            tracks = count,
+            scenes = SCENES,
+        })
+    end
 end
 
 local function max_track_offset()
-    if is_nil(grid) then
+    if #surface_ids == 0 then
         return 0
     end
-    return math.max(0, #grid.tracks - TRACKS)
+    return math.max(0, #surface_ids - TRACKS)
 end
 
 local function max_scene_offset()
@@ -1070,6 +1110,7 @@ local function clamp_window()
 end
 
 local function refresh()
+    sync_surface_tracks()
     clamp_window()
     sync_encoder_rings()
     for track = 0, TRACKS - 1 do
@@ -1192,7 +1233,7 @@ local function press(channel, note, timestamp)
             return
         end
         local project_scene = window_scene(scene)
-        local column = grid.tracks[window_track(track) + 1]
+        local column = grid_column(track)
         local slot = (column ~= nil) and (column.slots and column.slots[project_scene + 1] or nil) or nil
         if slot == nil then
             return
@@ -1392,6 +1433,10 @@ local function press(channel, note, timestamp)
             return
         end
         local strip = strip_of(channel)
+        -- A return has no clip Stop and cannot be armed; its mixer and select buttons still work.
+        if (note == 52 or note == 48) and launcher_index(channel) == nil then
+            return
+        end
         if note == 52 then
             suhina.command("track.stop", { track = id })
         elseif note == 50 then

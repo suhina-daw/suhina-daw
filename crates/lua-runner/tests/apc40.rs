@@ -18,6 +18,7 @@ struct Command {
     id: String,
     track: Option<u32>,
     tracks: Vec<u32>,
+    tracks_count: Option<u32>,
     track_name: Option<String>,
     device: Option<String>,
     param: Option<String>,
@@ -172,6 +173,7 @@ impl Fake {
                         id,
                         track: count("track"),
                         tracks,
+                        tracks_count: count("tracks"),
                         track_name: field("track").and_then(|v| text(&v)),
                         device,
                         param: text_field("param"),
@@ -846,10 +848,10 @@ fn the_device_arrows_select_the_previous_and_next_device() {
     assert_eq!(fake.last_command().id, "device.selectPrevious", "{:?}", fake.commands());
 }
 
-/// A strip past the Launcher columns is empty: the project's track list has groups, so its
-/// index cannot stand in for a missing Launcher column and pick another track.
+/// A strip past the Launcher columns is a return and selects its own track; a surface index
+/// with no strip at all still controls nothing, so a stale index cannot pick another track.
 #[test]
-fn a_strip_past_the_launcher_columns_controls_no_track() {
+fn a_return_strip_selects_its_track_and_an_absent_strip_does_nothing() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
     fake.strips(&[10, 2, 3]);
@@ -859,10 +861,13 @@ fn a_strip_past_the_launcher_columns_controls_no_track() {
     assert_eq!(fake.last_command().track, Some(2), "{:?}", fake.last_command());
     fake.message(&[0x91, 51, 127]);
     assert_eq!(fake.last_command().track, Some(3), "{:?}", fake.last_command());
-    // The third strip has no Launcher column, so it selects nothing.
-    let before = fake.commands().len();
+    // The third strip has no Launcher column, so it is a return and selects its track.
     fake.message(&[0x92, 51, 127]);
-    assert_eq!(fake.commands().len(), before, "the empty strip sent a command: {:?}", fake.commands());
+    assert_eq!(fake.last_command().track, Some(10), "{:?}", fake.last_command());
+    // A fourth surface index has no strip at all.
+    let before = fake.commands().len();
+    fake.message(&[0x93, 51, 127]);
+    assert_eq!(fake.commands().len(), before, "the absent strip sent a command: {:?}", fake.commands());
 }
 
 #[test]
@@ -1707,6 +1712,7 @@ fn a_project_driven_window_move_refreshes_the_encoder_rings() {
     fake.sends.borrow_mut().clear();
     // Deleting a track leaves eight, so the window clamps from offset 1 to 0. The first
     // encoder now shows the first track's centered pan.
+    fake.strips(&[1, 2, 3, 4, 5, 6, 7, 8]);
     fake.launcher_grid_tracks(&[(10, "A"), (11, "B"), (12, "C"), (13, "D"), (14, "E"), (15, "F")], None, true, 8);
     assert!(
         fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0xB0, 48, 64].as_slice()),
@@ -1812,6 +1818,65 @@ fn the_knobs_ring_shows_the_parameters_position() {
     assert!(cc(24, 1), "the first knob's ring style: {:?}", *sends);
     assert!(cc(16, 0), "the first dial's position: {:?}", *sends);
     assert!(cc(17, 103), "the second dial, Gain, at 0 dB: {:?}", *sends);
+}
+
+/// Return tracks take the strips after the Launcher columns: their faders, pan, mute and select
+/// work, their Stop/Arm buttons and clip pads do nothing, and the window reports the launcher
+/// columns it still covers.
+#[test]
+fn return_tracks_take_the_strips_after_the_launcher_columns() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[10, 11, 20, 21]);
+    fake.launcher_grid_ids(&[10, 11]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "surface.setWindow", "{command:?}");
+    assert_eq!(command.tracks_count, Some(2), "two launcher columns are covered: {command:?}");
+    // The third strip is the first return.
+    fake.message(&[0xB2, 7, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setVolume", "{command:?}");
+    assert_eq!(command.tracks, [20], "{command:?}");
+    assert_eq!(command.db, Some(6.0), "{command:?}");
+    fake.message(&[0xB0, 50, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setPan", "{command:?}");
+    assert_eq!(command.tracks, [20], "{command:?}");
+    fake.message(&[0x92, 50, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setMute", "{command:?}");
+    assert_eq!(command.tracks, [20], "{command:?}");
+    fake.message(&[0x92, 51, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.select", "{command:?}");
+    assert_eq!(command.track, Some(20), "{command:?}");
+    // A return has no clip Stop and cannot be armed.
+    let before = fake.commands().len();
+    fake.message(&[0x92, 52, 127]);
+    fake.message(&[0x92, 48, 127]);
+    assert_eq!(fake.commands().len(), before, "a return has no Stop or Arm: {:?}", fake.commands());
+    // Its pads are dark and do nothing; a launcher column's pad still launches.
+    fake.message(&[0x90, 34, 127]);
+    assert_eq!(fake.commands().len(), before, "a return pad does nothing: {:?}", fake.commands());
+    fake.message(&[0x90, 32, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "clip.launch", "{command:?}");
+    assert_eq!(command.track, Some(10), "{command:?}");
+}
+
+/// A window that shows only returns has no launcher columns to outline, so the outline clears
+/// and comes back when the window returns to the Launcher columns.
+#[test]
+fn a_window_on_returns_clears_the_launcher_outline() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let ids: Vec<u32> = (10..20).collect();
+    fake.strips(&ids);
+    fake.launcher_grid_ids(&[10]);
+    fake.press(96);
+    assert_eq!(fake.last_command().id, "surface.clearWindow", "{:?}", fake.commands());
+    fake.press(97);
+    assert_eq!(fake.last_command().id, "surface.setWindow", "{:?}", fake.commands());
 }
 
 /// Stop All Clips runs the launcher's own stop command.
