@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 21);
+    assert_eq!(VERSION, 22);
     let messages = [
         Message::Hello { version: VERSION },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
@@ -154,7 +154,15 @@ fn every_message_round_trips() {
         Message::EditorOpened { instance: 6, width: 800, height: 600 },
         Message::PlaceEditor {
             instance: 6,
-            placement: Placement { x: -40, y: 620, clip_x: 0, clip_y: 600, clip_width: 1280, clip_height: 0 },
+            placement: Placement {
+                x: -40,
+                y: 620,
+                clip_x: 0,
+                clip_y: 600,
+                clip_width: 1280,
+                clip_height: 0,
+                menus: [[10, 0, 40, 90], [40, 15, 80, 85], [0; 4], [0; 4]],
+            },
         },
         Message::EditorTitle { instance: 6, title: "2 Serum 2".into() },
         Message::AraSelect { instance: 6, region: Some("clip-7".into()) },

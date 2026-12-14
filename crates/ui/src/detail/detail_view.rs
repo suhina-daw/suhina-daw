@@ -1115,6 +1115,7 @@ fn editor_place(
             clip_y: pixel(shown.top()),
             clip_width: span(shown.left(), shown.right()),
             clip_height: span(shown.top(), shown.bottom()),
+            menus: [[0; 4]; 4],
         }
     };
     // The editor takes the panel's room under its header, when it can be resized (#689).
@@ -1157,8 +1158,8 @@ fn plugin_button(
     }
 }
 
-/// Native editor windows sit above egui. For a menu crossing the panel's top
-/// edge, expose only the strip it actually needs, keeping the editor anchored.
+/// Native editors sit above egui. Reserve the popup bounds in the same pixels
+/// as the placement without changing the size requested from the plug-in.
 pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace]) {
     if places.is_empty() || !egui::Popup::is_any_open(ctx) {
         return;
@@ -1171,10 +1172,7 @@ pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace
             }
             let Some(rect) = memory.area_rect(layer.id) else { continue };
             for place in &mut *places {
-                clip_for_menu(&mut place.placement, {
-                    let r = rect.expand(3.0);
-                    Rect::from_min_max(r.min * scale, r.max * scale)
-                });
+                clip_for_menu(&mut place.placement, Rect::from_min_max(rect.min * scale, rect.max * scale));
             }
         }
     });
@@ -1188,7 +1186,22 @@ fn clip_for_menu(p: &mut Placement, menu: Rect) {
     if !menu.intersects(visible) {
         return;
     }
-    // The host exposes one rectangular viewport. Keep the largest unobstructed
+    #[cfg(target_os = "windows")]
+    {
+        let Some(slot) = p.menus.iter_mut().find(|r| **r == [0; 4]) else { return };
+        let r = visible.intersect(menu).translate(-visible.min.to_vec2());
+        if r.is_positive() {
+            *slot =
+                [r.left().floor() as u16, r.top().floor() as u16, r.right().ceil() as u16, r.bottom().ceil() as u16];
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    clip_rectangular_view(p, visible, menu);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clip_rectangular_view(p: &mut Placement, visible: Rect, menu: Rect) {
+    // Keep the largest unobstructed
     // part, including when a submenu extends all the way down the right edge.
     let overlap = visible.intersect(menu);
     let mut best = visible.with_max_y(overlap.top());

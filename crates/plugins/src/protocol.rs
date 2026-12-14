@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 21;
+pub const VERSION: u64 = 22;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -114,16 +114,20 @@ pub struct Placement {
     pub clip_y: i32,
     pub clip_width: u32,
     pub clip_height: u32,
+    /// Popup bounds relative to the clip, in pixels (left, top, right, bottom).
+    /// Empty entries are unused. The editor keeps its full layout behind menus.
+    pub menus: [[u16; 4]; 4],
 }
 
 impl Placement {
     /// Nowhere: the editor is hidden.
-    pub const HIDDEN: Self = Self { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 0, clip_height: 0 };
+    pub const HIDDEN: Self =
+        Self { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 0, clip_height: 0, menus: [[0; 4]; 4] };
 
     fn to_json(self) -> Value {
         json!({
             "x": self.x, "y": self.y, "clip_x": self.clip_x, "clip_y": self.clip_y,
-            "clip_width": self.clip_width, "clip_height": self.clip_height,
+            "clip_width": self.clip_width, "clip_height": self.clip_height, "menus": self.menus,
         })
     }
 
@@ -137,6 +141,7 @@ impl Placement {
             clip_y: signed("clip_y")?,
             clip_width: unsigned("clip_width")?,
             clip_height: unsigned("clip_height")?,
+            menus: serde_json::from_value(value.get("menus")?.clone()).ok()?,
         })
     }
 }

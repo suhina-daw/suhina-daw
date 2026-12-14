@@ -3115,19 +3115,36 @@ fn ara_editor_limits_pending_fits_and_always_sends_the_final_size() {
     assert!(resize.allow_fit(true, changed, 0.19));
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn ara_right_menu_keeps_the_left_of_the_editor_visible() {
-    let mut p = Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600 };
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
     clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(760.5, 120.0), egui::pos2(1100.0, 900.0)));
     assert_eq!((p.x, p.y, p.clip_x, p.clip_y, p.clip_width, p.clip_height), (80, 200, 80, 200, 680, 600));
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn ara_editor_stays_visible_under_a_tab_menu() {
-    let mut p = Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600 };
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
     let original = p;
     clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(100.0, 12.0), egui::pos2(250.0, 180.0)));
     assert_eq!(p, original);
     clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.0, 100.0), egui::pos2(270.0, 240.0)));
     assert_eq!((p.x, p.y, p.clip_y, p.clip_height), (80, 200, 240, 560));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn ara_menu_and_submenu_only_cover_their_own_pixels() {
+    let mut p =
+        Placement { x: 70, y: 180, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(90.0, 1.0), egui::pos2(100.0, 190.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.5, 100.0), egui::pos2(270.0, 240.2)));
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(270.0, 215.0), egui::pos2(410.0, 900.0)));
+    assert_eq!(p, Placement { menus: [[30, 0, 190, 41], [190, 15, 330, 600], [0; 4], [0; 4]], ..original });
 }

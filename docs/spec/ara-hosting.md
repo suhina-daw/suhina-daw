@@ -67,8 +67,8 @@ track's, so the plug-in is no longer one of the track's effects:
   once per track and serve several clips. Both the clip editor and Devices › ARA show
   the selected clip's stages first, then the track's other editors. A tab for another
   clip selects that clip. A host without clips has no render target. The tab menu opens above the
-  editor. When a menu overlaps the editor, Suhina keeps the largest unobstructed rectangle
-  visible. The editor stays visible during a divider drag. Suhina limits intermediate size
+  editor. On Windows, plug-in protocol 22 carries up to four menu rectangles. The host
+  excludes only those pixels from the editor window. Other hosts retain a rectangular viewport. The editor stays visible during a divider drag. Suhina limits intermediate size
   requests while the plug-in catches up and sends the final size on release.
   The toolbar reports render progress and the destination editor's analysis. While a host loads or after it crashes,
   the source plays through the track directly. **Restart** retries a crashed editor.

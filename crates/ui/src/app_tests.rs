@@ -969,7 +969,15 @@ fn settings_over_an_embedded_editor_hides_it_until_settings_closes() {
         .with_size(Vec2::new(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    let placement = suhina_plugins::Placement { x: 10, y: 20, clip_x: 0, clip_y: 0, clip_width: 300, clip_height: 200 };
+    let placement = suhina_plugins::Placement {
+        x: 10,
+        y: 20,
+        clip_x: 0,
+        clip_y: 0,
+        clip_width: 300,
+        clip_height: 200,
+        menus: [[0; 4]; 4],
+    };
     let places = [detail_view::EditorPlace { track: TrackId(1), device: 0, placement, fit: None }];
     assert_eq!(harness.state().editors_shown(&places), &places[..], "nothing over the window");
 
