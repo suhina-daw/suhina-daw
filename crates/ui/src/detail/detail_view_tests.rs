@@ -3043,7 +3043,7 @@ fn ara_stage_buttons_address_the_selected_editor() {
                 show_ara_steps(
                     ui,
                     area,
-                    (TrackId(2), suhina_engine::model::ClipId(7), 3),
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
                     &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
                     false,
                     actions,
@@ -3063,7 +3063,7 @@ fn ara_stage_buttons_address_the_selected_editor() {
 }
 
 #[test]
-fn ara_tab_and_render_target_the_chosen_stage() {
+fn ara_tab_without_regions_can_navigate_but_cannot_render() {
     use egui_kittest::{Harness, kittest::Queryable};
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
@@ -3071,7 +3071,7 @@ fn ara_tab_and_render_target_the_chosen_stage() {
             show_ara_steps(
                 ui,
                 ui.available_rect_before_wrap(),
-                (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                (TrackId(2), suhina_engine::model::ClipId::NONE, 3, false),
                 &steps,
                 false,
                 actions,
@@ -3080,13 +3080,12 @@ fn ara_tab_and_render_target_the_chosen_stage() {
         Vec::new(),
     );
     harness.run();
-    harness.get_by_label("2  Pitch").click();
+    assert!(harness.query_by_label("Render this state").is_none());
+    harness.get_by_label("No clips").click();
     harness.run();
-    harness.get_by_label("Render this state").click();
+    assert!(harness.state().is_empty());
+    harness.get_by_label_contains("Pitch").click();
     harness.run();
-    let actions = harness.state();
-    assert_eq!(actions[0].id, "view.araStage");
-    assert_eq!(actions[0].params["device"], 1);
-    assert_eq!(actions[1].id, "view.araRender");
-    assert_eq!(actions[1].params, json!({"track":2,"clip":7,"device":3}));
+    assert_eq!(harness.state()[0].id, "view.araStage");
+    assert_eq!(harness.state()[0].params["device"], 1);
 }
