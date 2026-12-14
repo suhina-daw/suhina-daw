@@ -74,9 +74,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
 /// generated panel's parameter list, in the panel's order, so a controller's knobs turn the
 /// sliders the window shows (#1679).
 fn selected_json(session: &mut Session) -> Value {
-    let mut value = json!({ "track": Value::Null, "track_name": Value::Null, "device": Value::Null });
+    let mut value = json!({ "track": Value::Null, "track_name": Value::Null, "main": false, "device": Value::Null });
     let Some(track) = session.selection.track() else { return value };
     value["track"] = json!(track.0);
+    value["main"] = json!(track == suhina_model::TrackId::MAIN);
     let name = session
         .project
         .track(track)

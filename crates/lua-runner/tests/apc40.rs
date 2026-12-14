@@ -319,6 +319,29 @@ impl Fake {
         handler.call::<()>((token, selection)).unwrap();
     }
 
+    /// The same selection with explicit previous/next device flags, for the arrow LEDs.
+    fn selection_with_neighbors(&self, token: u64, track: u32, path: u32, previous: bool, next: bool) {
+        let selection = self.lua.create_table().unwrap();
+        selection.set("track", track).unwrap();
+        selection.set("track_name", "Drums").unwrap();
+        let device = self.selection_device(path, 1_000 + u64::from(track) * 100 + u64::from(path), 0.0, DIALS);
+        device.set("previous", previous).unwrap();
+        device.set("next", next).unwrap();
+        selection.set("device", device).unwrap();
+        let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
+        handler.call::<()>((token, selection)).unwrap();
+    }
+
+    /// A selection of Main, or of a track named Main that is not Main, for the Master LED.
+    fn selection_main(&self, token: u64, main: bool) {
+        let selection = self.lua.create_table().unwrap();
+        selection.set("track", 0).unwrap();
+        selection.set("track_name", "Main").unwrap();
+        selection.set("main", main).unwrap();
+        let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
+        handler.call::<()>((token, selection)).unwrap();
+    }
+
     /// The locked device's next state, with an explicit identity at the locked path.
     fn locked_device_with_id(&self, path: u32, device_id: u64) {
         let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
@@ -332,6 +355,8 @@ impl Fake {
         device.set("path", path).unwrap();
         device.set("device_id", device_id).unwrap();
         device.set("enabled", true).unwrap();
+        device.set("previous", true).unwrap();
+        device.set("next", true).unwrap();
         // Nine dials with switches and a choice between them, in parameter order; the dials
         // list is the panel's own order, which a knob follows instead.
         let params = [
@@ -381,6 +406,8 @@ impl Fake {
         let device = self.lua.create_table().unwrap();
         device.set("path", path).unwrap();
         device.set("enabled", true).unwrap();
+        device.set("previous", true).unwrap();
+        device.set("next", true).unwrap();
         let params = [
             (101, "Bypass", "toggle", 0.0, 1.0, 0.0, 1, false),
             (102, "Cutoff", "continuous", 0.0, 1.0, 0.5, 0, false),
@@ -868,6 +895,48 @@ fn a_return_strip_selects_its_track_and_an_absent_strip_does_nothing() {
     let before = fake.commands().len();
     fake.message(&[0x93, 51, 127]);
     assert_eq!(fake.commands().len(), before, "the absent strip sent a command: {:?}", fake.commands());
+}
+
+/// The Master LED follows the selection's `main` flag, not a track's name, and the Device arrows
+/// follow whether each direction has a device.
+#[test]
+fn master_and_device_arrow_leds_follow_the_selection_flags() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.selection_main(4, false);
+    assert!(
+        !fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 80, 127].as_slice()),
+        "a track named Main is not the main channel: {:?}",
+        fake.sends.borrow()
+    );
+    fake.selection_main(4, true);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 80, 127].as_slice()),
+        "the main channel lights Master: {:?}",
+        fake.sends.borrow()
+    );
+    fake.selection_with_neighbors(4, 1, 0, false, true);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 58, 0].as_slice()),
+        "Device Left is dark at the chain's start: {:?}",
+        fake.sends.borrow()
+    );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 59, 127].as_slice()),
+        "Device Right is lit when a next device exists: {:?}",
+        fake.sends.borrow()
+    );
+    fake.selection_with_neighbors(4, 1, 0, true, false);
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 58, 127].as_slice()),
+        "Device Left is lit when a previous device exists: {:?}",
+        fake.sends.borrow()
+    );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 59, 0].as_slice()),
+        "Device Right is dark at the chain's end: {:?}",
+        fake.sends.borrow()
+    );
 }
 
 #[test]

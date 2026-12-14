@@ -72,9 +72,11 @@ agent attached to the app may run them (the selection is project state, not sett
 
 `project.selection` answers what is selected, for a window, a script or an agent to follow:
 
-- `track` — the selected track's id and name, or nothing.
+- `track` — the selected track's id and name, or nothing; `main` is true only for the main
+  channel, so a controller can light its Master button without matching a track's name.
 - `device` — the selected device's entry as [`track.devices`](midi-mapping.md) lists it: its
-  path, kind, id and name, and its parameters. A built-in's parameters carry `name`, `group`,
+  path, kind, id and name, and its parameters. `previous` and `next` say whether a sibling device
+  exists before or after it in its branch, for a controller's Device arrow LEDs. A built-in's parameters carry `name`, `group`,
   `min`, `max`, `unit` and `kind` beside `id` and `value` (`continuous`, `integer`, `toggle` or
   `choice`) — the registry held them, and the `.sd` devices' branch of the reading already
   emitted its own `control` — so a controller's knob can take the continuous dials and leave the

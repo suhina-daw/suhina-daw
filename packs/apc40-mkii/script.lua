@@ -1053,8 +1053,10 @@ local function refresh_device()
             knob_turn[controller] = nil
         end
     end
-    led(0, DEVICE_LEFT, device ~= nil and ON or OFF_BUTTON)
-    led(0, DEVICE_RIGHT, device ~= nil and ON or OFF_BUTTON)
+    local previous = device ~= nil and (is_nil(device.previous) or device.previous == true)
+    local next_device = device ~= nil and (is_nil(device.next) or device.next == true)
+    led(0, DEVICE_LEFT, previous and ON or OFF_BUTTON)
+    led(0, DEVICE_RIGHT, next_device and ON or OFF_BUTTON)
     led(0, BANK_LEFT, bank > 0 and ON or OFF_BUTTON)
     led(0, BANK_RIGHT, bank < last_bank(dials) and ON or OFF_BUTTON)
     led(0, DEVICE_ON_OFF, (device ~= nil and device.enabled == true) and ON or OFF_BUTTON)
@@ -1193,7 +1195,7 @@ local function refresh()
     end
     led(0, 91, play_velocity())
     led(0, 90, metronome_velocity())
-    led(0, MASTER_SELECT, (not is_nil(selection) and selection.track_name == "Main") and ON or OFF_BUTTON)
+    led(0, MASTER_SELECT, (not is_nil(selection) and selection.main == true) and ON or OFF_BUTTON)
     refresh_device()
     report_window()
 end
