@@ -45,7 +45,7 @@ Wired: the clip grid (`clip.launch`; a playing trigger clip's pad press stops it
 `clip.release`; a slot's stop button for an empty slot; each pad shows its clip's own or its
 track's colour, matched to the protocol's palette in linear light with a hue term that keeps a
 vivid colour on its vivid entry and a dark purple off the blue beside it, pulses bright green at
-the 1/2-note pulse rate while it plays, blinks yellow while it is queued, pulses red while its
+the 1/4-note pulse rate while it plays, blinks yellow while it is queued, pulses red while its
 take records and dims when it is disabled; its LED type writes only the channel its new state
 needs,
 so returning to the clip colour stops an animation cleanly), the scene buttons (`scene.launch`,

@@ -2104,10 +2104,10 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
     fake.ports();
     fake.strips(&[1, 2]);
     fake.launcher_grid(&[(10, "Intro")]);
-    // Track 1's clip plays: its pad pulses green on the 1/2-note pulsing channel (channel 10).
+    // Track 1's clip plays: its pad pulses green on the 1/4-note pulsing channel (channel 9).
     fake.launcher_state(&[(0, 0)]);
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x9A, 32, 21].as_slice()),
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x99, 32, 21].as_slice()),
         "the playing pad pulses green: {:?}",
         fake.sends.borrow()
     );
@@ -2126,7 +2126,7 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
     // A take into the first slot pulses that pad red.
     fake.record_slot_take(1, 0);
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x9A, 32, 5].as_slice()),
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x99, 32, 5].as_slice()),
         "the recording pad pulses red: {:?}",
         fake.sends.borrow()
     );
@@ -2153,7 +2153,7 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let before = fake.sends.borrow().len();
     fake.launcher_state(&[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(sent, vec![vec![0x90, 32, 122], vec![0x9A, 32, 21]], "playing pulses between two greens: {sent:?}");
+    assert_eq!(sent, vec![vec![0x90, 32, 122], vec![0x99, 32, 21]], "playing pulses between two greens: {sent:?}");
 
     // Stopped again: the clip colour returns on the primary channel, with no off after it.
     let before = fake.sends.borrow().len();
@@ -2172,7 +2172,7 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(
         sent,
-        vec![vec![0x90, 32, 122], vec![0x9A, 32, 21]],
+        vec![vec![0x90, 32, 122], vec![0x99, 32, 21]],
         "playing pulses bright green without clearing the blink: {sent:?}"
     );
 }
