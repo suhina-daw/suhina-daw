@@ -2112,8 +2112,8 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
         fake.sends.borrow()
     );
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 122].as_slice()),
-        "the playing pulse keeps a mid-green primary so it stays bright: {:?}",
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 76].as_slice()),
+        "the playing pulse keeps a deeper green primary for clear contrast: {:?}",
         fake.sends.borrow()
     );
     // Track 2's clip is queued: its pad blinks yellow.
@@ -2153,7 +2153,11 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let before = fake.sends.borrow().len();
     fake.launcher_state(&[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(sent, vec![vec![0x90, 32, 122], vec![0x99, 32, 21]], "playing pulses between two greens: {sent:?}");
+    assert_eq!(
+        sent,
+        vec![vec![0x90, 32, 76], vec![0x99, 32, 21]],
+        "playing pulses between deep and bright greens: {sent:?}"
+    );
 
     // Stopped again: the clip colour returns on the primary channel, with no off after it.
     let before = fake.sends.borrow().len();
@@ -2172,8 +2176,8 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(
         sent,
-        vec![vec![0x90, 32, 122], vec![0x99, 32, 21]],
-        "playing pulses bright green without clearing the blink: {sent:?}"
+        vec![vec![0x90, 32, 76], vec![0x99, 32, 21]],
+        "playing pulses between deep and bright greens without clearing the blink: {sent:?}"
     );
 }
 

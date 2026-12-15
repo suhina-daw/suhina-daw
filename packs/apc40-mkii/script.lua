@@ -39,10 +39,10 @@ local function pad_of(note)
 end
 
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
--- greys, white, red, yellow and green; the mid green is the primary colour the playing pulse
--- alternates against, so it stays bright instead of fading towards black.
+-- greys, white, red, yellow and green; the deeper green is the primary colour the playing pulse
+-- alternates against, dark enough for a clear pulse but still green rather than black.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
-local GREEN_MID = 122
+local GREEN_MID = 76
 -- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
 local AMBER = 8
 -- The RGB LED type is the note's MIDI channel: solid, pulsing 1/4 or blinking 1/24. An
