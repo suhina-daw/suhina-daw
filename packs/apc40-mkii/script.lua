@@ -43,10 +43,10 @@ end
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
 -- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
 local AMBER = 8
--- The RGB LED type is the note's MIDI channel: solid, pulsing 1/24 or blinking 1/24. An
+-- The RGB LED type is the note's MIDI channel: solid, pulsing 1/2 or blinking 1/24. An
 -- animated pad gets its animation channel and leaves the primary colour dark, so it pulses or
 -- blinks between its colour and off.
-local PRIMARY, PULSE, BLINK = 0, 6, 11
+local PRIMARY, PULSE, BLINK = 0, 10, 11
 -- The single-colour buttons (the per-track activator, solo and arm, play, metronome): the
 -- chart's own values — 0 is off, 1 to 127 on. The track's stop button has its own table: 0
 -- off, 1 lit, 2 triggered.
