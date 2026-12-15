@@ -170,7 +170,7 @@ pub fn system_file(path: &Path) -> Option<BrowserItem> {
     let kind = match suhina_media::info::kind_of(path)? {
         FileKind::Sample | FileKind::Stems => ItemKind::Sample,
         FileKind::Midi => ItemKind::Midi,
-        FileKind::Preset | FileKind::Project | FileKind::Effect => return None,
+        FileKind::Preset | FileKind::Project | FileKind::Effect | FileKind::PluginPreset => return None,
     };
     let name = path.file_name()?.to_string_lossy().into_owned();
     Some(BrowserItem { key: Item::File(path.to_path_buf()).key(), name, kind, plugin: false })

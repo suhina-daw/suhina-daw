@@ -13,7 +13,7 @@ use crate::commands::{Args, content_at, make_room, track_id};
 use crate::{CommandError, Session};
 
 /// How close to a clip's edge, in beats, a cut may be; closer would leave a part with no length.
-const MIN_PART: f64 = 1e-6;
+pub(crate) const MIN_PART: f64 = 1e-6;
 /// The sample rate a consolidated audio clip is rendered at when its sources do not say.
 const DEFAULT_RATE: u32 = 48_000;
 /// Files with the same name tried before giving up on finding a free one.
@@ -40,6 +40,13 @@ pub(crate) fn split_clip(session: &mut Session, params: &Value) -> Result<Value,
     for value in list {
         ats.push(value.as_f64().filter(|a| a.is_finite()).ok_or("each of ats must be a number of beats")?);
     }
+    split_at(session, params, ats)
+}
+
+/// The clip `params` names cut at each of the song positions `ats` (any order, each once), in one
+/// undo step: what `clip.split` with `ats` and `clip.splitAtTransients` both do. The caller caps
+/// how many there are.
+pub(crate) fn split_at(session: &mut Session, params: &Value, mut ats: Vec<f64>) -> Result<Value, CommandError> {
     ats.sort_by(|a, b| a.total_cmp(b));
     ats.dedup_by(|a, b| (*a - *b).abs() < MIN_PART);
     // Every cut must fall inside the clip as it is now, or none is made.

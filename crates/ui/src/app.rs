@@ -2551,7 +2551,8 @@ impl App {
                 return;
             }
             PickField::BrowserFolder => {
-                match self.projects.execute("library.addFolder", &json!({ "folder": text })) {
+                let content = self.browser.new_folder_content.name();
+                match self.projects.execute("library.addFolder", &json!({ "folder": text, "content": content })) {
                     Ok(_) => {
                         self.browser.relist();
                         self.status = Status::Done(format!("Added {text} to the browser"));

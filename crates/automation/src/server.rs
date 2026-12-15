@@ -81,7 +81,12 @@ command ids and parameters with command_list, and change projects with command_r
 project.switch and the `project` argument act on the window's tabs. Tool calls wait until the person allows the \
 connection. You cannot open projects from disk or close tabs, and you cannot change the app's settings. You may write \
 inside folders allowed by the person in Settings > Agents and updates (by default the project's folder), and read the project's folder and the \
-browser's library folders. Transport commands play on the window's audio output.";
+browser's library folders. Before choosing sounds, look at what the person has: library.search finds their samples, \
+presets and installed plug-ins, library.folders lists the folders they added and what each is kept for (samples, presets or all files), library.recent and library.pinned what \
+they use, and soundmap.layout gives each analysed sample's kind (kick, snare, hat). Use their instruments and \
+samples before built-in stand-ins; device.addPlugin adds a plug-in and device.loadPreset loads a preset file into \
+it. When library.folders is empty, say in passing that no sample library is added to the browser and carry on with \
+what there is; the person adds folders themselves. Transport commands play on the window's audio output.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

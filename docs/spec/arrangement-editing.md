@@ -1,6 +1,6 @@
 ---
 description: How arrangement clips behave when moved (along a lane, to another track, over other clips), how audio clips fade in and out, how a group's tracks fold away, where playback starts and stops (the play start marker), how clips are split and consolidated, and named markers on the timeline
-read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
+read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, clip.splitAtTransients, split at transients, slice a loop, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
 last_verified: 2026-12-21
@@ -563,6 +563,16 @@ no note across the cut. An audio clip differs only around the cut: within the cl
 both sides (2 ms), and for a warped clip, whose second part starts its time-stretcher at the cut
 without the audio before it, very slightly for its first moments, as when playback starts there
 (Play position).
+
+`clip.splitAtTransients {clip | track + index, transients?}` cuts an arrangement audio clip at
+every song position inside it where a note start of its file plays (the note starts
+`clip.transients` lists, [audio editor](ui-audio-editor.md#reading-the-markers-and-the-note-starts)):
+a looping clip is cut each time the loop comes round to one. Every cut is the cut of `clip.split`,
+all of them one undo step, and no warp marker is added. It answers `{clips, ats}` as `clip.split`
+with `ats` does: the parts' clip ids in order, the first the clip itself, and the song positions
+cut at. A clip none of whose note starts plays inside it is left as it is (`ats` empty, `clips`
+the clip alone). At most 1024 cuts are made: a clip with more is refused, and a shorter clip is
+split instead. A slot's clip and a clip without audio are refused.
 
 In the Arrangement view **Ctrl+E** splits the selected clip where its body was clicked (the
 play start marker that click put there, on the grid; Alt: free), playing or stopped, never at

@@ -2549,6 +2549,13 @@ impl Rack {
         self.running(key)?.save_state().map_err(|e| CommandError::new(e.to_string()))
     }
 
+    /// Hands `state` to the running plug-in device `key`, as a preset file gives it
+    /// (`device.loadPreset`), waiting for its answer. The plug-in keeps the state it had when it
+    /// does not take the new one, and the error says so.
+    pub fn load_state(&mut self, key: u64, state: SavedState) -> Result<(), CommandError> {
+        self.running(key)?.load_state(state).map_err(|e| CommandError::new(e.to_string()))
+    }
+
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters
     /// have not been listed, `Some(None)` when they have and it has no such parameter.
     pub fn param_range(&self, key: u64, id: u32) -> Option<Option<(f64, f64)>> {

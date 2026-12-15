@@ -399,6 +399,45 @@ state read also names the plug-in before falling back. These warnings travel wit
 export result, even when another tab is active. Attached MCP exports use the same frame
 gather, including exports in batches; only one gather can own a project's reads at a time.
 
+### Preset files
+
+`device.loadPreset` (`track`, `device`, `path`) hands a preset file to a running plug-in as its
+state. Which files a device reads follows its format:
+
+| Device | File | What is handed over |
+|---|---|---|
+| VST3 | `.vstpreset` | the file's component state, and its controller state when it has one |
+| VST3 | a VST2 bank (`.fxb`) | the bank, as a VST3 that stands in for a VST2 plug-in reads it (*Handing over the state*) |
+| VST2 | a program (`.fxp`) or a bank (`.fxb`) | the file as it is |
+| CLAP | | refused: CLAP has no preset file Suhina reads yet |
+
+- **A `.vstpreset` file** is the VST3 SDK's preset file (`vstpresetfile.h`, MIT), little-endian:
+  `VST3`, the format version, the plug-in's class id as 32 ASCII hex digits, the offset of the
+  chunk list; the chunks' bytes; then the list: `List`, the number of entries (at most 64 are
+  read) and for each its four-byte id, its offset and its size. `Comp` is the component's state,
+  `Cont` the controller's; `Prog` and `Info` are not read. A file whose class id is not the
+  device's is refused before the plug-in hears of it: a preset saved from another plug-in.
+- **What kind a file is** is read from its first bytes, never from its name.
+- **The plug-in decides.** One that does not take the state keeps the one it had, and the
+  command fails with what the host said (a VST3 plug-in given a VST2 program chunk, for one).
+- **Limits:** a file of at most 64 MiB; the device must be running (one that is loading, crashed
+  or missing is refused with that reason); a frozen track's devices are not changed.
+- **As a new device.** `device.add` and `track.add` take such a file as their `preset`: they
+  add the installed plug-in the file was saved from (the same format and id, as `plugin.list`
+  gives it) with the file's state as the state it starts on, in one undo step; an instrument
+  replaces the track's instrument, as `device.addPlugin` does. Dragging the file from the
+  browser to a track does this. A preset of a plug-in that is not installed is refused with
+  its format and id.
+- **Loading is not an undo step.** The plug-in's state changes as it does when the person turns a knob in
+  its editor: the project becomes unsaved, and the state is saved with the project.
+- **Finding the files** is the browser's job: `.fxp`, `.fxb` and `.vstpreset` files in a folder
+  the person added are listed under Presets ([browser](browser.md)), and `library.info` reads
+  from a file's first 48 bytes which plug-in it was saved from, as the id `plugin.list` gives.
+  Over MCP `path` must be inside the server's read roots ([`mcp.md`](../mcp.md)).
+- **Not built:** dropping a file onto a plug-in's device to load it there, choosing one
+  program of a bank, listing a plug-in's own preset browser (no format lets a host read it), a
+  plug-in's own preset formats, CLAP's preset-load extension, saving a preset file.
+
 ## Formats
 
 CLAP first, then VST3, on the same boundary. CLAP goes through `clack-host`:

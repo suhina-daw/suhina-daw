@@ -238,7 +238,10 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   track — a bar long by default, in an empty slot or at a beat
   ([arrangement editing](spec/arrangement-editing.md#making-an-empty-clip)).
   `clip.split {track, index, at}` cuts a clip in two at a song position (`ats` instead: at
-  several positions in one undo step, the result listing the parts' clip ids); `clip.consolidate
+  several positions in one undo step, the result listing the parts' clip ids);
+  `clip.splitAtTransients {clip}` cuts an audio clip at every note start of its file that plays
+  inside it, and `clip.transients` and `clip.warpMarkers` read a clip's note starts and warp
+  markers without changing anything; `clip.consolidate
   {track, start, end}` turns a range of one track into one clip (audio is rendered to a file next
   to the project, which must have been saved).
 
@@ -396,8 +399,8 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   presets and projects in it, the built-in effects and instruments, and installed plug-ins; `library.list`,
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,
   `library.tags` read it; `library.pin`, `library.unpin`, `library.tag`, `library.setTag` and
-  `library.removeTag` change pins and color tags. `library.addFolder` and
-  `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
+  `library.removeTag` change pins and color tags. `library.addFolder`,
+  `library.setFolderContent` and `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
   server reads `browser.json` once and writes it whole at each change, as the app does, so while
   the app is open an agent reaches the library through it with `--attach`: a standalone server
   and the app would each write over the pins, tags, recent items and trusted files the other saved.

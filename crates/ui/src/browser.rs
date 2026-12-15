@@ -418,6 +418,9 @@ pub struct BrowserState {
     pub stop_preview: bool,
     /// The sidebar's field for a folder to add, while it shows.
     pub new_folder: Option<String>,
+    /// What the folder being added is kept for, chosen under the field; the system's dialog
+    /// adds its folder for the same.
+    pub new_folder_content: suhina_library::FolderContent,
     /// The tag row under the pointer while items are dragged, which a drop tags (#1196); set
     /// as the sidebar's rows are drawn.
     pub drop_tag: Option<String>,
@@ -536,6 +539,7 @@ impl Default for BrowserState {
             list_focused: false,
             stop_preview: false,
             new_folder: None,
+            new_folder_content: suhina_library::FolderContent::All,
             drop_tag: None,
             drag_tag: None,
             drag_tag_id: None,
@@ -581,7 +585,7 @@ fn item_kind(found: &Found) -> ItemKind {
     match found.kind {
         "sample" | "stems" => ItemKind::Sample,
         "midi" => ItemKind::Midi,
-        "preset" => ItemKind::Preset,
+        "preset" | "plugin_preset" => ItemKind::Preset,
         "project" => ItemKind::Project,
         "instrument" => ItemKind::Instrument,
         "effect" => ItemKind::Effect,
@@ -596,7 +600,7 @@ fn file_kind_item(kind: FileKind) -> ItemKind {
     match kind {
         FileKind::Sample | FileKind::Stems => ItemKind::Sample,
         FileKind::Midi => ItemKind::Midi,
-        FileKind::Preset => ItemKind::Preset,
+        FileKind::Preset | FileKind::PluginPreset => ItemKind::Preset,
         FileKind::Project => ItemKind::Project,
         FileKind::Effect => ItemKind::AudioEffect,
     }

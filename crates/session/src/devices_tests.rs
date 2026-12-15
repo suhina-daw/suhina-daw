@@ -426,3 +426,46 @@ fn a_failed_source_save_leaves_the_old_text() {
     assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// What `device.loadPreset` hands a plug-in follows the device's format and the file's first
+/// bytes, never the file's name.
+#[test]
+fn a_preset_file_is_read_by_the_devices_format_and_the_files_first_bytes() {
+    use suhina_plugins::{vst2, vstpreset};
+    const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
+    let vst3 = DeviceKind::Vst3 { id: ID.to_ascii_lowercase() };
+    let vst2_device = DeviceKind::Vst2 { id: 7 };
+    let own = vstpreset::write(ID, b"component", Some(b"controller")).unwrap();
+    let other = vstpreset::write("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", b"component", None).unwrap();
+    let header = vst2::Preset {
+        kind: vst2::CHUNK_BANK,
+        id: 7,
+        version: 1,
+        programs: 1,
+        current: 0,
+        parameters: 0,
+        little_endian: false,
+    };
+    let bank = vst2::bank(&header, b"chunk").unwrap();
+
+    let (state, read_as) = preset_state(&vst3, &own).unwrap();
+    assert_eq!(
+        (state.data.as_slice(), state.controller.as_deref(), read_as),
+        (&b"component"[..], Some(&b"controller"[..]), "vstpreset")
+    );
+    assert!(preset_state(&vst3, &other).unwrap_err().message().contains("another plug-in"));
+    let (state, read_as) = preset_state(&vst3, &bank).unwrap();
+    assert_eq!((state.data.as_slice(), state.controller, read_as), (bank.as_slice(), None, "vst2"));
+    assert!(preset_state(&vst3, b"neither").unwrap_err().message().contains(".vstpreset"));
+    // A `.vstpreset` cut short is refused, not handed over as something else.
+    assert!(preset_state(&vst3, &own[..own.len() - 1]).is_err());
+
+    let (state, read_as) = preset_state(&vst2_device, &bank).unwrap();
+    assert_eq!((state.data.as_slice(), read_as), (bank.as_slice(), "vst2"));
+    assert!(preset_state(&vst2_device, &own).unwrap_err().message().contains(".fxp"));
+
+    assert!(preset_state(&DeviceKind::Clap { id: "x".into() }, &bank).unwrap_err().message().contains("CLAP"));
+    assert!(
+        preset_state(&DeviceKind::Builtin("utility".into()), &bank).unwrap_err().message().contains("not a plug-in")
+    );
+}

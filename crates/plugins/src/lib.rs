@@ -39,12 +39,14 @@ pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
+pub mod preset_file;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
 pub mod surface;
 pub mod trace;
 pub mod vst2;
+pub mod vstpreset;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};

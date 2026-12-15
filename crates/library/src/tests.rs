@@ -339,3 +339,96 @@ fn a_moved_files_tag_records_move_with_it_and_the_revision_advances() {
     assert!(library.take_warnings().is_empty());
     let _ = std::fs::remove_dir_all(&settings);
 }
+
+/// A folder kept for presets lists its presets and nothing else, so a plug-in's own audio files
+/// stay out of the samples; the choice is kept over a restart, can be changed, and is read by
+/// the background thread too (`docs/spec/browser.md` › Places).
+#[test]
+fn a_folder_lists_what_it_is_kept_for() {
+    let settings = temp("content-settings");
+    let folder = temp("content");
+    for file in ["Tables/Saw.wav", "Presets/Lead.fxp", "Presets/Pad.vstpreset", "riff.mid"] {
+        touch(&folder.join(file));
+    }
+    let rels = |library: &mut Library| library.files(None).map(|f| f.rel).collect::<Vec<_>>();
+    let mut library = Library::new(Some(settings.clone()));
+    library.add_folder_as(&folder, FolderContent::Presets).unwrap();
+    assert_eq!(rels(&mut library), ["Presets/Lead.fxp", "Presets/Pad.vstpreset"]);
+    assert_eq!(library.files(Some(FileKind::Sample)).count(), 0, "its audio files are not samples to find");
+
+    // A new start reads the same from the saved index, and a refresh keeps to it.
+    let mut library = Library::new(Some(settings.clone()));
+    assert_eq!(library.folders()[0].content, FolderContent::Presets);
+    assert_eq!(rels(&mut library).len(), 2);
+    library.refresh(Some(&folder)).unwrap();
+    assert_eq!(rels(&mut library).len(), 2);
+
+    // Kept for samples: everything but the presets. Kept for everything: all of it.
+    library.set_folder_content(&folder, FolderContent::Samples).unwrap();
+    assert_eq!(rels(&mut library), ["Tables/Saw.wav", "riff.mid"]);
+    library.set_folder_content(&folder, FolderContent::All).unwrap();
+    assert_eq!(library.folders()[0].content, FolderContent::All);
+    assert_eq!(rels(&mut library).len(), 4);
+    assert!(
+        library.set_folder_content(&folder.join("Tables"), FolderContent::Presets).is_err(),
+        "not a folder of the library"
+    );
+
+    // On the background thread.
+    library.start().unwrap();
+    assert!(library.wait_idle(Duration::from_secs(20)));
+    library.set_folder_content(&folder, FolderContent::Presets).unwrap();
+    assert!(library.wait_idle(Duration::from_secs(20)));
+    assert_eq!(rels(&mut library), ["Presets/Lead.fxp", "Presets/Pad.vstpreset"]);
+    library.refresh(Some(&folder)).unwrap();
+    assert!(library.wait_idle(Duration::from_secs(20)));
+    assert_eq!(rels(&mut library).len(), 2, "a refresh reads it as a folder of presets again");
+    drop(library);
+
+    // An index saved for another content is not used: the folder is read for what it is kept for.
+    let library = Library::new(Some(settings.clone()));
+    let file = library.index_file(&folder).unwrap();
+    FolderIndex::scan(&folder).save(&folder, &file).unwrap();
+    let mut library = Library::new(Some(settings.clone()));
+    assert_eq!(library.folders()[0].content, FolderContent::Presets);
+    assert_eq!(rels(&mut library).len(), 0, "the index for everything is left unread");
+    library.refresh(Some(&folder)).unwrap();
+    assert_eq!(rels(&mut library).len(), 2);
+
+    // A removed folder leaves no record of what it was kept for.
+    library.remove_folder(&folder).unwrap();
+    library.add_folder(&folder).unwrap();
+    assert_eq!(library.folders()[0].content, FolderContent::All);
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// What browser.json says a folder is kept for is read only for the library's own folders and
+/// only as a content this version knows; anything else is a folder kept for everything.
+#[test]
+fn a_folders_content_in_the_file_is_read_with_care() {
+    let text = serde_json::json!({
+        "folders": ["/music/presets", "/music/samples", "/music/odd"],
+        "folder_content": {
+            "/music/presets": "presets",
+            "/music/samples": "samples",
+            "/music/odd": "videos",
+            "/music/elsewhere": "presets",
+            "/music/number": 7,
+        },
+    });
+    let mut warnings = Vec::new();
+    let read = |value: &serde_json::Value, warnings: &mut Vec<String>| {
+        crate::store::Store::from_map(value.as_object().unwrap(), warnings)
+    };
+    let store = read(&text, &mut warnings);
+    assert_eq!(store.content_of(Path::new("/music/presets")), FolderContent::Presets);
+    assert_eq!(store.content_of(Path::new("/music/samples")), FolderContent::Samples);
+    assert_eq!(store.content_of(Path::new("/music/odd")), FolderContent::All);
+    assert_eq!(store.folder_content.len(), 2, "a folder outside the list gets no record");
+    let again = read(&store.to_json(), &mut warnings);
+    assert_eq!(again, store);
+    // A file from before folders had a content reads as before.
+    let old = read(&serde_json::json!({ "folders": ["/music/presets"] }), &mut warnings);
+    assert_eq!(old.content_of(Path::new("/music/presets")), FolderContent::All);
+}

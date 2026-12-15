@@ -200,11 +200,19 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     if drum_kit && (preset.is_some() || stock.is_some() || sd.is_some() || faust.is_some() || file.is_some()) {
         return Err("a drum kit takes no preset, stock preset, .sd or Faust source, or file".into());
     }
+    // A plug-in's preset file brings the plug-in it was saved from (`devices::add` adds it).
+    let plugin_preset_role = match preset.map(Path::new) {
+        Some(path) if kind_of(path) == Some(FileKind::PluginPreset) => {
+            let (plugin, _) = crate::devices::plugin_of_preset(session, path)?;
+            Some(if crate::is_instrument(&plugin) { Role::Instrument } else { Role::Effect })
+        }
+        _ => None,
+    };
     // A drum kit preset is a device group, not one device's values; the group reader says
     // whether the file is one, and the track it makes is a MIDI track.
     let group_preset = match preset {
-        Some(path) => crate::group_presets::read(Path::new(path))?,
-        None => None,
+        Some(path) if plugin_preset_role.is_none() => crate::group_presets::read(Path::new(path))?,
+        _ => None,
     };
     if group_preset.is_some() {
         let has = |name: &str| params.get(name).is_some_and(|value| !value.is_null());
@@ -221,7 +229,7 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
         }
     }
     // A preset's own values, for what it is for and, in a file that names it, what it is called.
-    let preset_values = if group_preset.is_some() {
+    let preset_values = if group_preset.is_some() || plugin_preset_role.is_some() {
         None
     } else {
         match (preset, stock) {
@@ -251,6 +259,7 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
         Some(Role::Instrument)
     } else {
         match (device, preset, sd, faust) {
+            _ if plugin_preset_role.is_some() => plugin_preset_role,
             _ if preset_values.is_some() => {
                 preset_values.as_ref().and_then(|p| suhina_device_registry::info(p.device)).map(|info| info.role)
             }
@@ -950,6 +959,9 @@ fn read_sources(
         }
         Some(FileKind::Stems) => Err("a Stems file becomes a group of tracks".into()),
         Some(FileKind::Preset) => Err("a preset goes on a track as a device".into()),
+        Some(FileKind::PluginPreset) => {
+            Err("a plug-in's preset goes on a track as its plug-in, or into a running one (device.loadPreset)".into())
+        }
         Some(FileKind::Project) => Err("a project is opened, not placed".into()),
         Some(FileKind::Effect) => Err("an .sd AudioEffect goes on a track as a device".into()),
         None => Err("not a sample or a MIDI file".into()),
