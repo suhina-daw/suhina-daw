@@ -412,3 +412,66 @@ fn parallel_files_stay_visible_and_retries_count_once() {
     assert_eq!(progress.snapshot().completed, 2);
     assert!(progress.snapshot().active.is_empty());
 }
+
+/// A plug-in that prints its own text without a line break (Universal Audio's VST2 plug-ins
+/// do) leaves the answer at the end of its line: it is still found there.
+#[test]
+fn the_answer_is_found_after_a_plug_ins_own_text() {
+    let line = r#"ourSetProgram(0) when curProgram=-1 failed.SUHINA-SCAN {"file":"a.dll","plugins":[]}"#;
+    assert_eq!(scan_answer_in(line), Some(r#"{"file":"a.dll","plugins":[]}"#));
+    assert_eq!(scan_answer_in("SUHINA-SCAN {}"), Some("{}"));
+    assert_eq!(scan_answer_in("just the plug-in talking"), None);
+}
+
+#[test]
+fn progress_counts_failures_and_times_the_open_files() {
+    let progress = ScanProgress::default();
+    progress.begin(3);
+    progress.unchanged(5);
+    progress.started(Path::new("hang.dll"), true);
+    let shown = progress.snapshot();
+    assert_eq!((shown.unchanged, shown.active.len(), shown.active_secs.len()), (5, 1, 1));
+    assert!(!shown.stopping);
+    progress.finished(Path::new("hang.dll"), true);
+    progress.failed();
+    progress.stop();
+    let shown = progress.snapshot();
+    assert_eq!((shown.completed, shown.failed, shown.active_secs.len()), (1, 1, 0));
+    assert!(shown.stopping);
+}
+
+/// A scan stopped before it read anything leaves the catalog as it was, even **Rescan all**,
+/// which used to forget every file first.
+#[test]
+fn a_stopped_rescan_keeps_the_catalog() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-stopped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Delay.clap");
+    std::fs::write(&file, b"not loaded").unwrap();
+    let (modified, size) = stamp(&file).unwrap();
+    let mut catalog = Catalog::new();
+    let known = PluginInfo { path: file.clone(), ..plugin("4F6C6431") };
+    catalog.entries.push(Entry {
+        path: file.clone(),
+        bundle: None,
+        modified,
+        size,
+        scanned: Scanned::Plugins(vec![known]),
+        tried: 1,
+    });
+    let before = catalog.clone();
+    let progress = ScanProgress::default();
+    progress.stop();
+    let host = dir.join("no-such-host");
+    let report = catalog.scan_folders_with_progress(
+        &host,
+        &[(dir.clone(), FolderFormat::Any)],
+        Duration::from_secs(1),
+        true,
+        &progress,
+    );
+    assert!(report.read.is_empty() && report.removed.is_empty(), "{report:?}");
+    assert_eq!(catalog, before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

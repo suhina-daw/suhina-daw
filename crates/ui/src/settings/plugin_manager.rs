@@ -862,11 +862,17 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
     widgets::text_in(painter, note, Align2::LEFT_CENTER, &count, small.clone(), ink().secondary);
     let mut x = rect.right();
     let busy = plugins.scanning;
-    for (text, label, primary) in [
-        ("Close", "Close the plug-in manager", false),
-        ("Rescan all", "Rescan all plug-ins", false),
-        ("Scan for new", "Scan for plug-ins", true),
-    ] {
+    // While a scan runs, **Stop scan** stands where the two scan buttons were.
+    let buttons: &[(&str, &str, bool)] = if busy {
+        &[("Close", "Close the plug-in manager", false), ("Stop scan", "Stop the plug-in scan", true)]
+    } else {
+        &[
+            ("Close", "Close the plug-in manager", false),
+            ("Rescan all", "Rescan all plug-ins", false),
+            ("Scan for new", "Scan for plug-ins", true),
+        ]
+    };
+    for &(text, label, primary) in buttons {
         let width = widgets::text_width(ui, text, small.clone()) + 28.0;
         x -= width;
         let button = Rect::from_min_size(Pos2::new(x, rect.center().y - 12.0), Vec2::new(width, 24.0));
@@ -875,6 +881,7 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
         if widgets::button_with_id(ui, painter, button, id, text, label, primary).clicked() {
             match text {
                 "Close" => out.close = true,
+                "Stop scan" => out.request = Some(PluginRequest::StopScan),
                 _ if busy => {}
                 "Scan for new" => out.request = Some(PluginRequest::Scan { all: false }),
                 _ => out.request = Some(PluginRequest::Scan { all: true }),
@@ -1971,15 +1978,46 @@ fn scan_label(progress: &suhina_plugins::scan::ScanSnapshot) -> (String, Option<
     }
 }
 
+/// Where a running scan is, in one line: the stage and count, how many files are left and
+/// failed, the time it has taken, and each file open now with how long it has been open. The
+/// manager's status bar and the Settings page's **Scan** row show it.
+pub(crate) fn scan_detail(progress: &suhina_plugins::scan::ScanSnapshot, elapsed: u64) -> String {
+    let (label, fraction) = scan_label(progress);
+    let mut parts = vec![if progress.stopping { "Stopping…".to_string() } else { label }];
+    if fraction.is_some() {
+        parts.push(format!("{} left", progress.total.saturating_sub(progress.completed)));
+        if progress.failed > 0 {
+            parts.push(format!("{} failed", progress.failed));
+        }
+    }
+    if progress.unchanged > 0 {
+        parts.push(format!("{} unchanged", progress.unchanged));
+    }
+    parts.push(format!("{:02}:{:02}", elapsed / 60, elapsed % 60));
+    let open: Vec<String> = progress
+        .active
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let name = path.file_stem().or_else(|| path.file_name()).unwrap_or_default().to_string_lossy();
+            match progress.active_secs.get(index) {
+                Some(&secs) if secs > 0 => format!("{name} ({secs} s)"),
+                _ => name.into_owned(),
+            }
+        })
+        .collect();
+    if !open.is_empty() {
+        parts.push(format!("Now: {}", open.join(", ")));
+    }
+    parts.join("  ·  ")
+}
+
 /// The file count replaces the selection while the table still shows the old catalog.
 fn scan_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView) {
     let small = theme::ui_font(theme::TEXT_SMALL);
-    let (label, fraction) = scan_label(&plugins.scan_progress);
-    let elapsed = plugins.scan_elapsed;
-    let file =
-        plugins.scan_progress.active.last().and_then(|path| path.file_name()).unwrap_or_default().to_string_lossy();
-    let label = format!("{label}   ·   {:02}:{:02}     {file}", elapsed / 60, elapsed % 60);
-    let width = (rect.width() * 0.32).min(320.0);
+    let (_, fraction) = scan_label(&plugins.scan_progress);
+    let label = scan_detail(&plugins.scan_progress, plugins.scan_elapsed);
+    let width = (rect.width() * 0.2).min(200.0);
     let right = rect.right() - 46.0;
     let track = Rect::from_min_size(Pos2::new(right - width, rect.center().y - 3.0), Vec2::new(width, 6.0));
     let mut left = rect;

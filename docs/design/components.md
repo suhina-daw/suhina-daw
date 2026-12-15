@@ -525,11 +525,12 @@ and VST3", "VST3", "CLAP"), and for an added one a 64 px Remove button; a 20 px 
 one, a format switch (All, VST3, CLAP, VST2 in `text.hint`, not choosable until VST2 is hosted,
 and AU on macOS) and a 64 px Add button; a 34 px Scan row (the count found, switched off, failed
 and built for another processor as its note, Scan and Rescan all on the right, run in the
-background); a 34 px Plug-in manager row with **Manage plug-ins** on the right. Read and changed
+background; while one runs, its progress line as the note and Stop scan across both buttons); a 34 px Plug-in manager row with **Manage plug-ins** on the right. Read and changed
 through the `plugin.*` commands.
 
 **Plug-in manager**, in the Settings dialog's place: the title (11 px) and the counts (10 px
-`text.secondary`), Scan, Rescan all and Close on the right; a 260 px search field; the column
+`text.secondary`), Scan, Rescan all and Close on the right (Stop scan and Close while a scan
+runs); a 260 px search field; the column
 headings (20 px, 10 px `text.hint`, the sorted one `text.primary` with ▲/▼): On 28, Name and
 File sharing what is left (42 % and the rest), Vendor 130, Type 72, Format 52, Version 70,
 Status 96, and 84 for **Scan again**; 20 px rows, hover `panel.hover`, a plug-in's name in

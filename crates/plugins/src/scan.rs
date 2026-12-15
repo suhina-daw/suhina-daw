@@ -49,52 +49,111 @@ pub struct ScanSnapshot {
     pub total: usize,
     /// Files with their final result, including failures.
     pub completed: usize,
+    /// Of `completed`, the files whose final result is a failure.
+    pub failed: usize,
+    /// Files the catalog already knew unchanged, not read again.
+    pub unchanged: usize,
     /// Files still open in workers, most recently started last.
     pub active: Vec<PathBuf>,
+    /// Whole seconds each file in `active` has been open, in the same order.
+    pub active_secs: Vec<u64>,
+    /// **Stop scan** was pressed: no file starts any more and the open ones are ended.
+    pub stopping: bool,
 }
 
-/// Shared by a scan's workers and polled by the window.
+/// The files in work and when each started, beside the snapshot the window reads.
 #[derive(Default)]
-pub struct ScanProgress(std::sync::Mutex<ScanSnapshot>);
+struct ScanState {
+    shown: ScanSnapshot,
+    since: Vec<Instant>,
+}
+
+/// Shared by a scan's workers and polled by the window, which may also stop the scan.
+#[derive(Default)]
+pub struct ScanProgress {
+    state: std::sync::Mutex<ScanState>,
+    stop: std::sync::atomic::AtomicBool,
+}
 
 impl ScanProgress {
-    fn state(&self) -> std::sync::MutexGuard<'_, ScanSnapshot> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn state(&self) -> std::sync::MutexGuard<'_, ScanState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Read without holding the lock while painting.
     pub fn snapshot(&self) -> ScanSnapshot {
-        self.state().clone()
+        let state = self.state();
+        let mut shown = state.shown.clone();
+        shown.active_secs = state.since.iter().map(|at| at.elapsed().as_secs()).collect();
+        shown.stopping = self.stopped();
+        shown
     }
 
     /// Start a batch after discovery.
     pub fn begin(&self, total: usize) {
-        *self.state() = ScanSnapshot { total, stage: ScanStage::Reading, ..Default::default() };
+        *self.state() = ScanState {
+            shown: ScanSnapshot { total, stage: ScanStage::Reading, ..Default::default() },
+            since: Vec::new(),
+        };
+    }
+
+    /// How many files the catalog already knew unchanged.
+    pub(crate) fn unchanged(&self, files: usize) {
+        self.state().shown.unchanged = files;
     }
 
     pub(crate) fn stage(&self, stage: ScanStage) {
-        self.state().stage = stage;
+        self.state().shown.stage = stage;
     }
 
     /// Track a file until this attempt ends.
     pub fn started(&self, file: &Path, retry: bool) {
         let mut state = self.state();
-        state.stage = if retry { ScanStage::Retrying } else { ScanStage::Reading };
-        state.active.push(file.to_owned());
+        state.shown.stage = if retry { ScanStage::Retrying } else { ScanStage::Reading };
+        state.shown.active.push(file.to_owned());
+        state.since.push(Instant::now());
     }
 
     /// A first failure stays pending until the serial retry finishes.
     pub fn finished(&self, file: &Path, final_result: bool) {
         let mut state = self.state();
-        state.active.retain(|p| p != file);
-        if final_result {
-            state.completed += 1;
+        if let Some(index) = state.shown.active.iter().position(|p| p == file) {
+            state.shown.active.remove(index);
+            if index < state.since.len() {
+                state.since.remove(index);
+            }
         }
+        if final_result {
+            state.shown.completed += 1;
+        }
+    }
+
+    /// A file's final result was a failure ([`Self::finished`] counts it as completed).
+    pub fn failed(&self) {
+        self.state().shown.failed += 1;
+    }
+
+    /// Asks the scan to stop: no file starts any more, the open ones are ended, and what was
+    /// read so far is kept. The files not read stay as the catalog knew them.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::stop`] was asked.
+    pub fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
 /// The line the host prints its scan result on; anything else a plug-in prints is ignored.
 pub const SCAN_MARKER: &str = "SUHINA-SCAN ";
+
+/// The answer on `line` after [`SCAN_MARKER`], wherever on the line the marker is: a plug-in
+/// that prints its own text without a line break (Universal Audio's VST2 plug-ins do) leaves it
+/// before the marker on the same line.
+pub fn scan_answer_in(line: &str) -> Option<&str> {
+    line.find(SCAN_MARKER).and_then(|at| line.get(at + SCAN_MARKER.len()..))
+}
 /// Folder levels a scan goes down.
 const MAX_DEPTH: usize = 8;
 /// Plug-in files one scan looks at, at most.
@@ -571,11 +630,7 @@ pub fn scan_file(host: &Path, file: &str, timeout: Duration) -> Scanned {
     let Some(status) = status else {
         return Scanned::Failed(hung_message(timeout));
     };
-    let result = output
-        .lines()
-        .rev()
-        .find_map(|l| l.strip_prefix(SCAN_MARKER))
-        .and_then(|j| serde_json::from_str::<Value>(j).ok());
+    let result = output.lines().rev().find_map(scan_answer_in).and_then(|j| serde_json::from_str::<Value>(j).ok());
     match result {
         Some(value) => parse_scan(&value, file),
         None if status.success() => Scanned::Failed("the scanner gave no answer".into()),
@@ -622,7 +677,7 @@ fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
     if !status.is_some_and(|status| status.success()) {
         return None;
     }
-    let value = output.lines().rev().find_map(|line| line.strip_prefix(SCAN_MARKER))?;
+    let value = output.lines().rev().find_map(scan_answer_in)?;
     let value = serde_json::from_str::<Value>(value).ok()?;
     Some(audio_unit_entries(&value))
 }
@@ -964,19 +1019,26 @@ impl Catalog {
 
     /// [`Catalog::scan`] with a format for each folder ([`find_files_of`]).
     pub fn scan_folders(&mut self, host: &Path, folders: &[(PathBuf, FolderFormat)], timeout: Duration) -> Report {
-        self.scan_folders_with_progress(host, folders, timeout, &ScanProgress::default())
+        self.scan_folders_with_progress(host, folders, timeout, false, &ScanProgress::default())
     }
 
+    /// With `all`, every file is read again (failed ones too), and a file a stopped scan did
+    /// not reach keeps what the catalog knew of it.
     pub(crate) fn scan_folders_with_progress(
         &mut self,
         host: &Path,
         folders: &[(PathBuf, FolderFormat)],
         timeout: Duration,
+        all: bool,
         progress: &ScanProgress,
     ) -> Report {
         let now = now();
         let files = find_files_of(folders);
         let mut report = Report::default();
+        // Stopped while the folders were walked: the catalog stays as it was.
+        if progress.stopped() {
+            return report;
+        }
         self.entries.retain(|e| {
             // Audio Units come from the system registry, not from a folder the file walk
             // sees; their `au:` or `au3:` entry stays until the next registry scan replaces it.
@@ -1000,13 +1062,14 @@ impl Catalog {
                 Scanned::Plugins(_) => bridge_missing && crate::arch::incompatible(&e.path).is_some(),
                 _ => false,
             };
-            if same.is_some_and(|e| !e.retry_due(now) && !bridge_changed(e)) {
+            if !all && same.is_some_and(|e| !e.retry_due(now) && !bridge_changed(e)) {
                 report.unchanged += 1;
                 continue;
             }
             to_read.push((file, modified, size));
         }
         progress.begin(to_read.len());
+        progress.unchanged(report.unchanged);
         let fresh = read_files(host, to_read, timeout, now, &mut report, progress);
         self.take_in(fresh, &mut report);
         report
@@ -1053,6 +1116,18 @@ impl Catalog {
     /// Reads `file` again now, whatever the catalog knew of it (the manager's **Scan again** on
     /// one file). `Err` when it is not a plug-in file the catalog lists or it is gone.
     pub fn scan_file_again(&mut self, host: &Path, file: &Path, timeout: Duration) -> Result<Report, String> {
+        self.scan_file_again_with_progress(host, file, timeout, &ScanProgress::default())
+    }
+
+    /// [`Self::scan_file_again`], counted in `progress` and ended when it is stopped (the file
+    /// then keeps what the catalog knew).
+    pub fn scan_file_again_with_progress(
+        &mut self,
+        host: &Path,
+        file: &Path,
+        timeout: Duration,
+        progress: &ScanProgress,
+    ) -> Result<Report, String> {
         // An Audio Unit is named by its synthetic `au:` path or by the bundle `plugin.list`
         // shows; both ask the registry again, which gives its architectures and bundle.
         let audio_unit = is_audio_unit_path(file)
@@ -1068,14 +1143,7 @@ impl Catalog {
         }
         let (modified, size) = stamp(file).ok_or_else(|| format!("{} is gone", file.display()))?;
         let mut report = Report::default();
-        let fresh = read_files(
-            host,
-            vec![(file.to_path_buf(), modified, size)],
-            timeout,
-            now(),
-            &mut report,
-            &ScanProgress::default(),
-        );
+        let fresh = read_files(host, vec![(file.to_path_buf(), modified, size)], timeout, now(), &mut report, progress);
         self.take_in(fresh, &mut report);
         Ok(report)
     }
@@ -1199,6 +1267,10 @@ fn read_files(
     let mut bridged: Vec<(PathBuf, u64, u64)> = Vec::new();
     let mut bridge_host: Option<PathBuf> = None;
     for (file, modified, size) in files {
+        // A stopped scan leaves the rest unread: the next scan reads them.
+        if progress.stopped() {
+            return fresh;
+        }
         let scanned = match crate::arch::incompatible(&file) {
             Some(archs) => match crate::bridge::bridge_for_file(host, &file) {
                 Some(bridge) => {
@@ -1244,7 +1316,9 @@ fn load_files(
     let (loaded, retried) =
         scan_files_with_progress(host, &names, default_workers(), &|f| timeout_for(f, timeout), progress);
     report.retried.extend(retried.iter().filter_map(|&i| to_load.get(i)).map(|(f, _, _)| f.clone()));
-    for ((file, modified, size), mut scanned) in to_load.into_iter().zip(loaded) {
+    // A file a stopped scan did not finish gives nothing: the catalog keeps what it knew.
+    for ((file, modified, size), scanned) in to_load.into_iter().zip(loaded) {
+        let Some(mut scanned) = scanned else { continue };
         if let Scanned::Plugins(plugins) = &mut scanned {
             plugins.iter_mut().for_each(|p| p.path = file.clone());
         }

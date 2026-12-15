@@ -576,14 +576,15 @@ impl App {
                 let count = files.len();
                 progress.begin(count);
                 let started = std::thread::Builder::new().name("suhina-plugin-scan".into()).spawn(move || {
-                    // Each file read again in turn; the first that cannot be stops the rest.
+                    // Each file read again in turn; the first that cannot be stops the rest, and
+                    // so does **Stop scan**.
                     let mut totals = Ok((0, 0));
                     for file in &files {
-                        let path = std::path::Path::new(file);
-                        worker.started(path, false);
-                        match library.scan_file_again(path) {
+                        if worker.stopped() {
+                            break;
+                        }
+                        match library.scan_file_again_with_progress(std::path::Path::new(file), &worker) {
                             Ok(r) => {
-                                worker.finished(path, true);
                                 if let Ok((read, failed)) = &mut totals {
                                     *read += r.read.len();
                                     *failed += r.failed.len();
@@ -610,6 +611,12 @@ impl App {
                         });
                     }
                     Err(e) => self.status = Status::Error(format!("could not start the scan: {e}")),
+                }
+            }
+            PluginRequest::StopScan => {
+                if let Some(scan) = &self.scan {
+                    scan.progress.stop();
+                    self.status = Status::Hint("Stopping the plug-in scan".into());
                 }
             }
             PluginRequest::RemoveFolder(folder) => {
@@ -649,7 +656,12 @@ impl App {
         match scan.receive.try_recv() {
             Ok(ScanDone { library, report }) => {
                 *self.projects.library_mut() = library;
+                let progress = scan.progress.snapshot();
                 self.status = match report {
+                    Ok((read, failed)) if progress.stopping => {
+                        let left = progress.total.saturating_sub(progress.completed);
+                        Status::Done(format!("Scan stopped: {read} files read, {failed} failed, {left} not read"))
+                    }
                     Ok((read, failed)) => Status::Done(format!("Scan done: {read} files read, {failed} failed")),
                     Err(e) => Status::Error(e),
                 };
