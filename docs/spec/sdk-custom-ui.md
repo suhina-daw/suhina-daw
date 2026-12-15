@@ -525,14 +525,21 @@ separate widgets, so the graph's surface does not darken surrounding fields.
 
 `OscillatorScope { wave, shape }` is a host-drawn live oscillator waveform preview with no
 X/Y bindings. `wave` names a choice parameter whose option labels name oscillator waves (Sine,
-Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle, in any subset) and `shape` names its
-0..1 Shape parameter; the host draws two cycles using the shared DSP oscillator. `ModulationScope
-{ shape, amount }` draws a live modulation waveform from the same nine-shape modulation wave
-family used by the Subtractive LFO, optionally scaled by a 0..1 amount parameter. `CyclingScope
-{ tilt, hold }` draws the cycling envelope from two 0..1 parameters and is interactive: the
-horizontal pointer position sets Tilt, the vertical position sets Hold, both edits arrive in one
-undo gesture, and a double-click resets both. All three reference existing parameters without
-bindings, use the theme's display, border and series colors, take a Position gesture, and must be
-at least 40 by 24 pixels.
+Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle, in any subset) and `shape` optionally
+names its 0..1 Shape parameter; without one the drawn shape is zero. The host draws two ideal
+cycles using the shared DSP oscillator. `OscillatorMixScope { sources, noise }` sums up to four
+`OscillatorMixSource` entries, each naming an oscillator `wave`, optional `shape`, decibel `gain`
+and optional `enabled`, `octave` and `detune` parameters, plus optional `NoiseMixSource { gain,
+enabled }`. The host draws two cycles of the first listed source, offsets each further source by
+its relative octave and detune, scales by each linear dB gain, adds deterministic noise when it
+is on, and clamps the sum to the scope's amplitude. Every referenced parameter must exist with
+the appropriate range, all referenced ids in the widget must be distinct, and there are one to
+four sources. `ModulationScope { shape, amount }` draws a live modulation waveform from the same
+nine-shape modulation wave family used by the Subtractive LFO, optionally scaled by a 0..1 amount
+parameter. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
+is interactive: the horizontal pointer position sets Tilt, the vertical position sets Hold, both
+edits arrive in one undo gesture, and a double-click resets both. All four reference existing
+parameters without bindings, use the theme's display, border and series colors, take a Position
+gesture, and must be at least 40 by 24 pixels.
 
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.

@@ -329,8 +329,11 @@ fn scopes_validate_parameter_references_and_bounds() {
         y: None,
         drawing: vec![],
     };
+    // An oscillator without its own Shape parameter is valid with the shape omitted.
+    let fixed = control(Widget::OscillatorScope { wave: "wave".into(), shape: None });
+    DeviceUi { controls: vec![fixed], ..DeviceUi::default() }.validate(&params).unwrap();
     for widget in [
-        Widget::OscillatorScope { wave: "wave".into(), shape: "shape".into() },
+        Widget::OscillatorScope { wave: "wave".into(), shape: Some("shape".into()) },
         Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()) },
         Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() },
     ] {
@@ -339,9 +342,9 @@ fn scopes_validate_parameter_references_and_bounds() {
         assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
     }
     for bad in [
-        Widget::OscillatorScope { wave: "missing".into(), shape: "shape".into() },
-        Widget::OscillatorScope { wave: "wave".into(), shape: "missing".into() },
-        Widget::OscillatorScope { wave: "wave".into(), shape: "wave".into() },
+        Widget::OscillatorScope { wave: "missing".into(), shape: Some("shape".into()) },
+        Widget::OscillatorScope { wave: "wave".into(), shape: Some("missing".into()) },
+        Widget::OscillatorScope { wave: "wave".into(), shape: Some("wave".into()) },
         Widget::ModulationScope { shape: "missing".into(), amount: None },
         Widget::ModulationScope { shape: "lfo".into(), amount: Some("missing".into()) },
         Widget::CyclingScope { tilt: "tilt".into(), hold: "tilt".into() },
@@ -350,7 +353,96 @@ fn scopes_validate_parameter_references_and_bounds() {
         let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
         assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
     }
-    let mut tiny = control(Widget::OscillatorScope { wave: "wave".into(), shape: "shape".into() });
+    let mut tiny = control(Widget::OscillatorScope { wave: "wave".into(), shape: Some("shape".into()) });
+    tiny.bounds = [0., 0., 39., 40.];
+    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
+}
+
+#[test]
+fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
+    let choice = |id: &str, options: &[&str], default: f64| {
+        let mut p = Parameter::new(id, id, (0., (options.len() - 1) as f64), default);
+        p.control = crate::ParameterControl::Choice;
+        p.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        p
+    };
+    let params = [
+        choice("w1", &["Sine", "Triangle", "Saw"], 2.),
+        choice("w2", &["Sine", "Triangle", "Saw"], 0.),
+        Parameter::new("s1", "s1", (0., 1.), 0.5),
+        Parameter::new("s2", "s2", (0., 1.), 0.5),
+        Parameter::new("g1", "g1", (-70.6, 6.), -9.),
+        Parameter::new("g2", "g2", (-70.6, 6.), -9.),
+        Parameter::new("gn", "gn", (-70.6, 6.), -18.),
+        Parameter::new("on1", "on1", (0., 1.), 1.),
+        Parameter::new("on2", "on2", (0., 1.), 1.),
+        Parameter::new("onn", "onn", (0., 1.), 0.),
+        Parameter::new("oct1", "oct1", (-2., 3.), 0.),
+        Parameter::new("oct2", "oct2", (-2., 3.), 0.),
+        Parameter::new("det2", "det2", (-7., 7.), 0.07),
+    ];
+    let source = |n: &str, with_pitch: bool| crate::ui::OscillatorMixSource {
+        wave: format!("w{n}"),
+        shape: (n == "1").then(|| format!("s{n}")),
+        gain: format!("g{n}"),
+        enabled: Some(format!("on{n}")),
+        octave: Some(format!("oct{n}")),
+        detune: with_pitch.then(|| format!("det{n}")),
+    };
+    let good = Widget::OscillatorMixScope {
+        sources: vec![source("1", false), source("2", true)],
+        noise: Some(crate::ui::NoiseMixSource { gain: "gn".into(), enabled: Some("onn".into()) }),
+    };
+    let control = |widget: Widget| CustomControl {
+        widget: Some(widget),
+        visible_when: None,
+        id: "mix".into(),
+        name: "Mix".into(),
+        tooltip: String::new(),
+        bounds: [0., 0., 120., 40.],
+        gesture: UiGesture::Position,
+        x: None,
+        y: None,
+        drawing: vec![],
+    };
+    let ui = DeviceUi { controls: vec![control(good.clone())], ..DeviceUi::default() };
+    ui.validate(&params).unwrap();
+    assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
+
+    let bad = [
+        Widget::OscillatorMixScope { sources: vec![], noise: None },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { wave: "missing".into(), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { gain: "w1".into(), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { octave: Some("nope".into()), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![crate::ui::OscillatorMixSource { detune: Some("nope".into()), ..source("1", false) }],
+            noise: None,
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![source("1", false)],
+            noise: Some(crate::ui::NoiseMixSource { gain: "g1".into(), enabled: None }),
+        },
+        Widget::OscillatorMixScope {
+            sources: vec![source("1", false)],
+            noise: Some(crate::ui::NoiseMixSource { gain: "missing".into(), enabled: None }),
+        },
+    ];
+    for (i, widget) in bad.into_iter().enumerate() {
+        let valid = DeviceUi { controls: vec![control(widget)], ..DeviceUi::default() }.validate(&params);
+        assert!(valid.is_err(), "bad case {i} should be refused");
+    }
+    let single = Widget::OscillatorMixScope { sources: vec![source("1", false)], noise: None };
+    DeviceUi { controls: vec![control(single)], ..DeviceUi::default() }.validate(&params).unwrap();
+    let mut tiny = control(good);
     tiny.bounds = [0., 0., 39., 40.];
     assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
 }

@@ -200,12 +200,15 @@ the layout.
 
 The compact row (1080 by 168 px) is one continuous control surface without separate boxed
 sections. Accent-token headings and thin theme-border dividers lay out seven columns from left to
-right: Osc 1 (On toggle, wave menu, Oct and Shape), Osc 2 (On toggle, wave menu, Oct and Detune),
-Osc Mix (Noise toggle, Osc 1/Osc 2/Noise gain dials and a live Osc 1 waveform scope), Filter (Type
-menu, Frequency, Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive
-ADSR graph below them), LFO (wave menu, Rate and Amount knobs and a live modulation scope), and Voice (Mode,
-Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets
-with captions and tooltips; choices are menus.
+right: Osc 1 (On toggle, wave menu, Oct and Shape, and a live Osc 1 waveform scope underneath),
+Osc 2 (On toggle, wave menu, Oct and Detune, and a live Osc 2 waveform scope underneath), Osc Mix
+(Noise toggle, Osc 1/Osc 2/Noise gain dials and a live combined mix scope of the enabled
+oscillators and noise, weighted by their gains, octaves and detune), Filter (Type menu, Frequency,
+Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive ADSR graph below
+them), LFO (wave menu, Rate and Amount knobs and a live modulation scope), and Voice (Mode, Voices,
+Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets with
+captions and tooltips; choices are menus. Lit toggles fill with the theme accent and show their
+caption, while silent toggles show Off.
 
 The expanded editor (1264 by 560 px) continues the same single-surface style with accent headings
 and theme-border dividers, holding all 80 parameters in eight sections: Osc 1, Osc 2/Noise, Filter,
@@ -214,9 +217,12 @@ mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cyclin
 pair their A/D/S/R knobs with the reusable host-drawn interactive `Widget::Envelope` graph; when
 Envelope 2 is switched to Cycling, its graph is replaced by the reusable `Widget::CyclingScope`,
 which draws the live Tilt/Hold curve and can be dragged horizontally for Tilt and vertically for
-Hold. Oscillator and LFO displays use the reusable host-drawn `Widget::OscillatorScope` and
-`Widget::ModulationScope`, following the Wave/Shape controls and Wave/Amount controls respectively;
-a signal-flow diagram and live peak readouts are drawn with theme tokens. `Device::readouts`
+Hold. Osc 1 and Osc 2 each use the reusable host-drawn `Widget::OscillatorScope` following their
+Wave (and Osc 1's Shape) controls; Osc 2's waveform draws its fixed zero shape. The compact Osc Mix
+column and the LFO display use the reusable host-drawn `Widget::OscillatorMixScope` and
+`Widget::ModulationScope`, following Wave/Amount and the mix controls respectively; a signal-flow
+diagram and live peak readouts are drawn with theme tokens. Toggles fill with the theme accent
+when on and show Off when off. `Device::readouts`
 publishes output peaks, linear meter values and active voice count for the compact panel's peak
 meter.
 

@@ -3460,3 +3460,84 @@ fn oscillator_preview_draws_clean_edges_without_midpoint_spikes() {
         assert!(values.iter().all(|v| v.is_finite() && v.abs() <= 1.5), "{waveform:?}");
     }
 }
+
+#[test]
+fn oscillator_mix_preview_sums_sources_respects_switches_and_noise() {
+    let choice = |id: &str, options: &[&str], value: f64| {
+        let mut parameter = suhina_device_sdk::Parameter::new(id, id, (0., (options.len() - 1) as f64), value);
+        parameter.control = suhina_device_sdk::ParameterControl::Choice;
+        parameter.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        parameter
+    };
+    let continuous =
+        |id: &str, min: f64, max: f64, value: f64| suhina_device_sdk::Parameter::new(id, id, (min, max), value);
+    let params = [
+        choice("osc1_wave", &["Sine", "Saw"], 0.),
+        continuous("osc1_shape", 0., 1., 0.),
+        continuous("osc1_gain", -70.6, 6., -6.0206),
+        continuous("osc1_on", 0., 1., 1.),
+        continuous("osc1_oct", -2., 3., 0.),
+        choice("osc2_wave", &["Sine", "Triangle", "Saw"], 0.),
+        continuous("osc2_gain", -70.6, 6., -6.0206),
+        continuous("osc2_on", 0., 1., 1.),
+        continuous("osc2_oct", -2., 3., 0.),
+        continuous("osc2_detune", -7., 7., 0.),
+        continuous("noise_gain", -70.6, 6., -18.),
+        continuous("noise_on", 0., 1., 0.),
+    ];
+    let parameters: Vec<_> = params.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let sources = vec![
+        OscillatorMixSource {
+            wave: "osc1_wave".into(),
+            shape: Some("osc1_shape".into()),
+            gain: "osc1_gain".into(),
+            enabled: Some("osc1_on".into()),
+            octave: Some("osc1_oct".into()),
+            detune: None,
+        },
+        OscillatorMixSource {
+            wave: "osc2_wave".into(),
+            shape: None,
+            gain: "osc2_gain".into(),
+            enabled: Some("osc2_on".into()),
+            octave: Some("osc2_oct".into()),
+            detune: Some("osc2_detune".into()),
+        },
+    ];
+    let noise = NoiseMixSource { gain: "noise_gain".into(), enabled: Some("noise_on".into()) };
+    // Two equal in-phase half-amplitude sines sum to full amplitude; a quarter cycle is the peak.
+    let both = oscillator_mix_preview(&sources, Some(&noise), &parameters, 8);
+    assert!((both[1] - 1.0).abs() < 0.01, "{both:?}");
+    assert!(both.iter().all(|v| v.abs() <= 1.0));
+    // Muting Osc 2 halves the sum.
+    let mut muted = parameters.clone();
+    muted.iter_mut().find(|p| p.id == "osc2_on").unwrap().value = 0.;
+    let one = oscillator_mix_preview(&sources, Some(&noise), &muted, 8);
+    assert!((one[1] - 0.5).abs() < 0.01, "{one:?}");
+    // An octave up on Osc 2 moves its phase twice as fast, so the sum changes.
+    let mut octave = parameters.clone();
+    octave.iter_mut().find(|p| p.id == "osc2_oct").unwrap().value = 1.;
+    let shifted = oscillator_mix_preview(&sources, Some(&noise), &octave, 8);
+    assert!((shifted[1] - 0.5).abs() < 0.01, "at t=1/8 Osc 1 peaks and Osc 2 is silent: {shifted:?}");
+    // All sources silent (muted) draw a flat line.
+    let mut silent = parameters.clone();
+    for id in ["osc1_on", "osc2_on"] {
+        silent.iter_mut().find(|p| p.id == id).unwrap().value = 0.;
+    }
+    let flat = oscillator_mix_preview(&sources, Some(&noise), &silent, 8);
+    assert!(flat.iter().all(|v| *v == 0.), "{flat:?}");
+    // Noise adds deterministic movement only while it is on.
+    let mut noisy = silent.clone();
+    noisy.iter_mut().find(|p| p.id == "noise_on").unwrap().value = 1.;
+    let first = oscillator_mix_preview(&sources, Some(&noise), &noisy, 8);
+    let second = oscillator_mix_preview(&sources, Some(&noise), &noisy, 8);
+    assert_eq!(first, second);
+    assert!(first.iter().any(|v| v.abs() > 0.01), "{first:?}");
+    // High gains clamp to the scope's unit range.
+    let mut hot = parameters.clone();
+    hot.iter_mut().find(|p| p.id == "osc1_gain").unwrap().value = 6.;
+    hot.iter_mut().find(|p| p.id == "osc2_gain").unwrap().value = 6.;
+    let clipped = oscillator_mix_preview(&sources, Some(&noise), &hot, 8);
+    assert!(clipped.iter().all(|v| v.abs() <= 1.0));
+    assert!(clipped.iter().any(|v| (v.abs() - 1.0).abs() < 1e-9));
+}

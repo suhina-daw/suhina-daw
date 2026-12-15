@@ -7,7 +7,8 @@
 
 use suhina_device_sdk::builtin::{COMPACT_HEIGHT, Layout};
 use suhina_device_sdk::ui::{
-    CustomControl, DeviceUi, Draw, TextAlign, TextFormat, UiBinding, UiExpression, UiGesture, UiValue, Widget,
+    CustomControl, DeviceUi, Draw, NoiseMixSource, OscillatorMixSource, TextAlign, TextFormat, UiBinding, UiExpression,
+    UiGesture, UiValue, Widget,
 };
 
 use crate::PARAMS;
@@ -159,18 +160,60 @@ fn envelope_widget(
     );
 }
 
-fn oscillator_scope(ui: &mut DeviceUi, id: &str, name: &str, bounds: [f32; 4], wave: &str, shape: &str, tooltip: &str) {
+fn oscillator_scope(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    wave: &str,
+    shape: Option<&str>,
+    tooltip: &str,
+) {
     push(
         ui,
         id.into(),
         name,
         bounds,
-        Some(Widget::OscillatorScope { wave: wave.into(), shape: shape.into() }),
+        Some(Widget::OscillatorScope { wave: wave.into(), shape: shape.map(Into::into) }),
         UiGesture::Position,
         None,
         None,
         tooltip,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn oscillator_mix_scope(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    sources: Vec<OscillatorMixSource>,
+    noise: Option<NoiseMixSource>,
+    tooltip: &str,
+) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::OscillatorMixScope { sources, noise }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
+    );
+}
+
+fn oscillator_source(prefix: &str) -> OscillatorMixSource {
+    OscillatorMixSource {
+        wave: format!("{prefix}_wave"),
+        shape: (prefix == "osc1").then(|| format!("{prefix}_shape")),
+        gain: format!("{prefix}_gain"),
+        enabled: Some(format!("{prefix}_on")),
+        octave: Some(format!("{prefix}_oct")),
+        detune: (prefix == "osc2").then(|| "osc2_detune".into()),
+    }
 }
 
 fn modulation_scope(
@@ -246,7 +289,7 @@ fn toggle(ui: &mut DeviceUi, id: &str, caption: &str, bounds: [f32; 4], tooltip:
         format!("{id}_toggle"),
         caption,
         bounds,
-        Some(Widget::Button { label: caption.into(), off_label: None, indicator: false }),
+        Some(Widget::Button { label: caption.into(), off_label: Some("Off".into()), indicator: false }),
         UiGesture::Toggle,
         Some(x),
         None,
@@ -405,6 +448,7 @@ fn compact() -> DeviceUi {
         size: [COMPACT_WIDTH, COMPACT_HEIGHT],
         viewport_size: Some([COMPACT_WIDTH, COMPACT_HEIGHT]),
         hidden_parameters: hidden_parameters(),
+        accent_on: true,
         ..DeviceUi::default()
     };
     let x = [4.0, 148.0, 292.0, 428.0, 620.0, 808.0, 952.0];
@@ -419,7 +463,7 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc1_oct",
         "Oct",
-        [ox + 2.0, 50.0, 66.0, 92.0],
+        [ox + 2.0, 46.0, 66.0, 86.0],
         TextFormat::Number,
         0,
         false,
@@ -429,11 +473,20 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc1_shape",
         "Shape",
-        [ox + 72.0, 50.0, 66.0, 92.0],
+        [ox + 72.0, 46.0, 66.0, 86.0],
         TextFormat::Percent,
         0,
         false,
         "Waveform-specific Shape of oscillator 1",
+    );
+    oscillator_scope(
+        &mut ui,
+        "osc1_scope",
+        "Oscillator 1 waveform",
+        [ox + 2.0, 136.0, 136.0, 24.0],
+        "osc1_wave",
+        Some("osc1_shape"),
+        "Oscillator 1 live waveform",
     );
 
     // Osc 2.
@@ -445,7 +498,7 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc2_oct",
         "Oct",
-        [ox + 2.0, 50.0, 66.0, 92.0],
+        [ox + 2.0, 46.0, 66.0, 86.0],
         TextFormat::Number,
         0,
         false,
@@ -455,11 +508,20 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc2_detune",
         "Detune",
-        [ox + 72.0, 50.0, 66.0, 92.0],
+        [ox + 72.0, 46.0, 66.0, 86.0],
         TextFormat::Number,
         2,
         false,
         "Fine detune of oscillator 2 in semitones",
+    );
+    oscillator_scope(
+        &mut ui,
+        "osc2_scope",
+        "Oscillator 2 waveform",
+        [ox + 2.0, 136.0, 136.0, 24.0],
+        "osc2_wave",
+        None,
+        "Oscillator 2 live waveform",
     );
 
     // Oscillator mix.
@@ -496,14 +558,14 @@ fn compact() -> DeviceUi {
         false,
         "White-noise level into the filter or mix",
     );
-    oscillator_scope(
+    oscillator_mix_scope(
         &mut ui,
-        "osc_scope",
-        "Oscillator 1 waveform",
+        "osc_mix_scope",
+        "Oscillator mix waveform",
         [ox + 2.0, 136.0, 128.0, 24.0],
-        "osc1_wave",
-        "osc1_shape",
-        "Oscillator 1 live waveform",
+        vec![oscillator_source("osc1"), oscillator_source("osc2")],
+        Some(NoiseMixSource { gain: "noise_gain".into(), enabled: Some("noise_on".into()) }),
+        "Live mix of the active oscillators and noise",
     );
 
     // Filter.
@@ -627,6 +689,7 @@ fn expanded() -> DeviceUi {
         size: [EXPANDED_WIDTH, EXPANDED_HEIGHT],
         viewport_size: Some([EXPANDED_WIDTH, EXPANDED_HEIGHT]),
         hidden_parameters: hidden_parameters(),
+        accent_on: true,
         ..DeviceUi::default()
     };
     let cols = [4.0, 320.0, 636.0, 952.0];
@@ -699,11 +762,11 @@ fn expanded() -> DeviceUi {
     menu(&mut ui, "osc1_shape_mod_src", [x + 10.0, 190.0, 180.0, 24.0], "Modulation source for oscillator 1 Shape");
     oscillator_scope(
         &mut ui,
-        "osc_scope",
+        "osc1_scope",
         "Oscillator 1 waveform",
         [x + 200.0, 170.0, 106.0, 50.0],
         "osc1_wave",
-        "osc1_shape",
+        Some("osc1_shape"),
         "Oscillator 1 live waveform",
     );
 
@@ -767,7 +830,15 @@ fn expanded() -> DeviceUi {
         [x + 168.0, 168.0, 112.0, 22.0],
         "Send noise through the filter; off bypasses it",
     );
-    label(&mut ui, "White noise source", [x + 92.0, 200.0, 180.0, 14.0]);
+    oscillator_scope(
+        &mut ui,
+        "osc2_scope",
+        "Oscillator 2 waveform",
+        [x + 92.0, 194.0, 206.0, 42.0],
+        "osc2_wave",
+        None,
+        "Oscillator 2 live waveform",
+    );
 
     // Filter.
     let x = cols[2];
@@ -1341,13 +1412,18 @@ mod tests {
         assert!(expanded.controls.iter().any(|c| matches!(c.widget, Some(Widget::Dial { .. }))));
         assert!(compact.controls.iter().any(|c| c.id == "env1_graph"));
         for canvas in [compact, expanded] {
-            assert!(
-                canvas.controls.iter().any(|c| matches!(
-                    &c.widget,
-                    Some(Widget::OscillatorScope { wave, shape }) if wave == "osc1_wave" && shape == "osc1_shape"
-                )),
-                "oscillator scope"
-            );
+            for (prefix, id) in [("osc1", "osc1_scope"), ("osc2", "osc2_scope")] {
+                let scope = canvas.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+                let expected_shape = (prefix == "osc1").then(|| format!("{prefix}_shape"));
+                assert!(
+                    matches!(
+                        &scope.widget,
+                        Some(Widget::OscillatorScope { wave, shape })
+                            if *wave == format!("{prefix}_wave") && *shape == expected_shape
+                    ),
+                    "scope for {prefix}"
+                );
+            }
             assert!(
                 canvas.controls.iter().any(|c| matches!(
                     &c.widget,
@@ -1356,6 +1432,24 @@ mod tests {
                 )),
                 "modulation scope"
             );
+        }
+        let mix = compact.controls.iter().find(|c| c.id == "osc_mix_scope").unwrap();
+        assert!(matches!(
+            &mix.widget,
+            Some(Widget::OscillatorMixScope { sources, noise: Some(noise) })
+                if sources.len() == 2
+                    && sources[0].wave == "osc1_wave"
+                    && sources[1].wave == "osc2_wave"
+                    && sources[1].detune.as_deref() == Some("osc2_detune")
+                    && noise.gain == "noise_gain"
+                    && noise.enabled.as_deref() == Some("noise_on")
+        ));
+        // Lit toggles fill with the theme accent and swap their label to Off when silent.
+        for canvas in [compact, expanded] {
+            assert!(canvas.accent_on);
+            for toggle in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
+                assert!(matches!(&toggle.widget, Some(Widget::Button { off_label: Some(off), .. }) if off == "Off"));
+            }
         }
         assert!(expanded.controls.iter().any(|c| matches!(
             &c.widget,

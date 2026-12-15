@@ -1331,7 +1331,7 @@ fn oscillator_scope(
     painter: &egui::Painter,
     bounds: Rect,
     wave: &str,
-    shape: &str,
+    shape: Option<&str>,
     parameters: &[GraphParameter],
     tokens: &Tokens,
     style: Option<&crate::kit::element::Computed>,
@@ -1339,13 +1339,112 @@ fn oscillator_scope(
     let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
     let Some(wave) = scope_parameter(parameters, wave) else { return };
     let waveform = oscillator_waveform(wave);
-    let shape_value = scope_parameter(parameters, shape).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+    let shape_value = shape.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
     let mid = field.center().y;
     painter.line_segment(
         [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
         Stroke::new(1.0, color([3, 1, 4, 80])),
     );
     let values = oscillator_preview(waveform, shape_value, 160);
+    let amplitude = field.height() * 0.42;
+    let points: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let t = i as f32 / (values.len() - 1) as f32;
+            Pos2::new(field.left() + t * field.width(), mid - *value as f32 * amplitude)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 2, 240]))));
+}
+
+fn mix_gain(db: f64) -> f64 {
+    let db = if db.is_finite() { db.clamp(-80.0, 12.0) } else { -80.0 };
+    10f64.powf(db / 20.0)
+}
+
+/// Deterministic white noise for a mix scope sample, in -1..=1.
+fn mix_noise_sample(index: usize) -> f64 {
+    let mut x = (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0xD1B5_4A32_D192_ED03);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    ((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+}
+
+/// The summed oscillator mix sampled over two cycles of the first source, clamped to -1..=1.
+fn oscillator_mix_preview(
+    sources: &[OscillatorMixSource],
+    noise: Option<&NoiseMixSource>,
+    parameters: &[GraphParameter],
+    samples: usize,
+) -> Vec<f64> {
+    let cycles = 2.0;
+    let samples = samples.max(1);
+    let enabled = |id: &Option<String>| {
+        id.as_deref().and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5)
+    };
+    let pitch = |source: &OscillatorMixSource| {
+        let octave = source.octave.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+        let detune = source.detune.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+        octave + detune / 12.0
+    };
+    let reference = sources.first().map(pitch).unwrap_or(0.0);
+    let active: Vec<_> = sources
+        .iter()
+        .filter_map(|source| {
+            if !enabled(&source.enabled) {
+                return None;
+            }
+            let wave = oscillator_waveform(scope_parameter(parameters, &source.wave)?);
+            let shape = source
+                .shape
+                .as_deref()
+                .and_then(|id| scope_parameter(parameters, id))
+                .map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+            let gain = scope_parameter(parameters, &source.gain).map_or(0.0, |p| mix_gain(p.value));
+            let ratio = 2f64.powf(pitch(source) - reference);
+            Some((wave, shape, gain, ratio))
+        })
+        .collect();
+    let noise_gain = noise.filter(|noise| enabled(&noise.enabled)).and_then(|noise| {
+        let gain = scope_parameter(parameters, &noise.gain).map_or(0.0, |p| mix_gain(p.value));
+        (gain > 0.0).then_some(gain)
+    });
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let mut sum = 0.0;
+            for &(waveform, shape, gain, ratio) in &active {
+                sum += gain * suhina_dsp::oscillator::sample(waveform, t * cycles * ratio, shape, 0.0);
+            }
+            if let Some(gain) = noise_gain {
+                sum += gain * mix_noise_sample(i);
+            }
+            sum.clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn oscillator_mix_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    sources: &[OscillatorMixSource],
+    noise: Option<&NoiseMixSource>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let mid = field.center().y;
+    painter.line_segment(
+        [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
+        Stroke::new(1.0, color([3, 1, 4, 80])),
+    );
+    let values = oscillator_mix_preview(sources, noise, parameters, 160);
     let amplitude = field.height() * 0.42;
     let points: Vec<Pos2> = values
         .iter()
@@ -2243,6 +2342,7 @@ fn control_class(control: &suhina_device_sdk::ui::CustomControl) -> &'static str
             Widget::SampleWaveform
             | Widget::WaveformPreview { .. }
             | Widget::OscillatorScope { .. }
+            | Widget::OscillatorMixScope { .. }
             | Widget::ModulationScope { .. },
         ) => "waveform",
         Some(Widget::FilterBand { .. }) => "xy-control",
@@ -2763,7 +2863,22 @@ pub(crate) fn show(
                 .on_hover_text(&control.tooltip);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
             let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
-            oscillator_scope(&painter, bounds, wave, shape, parameters, &tokens, style.as_ref());
+            oscillator_scope(&painter, bounds, wave, shape.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::OscillatorMixScope { sources, noise }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-mix-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            oscillator_mix_scope(&painter, bounds, sources, noise.as_ref(), parameters, &tokens, style.as_ref());
             continue;
         }
         if let Some(Widget::ModulationScope { shape, amount }) = &control.widget {

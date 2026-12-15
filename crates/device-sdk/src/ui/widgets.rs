@@ -190,10 +190,20 @@ pub enum Widget {
     },
     /// Host-drawn live preview of one oscillator's waveform and its Shape. `wave` names a
     /// choice parameter whose option labels name oscillator waves (Sine, Triangle, Shark Tooth,
-    /// Saturated, Saw, Pulse, Rectangle), and `shape` names its 0..1 Shape parameter.
+    /// Saturated, Saw, Pulse, Rectangle), and `shape` optionally names its 0..1 Shape parameter;
+    /// without one the drawn shape is zero.
     OscillatorScope {
         wave: String,
-        shape: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<String>,
+    },
+    /// Host-drawn live preview of a summed oscillator mix. Each source's wave, shape, level and
+    /// optional enabled, octave and detune follow existing parameters; the host draws two cycles
+    /// of the first source and clamps the sum to the scope's amplitude.
+    OscillatorMixScope {
+        sources: Vec<OscillatorMixSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        noise: Option<NoiseMixSource>,
     },
     /// Host-drawn live preview of a modulation waveform. `shape` names a choice parameter using
     /// the shared modulation shapes (eight or nine choices), and `amount` optionally names a
@@ -296,6 +306,39 @@ pub enum Widget {
     /// the parameters by their ids (`threshold`, `ratio`, `knee`, `output`, `mix`;
     /// docs/spec/compressor.md › The panel) and reads the device's readouts.
     CompressorDisplay,
+}
+
+/// One oscillator in a [`Widget::OscillatorMixScope`] preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OscillatorMixSource {
+    /// Choice parameter whose option labels name oscillator waves.
+    pub wave: String,
+    /// Optional 0..1 Shape parameter; without one the drawn shape is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// Level parameter in decibels.
+    pub gain: String,
+    /// Optional 0..1 toggle that mutes the source when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<String>,
+    /// Optional integer octave parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub octave: Option<String>,
+    /// Optional detune parameter in semitones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detune: Option<String>,
+}
+
+/// The white-noise source in a [`Widget::OscillatorMixScope`] preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseMixSource {
+    /// Level parameter in decibels.
+    pub gain: String,
+    /// Optional 0..1 toggle that mutes the noise when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<String>,
 }
 
 /// What a [`Widget::DeviceFiles`] control places: the pack row's or file row's dropdown on
@@ -591,6 +634,7 @@ impl Widget {
             | Self::SampleRecording
             | Self::Envelope { .. }
             | Self::OscillatorScope { .. }
+            | Self::OscillatorMixScope { .. }
             | Self::ModulationScope { .. }
             | Self::CyclingScope { .. }
             | Self::EqCurve
