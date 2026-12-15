@@ -2034,6 +2034,34 @@ fn return_tracks_take_the_strips_after_the_launcher_columns() {
     assert_eq!(command.track, Some(10), "{command:?}");
 }
 
+/// Moving a track reorders the Launcher columns: the strips' controls and LEDs follow the new
+/// order, and the returns stay after them.
+#[test]
+fn moving_a_track_updates_which_strip_controls_it() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips(&[10, 11, 20]);
+    fake.launcher_grid_ids(&[10, 11]);
+    fake.message(&[0x90, 51, 127]);
+    assert_eq!(fake.last_command().id, "track.select");
+    assert_eq!(fake.last_command().track, Some(10));
+
+    // The project now lists track 11 before track 10: the first strip controls track 11.
+    fake.launcher_grid_ids(&[11, 10]);
+    fake.strips(&[11, 10, 20]);
+    fake.message(&[0x90, 51, 127]);
+    assert_eq!(fake.last_command().id, "track.select");
+    assert_eq!(fake.last_command().track, Some(11));
+    fake.message(&[0xB0, 7, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.setVolume");
+    assert_eq!(command.tracks, [11]);
+    // The third strip is still the return.
+    fake.message(&[0x92, 51, 127]);
+    assert_eq!(fake.last_command().id, "track.select");
+    assert_eq!(fake.last_command().track, Some(20));
+}
+
 /// A window that shows only returns has no launcher columns to outline, so the outline clears
 /// and comes back when the window returns to the Launcher columns.
 #[test]

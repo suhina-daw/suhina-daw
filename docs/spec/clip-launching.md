@@ -102,6 +102,17 @@ decides something the sources do not settle, the text says so (**Suhina:**).
    **Back to arrangement** icon at its right end while any lane is dimmed; clicking it runs
    `launcher.backToArrangement`.
 
+## Tracks and columns
+
+Launcher columns follow the project's track order. Moving, grouping, folding, ungrouping, adding,
+duplicating or pasting tracks keeps each column with its track, a new column takes its track's
+place, and undo and redo restore both orders together. Return tracks have no columns. A project
+file whose columns were saved in another order opens with them in track order.
+
+While playing, a track's launched clip, queued launch or stop, fade, override of the arrangement,
+arrangement recording and prepared stretched voice stay with the track when its column moves.
+Slots still follow their scene rows when scenes are inserted or deleted.
+
 ## Editing scenes
 
 - **Naming a scene.** A command's `scene` (and `clip.moveSlot`'s `toScene`) is the scene's

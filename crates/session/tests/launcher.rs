@@ -139,6 +139,25 @@ fn advance(renderer: &mut Renderer, frames: usize) {
     }
 }
 
+/// Moving a track while a clip plays keeps the clip with its track: the engine's column
+/// follows the project's new column order, and `launcher.state` reports it at the track's new
+/// place.
+#[test]
+fn moving_a_track_keeps_its_playing_clip_at_the_tracks_new_place() {
+    let (mut session, mut renderer) = playing();
+    run(&mut session, "clip.launch", json!({ "track": "Drums", "scene": 0 })).unwrap();
+    advance(&mut renderer, 2 * BEAT);
+    let state = run(&mut session, "launcher.state", json!({})).unwrap();
+    assert_eq!(state["tracks"][0]["playing"]["scene"], 0);
+    run(&mut session, "track.move", json!({ "track": "Drums", "to": 2 })).unwrap();
+    advance(&mut renderer, 2 * BEAT);
+    let state = run(&mut session, "launcher.state", json!({})).unwrap();
+    assert_eq!(state["tracks"][2]["track"], 1);
+    assert_eq!(state["tracks"][2]["playing"]["scene"], 0);
+    assert_eq!(state["tracks"][0]["playing"], Value::Null);
+    assert_eq!(state["tracks"][1]["playing"], Value::Null);
+}
+
 /// The engine's state is a reading: it changes nothing, and a surface program's reads and
 /// subscriptions run only reading commands, so the launcher, record and meter readings must be
 /// ones (#1677).

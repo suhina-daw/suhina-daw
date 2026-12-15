@@ -903,11 +903,11 @@ impl ClipLauncher {
 
     /// Takes over `old`'s runtime state at a graph swap (ADR 0005): what each column plays, fades
     /// and has queued, the beat, tempo and quantisation, and the control queue and monitor (the
-    /// new graph's own go back with the old graph). A slot whose stretched audio has not changed
-    /// keeps its prepared stretch voice ([`ClipLauncher::take_voices`]); any other playing stretch
-    /// voice is moved to where its clip is. Slots carry over by index, or along `shift` when a
-    /// scene was inserted or removed. A column or slot that no longer exists is dropped. Never
-    /// allocates.
+    /// new graph's own go back with the old graph). A column carries over by its track, so moving
+    /// a track keeps its playback; its slots carry over by index, or along `shift` when a scene
+    /// was inserted or removed. A slot whose stretched audio has not changed keeps its prepared
+    /// stretch voice ([`ClipLauncher::take_voices`]); any other playing stretch voice is moved to
+    /// where its clip is. A column or slot that no longer exists is dropped. Never allocates.
     pub(crate) fn adopt(&mut self, old: &mut ClipLauncher, shift: Option<SceneShift>) {
         std::mem::swap(&mut self.monitor, &mut old.monitor);
         std::mem::swap(&mut self.control, &mut old.control);
@@ -926,12 +926,11 @@ impl ClipLauncher {
         let map = |slot: usize| shift.map_or(Some(slot), |s| s.map(slot));
         self.take_voices(old, map);
         let voices = &self.voices;
-        // A track records into the arrangement whatever place its column moves to: a track
-        // deleted or added before it while it records does not hand its silence to another.
+        // A track's state follows the track, not its column's place: moving or deleting a track
+        // before it while it plays or records does not hand that to another track.
         for new in self.columns.iter_mut() {
-            new.recording_since = old.columns.iter().find(|c| c.track == new.track).and_then(|c| c.recording_since);
-        }
-        for (new, old) in self.columns.iter_mut().zip(old.columns.iter_mut()) {
+            let Some(old) = old.columns.iter_mut().find(|c| c.track == new.track) else { continue };
+            new.recording_since = old.recording_since;
             // A track frozen while a launched clip played goes back to its arrangement: the clip
             // cannot play on, and the file holds the arrangement.
             if new.frozen && !old.frozen {

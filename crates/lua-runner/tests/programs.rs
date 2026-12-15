@@ -480,6 +480,51 @@ fn the_shipped_apc40_script_puts_each_strip_button_on_its_command() {
     assert_eq!(tracks[0]["armed"], json!(true), "{tracks}");
 }
 
+/// Moving a track moves its strip on the hardware: the moved track's activator LED moves from
+/// the second strip to the first, and the first strip's select and fader control the moved
+/// track.
+#[test]
+fn the_shipped_apc40_script_follows_a_moved_track() {
+    let mut fixture = Fixture::claiming("apc40-mkii", include_str!("../../../packs/apc40-mkii/script.lua"));
+    let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("tracks read");
+    let second = tracks[1]["id"].as_u64().expect("the second track's id");
+    fixture
+        .projects
+        .execute("track.setMute", &json!({ "tracks": [second], "mute": true }))
+        .expect("the second track mutes");
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let mode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41];
+    fixture.pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.starts_with(&mode)), "the mode message");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x91, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x90, 50, 127])
+        },
+        "the muted second strip's activator LED",
+    );
+    fixture.projects.execute("track.move", &json!({ "track": second, "to": 0 })).expect("the track moves");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x90, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x91, 50, 127])
+        },
+        "the moved track's strip LEDs",
+    );
+    fixture.midi.play("APC in", 1, &[0x90, 51, 127]);
+    fixture.peek(
+        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.select" && params["track"] == json!(second)),
+    );
+    fixture.projects.poll_plugins();
+    fixture.midi.play("APC in", 1, &[0xB0, 7, 127]);
+    fixture.peek(
+        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.setVolume" && params["tracks"][0] == json!(second)),
+    );
+    fixture.projects.poll_plugins();
+}
+
 /// Quitting turns a controller dark: the host sends every note and controller off before the
 /// claimed output closes, so the APC40's last LEDs do not stay lit after Suhina is gone.
 #[test]

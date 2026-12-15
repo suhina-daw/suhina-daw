@@ -36,6 +36,7 @@ mod instrument;
 mod launch_mappings;
 mod launch_settings;
 mod launcher;
+mod launcher_order;
 mod library;
 mod main_channel;
 mod meters;

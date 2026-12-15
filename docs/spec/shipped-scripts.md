@@ -42,7 +42,8 @@ covers:
   feedback cannot lose a step), set the cue level, and move the 5x8 window with the Bank Select
   arrows (five scenes and eight tracks while Bank is on), the Launcher outlines that window
   and clears it when the device is unplugged or the window is on returns; return tracks take the
-  strips after the Launcher columns; the faders follow the volume fader law and sends use their
+  strips after the Launcher columns, and the strips follow a moved track's new place in the
+  Launcher's track order; the faders follow the volume fader law and sends use their
   -70…0 dB range; the device section locks its device (releasing it when the device is gone or
   replaced) and holds its bank (with Shift+Bank off a replacement at the same path starts its own
   bank; with it on the old bank is kept, clamped to the replacement's last); Shift with the
@@ -52,8 +53,9 @@ covers:
   step; the send gesture names its return, so paging starts a new undo step; and Clip/Dev View and
   Detail View queue the window's actions. Their LEDs read `view.state` — whether the detail area is
   open and shows devices — so they follow the keyboard and View menu too. The whole script's run
-  through the real supervisor — the mode message, clip stop, activator, solo and record arm, and
-  their LEDs — is covered in `crates/lua-runner/tests/programs.rs`.
+  through the real supervisor — the mode message, clip stop, activator, solo and record arm,
+  their LEDs, and a moved track's strip LEDs and controls — is covered in
+  `crates/lua-runner/tests/programs.rs`.
 
 ## What ships
 

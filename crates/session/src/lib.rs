@@ -482,6 +482,9 @@ impl Session {
         // A track saved without a color of its own (before tracks stored one) is given the
         // color it shows, once. Not an edit: nothing to undo.
         project.fill_track_colors();
+        // A file saved before tracks and their Launcher columns shared an order opens with the
+        // columns in track order, as the view and surface programs show them.
+        project.order_launcher_columns();
         Self {
             project,
             source: None,

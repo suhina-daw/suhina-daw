@@ -930,6 +930,9 @@ compact track-on, solo, cue, arm and volume controls. The meter stays separate a
 Pan and sends reappear when the header is widened. Group indentation compresses when necessary
 to keep those controls usable, including at the 160 px minimum header width.
 
+Every command that changes the track order keeps each track's Launcher column with it
+([clip launching](clip-launching.md#tracks-and-columns)).
+
 | Command | Does |
 |---|---|
 | `track.group {tracks, name?}` | A new group track takes the place of the first track; the tracks (with what is inside them) follow it, play into it, and it plays where they played. They must all be in the same group, or in none. Grouping tracks already in a group nests the new group inside it. |

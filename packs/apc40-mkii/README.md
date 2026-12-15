@@ -64,7 +64,9 @@ Sends press or by holding Sends and pressing a Track Select) and User (left alon
 mapping is not built yet, so the mode has no effect yet), each button lighting its mode. The
 return tracks take the rightmost strips after the Launcher columns, so their faders, pan, mute,
 solo, crossfade, track select and device section work; their clip pads stay dark, and their Stop
-and Arm buttons do nothing. Record records the arrangement (`transport.record`) and lights while
+and Arm buttons do nothing. The strips follow the Launcher's track order, so moving a track in
+Suhina moves its strip, pads, buttons, fader and encoder with it; the return tracks stay on the
+rightmost strips. Record records the arrangement (`transport.record`) and lights while
 it does; Session Record arms empty pads on armed tracks to record (a second press on the recording
 slot ends its take), and lights while armed or a slot take runs; Tap Tempo takes its taps'
 spacing, the tempo encoder turns a BPM a click, and Nudge −/+ step it. The cue level knob sets the

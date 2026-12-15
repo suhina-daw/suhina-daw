@@ -612,6 +612,34 @@ fn an_arrangement_recording_follows_its_track_through_a_graph_swap() {
     assert_eq!(onsets(&out), Vec::<usize>::new(), "track 2 still records");
 }
 
+/// Moving a track keeps its column's playing clip and queued stop with its track, not with its
+/// old column index.
+#[test]
+fn a_playing_clip_and_queued_stop_follow_their_track_through_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClip { column: 0, slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), Some(0));
+    controller.send(LaunchCommand::StopColumn { column: 0 }).unwrap();
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), Some(Queued::Stop));
+    controller.update(&moved).unwrap();
+    for _ in 0..16 {
+        renderer.process(&mut block);
+    }
+    let status = controller.monitor().column(1).expect("track 1's new column");
+    assert_eq!((status.playing, status.queued), (Some(0), Some(Queued::Stop)));
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), None, "track 2's column stays empty");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
+}
+
 /// A track that plays a launched clip when its recording into the arrangement starts keeps that
 /// clip's sounding notes: only the arrangement's are released.
 #[test]
