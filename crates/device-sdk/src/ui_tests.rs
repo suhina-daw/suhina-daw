@@ -255,6 +255,14 @@ fn envelope_widgets_round_trip_and_reject_invalid_stage_references() {
     };
     ui.validate(&params).unwrap();
     assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
+    // Log-scaled time parameters with a positive minimum are valid.
+    let log_params = [
+        Parameter::new("a", "Attack", (0.0005, 60.), 0.004),
+        Parameter::new("d", "Decay", (0.0005, 60.), 0.35),
+        Parameter::new("s", "Sustain", (0., 1.), 0.75),
+        Parameter::new("r", "Release", (0.001, 60.), 0.3),
+    ];
+    ui.validate(&log_params).unwrap();
     for attack in ["missing", "d"] {
         if let Some(Widget::Envelope { attack: a, .. }) = &mut ui.controls[0].widget {
             *a = attack.into();

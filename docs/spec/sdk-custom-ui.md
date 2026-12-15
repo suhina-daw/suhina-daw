@@ -509,8 +509,8 @@ Historical canvases without `SampleRecording` retain the inline recording strip 
 
 `Envelope { attack, decay, level, release }` is a host-rendered interactive graph
 with named parameter references and no X/Y bindings. Attack, Decay and optional
-Release reference distinct time parameters starting at zero, with maxima at most
-60 seconds. With Release, Level is 0..1 sustain; without Release, Level straddles
+Release reference distinct time parameters starting at zero or a positive minimum
+(for logarithmic time controls), with maxima at most 60 seconds. With Release, Level is 0..1 sustain; without Release, Level straddles
 zero and controls a bipolar Attack/Decay peak. Missing/duplicate references and
 incompatible ranges are rejected. Bounds must be at least 40 by 32 pixels.
 The host draws the graph on the panel background with a thin theme-border zero-level

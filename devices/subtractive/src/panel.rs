@@ -61,20 +61,6 @@ fn push(
     });
 }
 
-fn panel(ui: &mut DeviceUi, label: &str, bounds: [f32; 4]) {
-    push(
-        ui,
-        format!("panel_{}", ui.controls.len()),
-        label,
-        bounds,
-        Some(Widget::Panel { label: label.into() }),
-        UiGesture::Drag,
-        None,
-        None,
-        "",
-    );
-}
-
 fn label(ui: &mut DeviceUi, text: &str, bounds: [f32; 4]) {
     push(
         ui,
@@ -100,6 +86,76 @@ fn graphic(ui: &mut DeviceUi, name: &str, bounds: [f32; 4], drawing: Vec<Draw>) 
         None,
         None,
         name,
+    );
+}
+
+fn section_title(ui: &mut DeviceUi, title: &str, bounds: [f32; 4]) {
+    graphic(
+        ui,
+        title,
+        bounds,
+        vec![Draw::Text {
+            position: [0.0.into(), 0.0.into()],
+            text: title.into(),
+            size: 10.0,
+            color: [3, 1, 5, 255],
+            parameter: None,
+            decimals: 0,
+            align: TextAlign::Left,
+            format: TextFormat::Number,
+        }],
+    );
+}
+
+fn section_lines(ui: &mut DeviceUi, width: f32, height: f32, vertical: &[f32], horizontal: &[f32]) {
+    let color = [3, 1, 4, 120];
+    let mut drawing = Vec::with_capacity(vertical.len() + horizontal.len());
+    for &x in vertical {
+        drawing.push(Draw::Line {
+            from: [x.into(), 4.0.into()],
+            to: [x.into(), (height - 4.0).into()],
+            color,
+            width: 1.0,
+        });
+    }
+    for &y in horizontal {
+        drawing.push(Draw::Line {
+            from: [4.0.into(), y.into()],
+            to: [(width - 4.0).into(), y.into()],
+            color,
+            width: 1.0,
+        });
+    }
+    graphic(ui, "Section dividers", [0.0, 0.0, width, height], drawing);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn envelope_widget(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    attack: &str,
+    decay: &str,
+    level: &str,
+    release: Option<&str>,
+    tooltip: &str,
+) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::Envelope {
+            attack: attack.into(),
+            decay: decay.into(),
+            level: level.into(),
+            release: release.map(Into::into),
+        }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
     );
 }
 
@@ -199,27 +255,6 @@ fn wave_graphic(width: f32, height: f32) -> Vec<Draw> {
         Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
         Draw::Line { from: [0.0.into(), mid.into()], to: [width.into(), mid.into()], color: line, width: 1.0 },
         Draw::Path { points, color: wave, width: 1.5, closed: false, fill: None },
-    ]
-}
-
-fn envelope_graphic(width: f32, height: f32) -> Vec<Draw> {
-    let wave = [3, 0, 3, 230];
-    let grid = [3, 1, 4, 80];
-    let y = |value: f32| height - 2.0 - value * (height - 4.0);
-    let (attack, decay, sustain, release) = (width * 0.16, width * 0.26, width * 0.3, width * 0.28);
-    let points = vec![
-        [UiValue::from(0.0), UiValue::from(y(0.0))],
-        [UiValue::from(attack), UiValue::from(y(1.0))],
-        [UiValue::from(attack + decay * 0.55), UiValue::from(y(0.58))],
-        [UiValue::from(attack + decay), UiValue::from(y(0.42))],
-        [UiValue::from(attack + decay + sustain), UiValue::from(y(0.42))],
-        [UiValue::from(attack + decay + sustain + release * 0.5), UiValue::from(y(0.16))],
-        [UiValue::from(attack + decay + sustain + release), UiValue::from(y(0.0))],
-    ];
-    vec![
-        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
-        Draw::Line { from: [0.0.into(), y(0.5).into()], to: [width.into(), y(0.5).into()], color: grid, width: 1.0 },
-        Draw::Path { points, color: wave, width: 1.6, closed: false, fill: None },
     ]
 }
 
@@ -371,23 +406,19 @@ fn compact() -> DeviceUi {
         hidden_parameters: hidden_parameters(),
         ..DeviceUi::default()
     };
-    let x = [4.0, 220.0, 436.0, 652.0, 868.0];
-    let w = 208.0;
-    let y = 4.0;
-    let h = 160.0;
-    for (i, title) in ["OSC 1", "OSC 2", "FILTER", "ENV / LFO", "VOICE"].iter().enumerate() {
-        panel(&mut ui, title, [x[i], y, w, h]);
-    }
+    let x = [4.0, 148.0, 292.0, 428.0, 620.0, 808.0, 952.0];
+    section_lines(&mut ui, COMPACT_WIDTH, COMPACT_HEIGHT, &[146.0, 290.0, 426.0, 618.0, 806.0, 950.0], &[]);
 
     // Osc 1.
     let ox = x[0];
-    toggle(&mut ui, "osc1_on", "On", [ox + 154.0, 8.0, 48.0, 18.0], "Toggle oscillator 1");
-    menu(&mut ui, "osc1_wave", [ox + 10.0, 30.0, 188.0, 22.0], "Oscillator 1 waveform");
+    section_title(&mut ui, "OSC 1", [ox + 2.0, 4.0, 62.0, 14.0]);
+    toggle(&mut ui, "osc1_on", "On", [ox + 90.0, 4.0, 46.0, 16.0], "Toggle oscillator 1");
+    menu(&mut ui, "osc1_wave", [ox + 2.0, 24.0, 136.0, 20.0], "Oscillator 1 waveform");
     dial(
         &mut ui,
         "osc1_oct",
         "Oct",
-        [ox + 6.0, 62.0, 64.0, 96.0],
+        [ox + 2.0, 50.0, 66.0, 92.0],
         TextFormat::Number,
         0,
         false,
@@ -397,32 +428,23 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc1_shape",
         "Shape",
-        [ox + 72.0, 62.0, 64.0, 96.0],
+        [ox + 72.0, 50.0, 66.0, 92.0],
         TextFormat::Percent,
         0,
         false,
         "Waveform-specific Shape of oscillator 1",
     );
-    dial(
-        &mut ui,
-        "osc1_gain",
-        "Gain",
-        [ox + 138.0, 62.0, 64.0, 96.0],
-        TextFormat::Decibels,
-        1,
-        false,
-        "Oscillator 1 level into the filter or mix",
-    );
 
     // Osc 2.
     let ox = x[1];
-    toggle(&mut ui, "osc2_on", "On", [ox + 154.0, 8.0, 48.0, 18.0], "Toggle oscillator 2");
-    menu(&mut ui, "osc2_wave", [ox + 10.0, 30.0, 188.0, 22.0], "Oscillator 2 waveform");
+    section_title(&mut ui, "OSC 2", [ox + 2.0, 4.0, 62.0, 14.0]);
+    toggle(&mut ui, "osc2_on", "On", [ox + 90.0, 4.0, 46.0, 16.0], "Toggle oscillator 2");
+    menu(&mut ui, "osc2_wave", [ox + 2.0, 24.0, 136.0, 20.0], "Oscillator 2 waveform");
     dial(
         &mut ui,
         "osc2_oct",
         "Oct",
-        [ox + 6.0, 62.0, 64.0, 96.0],
+        [ox + 2.0, 50.0, 66.0, 92.0],
         TextFormat::Number,
         0,
         false,
@@ -432,27 +454,53 @@ fn compact() -> DeviceUi {
         &mut ui,
         "osc2_detune",
         "Detune",
-        [ox + 72.0, 62.0, 64.0, 96.0],
+        [ox + 72.0, 50.0, 66.0, 92.0],
         TextFormat::Number,
         2,
         false,
         "Fine detune of oscillator 2 in semitones",
     );
+
+    // Oscillator mix.
+    let ox = x[2];
+    section_title(&mut ui, "OSC MIX", [ox + 2.0, 4.0, 66.0, 14.0]);
+    toggle(&mut ui, "noise_on", "Noise", [ox + 72.0, 4.0, 58.0, 16.0], "Toggle the white-noise generator");
+    dial(
+        &mut ui,
+        "osc1_gain",
+        "Osc 1",
+        [ox + 2.0, 46.0, 40.0, 86.0],
+        TextFormat::Decibels,
+        0,
+        false,
+        "Oscillator 1 level into the filter or mix",
+    );
     dial(
         &mut ui,
         "osc2_gain",
-        "Gain",
-        [ox + 138.0, 62.0, 64.0, 96.0],
+        "Osc 2",
+        [ox + 45.0, 46.0, 40.0, 86.0],
         TextFormat::Decibels,
-        1,
+        0,
         false,
         "Oscillator 2 level into the filter or mix",
     );
+    dial(
+        &mut ui,
+        "noise_gain",
+        "Noise",
+        [ox + 88.0, 46.0, 40.0, 86.0],
+        TextFormat::Decibels,
+        0,
+        false,
+        "White-noise level into the filter or mix",
+    );
+    graphic(&mut ui, "Oscillator waveform display", [ox + 2.0, 137.0, 128.0, 23.0], wave_graphic(128.0, 23.0));
 
     // Filter.
-    let ox = x[2];
-    menu(&mut ui, "filter_type", [ox + 10.0, 28.0, 96.0, 22.0], "Low-pass filter model");
-    toggle(&mut ui, "noise_on", "Noise", [ox + 120.0, 30.0, 76.0, 18.0], "Toggle the white-noise generator");
+    let ox = x[3];
+    section_title(&mut ui, "FILTER", [ox + 2.0, 4.0, 62.0, 14.0]);
+    menu(&mut ui, "filter_type", [ox + 86.0, 3.0, 100.0, 20.0], "Low-pass filter model");
     for (i, (id, caption, format, log, hint)) in [
         ("filter_freq", "Freq", TextFormat::Frequency, true, "Low-pass cutoff frequency"),
         ("filter_res", "Res", TextFormat::Percent, false, "Low-pass resonance; high values self-oscillate"),
@@ -462,39 +510,44 @@ fn compact() -> DeviceUi {
     .iter()
     .enumerate()
     {
-        dial(&mut ui, id, caption, [ox + 3.0 + i as f32 * 50.0, 58.0, 48.0, 100.0], *format, 0, *log, hint);
+        dial(&mut ui, id, caption, [ox + 2.0 + i as f32 * 46.0, 34.0, 44.0, 118.0], *format, 0, *log, hint);
     }
 
-    // Env 1 and LFO panels inside column 4.
-    let ox = x[3];
-    panel(&mut ui, "ENV 1", [ox, 4.0, w, 78.0]);
-    for (i, (id, caption, format, hint)) in [
-        ("env1_attack", "A", TextFormat::Seconds, "Envelope 1 attack time"),
-        ("env1_decay", "D", TextFormat::Seconds, "Envelope 1 decay time"),
-        ("env1_sustain", "S", TextFormat::Percent, "Envelope 1 sustain level"),
-        ("env1_release", "R", TextFormat::Seconds, "Envelope 1 release time"),
+    // Env 1: its four knobs stay, with the reusable interactive ADSR graph below them.
+    let ox = x[4];
+    section_title(&mut ui, "ENV 1", [ox + 2.0, 4.0, 60.0, 14.0]);
+    for (i, (id, caption, format, log, hint)) in [
+        ("env1_attack", "A", TextFormat::Seconds, true, "Envelope 1 attack time"),
+        ("env1_decay", "D", TextFormat::Seconds, true, "Envelope 1 decay time"),
+        ("env1_sustain", "S", TextFormat::Percent, false, "Envelope 1 sustain level"),
+        ("env1_release", "R", TextFormat::Seconds, true, "Envelope 1 release time"),
     ]
     .iter()
     .enumerate()
     {
-        dial(
-            &mut ui,
-            id,
-            caption,
-            [ox + 3.0 + i as f32 * 50.0, 14.0, 48.0, 64.0],
-            *format,
-            2,
-            matches!(id, &"env1_attack" | &"env1_decay" | &"env1_release"),
-            hint,
-        );
+        dial(&mut ui, id, caption, [ox + 2.0 + i as f32 * 45.0, 20.0, 44.0, 68.0], *format, 0, *log, hint);
     }
-    panel(&mut ui, "LFO", [ox, 86.0, w, 78.0]);
-    menu(&mut ui, "lfo_wave", [ox + 8.0, 106.0, 84.0, 20.0], "LFO waveform");
+    envelope_widget(
+        &mut ui,
+        "env1_graph",
+        "Envelope 1",
+        [ox + 2.0, 92.0, 180.0, 64.0],
+        "env1_attack",
+        "env1_decay",
+        "env1_sustain",
+        Some("env1_release"),
+        "Envelope 1 amplitude contour",
+    );
+
+    // LFO.
+    let ox = x[5];
+    section_title(&mut ui, "LFO", [ox + 2.0, 4.0, 50.0, 14.0]);
+    menu(&mut ui, "lfo_wave", [ox + 2.0, 22.0, 136.0, 20.0], "LFO waveform");
     dial(
         &mut ui,
         "lfo_rate",
         "Rate",
-        [ox + 96.0, 102.0, 54.0, 60.0],
+        [ox + 2.0, 46.0, 66.0, 72.0],
         TextFormat::Frequency,
         2,
         true,
@@ -504,22 +557,24 @@ fn compact() -> DeviceUi {
         &mut ui,
         "lfo_amount",
         "Amt",
-        [ox + 150.0, 102.0, 54.0, 60.0],
+        [ox + 72.0, 46.0, 66.0, 72.0],
         TextFormat::Percent,
         0,
         false,
         "LFO modulation amount",
     );
+    graphic(&mut ui, "LFO waveform display", [ox + 2.0, 122.0, 136.0, 34.0], lfo_graphic(136.0, 34.0));
 
-    // Voice.
-    let ox = x[4];
-    menu(&mut ui, "voice_mode", [ox + 10.0, 28.0, 96.0, 22.0], "Poly, Mono, Stereo or Unison");
-    menu(&mut ui, "voices", [ox + 112.0, 28.0, 86.0, 22.0], "Total voice budget");
+    // Voice and global controls.
+    let ox = x[6];
+    section_title(&mut ui, "VOICE", [ox + 2.0, 4.0, 60.0, 14.0]);
+    menu(&mut ui, "voice_mode", [ox + 2.0, 20.0, 72.0, 20.0], "Poly, Mono, Stereo or Unison");
+    menu(&mut ui, "voices", [ox + 76.0, 20.0, 46.0, 20.0], "Total voice budget");
     dial(
         &mut ui,
         "variation",
-        "Variation",
-        [ox + 6.0, 58.0, 64.0, 86.0],
+        "Var",
+        [ox + 2.0, 46.0, 38.0, 98.0],
         TextFormat::Percent,
         0,
         false,
@@ -529,23 +584,23 @@ fn compact() -> DeviceUi {
         &mut ui,
         "glide",
         "Glide",
-        [ox + 72.0, 58.0, 64.0, 86.0],
+        [ox + 42.0, 46.0, 38.0, 98.0],
         TextFormat::Seconds,
-        2,
+        0,
         false,
         "Mono legato glide time",
     );
     dial(
         &mut ui,
         "volume",
-        "Volume",
-        [ox + 138.0, 58.0, 64.0, 86.0],
+        "Vol",
+        [ox + 82.0, 46.0, 38.0, 98.0],
         TextFormat::Decibels,
         1,
         false,
         "Master output volume",
     );
-    graphic(&mut ui, "Output peak", [ox + 10.0, 148.0, 188.0, 12.0], peak_meter(188.0, 12.0));
+    graphic(&mut ui, "Output peak", [ox + 2.0, 148.0, 120.0, 12.0], peak_meter(120.0, 12.0));
 
     ui
 }
@@ -564,9 +619,12 @@ fn expanded() -> DeviceUi {
     let bottom = 248.0;
     let bottom_h = 304.0;
     let titles = ["OSC 1", "OSC 2 / NOISE", "FILTER", "PITCH / ENV 1", "ENV 2 / CYCLING", "LFO", "MOD MATRIX", "VOICE"];
+    section_lines(&mut ui, EXPANDED_WIDTH, EXPANDED_HEIGHT, &[316.0, 632.0, 948.0], &[244.0]);
     for (i, title) in titles.iter().enumerate() {
-        let (x, y, h) = if i < 4 { (cols[i], top, top_h) } else { (cols[i - 4], bottom, bottom_h) };
-        panel(&mut ui, title, [x, y, cw, h]);
+        let x = if i < 4 { cols[i] } else { cols[i - 4] };
+        let y = if i < 4 { top } else { bottom };
+        let _ = (top_h, bottom_h, cw);
+        section_title(&mut ui, title, [x + 8.0, y + 2.0, cw - 16.0, 16.0]);
     }
 
     // OSC 1.
@@ -665,7 +723,7 @@ fn expanded() -> DeviceUi {
         false,
         "Oscillator 2 level",
     );
-    panel(&mut ui, "NOISE", [x + 10.0, 150.0, 296.0, 74.0]);
+    section_title(&mut ui, "NOISE", [x + 14.0, 152.0, 90.0, 14.0]);
     dial(
         &mut ui,
         "noise_gain",
@@ -840,7 +898,17 @@ fn expanded() -> DeviceUi {
         true,
         "Envelope 1 release time",
     );
-    graphic(&mut ui, "Envelope 1 shape", [x + 10.0, 200.0, 296.0, 26.0], envelope_graphic(296.0, 26.0));
+    envelope_widget(
+        &mut ui,
+        "env1_graph",
+        "Envelope 1",
+        [x + 10.0, 198.0, 288.0, 36.0],
+        "env1_attack",
+        "env1_decay",
+        "env1_sustain",
+        Some("env1_release"),
+        "Envelope 1 amplitude contour",
+    );
 
     // Env 2 and cycling.
     let x = cols[0];
@@ -947,7 +1015,20 @@ fn expanded() -> DeviceUi {
             show_last(&mut ui, equals("env2_rate_mode", index as f32));
         }
     }
+    envelope_widget(
+        &mut ui,
+        "env2_graph",
+        "Envelope 2",
+        [x + 166.0, y + 176.0, 140.0, 58.0],
+        "env2_attack",
+        "env2_decay",
+        "env2_sustain",
+        Some("env2_release"),
+        "Envelope 2 modulation contour",
+    );
+    show_last(&mut ui, equals("env2_cycling", 0.0));
     graphic(&mut ui, "Cycling Envelope shape", [x + 166.0, y + 176.0, 140.0, 58.0], cycling_graphic(140.0, 58.0));
+    show_last(&mut ui, equals("env2_cycling", 1.0));
     label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 236.0, 280.0, 14.0]);
 
     // LFO.
@@ -1217,6 +1298,46 @@ mod tests {
         assert!(compact_bound.contains(&"volume"));
         assert!(!compact_bound.contains(&"variation_seed"));
         assert!(expanded.controls.iter().any(|c| matches!(c.widget, Some(Widget::Dial { .. }))));
+        assert!(compact.controls.iter().any(|c| c.id == "env1_graph"));
+        for parameter in ["env1_attack", "env1_decay", "env1_sustain", "env1_release"] {
+            assert!(
+                compact.controls.iter().any(|c| c.y.as_ref().is_some_and(|b| b.parameter == parameter)),
+                "compact keeps the {parameter} knob"
+            );
+        }
+        // Both envelopes use the host-drawn ADSR widget while their A/S/D/R knobs remain.
+        for (id, attack, decay, level, release) in [
+            ("env1_graph", "env1_attack", "env1_decay", "env1_sustain", "env1_release"),
+            ("env2_graph", "env2_attack", "env2_decay", "env2_sustain", "env2_release"),
+        ] {
+            let graph = expanded.controls.iter().find(|c| c.id == id).expect("envelope graph");
+            assert!(matches!(
+                &graph.widget,
+                Some(Widget::Envelope { attack: a, decay: d, level: l, release: Some(r) })
+                    if a == attack && d == decay && l == level && r == release
+            ));
+            let knobs: Vec<&str> = expanded
+                .controls
+                .iter()
+                .filter(|c| c.id.contains("_dial"))
+                .flat_map(|c| c.y.as_ref().map(|b| b.parameter.as_str()))
+                .collect();
+            for param in [attack, decay, level, release] {
+                assert!(knobs.contains(&param), "missing knob for {param}");
+            }
+        }
+        let env2_graph = expanded.controls.iter().find(|c| c.id == "env2_graph").unwrap();
+        assert!(env2_graph.visible_when.as_ref().is_some_and(|v| (v.evaluate(&|_, _, _| 0.) - 1.).abs() < 1e-6));
+        let cycling = expanded.controls.iter().find(|c| c.name == "Cycling Envelope shape").unwrap();
+        assert!(
+            cycling.visible_when.as_ref().is_some_and(|v| (v.evaluate(&|id, _, _| if id == "env2_cycling" {
+                1.
+            } else {
+                0.
+            }) - 1.)
+                .abs()
+                < 1e-6)
+        );
     }
 
     #[test]

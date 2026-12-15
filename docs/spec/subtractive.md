@@ -198,19 +198,24 @@ is a typed SDK widget or a passive drawing using theme tokens, so themes change 
 colors (`--device-display`, `--device-series-1` to `5`), fonts and control styling without moving
 the layout.
 
-The compact row (1080 by 168 px) shows the performance essentials: Osc 1 and Osc 2 wave menus,
-octave, Shape, Detune and gains, Noise, filter Type, Frequency, Resonance, Key and High-pass, the
-envelope and LFO summaries, voice Mode, Voices, Variation and Volume, with small section panels and
-a signal-flow strip drawn from theme tokens. Dials are native `Dial` widgets with captions and
-tooltips; choices are menus.
+The compact row (1080 by 168 px) is one continuous control surface without separate boxed
+sections. Accent-token headings and thin theme-border dividers lay out seven columns from left to
+right: Osc 1 (On toggle, wave menu, Oct and Shape), Osc 2 (On toggle, wave menu, Oct and Detune),
+Osc Mix (Noise toggle, Osc 1/Osc 2/Noise gain dials and a waveform display), Filter (Type menu,
+Frequency, Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive ADSR
+graph below them), LFO (wave menu, Rate and Amount knobs and a waveform display), and Voice (Mode,
+Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets
+with captions and tooltips; choices are menus.
 
-The expanded panel (1180 by 500 px) holds all 80 parameters in labeled sections: Osc 1 and
-Osc 2, Noise and Pitch Mod, Filter and LP Freq Mod, Env 1 and Env 2/Cycling Env (with mode-dependent
-Rate/Ratio/Time/Sync fields), LFO, the three-row matrix, and Voice/Global controls. Mode-specific
-fields are shown only in their mode; every parameter is bound on the expanded canvas. Two colored
-signal-flow diagrams and envelope/LFO previews are drawn with token colors and parameter-driven
-expressions. Live readouts show active voice count and output peaks in the compact panel.
-
+The expanded editor (1264 by 560 px) continues the same single-surface style with accent headings
+and theme-border dividers, holding all 80 parameters in eight sections: Osc 1, Osc 2/Noise, Filter,
+Pitch/Env 1, Env 2/Cycling, LFO, Mod Matrix and Voice. Mode-specific fields are shown only in their
+mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cycling Envelope 2 each
+pair their A/D/S/R knobs with the reusable host-drawn interactive `Widget::Envelope` graph; when
+Envelope 2 is switched to Cycling, its graph becomes the cycling shape preview. Waveform, LFO and
+cycling displays, a signal-flow diagram and live peak readouts are drawn with theme tokens.
+`Device::readouts` publishes output peaks, linear meter values and active voice count for the
+compact panel's peak meter.
 ## Presets
 
 `presets/subtractive/` ships CC0 factory presets of Suhina's own: a warm poly pad, a round bass,

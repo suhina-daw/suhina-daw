@@ -737,7 +737,7 @@ impl DeviceUi {
                                                 p.min < 0. && p.max > 0.
                                             }
                                         } else {
-                                            p.min == 0. && p.max <= 60.
+                                            p.min >= 0. && p.max <= 60.
                                         }
                                 })
                             })
