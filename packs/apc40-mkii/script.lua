@@ -122,9 +122,14 @@ local device_locked = false
 local locked_track, locked_path, locked_reading, locked_token, locked_id = nil, nil, nil, nil, nil
 -- Shift is held while its button is down, for Session Overview and the other combinations.
 local shift_down = false
+-- The gate and repeat pad presses whose releases owe clip.release.
+local held_pad_launches = {}
 
 -- What each LED last had, so a refresh writes only what changed; and the output port.
 local leds = {}
+-- What each RGB pad last showed, and the primary colour last written to it.
+local pad_shown = {}
+local pad_primary = {}
 local out = nil
 
 -- The subscriptions, by the token each returned.
@@ -928,18 +933,33 @@ local function led(channel, note, velocity)
     end
 end
 
+-- Writes one pad LED on its RGB type channel.
+local function pad_send(channel, note, velocity)
+    if out ~= nil then
+        suhina.send(out, suhina.midi.note_on(channel, note, velocity))
+    end
+end
+
 -- One RGB pad: a solid colour on the primary channel, or an animation on its own channel with
 -- the primary dark, so a pulse or blink goes between the colour and off rather than over the
--- previous colour.
+-- previous colour. The pad's MIDI channel on its last message picks the LED type, and the
+-- secondary colour is shared by the pulsing and blinking channels, so never write off on a
+-- channel the pad is leaving: that would select that animation with a dark secondary colour.
 local function pad_led(note, velocity, kind)
+    local shown = kind * 128 + velocity
+    if pad_shown[note] == shown then
+        return
+    end
+    pad_shown[note] = shown
     if kind == PRIMARY then
-        led(PRIMARY, note, velocity)
-        led(PULSE, note, OFF)
-        led(BLINK, note, OFF)
+        pad_primary[note] = velocity
+        pad_send(PRIMARY, note, velocity)
     else
-        led(PRIMARY, note, OFF)
-        led(PULSE, note, kind == PULSE and velocity or OFF)
-        led(BLINK, note, kind == BLINK and velocity or OFF)
+        if pad_primary[note] ~= OFF then
+            pad_primary[note] = OFF
+            pad_send(PRIMARY, note, OFF)
+        end
+        pad_send(kind, note, velocity)
     end
 end
 
@@ -1237,10 +1257,21 @@ local function jump_bank(index)
     end
 end
 
+-- The launch mode of a slot's clip, as project.launcher names it; older readings without the
+-- field are trigger clips.
+local function slot_launch_mode(slot)
+    local mode = slot ~= nil and slot.launch_mode or nil
+    if type(mode) == "string" then
+        return mode
+    end
+    return "trigger"
+end
+
 -- A press: pads and scenes launch, the track buttons act, the transport runs.
 local function press(channel, note, timestamp)
     if channel == 0 and note >= 0 and note <= 39 then
         local track, scene = pad_of(note)
+        held_pad_launches[note] = nil
         if shift_down then
             -- Session Overview: the pad chooses that 8-track by 5-scene matrix.
             track_offset = track * 8
@@ -1275,7 +1306,20 @@ local function press(channel, note, timestamp)
                 return
             end
         end
+        local launch_mode = slot_launch_mode(slot)
+        local column_state_now = column_state(track)
+        local playing = not is_nil(slot.clip) and column_state_now ~= nil
+            and not is_nil(column_state_now.playing)
+            and column_state_now.playing.scene == project_scene
+        -- A playing trigger clip's press stops its track, as the window's launch control does.
+        if playing and launch_mode == "trigger" then
+            suhina.command("track.stop", { track = id })
+            return
+        end
         suhina.command("clip.launch", { track = id, scene = project_scene })
+        if launch_mode == "gate" or launch_mode == "repeat" then
+            held_pad_launches[note] = { track = id, scene = project_scene }
+        end
     elseif channel == 0 and note >= 82 and note <= 86 then
         local scene = note - 82
         local row = (not is_nil(grid)) and grid.scenes[window_scene(scene) + 1] or nil
@@ -1586,9 +1630,15 @@ local function cc_received(channel, controller, value)
     end
 end
 
--- A button letting go; Shift and Sends are the ones whose held state matters.
+-- A button letting go: a gate or repeat clip's pad release, then Shift and Sends.
 local function release(channel, note)
-    if channel == 0 and note == SHIFT and shift_down then
+    if channel == 0 and note >= 0 and note <= 39 then
+        local held = held_pad_launches[note]
+        if held ~= nil then
+            held_pad_launches[note] = nil
+            suhina.command("clip.release", { track = held.track, scene = held.scene })
+        end
+    elseif channel == 0 and note == SHIFT and shift_down then
         shift_down = false
         refresh()
     elseif channel == 0 and note == SENDS_MODE and sends_down then
@@ -1657,6 +1707,7 @@ suhina.on_ports(function(inputs, outputs)
     ports_open = #inputs + #outputs > 0
     -- A port set change can lose the button-up note; no held mode survives it.
     shift_down, sends_down = false, false
+    held_pad_launches = {}
     sends_page_on_release, sends_used = false, false
     bank_jump = false
     if not ports_open then
@@ -1670,6 +1721,8 @@ suhina.on_ports(function(inputs, outputs)
     -- The device may hold LEDs from before: send every control again, whatever changed. A
     -- port set change can also be a replug, so report the window again.
     leds = {}
+    pad_shown = {}
+    pad_primary = {}
     reported_window = nil
     refresh()
 end)

@@ -497,7 +497,12 @@ impl Fake {
     /// The same grid with the clips' colour and the clips disabled, as `project.launcher`
     /// reports a switched-off clip.
     fn launcher_grid_with_disabled_color(&self, scenes: &[(u64, &str)], color: Option<&str>) {
-        self.launcher_grid_where_enabled(scenes, color, 8, |track| track < 2, false);
+        self.launcher_grid_where_enabled(scenes, color, 8, |track| track < 2, false, None);
+    }
+
+    /// A grid whose first track's clips have the given launch mode, for gate and repeat pads.
+    fn launcher_grid_launch_mode(&self, scenes: &[(u64, &str)], color: Option<&str>, mode: &str) {
+        self.launcher_grid_where_enabled(scenes, color, 8, |track| track == 0, true, Some(mode));
     }
 
     fn launcher_grid_slots(&self, scenes: &[(u64, &str)], color: Option<&str>, clips: bool) {
@@ -530,7 +535,7 @@ impl Fake {
         track_count: u32,
         has_clip: impl Fn(u32) -> bool,
     ) {
-        self.launcher_grid_where_enabled(scenes, color, track_count, has_clip, true);
+        self.launcher_grid_where_enabled(scenes, color, track_count, has_clip, true, None);
     }
 
     fn launcher_grid_where_enabled(
@@ -540,6 +545,7 @@ impl Fake {
         track_count: u32,
         has_clip: impl Fn(u32) -> bool,
         enabled: bool,
+        launch_mode: Option<&str>,
     ) {
         let grid = self.lua.create_table().unwrap();
         let list = self.lua.create_table().unwrap();
@@ -562,6 +568,9 @@ impl Fake {
                     slot.set("enabled", enabled).unwrap();
                     if let Some(color) = color {
                         slot.set("color", color).unwrap();
+                    }
+                    if let Some(mode) = launch_mode {
+                        slot.set("launch_mode", mode).unwrap();
                     }
                 }
                 slot.set("stop_button", true).unwrap();
@@ -2116,6 +2125,93 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
         "the recording pad pulses red: {:?}",
         fake.sends.borrow()
     );
+}
+
+/// An animated pad sends only the messages its new state needs: the primary colour goes dark
+/// before an animation, a pulse or blink never writes off on the channel it leaves (which would
+/// leave the pad flashing or dark), and returning to its clip colour writes the primary colour
+/// again after an animation.
+#[test]
+fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
+    let script = include_str!("../../../packs/apc40-mkii/script.lua");
+    let fake = Fake::new(script);
+    fake.ports();
+    fake.strips(&[1]);
+    let pad = |send: &(String, Vec<u8>)| send.1.len() == 3 && send.1[1] == 32 && send.1[0] & 0xF0 == 0x90;
+    let before = fake.sends.borrow().len();
+    fake.launcher_grid_with_color(&[(10, "Intro")], Some("#ff9939"));
+    let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
+    assert_eq!(sent.last().map(Vec::as_slice), Some([0x90, 32, 96].as_slice()), "orange solid: {sent:?}");
+
+    // Playing: primary goes dark, then the pulsing channel takes the green as the last message.
+    let before = fake.sends.borrow().len();
+    fake.launcher_state(&[(0, 0)]);
+    let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
+    assert_eq!(sent, vec![vec![0x90, 32, 0], vec![0x96, 32, 21]], "playing pulses green from a dark primary: {sent:?}");
+
+    // Stopped again: the clip colour returns on the primary channel, with no off after it.
+    let before = fake.sends.borrow().len();
+    fake.launcher_state(&[]);
+    let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
+    assert_eq!(sent, vec![vec![0x90, 32, 96]], "orange solid again, without a stale animation write: {sent:?}");
+
+    // Queued blinks yellow, then playing switches to pulsing green without clearing yellow off.
+    let before = fake.sends.borrow().len();
+    fake.launcher_state_queued(&[], &[(0, 0)]);
+    let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
+    assert_eq!(sent, vec![vec![0x90, 32, 0], vec![0x9B, 32, 13]], "queued blinks yellow from a dark primary: {sent:?}");
+    let before = fake.sends.borrow().len();
+    fake.launcher_state(&[(0, 0)]);
+    let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
+    assert_eq!(sent, vec![vec![0x96, 32, 21]], "playing pulses green without clearing the blink: {sent:?}");
+}
+
+/// A playing trigger clip's pad press stops its track, as the window's launch control does; a
+/// toggle clip sends clip.launch even while playing, and a gate or repeat clip sends
+/// clip.release when its pad is let go.
+#[test]
+fn clip_pad_presses_stop_trigger_clips_and_release_gate_and_repeat_clips() {
+    let script = include_str!("../../../packs/apc40-mkii/script.lua");
+    let fake = Fake::new(script);
+    fake.ports();
+    fake.strips(&[1]);
+    fake.launcher_grid_with_color(&[(10, "Intro")], Some("#ff9939"));
+    fake.launcher_state(&[(0, 0)]);
+    fake.press(32);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.stop", "a playing trigger pad stops its track: {command:?}");
+    assert_eq!(command.track, Some(1), "{command:?}");
+    let before = fake.commands.borrow().len();
+    fake.release(32);
+    assert_eq!(fake.commands.borrow().len(), before, "the trigger release sends nothing: {:?}", fake.commands());
+
+    let fake = Fake::new(script);
+    fake.ports();
+    fake.strips(&[1]);
+    fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), "toggle");
+    fake.launcher_state(&[(0, 0)]);
+    let before = fake.commands.borrow().len();
+    fake.press(32);
+    let command = fake.last_command();
+    assert_eq!(command.id, "clip.launch", "a toggle pad relaunches and lets the engine stop it: {command:?}");
+    assert!(fake.commands.borrow()[before..].iter().all(|c| c.id != "track.stop"), "{:?}", fake.commands());
+    fake.release(32);
+    assert_eq!(fake.last_command().id, "clip.launch", "a toggle release sends nothing: {:?}", fake.commands());
+
+    for mode in ["gate", "repeat"] {
+        let fake = Fake::new(script);
+        fake.ports();
+        fake.strips(&[1]);
+        fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), mode);
+        fake.press(32);
+        let command = fake.last_command();
+        assert_eq!(command.id, "clip.launch", "{mode}: {command:?}");
+        assert_eq!((command.track, command.scene), (Some(1), Some(0)), "{mode}: {command:?}");
+        fake.release(32);
+        let command = fake.last_command();
+        assert_eq!(command.id, "clip.release", "{mode}: {command:?}");
+        assert_eq!((command.track, command.scene), (Some(1), Some(0)), "{mode}: {command:?}");
+    }
 }
 
 /// A stop queued at the next boundary blinks the track's Clip Stop button.
