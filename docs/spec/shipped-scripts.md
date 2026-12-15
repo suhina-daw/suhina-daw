@@ -29,8 +29,9 @@ covers:
   order, and the device arrows change the selected device (#1679); a clip pad takes the clip's
   colour, matched to the protocol's palette in linear light with a hue term, so a vivid colour
   keeps the vivid entry instead of a pale sibling and a dark purple stays purple; playing and
-  recording pads use the protocol's 1/2-note pulsing LED type and queued pads its blinking type,
-  writing only the channel of the new state so a pad never leaves an off animation behind; a
+  recording pads use the protocol's 1/2-note pulsing LED type (playing between two greens so the
+  pulse stays bright) and queued pads its blinking type, writing only the channel of the new
+  state so a pad never leaves an off animation behind; a
   playing trigger pad's press stops its track (`track.stop`), gate and repeat pads release to
   `clip.release`, and a queued stop blinks the Clip Stop button; a scene launch button lights
   green while its whole row plays and toggles between launching and stopping it; Stop All Clips

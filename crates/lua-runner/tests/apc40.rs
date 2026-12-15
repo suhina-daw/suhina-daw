@@ -2111,6 +2111,11 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
         "the playing pad pulses green: {:?}",
         fake.sends.borrow()
     );
+    assert!(
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 122].as_slice()),
+        "the playing pulse keeps a mid-green primary so it stays bright: {:?}",
+        fake.sends.borrow()
+    );
     // Track 2's clip is queued: its pad blinks yellow.
     fake.launcher_state_queued(&[(0, 0)], &[(1, 0)]);
     assert!(
@@ -2143,11 +2148,12 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(sent.last().map(Vec::as_slice), Some([0x90, 32, 96].as_slice()), "orange solid: {sent:?}");
 
-    // Playing: primary goes dark, then the pulsing channel takes the green as the last message.
+    // Playing: a mid-green primary goes down first, then the pulsing channel takes the bright
+    // green as the last message, so the pulse stays bright rather than fading to black.
     let before = fake.sends.borrow().len();
     fake.launcher_state(&[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(sent, vec![vec![0x90, 32, 0], vec![0x9A, 32, 21]], "playing pulses green from a dark primary: {sent:?}");
+    assert_eq!(sent, vec![vec![0x90, 32, 122], vec![0x9A, 32, 21]], "playing pulses between two greens: {sent:?}");
 
     // Stopped again: the clip colour returns on the primary channel, with no off after it.
     let before = fake.sends.borrow().len();
@@ -2155,15 +2161,20 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(sent, vec![vec![0x90, 32, 96]], "orange solid again, without a stale animation write: {sent:?}");
 
-    // Queued blinks yellow, then playing switches to pulsing green without clearing yellow off.
+    // Queued blinks yellow against off, then playing switches to pulsing green without clearing
+    // the yellow blink off.
     let before = fake.sends.borrow().len();
     fake.launcher_state_queued(&[], &[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(sent, vec![vec![0x90, 32, 0], vec![0x9B, 32, 13]], "queued blinks yellow from a dark primary: {sent:?}");
+    assert_eq!(sent, vec![vec![0x90, 32, 0], vec![0x9B, 32, 13]], "queued blinks yellow: {sent:?}");
     let before = fake.sends.borrow().len();
     fake.launcher_state(&[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(sent, vec![vec![0x9A, 32, 21]], "playing pulses green without clearing the blink: {sent:?}");
+    assert_eq!(
+        sent,
+        vec![vec![0x90, 32, 122], vec![0x9A, 32, 21]],
+        "playing pulses bright green without clearing the blink: {sent:?}"
+    );
 }
 
 /// A playing trigger clip's pad press stops its track, as the window's launch control does; a

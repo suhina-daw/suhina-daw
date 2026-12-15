@@ -39,8 +39,10 @@ local function pad_of(note)
 end
 
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
--- greys, white, red, yellow and green.
+-- greys, white, red, yellow and green; the mid green is the primary colour the playing pulse
+-- alternates against, so it stays bright instead of fading towards black.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
+local GREEN_MID = 122
 -- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
 local AMBER = 8
 -- The RGB LED type is the note's MIDI channel: solid, pulsing 1/2 or blinking 1/24. An
@@ -723,21 +725,22 @@ local function pad_color(text, dim)
     return velocity
 end
 
--- A pad's colour and LED type: red pulsing while its take records, green pulsing while its clip
--- plays, yellow blinking while it is queued, otherwise its clip's colour (or off).
+-- A pad's colour, LED type and the primary colour an animation shows against: red pulsing while
+-- its take records, green pulsing between two greens while its clip plays, yellow blinking
+-- against off while it is queued, otherwise its clip's colour (or off).
 local function pad_state(track, scene)
     local project_scene = window_scene(scene)
     local id = mixer_track(track)
     if id ~= nil and slot_recording(id, project_scene) then
-        return RED, PULSE
+        return RED, PULSE, OFF
     end
     local column = column_state(track)
     if column ~= nil then
         if not is_nil(column.playing) and column.playing.scene == project_scene then
-            return GREEN, PULSE
+            return GREEN, PULSE, GREEN_MID
         end
         if type(column.queued) == "table" and column.queued.scene == project_scene then
-            return YELLOW, BLINK
+            return YELLOW, BLINK, OFF
         end
     end
     if not is_nil(grid) then
@@ -747,16 +750,16 @@ local function pad_state(track, scene)
             if slot ~= nil and not is_nil(slot.clip) then
                 local color = slot.color
                 if not is_nil(color) and type(color) == "string" then
-                    return pad_color(color, slot.enabled == false), PRIMARY
+                    return pad_color(color, slot.enabled == false), PRIMARY, OFF
                 end
                 if slot.enabled == false then
-                    return DIM, PRIMARY
+                    return DIM, PRIMARY, OFF
                 end
-                return WHITE, PRIMARY
+                return WHITE, PRIMARY, OFF
             end
         end
     end
-    return OFF, PRIMARY
+    return OFF, PRIMARY, OFF
 end
 
 local function stop_velocity(track)
@@ -940,13 +943,14 @@ local function pad_send(channel, note, velocity)
     end
 end
 
--- One RGB pad: a solid colour on the primary channel, or an animation on its own channel with
--- the primary dark, so a pulse or blink goes between the colour and off rather than over the
--- previous colour. The pad's MIDI channel on its last message picks the LED type, and the
--- secondary colour is shared by the pulsing and blinking channels, so never write off on a
--- channel the pad is leaving: that would select that animation with a dark secondary colour.
-local function pad_led(note, velocity, kind)
-    local shown = kind * 128 + velocity
+-- One RGB pad: a solid colour on the primary channel, or an animation on its own channel against
+-- `primary` (off for a blink, a mid tone for a bright pulse). The pad's MIDI channel on its last
+-- message picks the LED type, and the secondary colour is shared by the pulsing and blinking
+-- channels, so never write off on a channel the pad is leaving: that would select that animation
+-- with a dark secondary colour.
+local function pad_led(note, velocity, kind, primary)
+    primary = primary or OFF
+    local shown = (kind * 128 + velocity) * 128 + primary
     if pad_shown[note] == shown then
         return
     end
@@ -955,9 +959,9 @@ local function pad_led(note, velocity, kind)
         pad_primary[note] = velocity
         pad_send(PRIMARY, note, velocity)
     else
-        if pad_primary[note] ~= OFF then
-            pad_primary[note] = OFF
-            pad_send(PRIMARY, note, OFF)
+        if pad_primary[note] ~= primary then
+            pad_primary[note] = primary
+            pad_send(PRIMARY, note, primary)
         end
         pad_send(kind, note, velocity)
     end
@@ -1158,8 +1162,8 @@ local function refresh()
             if shift_down then
                 pad_led(pad_note(track, scene), overview_velocity(track, scene), PRIMARY)
             else
-                local velocity, kind = pad_state(track, scene)
-                pad_led(pad_note(track, scene), velocity, kind)
+                local velocity, kind, primary = pad_state(track, scene)
+                pad_led(pad_note(track, scene), velocity, kind, primary)
             end
         end
         led(track, 52, stop_velocity(track))
