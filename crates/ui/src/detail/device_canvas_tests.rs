@@ -3438,3 +3438,25 @@ fn oscillator_scope_maps_wave_labels_and_handles_both_oscillator_lists() {
         assert_eq!(oscillator_waveform(&parameter(&osc2, index as f64)), expected);
     }
 }
+
+#[test]
+fn oscillator_preview_draws_clean_edges_without_midpoint_spikes() {
+    use suhina_dsp::oscillator::Waveform;
+    let saw = oscillator_preview(Waveform::Saw, 0.0, 160);
+    // At phase zero and at the half-way cycle wrap, an ideal saw is at its trough, not at the
+    // midpoint PolyBLEP puts its edge sample on.
+    assert!((saw[0] + 1.0).abs() < 1e-9, "start: {}", saw[0]);
+    assert!((saw[80] + 1.0).abs() < 1e-9, "wrap: {}", saw[80]);
+    assert!(saw[1..80].iter().any(|&v| v > 0.9));
+    let shaped = oscillator_preview(Waveform::Saw, 0.35, 160);
+    assert!((shaped[0] + 1.0).abs() < 1e-9);
+    assert!((shaped[80] + 1.0).abs() < 1e-9);
+    let pulse = oscillator_preview(Waveform::Pulse, 0.35, 160);
+    assert!(pulse.iter().all(|v| (v.abs() - 1.0).abs() < 1e-9), "{pulse:?}");
+    let rectangle = oscillator_preview(Waveform::Rectangle, 0.35, 160);
+    assert!(rectangle.iter().all(|v| (v.abs() - 1.0).abs() < 1e-9));
+    for waveform in [Waveform::Sine, Waveform::Triangle, Waveform::SharkTooth, Waveform::Saturated] {
+        let values = oscillator_preview(waveform, 0.35, 160);
+        assert!(values.iter().all(|v| v.is_finite() && v.abs() <= 1.5), "{waveform:?}");
+    }
+}

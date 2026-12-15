@@ -1313,6 +1313,20 @@ fn scope_parameter<'a>(parameters: &'a [GraphParameter], id: &str) -> Option<&'a
     parameters.iter().find(|p| p.id == id)
 }
 
+/// Two cycles of an oscillator waveform for a scope. `dt` is zero (the ideal edge) because
+/// PolyBLEP's edge samples sit halfway between the two levels and a plotted line renders them as
+/// a one-sample spike at every discontinuity.
+fn oscillator_preview(waveform: suhina_dsp::oscillator::Waveform, shape: f64, samples: usize) -> Vec<f64> {
+    let cycles = 2.0;
+    let samples = samples.max(1);
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            suhina_dsp::oscillator::sample(waveform, t * cycles, shape, 0.0)
+        })
+        .collect()
+}
+
 fn oscillator_scope(
     painter: &egui::Painter,
     bounds: Rect,
@@ -1331,15 +1345,14 @@ fn oscillator_scope(
         [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
         Stroke::new(1.0, color([3, 1, 4, 80])),
     );
-    let samples = 160;
-    let cycles = 2.0;
-    let dt = cycles / samples as f64;
+    let values = oscillator_preview(waveform, shape_value, 160);
     let amplitude = field.height() * 0.42;
-    let points: Vec<Pos2> = (0..=samples)
-        .map(|i| {
-            let t = i as f64 / samples as f64;
-            let value = suhina_dsp::oscillator::sample(waveform, t * cycles, shape_value, dt);
-            Pos2::new(field.left() + (t as f32) * field.width(), mid - value as f32 * amplitude)
+    let points: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let t = i as f32 / (values.len() - 1) as f32;
+            Pos2::new(field.left() + t * field.width(), mid - *value as f32 * amplitude)
         })
         .collect();
     painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 2, 240]))));
