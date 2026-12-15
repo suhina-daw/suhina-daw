@@ -523,4 +523,16 @@ coordinates, and emit shared parameter commands grouped for undo. Points support
 Shift precision, keyboard arrows and double-click default reset. Readouts remain
 separate widgets, so the graph's surface does not darken surrounding fields.
 
+`OscillatorScope { wave, shape }` is a host-drawn live oscillator waveform preview with no
+X/Y bindings. `wave` names a choice parameter whose option labels name oscillator waves (Sine,
+Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle, in any subset) and `shape` names its
+0..1 Shape parameter; the host draws two cycles using the shared DSP oscillator. `ModulationScope
+{ shape, amount }` draws a live modulation waveform from the same nine-shape modulation wave
+family used by the Subtractive LFO, optionally scaled by a 0..1 amount parameter. `CyclingScope
+{ tilt, hold }` draws the cycling envelope from two 0..1 parameters and is interactive: the
+horizontal pointer position sets Tilt, the vertical position sets Hold, both edits arrive in one
+undo gesture, and a double-click resets both. All three reference existing parameters without
+bindings, use the theme's display, border and series colors, take a Position gesture, and must be
+at least 40 by 24 pixels.
+
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.

@@ -201,9 +201,9 @@ the layout.
 The compact row (1080 by 168 px) is one continuous control surface without separate boxed
 sections. Accent-token headings and thin theme-border dividers lay out seven columns from left to
 right: Osc 1 (On toggle, wave menu, Oct and Shape), Osc 2 (On toggle, wave menu, Oct and Detune),
-Osc Mix (Noise toggle, Osc 1/Osc 2/Noise gain dials and a waveform display), Filter (Type menu,
-Frequency, Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive ADSR
-graph below them), LFO (wave menu, Rate and Amount knobs and a waveform display), and Voice (Mode,
+Osc Mix (Noise toggle, Osc 1/Osc 2/Noise gain dials and a live Osc 1 waveform scope), Filter (Type
+menu, Frequency, Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive
+ADSR graph below them), LFO (wave menu, Rate and Amount knobs and a live modulation scope), and Voice (Mode,
 Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets
 with captions and tooltips; choices are menus.
 
@@ -212,10 +212,14 @@ and theme-border dividers, holding all 80 parameters in eight sections: Osc 1, O
 Pitch/Env 1, Env 2/Cycling, LFO, Mod Matrix and Voice. Mode-specific fields are shown only in their
 mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cycling Envelope 2 each
 pair their A/D/S/R knobs with the reusable host-drawn interactive `Widget::Envelope` graph; when
-Envelope 2 is switched to Cycling, its graph becomes the cycling shape preview. Waveform, LFO and
-cycling displays, a signal-flow diagram and live peak readouts are drawn with theme tokens.
-`Device::readouts` publishes output peaks, linear meter values and active voice count for the
-compact panel's peak meter.
+Envelope 2 is switched to Cycling, its graph is replaced by the reusable `Widget::CyclingScope`,
+which draws the live Tilt/Hold curve and can be dragged horizontally for Tilt and vertically for
+Hold. Oscillator and LFO displays use the reusable host-drawn `Widget::OscillatorScope` and
+`Widget::ModulationScope`, following the Wave/Shape controls and Wave/Amount controls respectively;
+a signal-flow diagram and live peak readouts are drawn with theme tokens. `Device::readouts`
+publishes output peaks, linear meter values and active voice count for the compact panel's peak
+meter.
+
 ## Presets
 
 `presets/subtractive/` ships CC0 factory presets of Suhina's own: a warm poly pad, a round bass,

@@ -297,3 +297,60 @@ fn drag_scale_defaults_to_one_and_rejects_invalid_values() {
         assert_eq!(ui.validate(&parameters).is_ok(), [1., 2., -1.].contains(&scale), "{scale}");
     }
 }
+
+#[test]
+fn scopes_validate_parameter_references_and_bounds() {
+    let mut wave = Parameter::new("wave", "Wave", (0., 6.), 4.);
+    wave.control = crate::ParameterControl::Choice;
+    wave.ui.options =
+        ["Sine", "Triangle", "Shark Tooth", "Saturated", "Saw", "Pulse", "Rectangle"].map(String::from).to_vec();
+    let mut lfo = Parameter::new("lfo", "LFO", (0., 8.), 0.);
+    lfo.control = crate::ParameterControl::Choice;
+    lfo.ui.options = ["Sine", "Triangle", "Saw Up", "Saw Down", "Square", "S&H", "Wander", "Linear", "Exp"]
+        .map(String::from)
+        .to_vec();
+    let params = [
+        wave,
+        lfo,
+        Parameter::new("shape", "Shape", (0., 1.), 0.5),
+        Parameter::new("amount", "Amount", (0., 1.), 0.5),
+        Parameter::new("tilt", "Tilt", (0., 1.), 0.5),
+        Parameter::new("hold", "Hold", (0., 1.), 0.),
+    ];
+    let control = |widget: Widget| CustomControl {
+        widget: Some(widget),
+        visible_when: None,
+        id: "scope".into(),
+        name: "Scope".into(),
+        tooltip: String::new(),
+        bounds: [0., 0., 120., 40.],
+        gesture: UiGesture::Position,
+        x: None,
+        y: None,
+        drawing: vec![],
+    };
+    for widget in [
+        Widget::OscillatorScope { wave: "wave".into(), shape: "shape".into() },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()) },
+        Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() },
+    ] {
+        let ui = DeviceUi { controls: vec![control(widget.clone())], ..DeviceUi::default() };
+        ui.validate(&params).unwrap_or_else(|e| panic!("{widget:?}: {e}"));
+        assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
+    }
+    for bad in [
+        Widget::OscillatorScope { wave: "missing".into(), shape: "shape".into() },
+        Widget::OscillatorScope { wave: "wave".into(), shape: "missing".into() },
+        Widget::OscillatorScope { wave: "wave".into(), shape: "wave".into() },
+        Widget::ModulationScope { shape: "missing".into(), amount: None },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("missing".into()) },
+        Widget::CyclingScope { tilt: "tilt".into(), hold: "tilt".into() },
+        Widget::CyclingScope { tilt: "missing".into(), hold: "hold".into() },
+    ] {
+        let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
+        assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
+    }
+    let mut tiny = control(Widget::OscillatorScope { wave: "wave".into(), shape: "shape".into() });
+    tiny.bounds = [0., 0., 39., 40.];
+    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
+}

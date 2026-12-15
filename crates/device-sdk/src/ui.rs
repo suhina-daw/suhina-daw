@@ -742,6 +742,54 @@ impl DeviceUi {
                                 })
                             })
                     }
+                    Widget::OscillatorScope { wave, shape } => {
+                        let wave_ok = parameters.iter().any(|p| {
+                            p.id == wave.as_str()
+                                && p.min == 0.
+                                && p.max >= 1.
+                                && p.max <= 6.
+                                && p.ui.options.len() == p.max as usize + 1
+                        });
+                        let shape_ok = parameters.iter().any(|p| p.id == shape.as_str() && p.min == 0. && p.max == 1.);
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && wave != shape
+                            && wave_ok
+                            && shape_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::ModulationScope { shape, amount } => {
+                        let shape_ok = parameters.iter().any(|p| {
+                            p.id == shape.as_str()
+                                && p.min == 0.
+                                && (2..=8).contains(&(p.max as i64))
+                                && p.ui.options.len() == p.max as usize + 1
+                        });
+                        let amount_ok = amount.as_ref().is_none_or(|id| {
+                            parameters.iter().any(|p| p.id == id.as_str() && p.min == 0. && p.max == 1.)
+                        });
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && amount.as_deref() != Some(shape.as_str())
+                            && shape_ok
+                            && amount_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::CyclingScope { tilt, hold } => {
+                        let axis = |id: &str| parameters.iter().any(|p| p.id == id && p.min == 0. && p.max == 1.);
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && tilt != hold
+                            && axis(tilt)
+                            && axis(hold)
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
                     Widget::Button { .. } => {
                         matches!(
                             c.gesture,
@@ -883,6 +931,9 @@ impl DeviceUi {
                             | Widget::SampleWaveform
                             | Widget::SampleRecording
                             | Widget::Envelope { .. }
+                            | Widget::OscillatorScope { .. }
+                            | Widget::ModulationScope { .. }
+                            | Widget::CyclingScope { .. }
                             // The host's device-state controls read no parameter.
                             | Widget::DeviceSwitch
                             | Widget::DeviceFiles { .. }

@@ -3391,3 +3391,50 @@ fn the_eqs_canvas_grows_with_its_room() {
     assert!(!follows_room(&strip));
     assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
 }
+
+#[test]
+fn cycling_scope_pointer_mapping_sets_tilt_and_hold() {
+    let tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("hold", "Hold", (0., 1.), 0.), 0.);
+    let bounds = Rect::from_min_size(Pos2::new(10., 20.), Vec2::new(140., 58.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(10., 78.)), (0., 0.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(150., 20.)), (1., 1.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(80., 49.)), (0.5, 0.5));
+    // Pointer positions outside the bounds clamp to the edges.
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(-50., 200.)), (0., 0.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(500., -50.)), (1., 1.));
+}
+
+#[test]
+fn oscillator_scope_maps_wave_labels_and_handles_both_oscillator_lists() {
+    use suhina_dsp::oscillator::Waveform;
+    let parameter = |options: &[&str], value: f64| {
+        let mut p = suhina_device_sdk::Parameter::new("wave", "Wave", (0., (options.len() - 1) as f64), 0.);
+        p.control = suhina_device_sdk::ParameterControl::Choice;
+        p.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        GraphParameter::new(&p, value)
+    };
+    let osc1 = ["Sine", "Triangle", "Shark Tooth", "Saturated", "Saw", "Pulse", "Rectangle"];
+    for (index, expected) in [
+        Waveform::Sine,
+        Waveform::Triangle,
+        Waveform::SharkTooth,
+        Waveform::Saturated,
+        Waveform::Saw,
+        Waveform::Pulse,
+        Waveform::Rectangle,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(oscillator_waveform(&parameter(&osc1, index as f64)), expected);
+    }
+    let osc2 = ["Sine", "Triangle", "Saturated", "Saw", "Rectangle"];
+    for (index, expected) in
+        [Waveform::Sine, Waveform::Triangle, Waveform::Saturated, Waveform::Saw, Waveform::Rectangle]
+            .into_iter()
+            .enumerate()
+    {
+        assert_eq!(oscillator_waveform(&parameter(&osc2, index as f64)), expected);
+    }
+}

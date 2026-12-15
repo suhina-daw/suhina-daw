@@ -159,6 +159,56 @@ fn envelope_widget(
     );
 }
 
+fn oscillator_scope(ui: &mut DeviceUi, id: &str, name: &str, bounds: [f32; 4], wave: &str, shape: &str, tooltip: &str) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::OscillatorScope { wave: wave.into(), shape: shape.into() }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
+    );
+}
+
+fn modulation_scope(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    shape: &str,
+    amount: Option<&str>,
+    tooltip: &str,
+) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::ModulationScope { shape: shape.into(), amount: amount.map(Into::into) }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
+    );
+}
+
+fn cycling_scope(ui: &mut DeviceUi, id: &str, name: &str, bounds: [f32; 4], tilt: &str, hold: &str, tooltip: &str) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::CyclingScope { tilt: tilt.into(), hold: hold.into() }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dial(
     ui: &mut DeviceUi,
@@ -236,55 +286,6 @@ fn number(
         Some(y),
         tooltip,
     );
-}
-
-fn wave_graphic(width: f32, height: f32) -> Vec<Draw> {
-    let line = [3, 1, 4, 90];
-    let wave = [3, 0, 2, 230];
-    let mid = height / 2.0;
-    let mut points = Vec::with_capacity(41);
-    for i in 0..=40 {
-        let t = i as f32 / 40.0;
-        let x = t * width;
-        let y = mid
-            - (t * std::f32::consts::TAU * 2.0).sin() * (height * 0.32)
-            - (t * std::f32::consts::TAU * 4.0).sin() * (height * 0.08);
-        points.push([UiValue::from(x), UiValue::from(y)]);
-    }
-    vec![
-        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
-        Draw::Line { from: [0.0.into(), mid.into()], to: [width.into(), mid.into()], color: line, width: 1.0 },
-        Draw::Path { points, color: wave, width: 1.5, closed: false, fill: None },
-    ]
-}
-
-fn lfo_graphic(width: f32, height: f32) -> Vec<Draw> {
-    let mid = height / 2.0;
-    let mut points = Vec::with_capacity(33);
-    for i in 0..=32 {
-        let t = i as f32 / 32.0;
-        let y = mid - (t * std::f32::consts::TAU * 2.0).sin() * (height * 0.36);
-        points.push([UiValue::from(t * width), UiValue::from(y)]);
-    }
-    vec![
-        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
-        Draw::Line { from: [0.0.into(), mid.into()], to: [width.into(), mid.into()], color: [3, 1, 4, 80], width: 1.0 },
-        Draw::Path { points, color: [3, 0, 5, 230], width: 1.5, closed: false, fill: None },
-    ]
-}
-
-fn cycling_graphic(width: f32, height: f32) -> Vec<Draw> {
-    let points: Vec<[UiValue; 2]> = (0..=36)
-        .map(|i| {
-            let t = i as f32 / 36.0;
-            let value = suhina_dsp::envelope::cycling(0.62, 0.25, f64::from(t)) as f32;
-            [UiValue::from(t * width), UiValue::from(height - 3.0 - value * (height - 6.0))]
-        })
-        .collect();
-    vec![
-        Draw::Rect { rect: [0.0.into(), 0.0.into(), width.into(), height.into()], color: [3, 0, 1, 255], radius: 3.0 },
-        Draw::Path { points, color: [3, 0, 6, 230], width: 1.5, closed: false, fill: None },
-    ]
 }
 
 fn flow_graphic(width: f32, height: f32) -> Vec<Draw> {
@@ -495,7 +496,15 @@ fn compact() -> DeviceUi {
         false,
         "White-noise level into the filter or mix",
     );
-    graphic(&mut ui, "Oscillator waveform display", [ox + 2.0, 137.0, 128.0, 23.0], wave_graphic(128.0, 23.0));
+    oscillator_scope(
+        &mut ui,
+        "osc_scope",
+        "Oscillator 1 waveform",
+        [ox + 2.0, 136.0, 128.0, 24.0],
+        "osc1_wave",
+        "osc1_shape",
+        "Oscillator 1 live waveform",
+    );
 
     // Filter.
     let ox = x[3];
@@ -563,7 +572,15 @@ fn compact() -> DeviceUi {
         false,
         "LFO modulation amount",
     );
-    graphic(&mut ui, "LFO waveform display", [ox + 2.0, 122.0, 136.0, 34.0], lfo_graphic(136.0, 34.0));
+    modulation_scope(
+        &mut ui,
+        "lfo_scope",
+        "LFO waveform",
+        [ox + 2.0, 122.0, 136.0, 34.0],
+        "lfo_wave",
+        Some("lfo_amount"),
+        "LFO wave shape and amount",
+    );
 
     // Voice and global controls.
     let ox = x[6];
@@ -680,7 +697,15 @@ fn expanded() -> DeviceUi {
     );
     label(&mut ui, "Shape Mod Source", [x + 10.0, 172.0, 180.0, 14.0]);
     menu(&mut ui, "osc1_shape_mod_src", [x + 10.0, 190.0, 180.0, 24.0], "Modulation source for oscillator 1 Shape");
-    graphic(&mut ui, "Waveform display", [x + 200.0, 170.0, 106.0, 50.0], wave_graphic(106.0, 50.0));
+    oscillator_scope(
+        &mut ui,
+        "osc_scope",
+        "Oscillator 1 waveform",
+        [x + 200.0, 170.0, 106.0, 50.0],
+        "osc1_wave",
+        "osc1_shape",
+        "Oscillator 1 live waveform",
+    );
 
     // OSC 2 and Noise.
     let x = cols[1];
@@ -1027,7 +1052,15 @@ fn expanded() -> DeviceUi {
         "Envelope 2 modulation contour",
     );
     show_last(&mut ui, equals("env2_cycling", 0.0));
-    graphic(&mut ui, "Cycling Envelope shape", [x + 166.0, y + 176.0, 140.0, 58.0], cycling_graphic(140.0, 58.0));
+    cycling_scope(
+        &mut ui,
+        "cycling_scope",
+        "Cycling Envelope shape",
+        [x + 166.0, y + 176.0, 140.0, 58.0],
+        "env2_tilt",
+        "env2_hold",
+        "Cycling Envelope shape: horizontal Tilt, vertical Hold",
+    );
     show_last(&mut ui, equals("env2_cycling", 1.0));
     label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 236.0, 280.0, 14.0]);
 
@@ -1092,7 +1125,15 @@ fn expanded() -> DeviceUi {
         false,
         "How far the source moves LFO amount",
     );
-    graphic(&mut ui, "LFO waveform display", [x + 10.0, y + 212.0, 296.0, 54.0], lfo_graphic(296.0, 54.0));
+    modulation_scope(
+        &mut ui,
+        "lfo_scope",
+        "LFO waveform",
+        [x + 10.0, y + 212.0, 296.0, 54.0],
+        "lfo_wave",
+        Some("lfo_amount"),
+        "LFO wave shape and amount",
+    );
 
     // Modulation matrix.
     let x = cols[2];
@@ -1299,6 +1340,27 @@ mod tests {
         assert!(!compact_bound.contains(&"variation_seed"));
         assert!(expanded.controls.iter().any(|c| matches!(c.widget, Some(Widget::Dial { .. }))));
         assert!(compact.controls.iter().any(|c| c.id == "env1_graph"));
+        for canvas in [compact, expanded] {
+            assert!(
+                canvas.controls.iter().any(|c| matches!(
+                    &c.widget,
+                    Some(Widget::OscillatorScope { wave, shape }) if wave == "osc1_wave" && shape == "osc1_shape"
+                )),
+                "oscillator scope"
+            );
+            assert!(
+                canvas.controls.iter().any(|c| matches!(
+                    &c.widget,
+                    Some(Widget::ModulationScope { shape, amount: Some(amount) })
+                        if shape == "lfo_wave" && amount == "lfo_amount"
+                )),
+                "modulation scope"
+            );
+        }
+        assert!(expanded.controls.iter().any(|c| matches!(
+            &c.widget,
+            Some(Widget::CyclingScope { tilt, hold }) if tilt == "env2_tilt" && hold == "env2_hold"
+        )));
         for parameter in ["env1_attack", "env1_decay", "env1_sustain", "env1_release"] {
             assert!(
                 compact.controls.iter().any(|c| c.y.as_ref().is_some_and(|b| b.parameter == parameter)),

@@ -188,6 +188,28 @@ pub enum Widget {
     Stepper {
         decimals: usize,
     },
+    /// Host-drawn live preview of one oscillator's waveform and its Shape. `wave` names a
+    /// choice parameter whose option labels name oscillator waves (Sine, Triangle, Shark Tooth,
+    /// Saturated, Saw, Pulse, Rectangle), and `shape` names its 0..1 Shape parameter.
+    OscillatorScope {
+        wave: String,
+        shape: String,
+    },
+    /// Host-drawn live preview of a modulation waveform. `shape` names a choice parameter using
+    /// the shared modulation shapes (eight or nine choices), and `amount` optionally names a
+    /// 0..1 amount parameter that scales the drawn amplitude.
+    ModulationScope {
+        shape: String,
+        #[serde(default)]
+        amount: Option<String>,
+    },
+    /// Host-drawn, draggable preview of the cycling envelope's Tilt and Hold. `tilt` and `hold`
+    /// name 0..1 parameters; horizontal pointer position sets Tilt and vertical position sets
+    /// Hold in one undo gesture.
+    CyclingScope {
+        tilt: String,
+        hold: String,
+    },
     /// Non-interactive, theme-aware section caption.
     Label {
         label: String,
@@ -568,6 +590,9 @@ impl Widget {
             Self::SampleWaveform
             | Self::SampleRecording
             | Self::Envelope { .. }
+            | Self::OscillatorScope { .. }
+            | Self::ModulationScope { .. }
+            | Self::CyclingScope { .. }
             | Self::EqCurve
             | Self::CompressorDisplay => {}
             // Host-rendered: the host draws them from its own state.
