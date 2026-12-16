@@ -351,6 +351,8 @@ pub enum TextFormat {
     Percent,
     Decibels,
     Balance,
+    /// A MIDI key shown as its note name (60 is C3), as the host names keys elsewhere.
+    Key,
     /// A ratio, written `n:1` (a compressor's ratio).
     Ratio,
 }
@@ -558,6 +560,24 @@ impl UiBinding {
         Self { parameter: parameter.into(), logarithmic: false, drag_scale: 1. }
     }
 }
+/// When a control has an effect. While `condition` reads zero or less the control is inactive:
+/// the host draws it dimmed and adds `reason` to its tooltip, and it still takes edits, so a value
+/// can be prepared before the setting that brings it into play. It changes nothing a parameter
+/// holds: presentation only, written in `.sd` version 7.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveWhen {
+    pub condition: UiValue,
+    /// Why the control has no effect while inactive (\"Modal and Hybrid only\"), 1 to 256 bytes.
+    pub reason: String,
+}
+impl ActiveWhen {
+    pub fn new(condition: UiValue, reason: impl Into<String>) -> Self {
+        Self { condition, reason: reason.into() }
+    }
+}
+/// Longest [`ActiveWhen::reason`], in bytes.
+pub const MAX_INACTIVE_REASON: usize = 256;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomControl {
@@ -565,6 +585,9 @@ pub struct CustomControl {
     pub widget: Option<Widget>,
     #[serde(default)]
     pub visible_when: Option<UiValue>,
+    /// Dims the control while it has no effect ([`ActiveWhen`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_when: Option<ActiveWhen>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -667,7 +690,9 @@ impl DeviceUi {
                     | Widget::Separator
                     | Widget::Graphic { .. }
                     | Widget::SampleWaveform
-                    | Widget::SampleRecording => c.x.is_none() && c.y.is_none(),
+                    | Widget::SampleRecording
+                    | Widget::SampleAnalysis
+                    | Widget::SampleFile => c.x.is_none() && c.y.is_none(),
                     // The device's body controls that read nothing but host state: the switch
                     // and the file rows and their steppers. The file rows' `what` names the
                     // panel's words ("model", "cab") the host checks as it draws.
@@ -676,6 +701,16 @@ impl DeviceUi {
                         c.x.is_none() && c.y.is_none() && !what.is_empty() && what.len() <= 32
                     }
                     Widget::DeviceNote => c.x.is_none() && c.y.is_none(),
+                    // Strands reads value expressions only: one to six modes and its other inputs.
+                    Widget::Strands { modes, since, velocity, height, thickness, speed, presence, .. } => {
+                        c.x.is_none()
+                            && c.y.is_none()
+                            && (1..=6).contains(&modes.len())
+                            && modes
+                                .iter()
+                                .chain([since, velocity, height, thickness, speed, presence])
+                                .all(|v| v.validate(&readouts, 0, &mut expression_budget).is_ok())
+                    }
                     // Only the built-in EQ's parameter set reads as an EqCurve's bands:
                     // requiring all 24 keeps a graph file from claiming the host-drawn
                     // panel for parameters that are not the EQ's.
@@ -854,6 +889,12 @@ impl DeviceUi {
             if let Some(condition) = &c.visible_when {
                 condition.validate(&readouts, 0, &mut expression_budget)?;
             }
+            if let Some(active) = &c.active_when {
+                if active.reason.trim().is_empty() || active.reason.len() > MAX_INACTIVE_REASON {
+                    return Err(fail(&format!("an inactive control says why in 1..256 bytes: {:.64}", c.id)));
+                }
+                active.condition.validate(&readouts, 0, &mut expression_budget)?;
+            }
             if matches!(c.gesture, UiGesture::Expand(_)) && c.x.is_none() {
                 return Err(fail("an expand gesture binds X to the parameter it sets"));
             }
@@ -882,11 +923,14 @@ impl DeviceUi {
                             | Widget::Graphic { .. }
                             | Widget::SampleWaveform
                             | Widget::SampleRecording
+                            | Widget::SampleAnalysis
+                            | Widget::SampleFile
                             | Widget::Envelope { .. }
                             // The host's device-state controls read no parameter.
                             | Widget::DeviceSwitch
                             | Widget::DeviceFiles { .. }
                             | Widget::DeviceNote
+                            | Widget::Strands { .. }
                             | Widget::EqCurve
                             | Widget::CompressorDisplay
                     )

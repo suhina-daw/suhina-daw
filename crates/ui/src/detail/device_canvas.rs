@@ -165,7 +165,7 @@ pub(crate) fn owns_keyboard(ctx: &egui::Context) -> bool {
         })
 }
 
-fn remember_keyboard_owner(response: &egui::Response) {
+pub(super) fn remember_keyboard_owner(response: &egui::Response) {
     let in_editor = response.ctx.data_mut(|data| {
         let collecting = data.get_temp::<bool>(keyboard_owner_id().with("collecting")).unwrap_or(false);
         if collecting {
@@ -304,6 +304,26 @@ fn clock(seconds: f64) -> String {
     if fraction == 0 { format!("{minutes}:{rest:02}") } else { format!("{minutes}:{rest:02}.{fraction:03}") }
 }
 
+/// The share of a canvas's background artwork under `bounds` (canvas units): its texture and the
+/// texture coordinates there, for a host widget that covers what is under it with the canvas's own
+/// surface. The background is the canvas's first control when that is one image over the whole
+/// canvas; `None` without one.
+fn canvas_ground(canvas: &DeviceUi, loaded: &Loaded, [x, y, w, h]: [f32; 4]) -> Option<(egui::TextureId, Rect)> {
+    let Some(Widget::Graphic { drawing }) = &canvas.controls.first()?.widget else { return None };
+    let [Draw::Image { asset, rect, uv, .. }] = drawing.as_slice() else { return None };
+    let [rx, ry, rw, rh] = rect.clone().map(|v| v.evaluate(&|_, _, _| 0.0));
+    let [width, height] = canvas.size;
+    if rx.abs() > 0.5 || ry.abs() > 0.5 || (rw - width).abs() > 0.5 || (rh - height).abs() > 0.5 {
+        return None;
+    }
+    let index = loaded.source.assets.iter().position(|a| a.id == *asset)?;
+    let texture = loaded.images.get(index)?.as_ref().ok()?;
+    let [u0, v0, u1, v1] = *uv;
+    let u = |at: f32| u0 + (u1 - u0) * at / width.max(1.0);
+    let v = |at: f32| v0 + (v1 - v0) * at / height.max(1.0);
+    Some((texture.id(), Rect::from_min_max(Pos2::new(u(x), v(y)), Pos2::new(u(x + w), v(y + h)))))
+}
+
 /// Plays a slice's note for a moment, as a click on the slice does.
 fn audition(ui: &egui::Ui, actions: &mut Vec<Action>, track: TrackId, key: u8) {
     let id = egui::Id::unique("sample-audition");
@@ -326,6 +346,7 @@ fn sample_waveform(
     actions: &mut Vec<Action>,
     inline_recording: bool,
     style: Option<&crate::kit::element::Computed>,
+    inactive: Option<&str>,
 ) {
     let sample_marker_color = || color(styled_palette(widget_palette(), style).accent);
     let visible = bounds.intersect(ui.clip_rect());
@@ -356,8 +377,16 @@ fn sample_waveform(
     };
     let value = |id: &str| parameters.iter().find(|p| p.id == id).map_or(0., |p| p.value) as f32;
     let edit_loop = value("mode") == 0. && value("playback") == 2.;
-    let active_start = f64::from(value(if edit_loop { "loop_start" } else { "start" }));
-    let active_end = f64::from(value(if edit_loop { "loop_end" } else { "end" }));
+    // Of a crossed pair the marker further right is the end (`docs/spec/sampler.md`).
+    let (first, second) = (
+        f64::from(value(if edit_loop { "loop_start" } else { "start" })),
+        f64::from(value(if edit_loop { "loop_end" } else { "end" })),
+    );
+    let (active_start, active_end) = (first.min(second), first.max(second));
+    let (source_start, source_end) = {
+        let (a, b) = (value("start"), value("end"));
+        (a.min(b), a.max(b))
+    };
     // Where a boundary can be moved to, kept off the edges: the values here are rounded to f32.
     let boundary_low = active_start + 1e-6;
     let boundary_high = (active_end - 1e-6).max(boundary_low);
@@ -753,11 +782,14 @@ fn sample_waveform(
     } else {
         egui::CursorIcon::Default
     };
-    response.on_hover_cursor(cursor).on_hover_text(if slicing {
-        "Drag down to zoom in, up to zoom out, sideways to move. Ctrl+wheel: zoom at pointer. Shift+wheel or middle drag: pan. Click a slice to play it. Right-click: fit or edit. Slice: double-click to add/remove a boundary; drag a line to move it. Alt bypasses snap."
-    } else {
-        "Drop a local sample. Drag down to zoom in, up to zoom out, sideways to move. Ctrl+wheel: zoom at pointer. Shift+wheel or middle drag: pan. Right-click: fit the view. Drag S/E to set source or loop boundaries."
-    });
+    response.on_hover_cursor(cursor).on_hover_text(inactive_tooltip(
+        if slicing {
+            "Drag down to zoom in, up to zoom out, sideways to move. Ctrl+wheel: zoom at pointer. Shift+wheel or middle drag: pan. Click a slice to play it. Right-click: fit or edit. Slice: double-click to add/remove a boundary; drag a line to move it. Alt bypasses snap."
+        } else {
+            "Drop a local sample. Drag down to zoom in, up to zoom out, sideways to move. Ctrl+wheel: zoom at pointer. Shift+wheel or middle drag: pan. Right-click: fit the view. Drag S/E to set source or loop boundaries."
+        },
+        inactive,
+    ));
     let pointer_down = ui.input(|i| i.pointer.primary_down());
     ui.ctx().data_mut(|d| {
         d.insert_temp(view_id, (source.clone(), view));
@@ -902,7 +934,7 @@ fn sample_waveform(
             for (i, peak) in peaks.iter().enumerate() {
                 let x = field.left() + i as f32 / 1024. * field.width();
                 let point = view.point(x, field);
-                let color = if point < f64::from(value("start")) || point > f64::from(value("end")) {
+                let color = if point < f64::from(source_start) || point > f64::from(source_end) {
                     look.text_primary.gamma_multiply(0.18)
                 } else {
                     look.accent
@@ -990,16 +1022,19 @@ fn sample_waveform(
             Stroke::new(1., look.text_primary),
         );
     }
+    let (start_id, end_id) = if edit_loop { ("loop_start", "loop_end") } else { ("start", "end") };
+    let crossed = value(start_id) > value(end_id);
+    // The left marker reads S and the right one E, also while one is dragged over the other.
     for (id, caption, offset) in [
-        (if edit_loop { "loop_start" } else { "start" }, "S", 0.),
-        (if edit_loop { "loop_end" } else { "end" }, "E", 0.),
+        (start_id, if crossed { "E" } else { "S" }, 0.),
+        (end_id, if crossed { "S" } else { "E" }, 0.),
         ("position", "G", 40.),
     ] {
         if id == "position" && value("mode") != 1. {
             continue;
         }
         let (origin, span) =
-            if id == "position" { (value("start"), (value("end") - value("start")).max(1e-6)) } else { (0., 1.) };
+            if id == "position" { (source_start, (source_end - source_start).max(1e-6)) } else { (0., 1.) };
         let x = view.x(f64::from(origin + value(id) * span), field);
         if x < field.left() || x > field.right() {
             continue;
@@ -1033,7 +1068,28 @@ fn sample_waveform(
         } else if (response.dragged() || response.drag_stopped())
             && let Some(pos) = response.interact_pointer_pos()
         {
-            actions.push(Action::new("device.setParam", json!({"track": track.0, "device": address, "param": id, "value": ((snap(view.point(pos.x,field)) - f64::from(origin)) / f64::from(span)).clamp(0., 1.), "gesture": crate::interaction::commands::gesture(format_args!("param:{}:{address}:{id}", track.0))})));
+            let dropped = ((snap(view.point(pos.x, field)) - f64::from(origin)) / f64::from(span)).clamp(0., 1.);
+            let gesture = crate::interaction::commands::gesture(format_args!("param:{}:{address}:{id}", track.0));
+            actions.push(Action::new(
+                "device.setParam",
+                json!({"track": track.0, "device": address, "param": id, "value": dropped, "gesture": gesture}),
+            ));
+            // A drag that ends past the other marker swaps the pair in the same undo step, so the
+            // marker on the right is the end in the fields too.
+            if response.drag_stopped() && id != "position" {
+                let other = if id == start_id { end_id } else { start_id };
+                let other_value = f64::from(value(other));
+                let (start_value, end_value) =
+                    if id == start_id { (dropped, other_value) } else { (other_value, dropped) };
+                if start_value > end_value {
+                    for (param, value) in [(start_id, end_value), (end_id, start_value)] {
+                        actions.push(Action::new(
+                            "device.setParam",
+                            json!({"track": track.0, "device": address, "param": param, "value": value, "gesture": gesture}),
+                        ));
+                    }
+                }
+            }
         }
     }
     if inline_recording {
@@ -1128,6 +1184,7 @@ impl EnvelopePlot {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn envelope(
     ui: &mut egui::Ui,
     bounds: Rect,
@@ -1136,6 +1193,7 @@ fn envelope(
     target: (TrackId, usize),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
+    inactive: Option<&str>,
 ) {
     let Some(Widget::Envelope { attack, decay, level, release }) = &control.widget else { return };
     let find = |id: &str| parameters.iter().find(|p| p.id == id);
@@ -1186,7 +1244,10 @@ fn envelope(
             .join(" + ");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &caption));
         let response = response
-            .on_hover_text(format!("{caption}: drag point; Shift for precision; double-click resets"))
+            .on_hover_text(inactive_tooltip(
+                &format!("{caption}: drag point; Shift for precision; double-click resets"),
+                inactive,
+            ))
             .on_hover_cursor(egui::CursorIcon::Grab);
         if response.is_pointer_button_down_on() {
             response.request_focus();
@@ -1885,6 +1946,7 @@ fn paint_scaled(
                         TextFormat::Balance => {
                             format!("{text}{} {}", fixed(p.value.abs() * 100., 0), if p.value < 0. { "L" } else { "R" })
                         }
+                        TextFormat::Key => format!("{text}{}", key_text(p.value)),
                         _ => format!(
                             "{text}{}{}{}",
                             fixed(p.value, *decimals),
@@ -2013,6 +2075,21 @@ fn paint_scaled(
         }
     }
 }
+/// How opaque an inactive control is drawn where no sheet styles `device-control[inactive]`.
+const INACTIVE_OPACITY: f32 = 0.45;
+
+/// A control's tooltip, with why it has no effect on a line of its own while it is inactive.
+fn inactive_tooltip(tooltip: &str, inactive: Option<&str>) -> String {
+    match inactive {
+        Some(reason) if tooltip.is_empty() => format!("Inactive: {reason}"),
+        Some(reason) => format!(
+            "{tooltip}
+Inactive: {reason}"
+        ),
+        None => tooltip.to_owned(),
+    }
+}
+
 fn control_selected(control: &CustomControl, values: &Values) -> bool {
     control.x.iter().chain(control.y.iter()).any(|binding| {
         values.get(&binding.parameter).is_some_and(|parameter| match control.gesture {
@@ -2452,6 +2529,24 @@ pub(crate) fn show(
     at: &crate::detail::detail_view::DeviceAt,
     actions: &mut Vec<Action>,
 ) {
+    show_scaled(ui, rect, canvas, state, parameters, track, at, actions, canvas.strip);
+}
+
+/// [`show`], with the canvas scaled to `rect` on each axis, smaller too, when `scales` (a strip,
+/// or an expanded panel's window scaled as a whole with the window's size); otherwise only shown
+/// larger is stretched.
+#[allow(clippy::too_many_arguments)] // the canvas, its draw state and what dispatches for it
+pub(crate) fn show_scaled(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    canvas: &Arc<DeviceUi>,
+    state: &crate::detail::device_widgets::PanelState<'_>,
+    parameters: &[GraphParameter],
+    track: TrackId,
+    at: &crate::detail::detail_view::DeviceAt,
+    actions: &mut Vec<Action>,
+    scales: bool,
+) {
     let address = at.0.iter().map(usize::to_string).collect::<Vec<_>>().join("-");
     let panel_id = format!("track-{}-device-{address}", track.0);
     // The panel's own sheet applies inside this scope only, over the application theme.
@@ -2480,8 +2575,9 @@ pub(crate) fn show(
     // bar. Any other canvas shown larger is stretched the same way; one shown shorter is fitted by
     // its controls (`fitted_size`), not squeezed.
     let stretch = Vec2::new(rect.width() / canvas.size[0].max(1.0), rect.height() / canvas.size[1].max(1.0));
-    // A canvas that follows its room grows its display instead (`fitted_size`).
-    let stretch = if canvas.strip {
+    // A canvas that follows its room grows its display instead (`fitted_size`); one scaled with
+    // a strip or a floating window is stretched to it.
+    let stretch = if scales {
         stretch
     } else if follows_room(canvas) {
         Vec2::splat(1.0)
@@ -2491,7 +2587,13 @@ pub(crate) fn show(
     let stretch = if (stretch - Vec2::splat(1.0)).length() < 0.001 { Vec2::splat(1.0) } else { stretch };
     // Shared by a device's compact and expanded canvases, but never part of its sound state.
     let page_id = crate::detail::detail_view::list_fold_id(ui, track, at).with("device-local-page");
-    let page = ui.ctx().data(|data| data.get_temp::<u16>(page_id)).unwrap_or(0).min(suhina_device_sdk::ui::MAX_PAGE);
+    // The page picked this run, or else the one the project keeps for the device.
+    let saved = parameters
+        .iter()
+        .rfind(|p| p.id == crate::detail::detail_view::SAVED_PAGE_ID)
+        .map_or(0, |p| p.value.clamp(0.0, f64::from(suhina_device_sdk::ui::MAX_PAGE)) as u16);
+    let page =
+        ui.ctx().data(|data| data.get_temp::<u16>(page_id)).unwrap_or(saved).min(suhina_device_sdk::ui::MAX_PAGE);
     let page_value = GraphParameter::host_value(suhina_device_sdk::ui::PAGE_ID, f32::from(page));
     let mut values = Values { time: ui.input(|i| i.time), ..Values::new(parameters) };
     values.by_id.insert(suhina_device_sdk::ui::PAGE_ID, &page_value);
@@ -2503,6 +2605,7 @@ pub(crate) fn show(
     let reduction = canvas.size[1] - fitted_size(canvas, rect.height()).y;
     let stroke_id = ui.scope_id().with(("sd-draw", track.0, device));
     let stroke = draw_stroke(ui, stroke_id);
+    let base_opacity = ui.opacity();
     for (control, drawings) in canvas.controls.iter().zip(&loaded.controls) {
         if sample_panel
             && control
@@ -2523,7 +2626,41 @@ pub(crate) fn show(
         }
         let [x, y, w, h] = fitted_control_bounds(control, reduction);
         let bounds = Rect::from_min_size(rect.min + Vec2::new(x, y) * stretch, Vec2::new(w, h) * stretch);
-        let control_scope = crate::kit::element::DEVICE_CONTROL.id(&control.id).enter();
+        // A control with no effect in the device's current state is drawn dimmed and says why, but
+        // still takes edits: dimming changes no parameter (`active_when`, sdk-custom-ui.md).
+        let inactive = control
+            .active_when
+            .as_ref()
+            .filter(|active| active.condition.evaluate(&|id, norm, log| values.read(id, norm, log)) <= 0.0)
+            .map(|active| active.reason.as_str());
+        let control_scope = match inactive {
+            Some(_) => crate::kit::element::DEVICE_CONTROL.id(&control.id).attribute("inactive", "").enter(),
+            None => crate::kit::element::DEVICE_CONTROL.id(&control.id).enter(),
+        };
+        // The sheet's `device-control[inactive] { opacity }` (the base sheet's 0.45), or that.
+        let opacity = if inactive.is_some() {
+            match control_scope
+                .style()
+                .and_then(|style| style.authored_value(suhina_style::property::Property::Opacity))
+            {
+                Some(suhina_style::value::Value::Number(opacity)) => opacity.clamp(0.0, 1.0),
+                _ => INACTIVE_OPACITY,
+            }
+        } else {
+            1.0
+        };
+        ui.set_opacity(base_opacity * opacity);
+        let mut painter = painter.clone();
+        painter.multiply_opacity(opacity);
+        let restated;
+        let control = match inactive {
+            Some(reason) => {
+                restated =
+                    CustomControl { tooltip: inactive_tooltip(&control.tooltip, Some(reason)), ..control.clone() };
+                &restated
+            }
+            None => control,
+        };
         // The panel's sheet hides a control with `display: none`: artwork in a light and a dark
         // version, under `@media (prefers-color-scheme: …)`.
         if control_scope
@@ -2537,11 +2674,33 @@ pub(crate) fn show(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
-            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref(), inactive);
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
             sample_recording(ui, bounds, track, device, actions);
+            continue;
+        }
+        if matches!(control.widget, Some(Widget::SampleAnalysis)) {
+            // Its text in the panel sheet's ink (`device-control { color }`), so it reads over a
+            // canvas's own artwork as the canvas's other text does, not in the theme's.
+            let look = super::instrument_analysis::Look {
+                ink: control_scope.color(),
+                accent: control_scope.accent(),
+                scale: stretch.min_elem(),
+                ground: canvas_ground(canvas, &loaded, control.bounds),
+            };
+            super::instrument_analysis::show(ui, bounds, look, (track, device), at, actions);
+            continue;
+        }
+        if matches!(control.widget, Some(Widget::SampleFile)) {
+            let look = super::instrument_analysis::Look {
+                ink: control_scope.color(),
+                accent: control_scope.accent(),
+                scale: stretch.min_elem(),
+                ground: None,
+            };
+            super::instrument_analysis::sample_file(ui, bounds, look, sample_source_id(track, device));
             continue;
         }
         if matches!(control.widget, Some(Widget::DeviceSwitch)) {
@@ -2574,7 +2733,43 @@ pub(crate) fn show(
                 actions,
                 !canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleRecording))),
                 style.as_ref(),
+                inactive,
             );
+            continue;
+        }
+        // Strands is host-drawn from its expressions: the modes' energies and the strike are
+        // usually the device's live values (`#r0` …), the rest its parameters.
+        if let Some(Widget::Strands {
+            modes,
+            since,
+            velocity,
+            height,
+            thickness,
+            speed,
+            presence,
+            light,
+            mid,
+            shadow,
+            thread,
+        }) = &control.widget
+        {
+            let read = |v: &suhina_device_sdk::ui::UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
+            let mut energies = [0.0; 6];
+            for (energy, mode) in energies.iter_mut().zip(modes) {
+                *energy = read(mode);
+            }
+            let inputs = super::strands::Inputs {
+                modes: energies,
+                since: read(since),
+                velocity: read(velocity),
+                height: read(height),
+                thickness: read(thickness),
+                speed: read(speed),
+                presence: read(presence),
+                colors: [*light, *mid, *shadow, *thread],
+            };
+            let id = ui.scope_id().with(("strands", track.0, device, &control.id));
+            super::strands::show(ui, &painter, bounds, id, &inputs);
             continue;
         }
         // The EqCurve is host-drawn: the SDK's validator only lets the built-in EQ's own
@@ -2704,7 +2899,7 @@ pub(crate) fn show(
             }
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &control.name);
-                info.current_text_value = Some(format!("{}: {} {}", p.name, p.value, p.unit));
+                info.current_text_value = Some(spoken_value(p));
                 info
             });
             continue;
@@ -2741,7 +2936,13 @@ pub(crate) fn show(
                 response.scroll_to_me(None);
             }
             if response.clicked() || keyboard {
-                ui.ctx().data_mut(|data| data.insert_temp(page_id, page.min(suhina_device_sdk::ui::MAX_PAGE)));
+                let page = page.min(suhina_device_sdk::ui::MAX_PAGE);
+                ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
+                // Kept with the project, outside the undo history, so the panel opens here again.
+                actions.push(Action::new(
+                    "device.showPage",
+                    json!({ "track": track.0, "device": at.value(), "page": page }),
+                ));
                 if matches!(control.gesture, UiGesture::Expand(_)) {
                     crate::detail::detail_view::open_expanded(ui.ctx(), track, at.clone());
                 }
@@ -2903,7 +3104,7 @@ pub(crate) fn show(
                     )
                 })
                 .inner
-                .on_hover_text("Drag to adjust, click to type; Shift for precision");
+                .on_hover_text(inactive_tooltip("Drag to adjust, click to type; Shift for precision", inactive));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &control.name));
             if value.is_finite() && (response.changed() || response.drag_stopped()) {
                 actions.push(Action::new(
@@ -2989,13 +3190,23 @@ pub(crate) fn show(
         for (axis, binding) in [control.x.as_ref(), control.y.as_ref()].into_iter().enumerate() {
             let Some(binding) = binding else { continue };
             let Some(p) = parameters.iter().find(|p| p.id == binding.parameter) else { continue };
-            descriptions.push(format!("{}: {} {}", p.name, p.value, p.unit));
+            descriptions.push(spoken_value(p));
             if control.gesture == UiGesture::Menu {
                 let key_open =
                     focused && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
                 // The menu sits a little clear of its control: glued to its bottom edge it
                 // reads as clipping into it (the EQ's Mode, seen in use).
                 let mut popup = egui::Popup::menu(&response).gap(2.0);
+                // A canvas whose sheet gives its menus a ground of their own (`popup {
+                // background-color }`) keeps its look in them: its rows' ink on its own surface,
+                // not on the theme's (a dark theme's frame under an ivory canvas's dark ink). Read
+                // only while the menu shows or opens, so a closed menu costs no element.
+                if popup.is_open() || response.clicked() || key_open {
+                    let ground = crate::kit::element::POPUP.enter().background_or(Color32::TRANSPARENT);
+                    if ground.a() > 0 {
+                        popup = popup.frame(egui::Frame::popup(ui.style()).fill(ground));
+                    }
+                }
                 if response.double_clicked() {
                     popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(false)));
                     control_actions.push(Action::new("device.setParam",json!({"track":track.0,"device":at.value(),"param":p.id,"value":p.default,"gesture":control.id})));
@@ -3274,6 +3485,7 @@ pub(crate) fn show(
             }
         }
     }
+    ui.set_opacity(base_opacity);
 }
 
 #[cfg(test)]
@@ -3284,3 +3496,17 @@ mod tests;
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../device-sdk/examples/delay.rs"]
 mod delay_example;
+
+/// A MIDI key parameter's value as its note name (60 is C3), the way the host names keys.
+fn key_text(value: f64) -> String {
+    crate::interaction::key_name::key_name(value.round().clamp(0.0, 127.0) as u8)
+}
+
+/// What a screen reader hears for a bound parameter: a key by its note name, others with their unit.
+fn spoken_value(p: &GraphParameter) -> String {
+    if p.unit == "key" {
+        format!("{}: {}", p.name, key_text(p.value))
+    } else {
+        format!("{}: {} {}", p.name, p.value, p.unit)
+    }
+}
