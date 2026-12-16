@@ -944,7 +944,8 @@ impl PianoRollState {
         self.scroll.x = (start.max(0.0) as f32 * self.beat_width).max(0.0);
     }
 
-    /// Forgets the clip, so the next one shown is fitted to the view again.
+    /// Forgets the clip, so the next one shown is fitted to the view again. The window's tools
+    /// tab and quantise settings stay as they are.
     pub fn hide(&mut self) {
         self.shown = None;
         self.selected.clear();
@@ -952,7 +953,6 @@ impl PianoRollState {
         self.gesture = None;
         self.press_draw = false;
         self.focused = false;
-        self.set_quantize_open(false);
         self.selecting_new = false;
         self.stroke.clear();
         self.erasing.clear();

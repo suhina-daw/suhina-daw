@@ -2291,3 +2291,17 @@ fn an_odd_length_buffer_does_not_hang() {
     renderer.process(&mut out);
     assert_eq!(out, [0.0; 3]);
 }
+
+/// The trailing sample of an odd buffer is not part of a frame: it must not enter the declick
+/// history and turn into a transient on the next graph swap.
+#[test]
+fn an_odd_trailing_sample_is_not_part_of_the_declick_history() {
+    let mut declick = Declick::default();
+    let mut odd = [0.0, 0.0, 0.0, 0.0, 1.0];
+    declick.ease(&mut odd);
+    assert_eq!(odd, [0.0, 0.0, 0.0, 0.0, 1.0], "the trailing sample is left alone");
+    declick.pending = true;
+    let mut next = [0.0; 4];
+    declick.ease(&mut next);
+    assert_eq!(next, [0.0; 4], "the trailing sample does not ease a step into the next block");
+}

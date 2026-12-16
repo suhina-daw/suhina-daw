@@ -763,9 +763,12 @@ struct Declick {
 }
 
 impl Declick {
-    /// Corrects `frames` (interleaved stereo) for a step still being eased, and remembers their
-    /// last frames and how far the sound moves. Never allocates.
+    /// Corrects the complete frames of `frames` (interleaved stereo) for a step still being
+    /// eased, and remembers their last frames and how far the sound moves. An odd trailing
+    /// sample is left alone, as it is not a whole frame. Never allocates.
     fn ease(&mut self, frames: &mut [f32]) {
+        let whole = frames.len() & !1;
+        let frames = &mut frames[..whole];
         if self.pending && frames.len() >= 2 {
             self.pending = false;
             // Where the old sound was heading: on along its last slope.
