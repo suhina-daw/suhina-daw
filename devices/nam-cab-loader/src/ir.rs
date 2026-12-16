@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use crate::Ir;
+use suhina_device_api::SAMPLE_RATE_RANGE;
 use suhina_dsp::convolver::MAX_FRAMES;
 
 /// The largest `.wav` read, in bytes.
@@ -33,12 +34,30 @@ pub fn read_bytes(data: &[u8], project_rate: u32) -> Result<Ir, String> {
     }
     let mut reader = hound::WavReader::new(std::io::Cursor::new(data)).map_err(|e| format!("not a wav file ({e})"))?;
     let spec = reader.spec();
-    let channels = usize::from(spec.channels.max(1));
+    if f64::from(spec.sample_rate) < SAMPLE_RATE_RANGE.0 || f64::from(spec.sample_rate) > SAMPLE_RATE_RANGE.1 {
+        return Err(format!(
+            "the IR's sample rate {} Hz is outside the {}–{} Hz Suhina reads",
+            spec.sample_rate, SAMPLE_RATE_RANGE.0 as u32, SAMPLE_RATE_RANGE.1 as u32
+        ));
+    }
+    if spec.channels == 0 || spec.channels > 2 {
+        return Err(format!("the IR has {} channels; Suhina reads one or two", spec.channels));
+    }
+    let channels = usize::from(spec.channels);
     let frames = reader.duration() as usize;
     if frames > MAX_FRAMES {
         return Err(format!("the IR is longer than the {MAX_FRAMES} frames Suhina reads"));
     }
-    let mut samples: Vec<f32> = Vec::with_capacity(frames.saturating_mul(channels));
+    let bytes_per_sample = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, 32) => 4,
+        (hound::SampleFormat::Float, 64) => 8,
+        (hound::SampleFormat::Int, 16) => 2,
+        (hound::SampleFormat::Int, 24) => 3,
+        (hound::SampleFormat::Int, 32) => 4,
+        _ => return Err("a wav format Suhina does not read".into()),
+    };
+    let wanted = frames.saturating_mul(channels).min(data.len() / bytes_per_sample);
+    let mut samples: Vec<f32> = Vec::with_capacity(wanted);
     let mut push = |value: Result<f32, hound::Error>| -> Result<(), String> {
         if samples.len() < frames.saturating_mul(channels) {
             samples.push(value.map_err(|e| format!("not a wav file Suhina reads ({e})"))?);
@@ -62,7 +81,10 @@ pub fn read_bytes(data: &[u8], project_rate: u32) -> Result<Ir, String> {
         }
         _ => return Err("a wav format Suhina does not read".into()),
     }
-    let mut ir = Ir::from_interleaved(spec.channels.max(1), frames, spec.sample_rate, &samples);
+    if samples.len() != frames.saturating_mul(channels) {
+        return Err("the wav ends before its declared frames".into());
+    }
+    let mut ir = Ir::from_interleaved(spec.channels, frames, spec.sample_rate, &samples);
     if ir.sample_rate != project_rate.max(1) {
         ir = ir.resampled_to(project_rate.max(1));
     }

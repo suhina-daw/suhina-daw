@@ -225,6 +225,36 @@ fn an_ir_file_at_another_rate_is_resampled_and_convolved() {
 }
 
 #[test]
+fn an_ir_with_an_unsupported_rate_or_channel_count_is_refused() {
+    let base = stereo_wav(48_000, &[0.5], &[0.5]);
+    for rate in [0u32, 1, 7_999, 384_001, u32::MAX] {
+        let mut wav = base.clone();
+        wav[24..28].copy_from_slice(&rate.to_le_bytes());
+        assert!(super::ir::read_bytes(&wav, 48_000).is_err(), "rate {rate}");
+    }
+    // A tiny header declaring many channels and frames must be refused before it allocates
+    // samples from those header fields.
+    const CHANNELS: u16 = 4_096;
+    const FRAMES: u32 = 60_000;
+    let data_len = FRAMES * u32::from(CHANNELS) * 2;
+    let mut header = Vec::new();
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(36u32.wrapping_add(data_len)).to_le_bytes());
+    header.extend_from_slice(b"WAVE");
+    header.extend_from_slice(b"fmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&CHANNELS.to_le_bytes());
+    header.extend_from_slice(&48_000u32.to_le_bytes());
+    header.extend_from_slice(&(48_000u32 * u32::from(CHANNELS) * 2).to_le_bytes());
+    header.extend_from_slice(&(CHANNELS * 2).to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_len.to_le_bytes());
+    assert!(super::ir::read_bytes(&header, 48_000).is_err());
+}
+
+#[test]
 fn the_odd_trailing_sample_is_left_alone() {
     let mut l = loader(None, &[]);
     let mut s = vec![7.0f32; 5];

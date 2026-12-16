@@ -930,8 +930,9 @@ within 1e-6 with the files in `devices/eq/tests/golden`, whose README lists them
 each stock preset. `crates/dsp/src/band_dynamics.rs` and `spectral_dynamics_tests.rs` test the
 detector, the automatic threshold and times, the free range, Soft, the tilt, the ways' delays
 and windows, how soon the filter ways cut a resonance that starts, a band's level read alike in
-every way,
-the bells fitted to a cut and a band's Delta. `crates/dsp/src/svf.rs` tests the
+every way, the 12 dB cliff, the usable-frequency edge, left/right-before-mid/side ordering, a
+band switched off before its analysis, the fitted-bell counter, the bells fitted to a cut and a
+band's Delta. `crates/dsp/src/svf.rs` tests the
 filter against the cookbook biquads and under fast modulation; `crates/als/src/devices_tests.rs`
 tests the import, and `crates/model/src/eq_slots.rs` the move of a two-curve EQ onto the slots.
 `devices/eq/src/panel.rs` tests the layout and the strip; `crates/ui/tests/detail_eq_panel.rs` the

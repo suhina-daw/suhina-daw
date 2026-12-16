@@ -170,13 +170,18 @@ which run hostile parameter values, hostile buffers, every block size and 8…38
   `suhina-device-nam-cab-loader::ir` reads and decodes `.wav` IRs (hound, as the audio pool's
   wav path does). File sizes are capped: a `.nam` at 256 MiB and a `.wav` at 64 MiB are the
   largest read; larger, unreadable, malformed or unsupported files fail with a message that
-  names what went wrong. A model that parses but uses a feature `nam-rs` refuses (a layer width
+  names what went wrong. A `.wav` IR is read as 16/24/32-bit PCM or 32/64-bit float with one or
+  two channels and a sample rate in Suhina's 8–384 kHz range; a file outside those limits is
+  refused with a message. A model that parses but uses a feature `nam-rs` refuses (a layer width
   the runtime does not run) is kept and its device passes the audio through; the panel says why
   ([§ States](#states)).
 - An IR is resampled to the project's rate **once, when it is loaded** (off the audio thread, in
   the session): the convolver always convolves at the project's rate. The IR keeps its length in time
-  (its frames times the ratio of the rates, rounded, and at least one frame), tail included. A model is **not**
-  resampled at load — samples are its language; see [Sample rates](#sample-rates).
+  (its frames times the ratio of the rates, rounded, and at least one frame), tail included, up
+  to the convolver's 400,000-frame limit. The conversion's output is sized for the actual rate
+  ratio before any input is fed, and the resampler's lossless contract keeps every intended
+  frame, including the kernel tail, at any supported ratio. A model is **not** resampled at load
+  — samples are its language; see [Sample rates](#sample-rates).
 - The file's path is stored in the project: `Device::state` holds the **absolute path** as
   UTF-8 — the same slot plug-ins and `.sd` devices use, saved and read with the project
   ([suhina format](suhina-format.md)), round-trip tested. The panel's dropdowns read the folder,
@@ -212,9 +217,11 @@ ratio (unbounded vs the audio thread's rules) and outgrows the delivery ring, so
 plays as if switched off and the note row says why — checked when the file is chosen and again
 whenever the project's rate changes. When the project runs at another rate, each side's
 signal is resampled into the model's rate before the model and back after it, by a windowed-sinc
-polyphase resampler (`crates/dsp::resampler`, a fixed kernel table, no allocation): the input
-under-runs nothing and the output is not silent when the project starts mid-stream. At the same
-rate, both resamplers pass through untouched. The device holds the stream back its 512-frame
+polyphase resampler (`crates/dsp::resampler`, a fixed kernel table, no allocation): its streaming
+process call reports consumed input and preserves pending work when output room is short, its
+flush drains the tail losslessly through any output slice, and the input under-runs nothing and
+the output is not silent when the project starts mid-stream. At the same rate, both resamplers
+pass through untouched. The device holds the stream back its 512-frame
 chunk plus the resamplers' holdback — a few dozen frames, about a millisecond — and reports that
 sum in `latency()`: the legs' produced frames trail the chunked feed by that much, and a delivery
 that ran any sooner would read slots the legs had not reached yet, as loud crackle. The offline
