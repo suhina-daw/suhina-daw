@@ -39,10 +39,11 @@ local function pad_of(note)
 end
 
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
--- greys, white, red, yellow and green; the deeper green is the primary colour the playing pulse
--- alternates against, dark enough for a clear pulse but still green rather than black.
+-- greys, white, red, yellow and green; the dark green (#005900) is the primary colour the
+-- playing pulse alternates against, far enough from the bright green for an obvious pulse while
+-- still green rather than black.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
-local GREEN_MID = 76
+local GREEN_DARK = 22
 -- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
 local AMBER = 8
 -- The RGB LED type is the note's MIDI channel: solid, pulsing 1/4 or blinking 1/24. An
@@ -727,8 +728,8 @@ local function pad_color(text, dim)
 end
 
 -- A pad's colour, LED type and the primary colour an animation shows against: red pulsing while
--- its take records, green pulsing between two greens while its clip plays, yellow blinking
--- against off while it is queued, otherwise its clip's colour (or off).
+-- its take records, green pulsing between dark and bright greens while its clip plays, yellow
+-- blinking against off while it is queued, otherwise its clip's colour (or off).
 local function pad_state(track, scene)
     local project_scene = window_scene(scene)
     local id = mixer_track(track)
@@ -738,7 +739,7 @@ local function pad_state(track, scene)
     local column = column_state(track)
     if column ~= nil then
         if not is_nil(column.playing) and column.playing.scene == project_scene then
-            return GREEN, PULSE, GREEN_MID
+            return GREEN, PULSE, GREEN_DARK
         end
         if type(column.queued) == "table" and column.queued.scene == project_scene then
             return YELLOW, BLINK, OFF
