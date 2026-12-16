@@ -300,12 +300,15 @@ A surface program reports the part of the Launcher it shows with `surface.setWin
 track and scene, and the tracks and scenes it has room for. Its track numbers count Launcher
 columns, so the outline follows the tracks by identity through a reordered list, a presentation
 folder, or a folded group. The view outlines those visible slots in a 2 px theme color — the
-first surface in the theme's recording red, the second in its accent, the third in its selection
-color — clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank
-Select arrows. A reordered track or presentation folder between two of the window's columns breaks
-the outline into separate visible runs; it never encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth is refused. It is not saved and
-records no undo step. It draws nothing while a surface has not reported a window, after the
-surface clears it with `surface.clearWindow` because its device left, or when its program stops.
+APC40 MkII's window in the theme's recording red, the Launchkey 61 MK4's in its surface orange
+(`--surface-outline-second`), a further surface in the accent, then the selection color — clipped
+to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank Select arrows
+and the Launchkey 61 MK4's 8×2 box follows its Pad Bank. A reordered track or presentation folder
+between two of the window's columns breaks the outline into separate visible runs; it never
+encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth
+is refused. It is not saved and records no undo step. It draws nothing while a surface has not
+reported a window, after the surface clears it with `surface.clearWindow` because its device left,
+or when its program stops.
 The Clip/Dev and Detail View actions queue for the window's next frame, at most eight at a
 time; a further action is refused rather than silently lost.
 

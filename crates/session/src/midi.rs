@@ -283,11 +283,22 @@ impl RawSink for ProgramSink {
 }
 
 /// Where the open MIDI ports send what they play: the live-note queue of the active project's
-/// engine, or nowhere while no project plays. Called on the MIDI driver's thread (never the
-/// audio thread), so it may lock.
+/// engine, or nowhere while no project plays, and the active project's capture buffer
+/// (`clip.capture`), picked together so one project's note never reaches another's engine.
+/// Called on the MIDI driver's thread (never the audio thread), so it may lock.
 #[derive(Debug, Default)]
 pub struct LiveInput {
-    sender: Mutex<Option<LiveSender>>,
+    routing: Mutex<Routing>,
+}
+
+/// The two destinations of a note: the engine that plays and the buffer that captures it. One
+/// lock over both makes a delivery see a single project's pair, and lets a handoff wait for a
+/// delivery in flight.
+#[derive(Debug, Default)]
+struct Routing {
+    sender: Option<LiveSender>,
+    /// The notes played since the active project last captured; `None` while no project is open.
+    capture: Option<Arc<crate::capture::Capture>>,
 }
 
 impl LiveInput {
@@ -305,30 +316,61 @@ impl LiveInput {
 
     /// Sends `event` from `source`, played at `time` on the live clock
     /// ([`suhina_engine::live_now`]; 0 for no time), to the engine that plays now: it sounds a
-    /// fixed delay after that time, so notes keep their spacing (#269). Returns false when it
-    /// went nowhere.
+    /// fixed delay after that time, so notes keep their spacing (#269). It also goes to the
+    /// active project's capture buffer. Returns false when it went nowhere.
     pub fn send_at(&self, source: LiveSource, event: LiveEvent, time: u64) -> bool {
-        self.lock().as_mut().is_some_and(|sender| sender.send_at(source, event, time))
+        // One lock for both destinations, held until the note is written: a project handoff
+        // waits for it, so a late callback cannot capture into one project and play in another.
+        let mut routing = self.lock();
+        if let Some(capture) = routing.capture.as_ref() {
+            capture.record(source, event, time);
+        }
+        routing.sender.as_mut().is_some_and(|sender| sender.send_at(source, event, time))
     }
 
-    /// Notes go to `sender` from now on.
-    pub(crate) fn connect(&self, sender: LiveSender) {
-        *self.lock() = Some(sender);
+    /// Records the ports' notes into `capture` from now on, or into none. Replacing one project's
+    /// buffer with another's finishes the old one's held keys and pedals, so a key held across a
+    /// project switch is not stretched through the time away.
+    pub(crate) fn set_capture(&self, capture: Option<Arc<crate::capture::Capture>>) {
+        let mut routing = self.lock();
+        finish_replaced(&mut routing, capture.as_ref());
+        routing.capture = capture;
+    }
+
+    /// Sets the capture buffer and, when `sender` is given, the engine, under one lock: a project
+    /// switch cannot leave one project's buffer beside another's engine.
+    pub(crate) fn route(&self, capture: Option<Arc<crate::capture::Capture>>, sender: Option<LiveSender>) {
+        let mut routing = self.lock();
+        finish_replaced(&mut routing, capture.as_ref());
+        routing.capture = capture;
+        if sender.is_some() {
+            routing.sender = sender;
+        }
     }
 
     /// Disconnects the active project without discarding its sending endpoint.
     pub(crate) fn disconnect(&self) -> Option<LiveSender> {
-        self.lock().take()
+        self.lock().sender.take()
     }
 
     /// Whether an engine takes the notes now.
     pub fn is_connected(&self) -> bool {
-        self.lock().as_ref().is_some_and(LiveSender::is_connected)
+        self.lock().sender.as_ref().is_some_and(LiveSender::is_connected)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<LiveSender>> {
-        // A thread that panicked while sending left nothing half done: the sender is whole.
-        self.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Routing> {
+        // A thread that panicked while sending left nothing half done: the routing is whole.
+        self.routing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Finishes the capture buffer `next` replaces, when it is another one: its held keys and pedals
+/// close at once rather than waiting through the time another project has the input.
+fn finish_replaced(routing: &mut Routing, next: Option<&Arc<crate::capture::Capture>>) {
+    if let Some(old) = routing.capture.as_ref()
+        && next.is_none_or(|new| !Arc::ptr_eq(old, new))
+    {
+        old.finish(0);
     }
 }
 
@@ -724,6 +766,19 @@ static MIDI_COMMANDS: &[CommandSpec<Projects>] = &[
         run: set_input,
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
     },
+    CommandSpec {
+        id: "midi.play",
+        label: "Play a live note event from a surface program into the playing project: a note on or off, or all notes off; the armed tracks hear it and the capture buffer keeps it, and played is false when no engine took it",
+        params: &[
+            param("kind", ParamType::Text, "noteOn, noteOff or allNotesOff"),
+            optional("key", ParamType::Integer, "the MIDI key, 0 to 127, for noteOn and noteOff"),
+            optional("velocity", ParamType::Integer, "the velocity, 1 to 127, for noteOn (default 100)"),
+            optional("channel", ParamType::Integer, "the MIDI channel, 0 to 15 (default 0)"),
+        ],
+        kind: CommandKind::on(crate::commands::Target::Audio, crate::commands::Effect::Change),
+        run: play,
+        policy: Policy::DEFAULT,
+    },
 ];
 
 /// The commands for the MIDI inputs.
@@ -740,6 +795,51 @@ fn inputs(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
         result["notices"] = json!(notices);
     }
     Ok(result)
+}
+
+/// `midi.play`: a note a surface program takes from its own port and gives to the engine, so a
+/// controller layout the program claims (the Launchkey's DAW Drum pads, say) still plays and
+/// records through the armed tracks. The source port is above every system port, so the notes
+/// are the program's own and do not read as a physical input.
+fn play(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let kind = Args::new(params).text("kind")?;
+    // A whole number may arrive as `36` or `36.0`; a fraction is still refused.
+    let whole = |name: &str| -> Result<Option<usize>, CommandError> {
+        let Some(value) = Args::new(params).value(name) else { return Ok(None) };
+        let number = value
+            .as_u64()
+            .or_else(|| value.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("{name} must be a whole number"))?;
+        Ok(Some(number))
+    };
+    let channel = match whole("channel")? {
+        None => 0,
+        Some(channel) if channel <= 15 => channel,
+        Some(_) => return Err("channel must be 0 to 15".into()),
+    };
+    let key = |what: &str| -> Result<u8, CommandError> {
+        match whole("key")? {
+            Some(key) if key <= 127 => Ok(key as u8),
+            Some(_) => Err(format!("key must be 0 to 127 for {what}").into()),
+            None => Err(format!("key is needed for {what}").into()),
+        }
+    };
+    let event = match kind {
+        "noteOn" => {
+            let velocity = whole("velocity")?.unwrap_or(100);
+            if !(1..=127).contains(&velocity) {
+                return Err("velocity must be 1 to 127".into());
+            }
+            LiveEvent::NoteOn { key: key("noteOn")?, velocity: velocity as f32 / 127.0 }
+        }
+        "noteOff" => LiveEvent::NoteOff { key: key("noteOff")? },
+        "allNotesOff" => LiveEvent::AllNotesOff,
+        _ => return Err("kind must be noteOn, noteOff or allNotesOff".into()),
+    };
+    let source = LiveSource { port: u64::MAX, channel: channel as u8 };
+    let played = projects.midi_mut().input.send_at(source, event, 0);
+    Ok(json!({ "played": played, "kind": kind }))
 }
 
 fn set_input(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {

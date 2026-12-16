@@ -10,6 +10,7 @@
 mod audio;
 mod audio_input;
 mod automation;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_automation;

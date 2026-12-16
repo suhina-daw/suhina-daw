@@ -34,6 +34,7 @@ mod automation_fit;
 mod automation_range;
 pub mod backup;
 mod blank;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_color;
@@ -99,6 +100,7 @@ mod zipped;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use suhina_engine::Quantization;
 use suhina_model::{Project, TrackId};
@@ -382,6 +384,9 @@ impl PreparedDawproject {
 
 pub struct Session {
     project: Project,
+    /// This open project's identity, counted from the process's first session: a reading that
+    /// must be told apart from another tab's (`project.info`), never saved.
+    identity: u64,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
@@ -419,9 +424,18 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
-    /// Window actions a command asked for (`view.detail`, `view.devices`), for the window to
-    /// run at its next frame: a surface program's buttons reach the detail area this way. Not
-    /// saved, not an undo step.
+    /// Whether the window shows the Arrangement: a surface's sequencer Play/Stop then follows
+    /// the transport, not the selected Launcher clip. Not saved, not an undo step.
+    pub(crate) arrangement_shown: bool,
+    /// The Arrangement's zoom as the window shows it: points per beat, and the selected track's
+    /// lane height in points (0 until the first frame). Not saved, not an undo step.
+    pub(crate) arrangement_zoom: (f32, f32),
+    /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
+    /// layer's live input (not saved, not an undo step).
+    pub(crate) capture: Arc<capture::Capture>,
+    /// Window actions a command asked for (`view.detail`, `view.devices`, `view.clip`), for the
+    /// window to run at its next frame: a surface program's buttons reach the detail area this
+    /// way. Not saved, not an undo step.
     pub(crate) view_actions: Vec<(String, serde_json::Value)>,
     /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
     /// their outlines. Not saved, not an undo step.
@@ -461,6 +475,10 @@ const MAX_CONTROL_SURFACES: usize = 16;
 const DEVICE_FILE_OUTSIDE: &str =
     "the file is outside the project's folder and what Suhina trusts: choose it again to load it";
 
+/// The next open project's identity: starting at 1 so a missing reading is never mistaken for
+/// a real one.
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Session {
     /// A session on `project`. Its lanes, clips and scenes without an id get one, so commands can
     /// name them (ADR 0025).
@@ -472,6 +490,7 @@ impl Session {
         project.fill_track_colors();
         Self {
             project,
+            identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),
@@ -489,6 +508,9 @@ impl Session {
             live: live_input::LiveInput::default(),
             take_solo: None,
             selection: selection::Selection::default(),
+            arrangement_shown: false,
+            arrangement_zoom: (0.0, 0.0),
+            capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
             control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
@@ -1089,6 +1111,19 @@ impl Session {
         self.selection.device_path(&self.project)
     }
 
+    /// The selected clip and its track, when one is: what the piano roll and a surface's
+    /// sequencer edit. `None` when nothing is selected, the clip is gone, or it moved to
+    /// another track.
+    pub fn selected_clip(&self) -> Option<(suhina_model::TrackId, suhina_model::ClipId)> {
+        self.selection.clip(&self.project)
+    }
+
+    /// The selected Launcher slot and its track, filled or empty: where a surface's sequencer
+    /// creates a clip when the slot has none.
+    pub fn selected_slot(&self) -> Option<(suhina_model::TrackId, usize)> {
+        self.selection.slot(&self.project).map(|(track, scene, _)| (track, scene))
+    }
+
     /// Arms `track` or disarms it; `exclusive` also disarms every other track. The playing
     /// engine hears it from its next block.
     pub(crate) fn set_armed(&mut self, track: suhina_model::TrackId, armed: bool, exclusive: bool) {
@@ -1104,6 +1139,22 @@ impl Session {
     /// The sending end of the playing engine's live-note queue, the first time it is asked for.
     pub(crate) fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.sync.player.as_mut().and_then(Player::take_live_input)
+    }
+
+    /// The notes the MIDI inputs played since the last `clip.capture`, for the MIDI layer to fill.
+    pub(crate) fn capture_sink(&self) -> Arc<capture::Capture> {
+        Arc::clone(&self.capture)
+    }
+
+    /// Tells the session whether the window shows the Arrangement, so a surface program's
+    /// sequencer Play/Stop can follow the transport there instead of the selected clip.
+    pub fn set_arrangement_shown(&mut self, shown: bool) {
+        self.arrangement_shown = shown;
+    }
+
+    /// Tells the session the Arrangement's zoom, for a surface's Transport screens.
+    pub fn set_arrangement_zoom(&mut self, horizontal: f32, vertical: f32) {
+        self.arrangement_zoom = (horizontal, vertical);
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked

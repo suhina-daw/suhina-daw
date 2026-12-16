@@ -193,3 +193,249 @@ fn the_main_channel_is_selectable() {
     let moved = run(&mut session, "track.selectNext", json!({})).unwrap();
     assert_eq!(moved["track"], session.project().tracks[0].id.0, "{moved}");
 }
+
+/// A clip is part of the selection: selecting one selects its track, reading it names where it
+/// sits, and selecting another track lets it go. `off` clears it but keeps the track.
+#[test]
+fn selecting_a_clip_reads_it_and_a_track_change_lets_it_go() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let other = session.project().tracks[1].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+
+    let picked = run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    assert_eq!(picked["track"], track.0);
+    assert_eq!(picked["clip"]["id"], clip, "{picked}");
+    assert_eq!(picked["clip"]["track"], track.0);
+    assert_eq!(picked["clip"]["kind"], "notes");
+    assert_eq!(picked["clip"]["scene"], 0, "{picked}");
+    assert_eq!(picked["clip"]["index"], Value::Null, "{picked}");
+    assert!(picked["clip"]["color"].is_string(), "{picked}");
+    assert_eq!(selection(&mut session)["clip"], picked["clip"], "the reading agrees");
+
+    // The already-selected track keeps its clip, and selecting the clip by id keeps it too.
+    let same = run(&mut session, "track.select", json!({ "track": track.0 })).unwrap();
+    assert_eq!(same["clip"]["id"], clip, "{same}");
+    let again = run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    assert_eq!(again["clip"]["id"], clip, "{again}");
+
+    // Another track lets the clip go while keeping the track.
+    let moved = run(&mut session, "track.select", json!({ "track": other.0 })).unwrap();
+    assert_eq!(moved["track"], other.0);
+    assert_eq!(moved["clip"], Value::Null, "{moved}");
+
+    // Back on the clip's track, selecting it and then clearing it with off keeps the track.
+    run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    let cleared = run(&mut session, "clip.select", json!({ "off": true })).unwrap();
+    assert_eq!(cleared["track"], track.0);
+    assert_eq!(cleared["clip"], Value::Null, "{cleared}");
+}
+
+/// A clip moved in the Launcher stays selected on its track, and the selected slot follows it;
+/// the clip swapped into the old slot is not the selection.
+#[test]
+fn a_moved_launcher_clip_keeps_its_selection_and_its_slot_follows() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let first = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let first = first["clip"].as_u64().unwrap();
+    let second = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 1 })).unwrap();
+    let second = second["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.moveSlot", json!({ "track": track.0, "scene": 0, "toScene": 1 })).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["clip"]["id"], first, "the moved clip stays selected: {after}");
+    assert_eq!(after["slot"]["scene"], 1, "the slot follows the clip: {after}");
+    assert_ne!(after["clip"]["id"], second, "the swapped-in clip is not selected: {after}");
+}
+
+/// A clip moved to another track leaves the clip selection, and the selected slot does not take
+/// the clip swapped into it.
+#[test]
+fn a_clip_moved_to_another_track_leaves_the_selection() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let other = session.project().tracks[1].id;
+    let moved = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let moved = moved["clip"].as_u64().unwrap();
+    run(&mut session, "clip.create", json!({ "track": other.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.moveSlot", json!({ "track": track.0, "scene": 0, "toTrack": other.0 })).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["track"], track.0);
+    assert_eq!(after["slot"]["scene"], 0, "the source slot stays selected");
+    assert_eq!(after["clip"], Value::Null, "the clip left the track: {after}");
+    assert_ne!(after["slot"]["clip"], moved, "the swapped-in clip is not selected: {after}");
+}
+
+/// An arrangement clip moved to another track leaves the clip selection, and undo does not
+/// bring it back: undo restores the project, never the selection.
+#[test]
+fn an_arrangement_clip_moved_to_another_track_is_not_selected_again_by_undo() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let other = session.project().tracks[1].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "start": 0.0, "length": 4.0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    run(&mut session, "clip.move", json!({ "clip": clip, "start": 8.0, "toTrack": other.0 })).unwrap();
+    assert_eq!(selection(&mut session)["clip"], Value::Null, "the clip left the track");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["track"], track.0, "the track stays selected");
+    assert_eq!(after["clip"], Value::Null, "undo does not reselect the restored clip: {after}");
+}
+
+/// The selection commands refuse malformed or contradictory parameters without moving the
+/// selection.
+#[test]
+fn malformed_selection_commands_change_nothing() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let before = selection(&mut session);
+    for (id, params) in [
+        ("clip.select", json!({})),
+        ("clip.select", json!({ "track": track.0, "scene": "zero" })),
+        ("clip.select", json!({ "clip": 999_999 })),
+        ("clip.select", json!({ "track": track.0, "scene": 99 })),
+        ("clip.select", json!({ "off": true, "clip": clip })),
+        ("clip.select", json!({ "off": true, "track": track.0 })),
+        ("slot.select", json!({})),
+        ("slot.select", json!({ "track": track.0 })),
+        ("slot.select", json!({ "track": track.0, "scene": "zero" })),
+        ("slot.select", json!({ "track": track.0, "scene": 99 })),
+        ("slot.select", json!({ "off": true, "track": track.0 })),
+    ] {
+        assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params}");
+        assert_eq!(selection(&mut session), before, "{id} {params}");
+    }
+}
+
+/// A clip made in the selected slot after its earlier clip was deleted is selected, even though
+/// undo would not have restored the deleted clip's selection.
+#[test]
+fn a_new_clip_in_a_selected_slot_after_a_deletion_is_selected() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let old = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.delete", json!({ "clip": old })).unwrap();
+    assert_eq!(selection(&mut session)["clip"], Value::Null);
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let new = made["clip"].as_u64().unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["clip"]["id"], new, "the new clip is selected: {after}");
+    assert_eq!(after["slot"]["clip"], new, "{after}");
+}
+
+/// Undo restores the project, never the selection: a restored Launcher clip is not selected
+/// again while its slot remains selected.
+#[test]
+fn undo_after_deleting_a_launcher_clip_does_not_restore_its_selection() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.delete", json!({ "clip": clip })).unwrap();
+    assert_eq!(selection(&mut session)["clip"], Value::Null);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["slot"]["scene"], 0, "the slot is still selected");
+    assert_eq!(after["clip"], Value::Null, "undo did not bring the selection back: {after}");
+}
+
+/// A clip pasted or moved into the selected slot after the slot's own clip went away is selected.
+#[test]
+fn a_clip_placed_in_a_selected_slot_after_a_loss_is_selected() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let other = session.project().tracks[1].id;
+    run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let copied = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 1 })).unwrap();
+    let copied = copied["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.moveSlot", json!({ "track": track.0, "scene": 0, "toTrack": other.0 })).unwrap();
+    assert_eq!(selection(&mut session)["clip"], Value::Null);
+    run(&mut session, "clip.copy", json!({ "track": track.0, "scene": 1 })).unwrap();
+    let pasted = run(&mut session, "clip.paste", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let pasted = pasted["clip"].as_u64().unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["clip"]["id"], pasted, "the pasted clip is selected: {after}");
+
+    // The same for a clip moved into the selected slot: move the pasted clip away first, so the
+    // selected slot is empty and no clip is selected.
+    run(&mut session, "clip.moveSlot", json!({ "track": track.0, "scene": 0, "toTrack": other.0, "toScene": 1 }))
+        .unwrap();
+    assert_eq!(selection(&mut session)["clip"], Value::Null);
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 2 })).unwrap();
+    let made = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.moveSlot", json!({ "track": track.0, "scene": 2, "toScene": 0 })).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["clip"]["id"], made, "the moved clip is selected: {after}");
+    assert_ne!(after["clip"]["id"], copied, "the copied source is not the selection: {after}");
+}
+
+/// Undo restores the project, never the selection, even when the slot was selected empty again
+/// after the deletion before the undo.
+#[test]
+fn undo_does_not_adopt_a_clip_restored_into_an_empty_selected_slot() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    run(&mut session, "clip.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "clip.delete", json!({ "clip": clip })).unwrap();
+    run(&mut session, "slot.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["slot"]["scene"], 0);
+    assert_eq!(after["clip"], Value::Null, "undo did not restore the selection: {after}");
+}
+
+/// Removing the selected clip clears the clip part of the selection, before a later read.
+#[test]
+fn removing_the_selected_clip_clears_it() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+    run(&mut session, "clip.select", json!({ "clip": clip })).unwrap();
+    run(&mut session, "clip.delete", json!({ "clip": clip })).unwrap();
+    let after = selection(&mut session);
+    assert_eq!(after["track"], track.0, "the track stays selected");
+    assert_eq!(after["clip"], Value::Null, "{after}");
+}
+
+/// A Launcher slot is selectable while empty, so a surface can create a clip in it; once the
+/// slot holds a clip the reading carries it, and `off` clears the slot and its clip.
+#[test]
+fn an_empty_slot_is_selected_and_its_new_clip_follows() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    let empty = run(&mut session, "slot.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    assert_eq!(empty["slot"], json!({ "track": track.0, "scene": 0, "clip": Value::Null }), "{empty}");
+    assert_eq!(empty["clip"], Value::Null, "{empty}");
+    assert_eq!(empty["track"], track.0);
+
+    let made = run(&mut session, "clip.create", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let clip = made["clip"].as_u64().unwrap_or_else(|| panic!("the new clip: {made}"));
+    let filled = selection(&mut session);
+    assert_eq!(filled["slot"]["clip"], clip, "{filled}");
+    assert_eq!(filled["clip"]["id"], clip, "{filled}");
+
+    let other = session.project().tracks[1].id;
+    let moved = run(&mut session, "track.select", json!({ "track": other.0 })).unwrap();
+    assert_eq!(moved["slot"], Value::Null, "another track lets the slot go: {moved}");
+
+    run(&mut session, "slot.select", json!({ "track": track.0, "scene": 0 })).unwrap();
+    let cleared = run(&mut session, "slot.select", json!({ "off": true })).unwrap();
+    assert_eq!(cleared["slot"], Value::Null, "{cleared}");
+    assert_eq!(cleared["clip"], Value::Null, "{cleared}");
+    assert_eq!(cleared["track"], track.0, "the track stays selected");
+}

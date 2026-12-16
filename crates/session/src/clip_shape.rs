@@ -10,10 +10,10 @@
 //! marker) or beats of playing time (the length), from 0 to 120 000.
 
 use serde_json::{Map, Value, json};
-use suhina_model::{Clip, LoopRange, Project};
+use suhina_model::{Clip, LoopRange, Note, Project};
 
 use crate::commands::{Args, scene_id};
-use crate::notes::{ClipAt, MAX_BEAT, clip_mut, locate};
+use crate::notes::{ClipAt, MAX_BEAT, MAX_NOTES_PER_CLIP, clip_at, clip_mut, copy_on_write, locate, notes_mut};
 use crate::{CommandError, Session};
 
 /// How far past the next clip's start a clip may end: the piano roll rounds beats to a millionth.
@@ -149,6 +149,81 @@ pub(crate) fn set_length(session: &mut Session, params: &Value) -> Result<Value,
     let mut out = address(at, clip.id);
     out.insert("length".into(), json!(length));
     Ok(Value::Object(with_scene_id(&session.project, out)))
+}
+
+/// `clip.double`: a MIDI clip plays twice as long, a whole-clip loop is extended to the new
+/// length (its start stays), and every note plays again in the second half. A partial loop is
+/// refused: the copied half would not play. One edit, so a rejected batch leaves the clip as it
+/// was.
+pub(crate) fn double(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    copy_on_write(&mut session.project, params, |p| {
+        let (at, _, _) = locate(p, params)?;
+        let (id, length, loop_range) = {
+            let clip = clip_at(p, at).ok_or("the clip is missing")?;
+            (clip.id, clip.length, clip.loop_range)
+        };
+        let new_length = length * 2.0;
+        if !(new_length > 0.0 && new_length <= MAX_BEAT) {
+            return Err(format!(
+                "the clip cannot be doubled: its length would be {new_length}, above {MAX_BEAT} beats"
+            )
+            .into());
+        }
+        check_room(p, at, new_length)?;
+        let new_loop = match loop_range {
+            Some(range) if !range.end.is_finite() || (range.end - length).abs() > 1e-9 => {
+                return Err(
+                    "the clip cannot be doubled: its loop does not end at the clip's content end, so the copied half would not play"
+                        .into(),
+                );
+            }
+            Some(range) => Some(LoopRange { start: range.start, end: new_length }),
+            None => None,
+        };
+        // The notes first, so a clip that cannot hold the copies is refused before the length
+        // changes. A shared content is copied for this clip by `copy_on_write`.
+        let copies = {
+            let notes = notes_mut(p, params)?;
+            let total = notes.len().saturating_add(notes.len());
+            if total > MAX_NOTES_PER_CLIP {
+                return Err(
+                    format!("a clip holds at most {MAX_NOTES_PER_CLIP} notes; doubling would make {total}").into()
+                );
+            }
+            notes
+                .iter()
+                .map(|note| {
+                    let time = note.time + length;
+                    if time > MAX_BEAT {
+                        return Err(
+                            format!("a note would start at beat {time} after doubling, above {MAX_BEAT}").into()
+                        );
+                    }
+                    Ok(Note { time, ..note.clone() })
+                })
+                .collect::<Result<Vec<_>, CommandError>>()?
+        };
+        let copied = copies.len();
+        let total = {
+            let notes = notes_mut(p, params)?;
+            notes.extend(copies);
+            notes.len()
+        };
+        let clip = clip_mut(p, at).ok_or("the clip is missing")?;
+        clip.length = new_length;
+        clip.loop_range = new_loop;
+        clip.fit_fades();
+        let mut out = address(at, id);
+        out.insert("length".into(), json!(new_length));
+        out.insert("copied".into(), json!(copied));
+        out.insert("notes".into(), json!(total));
+        out.insert("loop".into(), json!(new_loop.is_some()));
+        if let Some(range) = new_loop {
+            out.insert("start".into(), json!(range.start));
+            out.insert("end".into(), json!(range.end));
+        }
+        Ok(Value::Object(with_scene_id(p, out)))
+    })
 }
 
 /// `clip.setStart`: a clip's start marker, where in its content it starts playing. A clip that

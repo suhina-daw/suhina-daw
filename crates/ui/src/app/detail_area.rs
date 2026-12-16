@@ -68,6 +68,36 @@ impl App {
         }
     }
 
+    /// Shows the selected clip in its editor, switching to the view it sits in and opening the
+    /// detail area when it was hidden (`view.clip`): a Launcher clip opens in the Launcher, an
+    /// arrangement clip in the Arrangement.
+    pub(super) fn show_clip_editor(&mut self) {
+        let Some((track, clip)) = self.session().and_then(Session::selected_clip) else { return };
+        let Some(place) = self.session().and_then(|session| session.project().clip_place(clip)) else { return };
+        match place {
+            suhina_engine::model::ClipPlace::Slot { column, slot } => {
+                let Some(slot_track) = self
+                    .session()
+                    .and_then(|session| session.project().launcher.columns.get(column).map(|column| column.track))
+                else {
+                    return;
+                };
+                self.shown = View::Session;
+                self.view.select_slot(slot_track, slot);
+                self.view.clip_opened = true;
+            }
+            suhina_engine::model::ClipPlace::Lane { .. } => {
+                self.shown = View::Arrangement;
+                self.arrangement.select_clip(track, clip);
+                self.arrangement.clip_opened = true;
+            }
+        }
+        self.show_editor();
+        self.detail_showing = detail_view::Showing::Clip;
+        self.track_devices = false;
+        self.clip_opened = true;
+    }
+
     /// Selects `track` (Main too) and shows its devices, opening the detail area: after a device
     /// was dropped on it (#950).
     pub(super) fn show_devices_of(&mut self, track: TrackId) {

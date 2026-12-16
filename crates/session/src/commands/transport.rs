@@ -48,6 +48,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             param("start", ParamType::Number, "where the loop starts, in beats from the beginning, 0 … 120000"),
             param("end", ParamType::Number, "where it ends, in beats, after start and at most 120000"),
             optional("enabled", ParamType::Bool, "true turns looping on, false off (default: as it is)"),
+            GESTURE,
         ],
         kind: CommandKind::EDIT,
         run: set_loop,
