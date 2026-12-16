@@ -53,7 +53,7 @@ settings-appearance suhina-sheet 11852b5e3a1457a8
 settings-audio suhina-sheet 8efb00a5ee2db788
 settings-browser suhina-sheet 6742bca700d7b1f3
 settings-devices suhina-sheet 25058ac4bdf9d1a6
-settings-keys suhina-sheet 254a1288024cbe29
+settings-keys suhina-sheet 5cf3ae62ae807576
 settings-launcher suhina-sheet 963e92d8ade015a5
 settings-menu suhina-sheet c8725913b61bd95d
 settings-midi suhina-sheet d64ad3a64a245e48
