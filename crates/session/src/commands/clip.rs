@@ -259,14 +259,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.setAra",
-        label: "Play audio clips through their track's ARA plug-in (such as Melodyne), or no longer: a track without one gets it as its clip host, first in its chain and not in its device list",
+        label: "Choose which ARA plug-in plays the audio clips, adding its clip host to each track if needed, or stop editing them",
         params: &[
             CLIPS,
             param("on", ParamType::Bool, "true plays the clips through the plug-in, false plays them as they are"),
             optional(
                 "plugin",
                 ParamType::Text,
-                "the ARA plug-in a track without one gets, as plugin.list names it (default: the installed one, Melodyne first)",
+                "the ARA plug-in to use, as plugin.list names it (default: the track's first clip host or the preferred installed plug-in)",
             ),
         ],
         kind: CommandKind::EDIT,

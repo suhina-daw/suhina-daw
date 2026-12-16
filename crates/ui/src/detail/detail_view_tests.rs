@@ -303,8 +303,60 @@ fn a_clip_host_is_the_chains_host_not_one_of_its_devices() {
     project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     assert_eq!(chain.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Utility"]);
-    let host = chain.host.as_ref().expect("the clip host");
+    let host = chain.hosts.first().expect("the clip host");
     assert_eq!((host.name.as_str(), host.index), ("Melodyne", 0));
+}
+
+/// A track with clip hosts shows the ARA / Devices tabs on its device area's left edge (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): Devices at first, its chain as before; ARA, its
+/// clip hosts' panels. A track without one shows no tabs.
+#[test]
+fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    for name in ["Pitch", "Melodyne"] {
+        project.channels[0]
+            .devices
+            .insert(0, Device { clip_host: true, ..Device::new(name, DeviceKind::Builtin("utility".into())) });
+    }
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some(), "the chain at first");
+    assert!(harness.query_by_label("Device Melodyne").is_none());
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
+    assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    assert!(harness.query_by_label("Pitch: No clips").is_some());
+    // A clip host's ARA button makes it an insert again.
+    harness.get_by_label("Melodyne edits clips (ARA): click to make it an insert").click();
+    harness.run();
+    let off = harness.state().iter().find(|a| a.id == "device.setAra").cloned().expect("the switch");
+    assert_eq!((off.params["device"].clone(), off.params["on"].clone()), (json!(0), json!(false)));
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some());
+    drop(harness);
+    // No clip host, no tabs.
+    let detail = build(&demo_project(), Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("ARA tab").is_none());
 }
 
 #[test]
@@ -602,6 +654,7 @@ fn report(status: PluginStatus, editor_open: bool) -> PluginReport {
         average_process_us: 0,
         state_refused: None,
         ara: false,
+        can_edit_clips: false,
         params: None,
     }
 }
@@ -666,6 +719,77 @@ fn a_running_plug_in_shows_the_parameters_it_lists_as_a_generated_list() {
     assert_eq!(graph(PluginStatus::Crashed("gone".into())), None);
 }
 
+/// A plug-in parameter the project draws as a knob uses the generated panel's native knob.
+#[test]
+fn a_plugin_parameter_drawn_as_a_knob_uses_the_native_knob() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].knob_params = vec![1];
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let controls: Vec<_> = graph.parameters.iter().map(|p| (p.id.as_str(), p.control)).collect();
+    assert_eq!(
+        controls,
+        [("1", suhina_device_sdk::ParameterControl::Knob), ("2", suhina_device_sdk::ParameterControl::Toggle)],
+        "Mix is a knob, the bypass switch stays a switch"
+    );
+}
+
+/// A parameter the project leaves out of a plug-in's panel is not in its generated list, while
+/// Configure still lists it to show again.
+#[test]
+fn a_projects_hidden_plug_in_parameter_leaves_the_generated_list() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    let Detail::Devices(chain) = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["2"], "Mix is left out, Bypass stays");
+    let plugin = device.plugin.as_ref().unwrap();
+    assert_eq!(plugin.hidden, [1]);
+    let all: Vec<_> = plugin.parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(all, ["1", "2"], "Configure still offers the hidden one");
+    assert!(plugin.can_configure());
+}
+
+/// A plug-in's full catalog is built only for the device whose Configure dialog is open; another
+/// plug-in's panel still has the parameters it draws, and its Configure button.
+#[test]
+fn a_full_catalog_is_built_only_for_the_open_configure_dialog() {
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let plugin = device.plugin.as_ref().unwrap();
+    assert!(plugin.parameters.is_empty(), "no Configure dialog, no catalog");
+    assert!(plugin.can_configure(), "its button still shows");
+    let graph: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(graph, ["1", "2"], "the panel is still built");
+}
+
 /// While automation plays, a plug-in's list shows the automated value, kept in range, and
 /// drops the text the plug-in gave for the value it listed.
 #[test]
@@ -677,19 +801,74 @@ fn automation_replaces_a_plug_ins_listed_text_with_the_value_it_plays() {
         AutomationLane { param: "1".into(), points: vec![point(0.0, 0.75), point(8.0, 0.75)].into(), enabled: true },
         AutomationLane { param: "2".into(), points: vec![point(0.0, 3.0), point(8.0, 3.0)].into(), enabled: true },
     ];
-    let mut detail = build_with(
+    let mut detail = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(listing(PluginStatus::Running)),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     );
     detail.follow_automation(&project, 4.0);
     let Detail::Devices(chain) = detail else { panic!() };
     let graph = chain.devices[0].graph.as_ref().unwrap();
     let shown: Vec<_> = graph.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
     assert_eq!(shown, [(0.75, ""), (1.0, "")]);
+    let plugin = chain.devices[0].plugin.as_ref().unwrap();
+    let catalog: Vec<_> = plugin.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
+    assert_eq!(catalog, [(0.75, ""), (1.0, "")], "the Configure copy follows automation too");
     assert_eq!(value_text(&graph.parameters[0], 0.75), "0.75");
+}
+
+/// The Configure catalog follows an automated parameter the generated panel leaves out too.
+#[test]
+fn automation_updates_a_hidden_parameters_configure_copy() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    project.channels[0].devices[0].automation = vec![AutomationLane {
+        param: "1".into(),
+        points: vec![AutomationPoint { beat: 0.0, value: 0.8, curve: Default::default() }].into(),
+        enabled: true,
+    }];
+    let mut detail = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    );
+    detail.follow_automation(&project, 4.0);
+    let Detail::Devices(chain) = detail else { panic!() };
+    assert!(chain.devices[0].graph.as_ref().unwrap().parameters.iter().all(|p| p.id != "1"));
+    let hidden = chain.devices[0].plugin.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
+    assert_eq!(hidden.value, 0.8, "the hidden parameter's Configure row shows the played value");
+}
+
+/// Hiding the first 4096 parameters does not hide the 4097th: the catalog is as large as the
+/// plug-in protocol allows, and the panel's own cap applies after the hidden ids are removed.
+#[test]
+fn the_parameter_catalog_covers_the_protocol_limit_before_the_panel_cap() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = (1..=4096).collect();
+    let list: Vec<suhina_plugins::ParamInfo> =
+        (1..=4097).map(|id| param(id, &format!("Parameter {id}"), 0, 0.0)).collect();
+    let report = PluginReport { params: Some(list.into()), ..report(PluginStatus::Running, false) };
+    let Detail::Devices(chain) = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    assert_eq!(device.plugin.as_ref().unwrap().parameters.len(), 4097);
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["4097"]);
 }
 
 /// A plug-in parameter whose played value is the one the panel already shows, without a text
@@ -868,6 +1047,75 @@ fn a_plug_ins_generated_list_sets_its_parameters_by_id() {
         assert_eq!((&set[0].params["param"], &set[0].params["value"]), (&json!("2"), &json!(1.0)));
         assert!(harness.query_by_label("Open editor Verb").is_some(), "the editor button stays");
     }
+}
+
+/// A running plug-in's Configure button opens its parameter dialog for that device.
+#[test]
+fn a_plug_ins_configure_button_opens_its_dialog() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let (at, id) = chain.devices.iter().find(|d| d.name == "Verb").map(|d| (d.at.clone(), d.id)).expect("the plug-in");
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 260.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), Some((TrackId(1), at.clone(), id)));
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), None, "a second click closes the dialog");
+}
+
+/// A device that moves into the configured device's place is not taken for it: the dialog closes
+/// rather than changing the next plug-in's parameters.
+#[test]
+fn a_configured_device_is_not_a_different_one_moved_into_its_place() {
+    let mut project = with_plugin();
+    for name in ["Delay", "Chorus"] {
+        project.channels[0].devices.push(Device::new(name, DeviceKind::Vst3 { id: name.into() }));
+    }
+    project.assign_ids().unwrap();
+    let build = |project: &Project| {
+        let Detail::Devices(chain) = build_with(
+            project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(listing(PluginStatus::Running)),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain
+    };
+    let chain = build(&project);
+    let target = chain.devices[1].clone();
+    let ctx = egui::Context::default();
+    open_configure(&ctx, TrackId(1), target.at.clone(), target.id);
+    // Removing the device above moves the target up; another plug-in takes its old place.
+    project.channels[0].devices.remove(0);
+    let chain = build(&project);
+    assert_eq!(chain.devices[1].name, "Chorus", "the next plug-in took the old place");
+    assert!(
+        configure_device(&ctx, &Detail::Devices(chain)).is_none(),
+        "the dialog closes instead of configuring the plug-in that moved into the place"
+    );
+    assert_eq!(configured(&ctx), None, "and its target is cleared");
 }
 
 /// A plug-in's button is painted in its panel's scope, in a row and stacked: a panel that hides
@@ -2915,4 +3163,30 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     assert_eq!(at.y, 230.0);
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}
+
+#[test]
+fn the_ara_panels_list_their_clips_after_reassignment() {
+    use suhina_engine::model::*;
+    let mut p = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        p.channels[0].devices.push(host);
+    }
+    p.assign_ids().unwrap();
+    let lists = |p: &Project| {
+        let Detail::Devices(chain) = build(p, Some(TrackId(1)), None) else { panic!() };
+        chain.hosts.into_iter().map(|d| d.ara.unwrap().clips).collect::<Vec<_>>()
+    };
+    p.arrangement.lanes[0].clips[0].ara = Some(DeviceId::NONE);
+    p.arrangement.lanes[0].clips[1].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec!["Take (beat 0)"], vec!["Take (beat 4)"]]);
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec![], vec!["Take (beat 0)", "Take (beat 4)"]]);
 }

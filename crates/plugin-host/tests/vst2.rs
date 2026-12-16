@@ -223,6 +223,8 @@ fn project() -> Project {
                 enabled: true,
                 state: Some(state.into()),
                 params: Vec::new(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 clip_host: false,
                 extensions: Extensions::default(),
                 automation: Vec::new(),

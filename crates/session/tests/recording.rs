@@ -352,7 +352,7 @@ fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: Default::default(),
             swing: Default::default(),
             extensions: Extensions::default(),

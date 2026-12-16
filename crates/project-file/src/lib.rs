@@ -27,11 +27,12 @@ use suhina_model::{
     ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
     DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
     GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
-    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
-    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
-    MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send,
-    SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange,
-    Track, TrackId, Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_HIDDEN_PARAMS, MAX_INPUT_CHANNEL, MAX_KNOB_PARAMS,
+    MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
+    MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE,
+    Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint,
+    TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, max_clip_gain,
+    valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
@@ -47,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 25;
+pub const VERSION: u64 = 27;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -612,6 +613,17 @@ fn device_value(d: &Device) -> Value {
         if d.instrument {
             map.insert("instrument".into(), json!(true));
         }
+        // From version 27: the plug-in parameters its panel leaves out, and those it draws as
+        // knobs, in order, each once; left out when it has none, so every other device keeps its
+        // shape.
+        for (key, ids) in [("hidden_params", &d.hidden_params), ("knob_params", &d.knob_params)] {
+            if !ids.is_empty() {
+                let mut ids = ids.clone();
+                ids.sort_unstable();
+                ids.dedup();
+                map.insert(key.into(), json!(ids));
+            }
+        }
         // Only a device with a key (sidechain) says so, so other devices keep their shape.
         if !d.inputs.is_empty() {
             let inputs: Vec<Value> = d
@@ -1049,9 +1061,16 @@ fn clip_value(c: &Clip) -> Value {
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
-        // Only a clip edited by its channel's ARA plug-in says so (#990).
-        if c.ara {
-            map.insert("ara".into(), json!(true));
+        // Only a clip edited by an ARA plug-in names it: its clip host's device id (#990, version
+        // 17), or `true` for a clip from before clips named one, its channel's first clip host.
+        match c.ara {
+            Some(id) if id.is_some() => {
+                map.insert("ara".into(), json!(id.0));
+            }
+            Some(_) => {
+                map.insert("ara".into(), json!(true));
+            }
+            None => {}
         }
         // Only a clip whose audio state is not the starting one carries it: a clip of notes
         // never does.
@@ -1160,6 +1179,21 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => whole(o, key, at).map(Some),
+    }
+}
+
+/// A clip's `ara`: the device id of the clip host it plays through (version 26), `true` for its
+/// channel's first clip host (a file from before clips named theirs), or none.
+fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
+    match c.get("ara") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(DeviceId::NONE)),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0 && n != u32::MAX)
+            .map(|n| Some(DeviceId(n)))
+            .ok_or_else(|| ProjectFileError(format!("{at}.ara: expected a device id or true"))),
     }
 }
 
@@ -1580,6 +1614,27 @@ fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
         .collect()
 }
 
+/// A device's `hidden_params` or `knob_params` (version 27 on): plug-in parameter ids, whole
+/// numbers within `max`.
+fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec<u32>, ProjectFileError> {
+    let listed = list(d, key, at)?;
+    if listed.len() > max {
+        return Err(format!("{at}.{key}: at most {max} parameters").into());
+    }
+    let mut ids: Vec<u32> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| ProjectFileError(format!("{at}.{key}[{i}]: expected a parameter id")))
+        })
+        .collect::<Result<_, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
 fn read_lane_layouts(p: &Obj) -> Result<Vec<LaneLayout>, ProjectFileError> {
     let listed = list(p, "lane_layouts", "project")?;
@@ -1966,6 +2021,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         enabled: flag(d, "enabled", true, at)?,
         state: bytes(d, "state", at)?.map(Into::into),
         params,
+        hidden_params: read_plugin_param_ids(d, at, "hidden_params", MAX_HIDDEN_PARAMS)?,
+        knob_params: read_plugin_param_ids(d, at, "knob_params", MAX_KNOB_PARAMS)?,
         automation,
         clip_host: flag(d, "clip_host", false, at)?,
         extensions,
@@ -2259,7 +2316,7 @@ fn read_clip(value: &Value, at: &str, legacy: &Legacy) -> Result<Clip, ProjectFi
         follow_action: read_follow(c, at)?,
         launch: read_launch(c, at)?,
         color: read_color(c.get("color"), at)?,
-        ara: flag(c, "ara", false, at)?,
+        ara: read_ara(c, at)?,
         audio,
         swing: read_swing(c, at)?,
         extensions: extensions(c, at)?,

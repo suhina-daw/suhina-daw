@@ -44,6 +44,8 @@ fn sd_device() -> Device {
         enabled: true,
         state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),

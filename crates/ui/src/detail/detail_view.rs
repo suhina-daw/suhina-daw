@@ -28,6 +28,7 @@ use crate::kit::widgets::{self, Action};
 
 mod clip_panel;
 mod clip_properties;
+mod configure;
 mod expanded;
 mod group_panel;
 mod lfo_panel;
@@ -38,6 +39,7 @@ mod parameters;
 
 pub use self::clip_panel::{find_tempo_key, tempo_candidates_key};
 use self::clip_properties::*;
+pub use self::configure::*;
 pub use self::expanded::*;
 use self::group_panel::*;
 pub use self::midi_panel::MidiTools;
@@ -120,6 +122,37 @@ pub fn show_row(
     Picked::default()
 }
 
+/// How wide the ARA / Devices tabs are on the device area's left edge.
+const ARA_TABS_WIDTH: f32 = 18.0;
+
+/// For a track with clip hosts (ADR 0033 › Amendment: several ARA plug-ins on a track): the ARA /
+/// Devices tabs on `area`'s left edge, and the rest of it with the chain the tab shows, its clip
+/// hosts' panels (ARA) or its devices (Devices, as before). The tab shown is the track's, kept
+/// while the app runs; Devices at first. A track with none keeps the whole area and its chain.
+fn with_ara_tabs<'a>(
+    ui: &Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &'a Chain,
+) -> (Rect, std::borrow::Cow<'a, Chain>) {
+    if chain.hosts.is_empty() || area.width() <= ARA_TABS_WIDTH {
+        return (area, std::borrow::Cow::Borrowed(chain));
+    }
+    let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
+    let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
+    let key = Id::unique(("ara-tab-shown", chain.track.0));
+    let mut ara = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if let Some(picked) = ara_tabs(ui, painter, tabs, chain.track, ara) {
+        ara = picked;
+        ui.data_mut(|d| d.insert_temp(key, ara));
+    }
+    if !ara {
+        return (rest, std::borrow::Cow::Borrowed(chain));
+    }
+    let hosts = Chain { devices: chain.hosts.clone(), hosts: Vec::new(), ..chain.clone() };
+    (rest, std::borrow::Cow::Owned(hosts))
+}
+
 /// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
 /// button to unfreeze it (`docs/spec/track-freeze.md` › A frozen track in the app).
 fn chain_row(
@@ -133,7 +166,7 @@ fn chain_row(
 ) -> Picked {
     let before = actions.len();
     let picked = chain_panels(ui, painter, area, chain, selected, actions, places);
-    if !chain.frozen || chain.devices.is_empty() {
+    if !chain.frozen || (chain.devices.is_empty() && chain.hosts.is_empty()) {
         return picked;
     }
     // A wheel or a key reaches a panel's control under the veil too.
@@ -170,6 +203,8 @@ fn chain_panels(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet: drop audio effects here", chain.name));
         return Picked::default();
@@ -923,6 +958,8 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
         return Picked::default();
@@ -1132,9 +1169,9 @@ pub fn show_ara_editor(
     ui.allocate_rect(area, Sense::hover());
     // On the detail area's own background.
     let painter = ui.painter_at(area);
-    // The clip host is not among the chain's devices (#990): its editor is found as the host.
+    // A clip host is not among the chain's devices (#990): its editor is found among the hosts.
     let found = chain.devices.iter().find(|d| d.index == device && d.at.top());
-    let Some(device) = found.or(chain.host.as_ref().filter(|h| h.index == device)) else { return };
+    let Some(device) = found.or_else(|| chain.hosts.iter().find(|h| h.index == device)) else { return };
     let Some(plugin) = &device.plugin else { return };
     let response = ui.interact(area, egui::Id::unique(("ara-editor", chain.track.0)), Sense::hover());
     let label = format!("Clip editor {}", device.name);
@@ -1578,7 +1615,84 @@ fn device_panel(
             egui::Popup::menu(&response).show(|ui| menus::sidechain_choices(ui, track, &at, side, actions));
         }
     }
-    let kind_width = widgets::text_width(ui, &device.kind, theme::ui_font(theme::TEXT_TINY));
+    // A plug-in that edits clips over ARA has an ARA button beside its X (or its Sidechain), lit
+    // while it is one of the track's clip hosts; a click switches it (`device.setAra`, ADR 0033 ›
+    // Amendment: several ARA plug-ins on a track).
+    if let Some(switch) = &device.ara {
+        let font = theme::ui_font(theme::TEXT_TINY);
+        const DOT: f32 = 8.0;
+        let width = widgets::text_width(ui, "ARA", font.clone()) + 6.0 + DOT;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 12.0));
+        kind_right = button.left() - 4.0;
+        let label = if switch.host {
+            format!("{} edits clips (ARA): click to make it an insert", device.name)
+        } else if switch.has_state {
+            format!(
+                "Make {} edit clips (ARA); what it holds now (audio it took in as an insert) does not carry over",
+                device.name
+            )
+        } else {
+            format!("Make {} edit clips (ARA)", device.name)
+        };
+        let response = widgets::button_area(ui, button, Id::unique(("device-ara", track.0, &device.at)), &label)
+            .on_hover_text(&label);
+        let ink = if switch.host {
+            header_el.accent()
+        } else if response.hovered() {
+            bright
+        } else {
+            dim
+        };
+        let dot = Pos2::new(button.left() + 3.0 + 2.5, button.center().y);
+        if switch.host {
+            painter.circle_filled(dot, 2.5, ink);
+        } else {
+            painter.circle_stroke(dot, 2.5, egui::Stroke::new(1.0, ink));
+        }
+        painter.text(
+            Pos2::new(button.center().x + DOT / 2.0, button.center().y),
+            egui::Align2::CENTER_CENTER,
+            "ARA",
+            font,
+            ink,
+        );
+        if response.clicked() {
+            actions.push(Action::new(
+                "device.setAra",
+                json!({ "track": track.0, "device": device.at.value(), "on": !switch.host }),
+            ));
+        }
+    }
+    // A plug-in whose parameters its panel can list has Configure beside its name, left of
+    // Sidechain: the dialog chooses which parameters the panel shows.
+    if device.plugin.as_ref().is_some_and(PluginBox::can_configure) {
+        let font = theme::ui_font(theme::TEXT_TINY);
+        let width = widgets::text_width(ui, "Configure", font.clone()) + 6.0;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 12.0));
+        if button.left() >= name_left + 40.0 {
+            kind_right = button.left() - 4.0;
+            let label = format!("Configure {} parameters", device.name);
+            let response =
+                widgets::button_area(ui, button, Id::unique(("device-configure", track.0, &device.at)), &label)
+                    .on_hover_text(&label);
+            let ink = if response.hovered() { bright } else { dim };
+            widgets::text_in(painter, button, Align2::CENTER_CENTER, "Configure", font, ink);
+            if response.clicked() {
+                open_configure(ui.ctx(), track, device.at.clone(), device.id);
+            }
+        }
+    }
+    // On the ARA tab the header shows the count, with the full list on hover and for readers.
+    let clips = device.ara.as_ref().filter(|s| s.host).map(|s| &s.clips);
+    let count = clips.map(|list| match list.len() {
+        0 => "No clips".to_string(),
+        1 => "1 clip".to_string(),
+        n => format!("{n} clips"),
+    });
+    let kind = count.as_deref().unwrap_or(&device.kind);
+    let kind_width = widgets::text_width(ui, kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
     // runs, the file it is set) and, for a file-backing device, the folders' lists.
     let state = crate::detail::device_widgets::PanelState {
@@ -1624,14 +1738,23 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    widgets::text_in(
-        painter,
-        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom())),
-        Align2::RIGHT_CENTER,
-        &device.kind,
-        theme::ui_font(theme::TEXT_TINY),
-        dim,
-    );
+    let kind_rect =
+        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
+    widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);
+    if let Some(list) = clips {
+        let response = ui.interact(kind_rect, Id::unique(("ara-clips", track.0, &device.at)), Sense::hover());
+        response.widget_info(|| {
+            let label = if list.is_empty() {
+                format!("{}: {kind}", device.name)
+            } else {
+                format!("{}: {kind} — {}", device.name, list.join(", "))
+            };
+            egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        });
+        if response.hovered() && !list.is_empty() {
+            response.on_hover_text(list.join("\n"));
+        }
+    }
 
     let body = Rect::from_min_max(
         Pos2::new(rect.left() + PAD, header.bottom() + PAD),

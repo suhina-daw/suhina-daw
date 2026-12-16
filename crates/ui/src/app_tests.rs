@@ -2600,6 +2600,74 @@ fn the_pick_goes_beside_the_removed_devices() {
     assert_eq!(beside_removed(&[true, false], &[1]), None, "only the host left");
 }
 
+/// A project opened while the Configure dialog is open closes it: its track and device places
+/// name a device in the project being left, not one in the project that took its place.
+#[test]
+fn opening_a_project_closes_the_configure_dialog() {
+    use crate::detail::detail_view::{self, Detail, build};
+    use suhina_engine::model::{Device, DeviceKind};
+
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let project = app.session().unwrap().project();
+    let Detail::Devices(chain) = build(project, Some(TrackId(1)), None) else { panic!() };
+    let device = chain.devices[0].clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    detail_view::open_configure(&harness.ctx, TrackId(1), device.at.clone(), device.id);
+    harness.state_mut().plugin_configure = Some((TrackId(1), device));
+    harness.state_mut().plugin_configure_project = harness.state().projects.active();
+    harness.state_mut().open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab);
+    harness.run();
+    assert!(harness.state().plugin_configure.is_none(), "the dialog is gone with the project it was opened in");
+    assert_eq!(detail_view::configured(&harness.ctx), None, "and its target is cleared");
+}
+
+/// A key mapped to a slot launches nothing while the Configure dialog is open.
+#[test]
+fn configure_holds_a_mapped_launch_key() {
+    use crate::detail::detail_view::{Detail, build};
+    use egui::{Event, Key, Modifiers, RawInput};
+    use suhina_engine::model::{ControllerMapping, Device, DeviceKind, MappingSource, MappingTarget};
+
+    let mut project = crate::demo::demo_project();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.controller_mappings.push(ControllerMapping {
+        source: MappingSource::key("Q").unwrap(),
+        target: MappingTarget::Slot { track: TrackId(1), scene: 0 },
+    });
+    let press = || RawInput {
+        events: vec![Event::Key {
+            key: Key::Q,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut plain = App::new();
+    plain.set_session(Session::new(project.clone()), &[]);
+    let mut actions = Vec::new();
+    let mut output = egui::Context::default().run_ui(press(), |ui| plain.launch_keys(ui, &mut actions));
+    output.textures_delta.clear();
+    assert!(actions.iter().any(|action| action.id == "clip.launch"), "the mapping launches the slot: {actions:?}");
+
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let device = chain.devices[0].clone();
+    let mut held = App::new();
+    held.set_session(Session::new(project), &[]);
+    held.plugin_configure = Some((TrackId(1), device));
+    let mut actions = Vec::new();
+    let mut output = egui::Context::default().run_ui(press(), |ui| held.launch_keys(ui, &mut actions));
+    output.textures_delta.clear();
+    assert!(actions.is_empty(), "the dialog holds the key: {actions:?}");
+}
+
 /// The demo with a device on Bass, its whole window drawn.
 fn freeze_window() -> egui_kittest::Harness<'static, App> {
     let mut app = App::new();
@@ -2831,4 +2899,50 @@ fn the_faust_source_editor_opens_a_devices_source() {
     app.follow_active(&egui::Context::default());
     assert!(app.source_editor.is_none(), "the editor goes with its project");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_clip_editor_and_move_prompt_follow_the_assigned_hosts() {
+    use suhina_engine::model::*;
+    let track = TrackId(1);
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio_track(2, "Lead")
+        .audio(1, "Take", 12.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 8.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        project.channels[0].devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let devices = &project.channels[0].devices;
+    let clips = &mut project.arrangement.lanes[0].clips;
+    clips[0].ara = Some(devices[0].id);
+    clips[1].ara = Some(devices[1].id);
+    let (a, b, dry) = (clips[0].id, clips[1].id, clips[2].id);
+    let session = Session::new(project.clone());
+    let editor = |reports: &[(usize, bool)]| detail_area::ara_editor(&session, track, b, reports.iter().copied());
+    assert_eq!(editor(&[(0, true)]), None, "wait for Pitch");
+    for reports in [[(0, true), (1, false)], [(1, false), (0, true)]] {
+        assert_eq!(editor(&reports), Some((track, b, 1, false)));
+    }
+    project.arrangement.lanes[0].clips[1].ara = Some(project.channels[0].devices[0].id);
+    let changed = Session::new(project);
+    assert_eq!(
+        detail_area::ara_editor(&changed, track, b, [(1, false), (0, true)].into_iter()),
+        Some((track, b, 0, true))
+    );
+
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let ask = |id: ClipId| app.ara_clips_leaving(&Action::new("clip.move", json!({"clip": id.0, "toTrack": 2})));
+    assert_eq!(ask(b).as_deref(), Some("Pitch"));
+    assert_eq!(ask(dry), None);
+    let mixed =
+        Action::new("clip.moveMany", json!({"clips": [{"clip": a.0}, {"clip": dry.0}, {"clip": b.0}], "toTrack": 2}));
+    assert_eq!(app.ara_clips_leaving(&mixed).as_deref(), Some("Tune, Pitch"));
 }

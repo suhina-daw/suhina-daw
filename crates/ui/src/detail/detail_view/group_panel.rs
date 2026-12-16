@@ -40,6 +40,16 @@ pub(super) fn flattened<'a>(ui: &Ui, track: TrackId, devices: &'a [DeviceBox], o
     }
 }
 
+/// The device at `at` among `devices` or inside their groups' branches.
+pub(super) fn find_device<'a>(devices: &'a [DeviceBox], at: &DeviceAt) -> Option<&'a DeviceBox> {
+    devices.iter().find_map(|device| {
+        if &device.at == at {
+            return Some(device);
+        }
+        device.group.as_ref()?.branches.iter().find_map(|branch| find_device(&branch.devices, at))
+    })
+}
+
 /// How tall a group's panel is: its header (with Mix and Gain), a row per branch and the row
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
 pub(super) fn group_height(group: &GroupBox, insets: [f32; 4]) -> f32 {

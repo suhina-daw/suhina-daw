@@ -492,6 +492,14 @@ pub struct Device {
     /// set over the state it loads with. Parameters that are not listed keep their defaults (a
     /// plug-in's, what its state says).
     pub params: Vec<DeviceParam>,
+    /// The plug-in parameters its generated panel leaves out, by the plug-in's parameter id
+    /// (`device.setPluginParamShown`). A hidden parameter keeps its value and automation; only
+    /// the panel stops showing it. Empty for every device but a plug-in the user configured.
+    pub hidden_params: Vec<u32>,
+    /// The plug-in parameters its generated panel draws as a knob instead of a slider, by the
+    /// plug-in's parameter id (`device.setPluginParamControl`). Empty: every one it draws as a
+    /// slider, a switch staying a switch.
+    pub knob_params: Vec<u32>,
     /// The device's parameters over the arrangement, one lane per parameter (by the same id as
     /// in `params`), for plug-ins and built-in effects and instruments alike.
     pub automation: Vec<AutomationLane>,
@@ -587,6 +595,12 @@ impl TapPoint {
 
 /// Maximum persisted manual slice boundaries per source.
 pub const MAX_SAMPLE_SLICES: usize = 4096;
+
+/// How many parameter ids one device may keep out of its generated panel.
+pub const MAX_HIDDEN_PARAMS: usize = 4096;
+
+/// How many of a device's parameters may be drawn as knobs instead of sliders.
+pub const MAX_KNOB_PARAMS: usize = 4096;
 
 impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
@@ -684,6 +698,17 @@ impl Device {
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
 
+    /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
+    /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
+    /// state keeps its ARA edits for when it is switched on again, but they do not bind it.
+    pub const ARA_INSERT: &'static str = "araInsert";
+
+    /// Whether the device was switched from clip host to insert and keeps its ARA edits unbound
+    /// ([`Device::ARA_INSERT`]).
+    pub fn is_ara_insert(&self) -> bool {
+        self.extensions.0.iter().any(|e| e.format == "suhina" && e.key == Self::ARA_INSERT)
+    }
+
     /// The name the plug-in itself has, which finding it among the installed plug-ins goes by:
     /// the name it had before it was first renamed (`device.rename`), else its name.
     pub fn plugin_name(&self) -> &str {
@@ -693,6 +718,50 @@ impl Device {
             .find(|e| e.format == "suhina" && e.key == Self::PLUGIN_NAME)
             .and_then(|e| std::str::from_utf8(&e.data).ok())
             .unwrap_or(&self.name)
+    }
+
+    /// Whether the plug-in parameter `id` is left out of this device's generated panel
+    /// (`device.setPluginParamShown`). Its value and automation stay in the project.
+    pub fn hides_plugin_parameter(&self, id: u32) -> bool {
+        self.hidden_params.contains(&id)
+    }
+
+    /// Leaves the plug-in parameter `id` out of this device's generated panel, or shows it again;
+    /// one undo step either way. A hidden parameter keeps its value and automation.
+    pub fn set_plugin_parameter_hidden(&mut self, id: u32, hidden: bool) -> Result<(), &'static str> {
+        self.hidden_params.retain(|p| *p != id);
+        if hidden {
+            if self.hidden_params.len() >= MAX_HIDDEN_PARAMS {
+                return Err("a device may hide at most 4096 parameters");
+            }
+            self.hidden_params.push(id);
+            self.hidden_params.sort_unstable();
+        }
+        Ok(())
+    }
+
+    /// Shows every parameter of this device's plug-in in its generated panel again.
+    pub fn show_all_plugin_parameters(&mut self) {
+        self.hidden_params.clear();
+    }
+
+    /// Whether the plug-in parameter `id` is drawn as a knob instead of a slider.
+    pub fn draws_plugin_parameter_as_knob(&self, id: u32) -> bool {
+        self.knob_params.contains(&id)
+    }
+
+    /// Draws the plug-in parameter `id` as a knob, or as a slider again; the panel's look only,
+    /// one undo step. A switch stays a switch.
+    pub fn set_plugin_parameter_knob(&mut self, id: u32, knob: bool) -> Result<(), &'static str> {
+        self.knob_params.retain(|p| *p != id);
+        if knob {
+            if self.knob_params.len() >= MAX_KNOB_PARAMS {
+                return Err("a device may draw at most 4096 parameters as knobs");
+            }
+            self.knob_params.push(id);
+            self.knob_params.sort_unstable();
+        }
+        Ok(())
     }
 
     /// A sampler's source path, versioned independently of parameter values.
@@ -959,9 +1028,13 @@ pub struct Clip {
     /// The clip's own color; `None` shows its track's, so a new clip takes the track's color
     /// and follows it. A clip moved to another track keeps the color it had.
     pub color: Option<Rgb>,
-    /// The clip plays through its channel's ARA plug-in, the clip host (ADR 0033 › 2, #990): its
-    /// raw audio is edited there, then its gain and fades follow. Arrangement audio clips only.
-    pub ara: bool,
+    /// The ARA plug-in the clip plays through: its channel's clip host with this device id (ADR
+    /// 0033 › 2, #990, amendment: several ARA plug-ins on a track). Its raw audio is edited there,
+    /// then its gain and fades follow. [`DeviceId::NONE`] is a clip saved before clips named their
+    /// plug-in: it plays through the channel's first clip host. `None`, or a device that is no clip
+    /// host of its channel, plays the clip as it is. Arrangement audio clips only
+    /// ([`Project::clip_host_of`]).
+    pub ara: Option<DeviceId>,
     /// What the clip does with the audio it plays: gain, envelope, transpose, warp. Its own, never
     /// shared with another clip of the same content; a clip without audio ignores it.
     pub audio: ClipAudio,

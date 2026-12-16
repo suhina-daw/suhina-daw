@@ -569,19 +569,25 @@ fn a_launch_mappings_scene_counts_from_0_from_version_8() {
     assert!(read(8, -1).is_err());
 }
 
-/// A clip edited by its channel's ARA plug-in and the channel's clip host survive a round trip
-/// (#990); neither is written when not set.
+/// A clip edited by an ARA plug-in and the channel's clip host survive a round trip (#990); neither
+/// is written when not set. The clip names its host by its device id (version 26); one from a file
+/// before that, `true`, names the channel's first clip host and is written back as it was.
 #[test]
 fn a_clip_host_and_its_ara_clips_survive_a_round_trip() {
     let mut project = everything();
     assert!(!to_json(&project).contains("\"clip_host\"") && !to_json(&project).contains("\"ara\""));
-    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && !l.clips.is_empty()).unwrap();
-    lane.clips[0].ara = true;
     let channel = project.channels.iter_mut().find(|c| !c.devices.is_empty()).unwrap();
     channel.devices[0].clip_host = true;
+    let host = channel.devices[0].id;
+    assert!(host.is_some(), "the fixture's devices have ids");
+    let lane = project.arrangement.lanes.iter_mut().find(|l| l.track.is_some() && l.clips.len() > 1).unwrap();
+    lane.clips[0].ara = Some(host);
+    lane.clips[1].ara = Some(DeviceId::NONE);
     let text = to_json(&project);
-    assert!(text.contains("\"clip_host\": true") && text.contains("\"ara\": true"), "{text}");
+    assert!(text.contains("\"clip_host\": true"), "{text}");
+    assert!(text.contains(&format!("\"ara\": {}", host.0)) && text.contains("\"ara\": true"), "{text}");
     assert_eq!(from_json(&text), Ok(project));
+    assert!(from_json(&text.replace("\"ara\": true", "\"ara\": \"yes\"")).is_err());
 }
 
 /// Take lanes (#909) are written under the arrangement with their track, name and clips, the
@@ -1620,6 +1626,10 @@ fn every_feature() -> Project {
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
+    // Version 27: plug-in parameters left out of its generated panel, and one drawn as a knob.
+    // The channel's second device is its VST3 "Verb", not the device group on channel 1.
+    project.channels[1].devices[1].hidden_params = vec![2, 94];
+    project.channels[1].devices[1].knob_params = vec![3];
     project
 }
 
@@ -1774,6 +1784,13 @@ fn a_file_of_every_version_reads() {
             // A track's MIDI output came with version 21 (docs/spec/midi-output.md).
             for track in &mut expected.tracks {
                 track.midi_output = MidiOutput::default();
+            }
+        }
+        if version < 27 {
+            // A plug-in's hidden and knob parameters came with version 27 (docs/spec/plugin-hosting.md).
+            for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
+                device.hidden_params.clear();
+                device.knob_params.clear();
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2100,6 +2117,47 @@ fn a_notes_velocity_range_round_trips_and_is_checked() {
     assert!(from_json(&bad).is_err());
 }
 
+/// A plug-in's hidden parameters and its knobs are written only when it has some, read back as
+/// they were, and a value that is not a parameter id refuses the file (version 27).
+#[test]
+fn a_devices_hidden_plugin_parameters_round_trip_and_are_checked() {
+    let mut project = every_feature();
+    let written = to_json(&project);
+    let mut file: Value = serde_json::from_str(&written).unwrap();
+    let at = file.pointer_mut("/project/channels/1/devices/1/hidden_params").expect("the plugged-in device");
+    assert_eq!(at, &json!([2, 94]));
+    assert_eq!(file.pointer("/project/channels/1/devices/1/knob_params"), Some(&json!([3])));
+    assert_eq!(from_json(&written).map(renumbered), Ok(renumbered(project.clone())));
+    // A hand-written file may list them in any order with duplicates; the reader keeps each once,
+    // in order, as the writer does.
+    let mut shuffled: Value = serde_json::from_str(&written).unwrap();
+    *shuffled.pointer_mut("/project/channels/1/devices/1/hidden_params").unwrap() = json!([94, 2, 94]);
+    *shuffled.pointer_mut("/project/channels/1/devices/1/knob_params").unwrap() = json!([3, 1, 3]);
+    let read = from_json(&shuffled.to_string()).unwrap();
+    assert_eq!(read.channels[1].devices[1].hidden_params, [2, 94]);
+    assert_eq!(read.channels[1].devices[1].knob_params, [1, 3]);
+    for (key, bad) in [
+        ("hidden_params", json!([2, -1])),
+        ("hidden_params", json!([2, 1.5])),
+        ("hidden_params", json!([2, "3"])),
+        ("hidden_params", json!("3")),
+        ("knob_params", json!([3, -1])),
+        ("knob_params", json!([3, 1.5])),
+    ] {
+        let mut file: Value = serde_json::from_str(&written).unwrap();
+        *file.pointer_mut(&format!("/project/channels/1/devices/1/{key}")).unwrap() = bad.clone();
+        assert!(from_json(&file.to_string()).is_err(), "{key} {bad} was read");
+    }
+    project.channels[1].devices[1].hidden_params.clear();
+    project.channels[1].devices[1].knob_params.clear();
+    let file: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    assert!(file.pointer("/project/channels/1/devices/1/hidden_params").is_none(), "left out when none is hidden");
+    assert!(
+        file.pointer("/project/channels/1/devices/1/knob_params").is_none(),
+        "left out when none is drawn as a knob"
+    );
+}
+
 /// A file before version 15 said a folder and an instrument role with `suhina/*` extensions
 /// (#1416): they are read into the fields, and the extensions are gone.
 #[test]
@@ -2299,10 +2357,16 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
+    // Its hidden and knob parameters came after version 24 and are written only when set.
+    for device in project.channels.iter_mut().flat_map(|c| &mut c.devices) {
+        device.hidden_params.clear();
+        device.knob_params.clear();
+    }
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
     assert!(!written.contains("expression"));
+    assert!(!written.contains("hidden_params") && !written.contains("knob_params"));
 }
 
 /// A file with one note one beat long and `expression` as given.
