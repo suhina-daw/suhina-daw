@@ -640,6 +640,49 @@ fn a_playing_clip_and_queued_stop_follow_their_track_through_a_reordered_swap() 
     assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
 }
 
+/// A launch queued before a track move reaches the engine is still for its track, not the
+/// column that held it before the move: the graph swap takes over before the queued command
+/// runs on the next block.
+#[test]
+fn a_queued_launch_follows_its_track_across_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClipOnTrack { track: TrackId(1), slot: 0 }).unwrap();
+    controller.update(&moved).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(1).and_then(|c| c.playing), Some(0), "track 1 plays from its new column");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), None, "track 2's column stays empty");
+}
+
+/// A stop queued by track before a swap that moves the track reaches that track after the swap.
+#[test]
+fn a_queued_stop_follows_its_track_across_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClipOnTrack { track: TrackId(1), slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    controller.send(LaunchCommand::StopTrack { track: TrackId(1) }).unwrap();
+    controller.update(&moved).unwrap();
+    for _ in 0..64 {
+        renderer.process(&mut block);
+    }
+    let status = controller.monitor().column(1).expect("track 1's new column");
+    assert_eq!(status.queued, Some(Queued::Stop), "track 1's stop is queued on its new column");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
+}
+
 /// A track that plays a launched clip when its recording into the arrangement starts keeps that
 /// clip's sounding notes: only the arrangement's are released.
 #[test]

@@ -36,7 +36,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use suhina_model::{LaneData, Meter, Project, TempoMap, TimeSignature};
+use suhina_model::{LaneData, Meter, Project, TempoMap, TimeSignature, TrackId};
 
 use crate::audio::{AudioEvent, AudioPool, Timing};
 use crate::chain::Chain;
@@ -129,10 +129,21 @@ pub enum LaunchCommand {
         column: usize,
         slot: usize,
     },
+    /// [`LaunchCommand::LaunchClip`] for a track by its stable id, so a queued command still
+    /// targets the same track after a track move reorders the columns before the next block.
+    LaunchClipOnTrack {
+        track: TrackId,
+        slot: usize,
+    },
     /// The release of a slot's launch button: stops a clip in gate mode and ends the repeats of
     /// one in repeat mode. Ignored for the other modes, and for a slot that was not pressed.
     ReleaseClip {
         column: usize,
+        slot: usize,
+    },
+    /// [`LaunchCommand::ReleaseClip`] for a track by its stable id.
+    ReleaseClipOnTrack {
+        track: TrackId,
         slot: usize,
     },
     LaunchScene {
@@ -145,6 +156,10 @@ pub enum LaunchCommand {
     },
     StopColumn {
         column: usize,
+    },
+    /// [`LaunchCommand::StopColumn`] for a track by its stable id.
+    StopTrack {
+        track: TrackId,
     },
     StopAll,
     SetQuantization(Quantization),
@@ -174,6 +189,12 @@ pub enum LaunchCommand {
     /// opened again; ignored while stopped, and for a slot without a clip that can play.
     ResumeColumn {
         column: usize,
+        slot: Option<usize>,
+        elapsed_beats: f64,
+    },
+    /// [`LaunchCommand::ResumeColumn`] for a track by its stable id.
+    ResumeTrack {
+        track: TrackId,
         slot: Option<usize>,
         elapsed_beats: f64,
     },
@@ -223,6 +244,11 @@ pub enum LaunchCommand {
     /// column. Out of range is ignored.
     RecordArrangement {
         column: usize,
+        on: bool,
+    },
+    /// [`LaunchCommand::RecordArrangement`] for a track by its stable id.
+    RecordArrangementOnTrack {
+        track: TrackId,
         on: bool,
     },
     /// With the transport stopped, counts `beats` beats (up to 64, bars of `bar_beats`) with
@@ -1378,21 +1404,10 @@ impl Renderer {
                     self.graph.launcher.end_arrangement_recording();
                 }
             }
-            LaunchCommand::RecordArrangement { column, on } => {
-                let position = self.transport.position;
-                let Some(target) = self.graph.launcher.columns.get_mut(column) else { return };
-                if on {
-                    if target.recording_since.is_none() {
-                        target.recording_since = Some(position);
-                        // The arrangement's notes stop; a launched clip playing instead keeps its
-                        // own, since it is not affected.
-                        let arrangement_sounding = target.overrides_since.is_none_or(|since| since > position);
-                        if arrangement_sounding {
-                            self.release_column(column);
-                        }
-                    }
-                } else {
-                    target.recording_since = None;
+            LaunchCommand::RecordArrangement { column, on } => self.record_arrangement(column, on),
+            LaunchCommand::RecordArrangementOnTrack { track, on } => {
+                if let Some(column) = self.column_of_track(track) {
+                    self.record_arrangement(column, on);
                 }
             }
             LaunchCommand::CountIn { beats, bar_beats } => self.start_count_in(beats, bar_beats),
@@ -1421,6 +1436,11 @@ impl Renderer {
             }
             LaunchCommand::ResumeColumn { column, slot, elapsed_beats } => {
                 self.resume_column(column, slot, elapsed_beats)
+            }
+            LaunchCommand::ResumeTrack { track, slot, elapsed_beats } => {
+                if let Some(column) = self.column_of_track(track) {
+                    self.resume_column(column, slot, elapsed_beats);
+                }
             }
             LaunchCommand::SetLaunchTempo { bpm } => {
                 if bpm.is_finite() && (1.0..=999.0).contains(&bpm) {
@@ -1453,29 +1473,16 @@ impl Renderer {
                 self.graph.launcher.follow_map();
                 self.clock_to_map();
             }
-            LaunchCommand::LaunchClip { column, slot } => {
-                let Some(target) = self.graph.launcher.columns.get(column).and_then(|c| c.slots.get(slot)) else {
-                    return;
-                };
-                let action = match (&target.clip, target.has_clip, target.has_stop) {
-                    (Some(_), _, _) => Queued::Launch(slot),
-                    (None, false, true) => Queued::Stop,
-                    (None, _, _) => return,
-                };
-                if matches!(action, Queued::Stop) && !self.transport.running {
-                    return;
-                }
-                self.ensure_running();
-                match action {
-                    Queued::Launch(slot) => self.graph.launcher.press(column, slot),
-                    Queued::Stop => self.graph.launcher.queue(column, action),
+            LaunchCommand::LaunchClip { column, slot } => self.launch_clip(column, slot),
+            LaunchCommand::LaunchClipOnTrack { track, slot } => {
+                if let Some(column) = self.column_of_track(track) {
+                    self.launch_clip(column, slot);
                 }
             }
-            LaunchCommand::ReleaseClip { column, slot } => {
-                if self.transport.running {
-                    self.graph.launcher.release(column, slot);
-                } else if let Some(c) = self.graph.launcher.columns.get_mut(column) {
-                    c.held = None;
+            LaunchCommand::ReleaseClip { column, slot } => self.release_clip(column, slot),
+            LaunchCommand::ReleaseClipOnTrack { track, slot } => {
+                if let Some(column) = self.column_of_track(track) {
+                    self.release_clip(column, slot);
                 }
             }
             LaunchCommand::LaunchScene { scene } => {
@@ -1499,9 +1506,10 @@ impl Renderer {
                     launcher.bars.pending_signature = Some((launcher.launch_beat(), *signature));
                 }
             }
-            LaunchCommand::StopColumn { column } => {
-                if self.transport.running {
-                    self.graph.launcher.queue(column, Queued::Stop);
+            LaunchCommand::StopColumn { column } => self.stop_column(column),
+            LaunchCommand::StopTrack { track } => {
+                if let Some(column) = self.column_of_track(track) {
+                    self.stop_column(column);
                 }
             }
             LaunchCommand::StopScene { scene } => {
@@ -1545,6 +1553,60 @@ impl Renderer {
             }
         }
         self.graph.launcher.publish();
+    }
+
+    /// The column a track plays in this graph, or `None` when the track is gone.
+    fn column_of_track(&self, track: TrackId) -> Option<usize> {
+        self.graph.launcher.columns.iter().position(|c| c.track == track)
+    }
+
+    fn launch_clip(&mut self, column: usize, slot: usize) {
+        let Some(target) = self.graph.launcher.columns.get(column).and_then(|c| c.slots.get(slot)) else { return };
+        let action = match (&target.clip, target.has_clip, target.has_stop) {
+            (Some(_), _, _) => Queued::Launch(slot),
+            (None, false, true) => Queued::Stop,
+            (None, _, _) => return,
+        };
+        if matches!(action, Queued::Stop) && !self.transport.running {
+            return;
+        }
+        self.ensure_running();
+        match action {
+            Queued::Launch(slot) => self.graph.launcher.press(column, slot),
+            Queued::Stop => self.graph.launcher.queue(column, action),
+        }
+    }
+
+    fn release_clip(&mut self, column: usize, slot: usize) {
+        if self.transport.running {
+            self.graph.launcher.release(column, slot);
+        } else if let Some(c) = self.graph.launcher.columns.get_mut(column) {
+            c.held = None;
+        }
+    }
+
+    fn stop_column(&mut self, column: usize) {
+        if self.transport.running {
+            self.graph.launcher.queue(column, Queued::Stop);
+        }
+    }
+
+    fn record_arrangement(&mut self, column: usize, on: bool) {
+        let position = self.transport.position;
+        let Some(target) = self.graph.launcher.columns.get_mut(column) else { return };
+        if on {
+            if target.recording_since.is_none() {
+                target.recording_since = Some(position);
+                // The arrangement's notes stop; a launched clip playing instead keeps its
+                // own, since it is not affected.
+                let arrangement_sounding = target.overrides_since.is_none_or(|since| since > position);
+                if arrangement_sounding {
+                    self.release_column(column);
+                }
+            }
+        } else {
+            target.recording_since = None;
+        }
     }
 
     /// [`LaunchCommand::ResumeColumn`]: the column plays `slot`'s clip as if launched
